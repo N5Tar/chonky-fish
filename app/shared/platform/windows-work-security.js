@@ -77,14 +77,16 @@ function fileIdentity(stat) {
 }
 
 export function sameWindowsPrivateIdentity(expected, actual) {
-  return !!expected && !!actual && expected.dev === actual.dev && expected.ino === actual.ino &&
-    expected.file === actual.file && expected.directory === actual.directory && expected.nlink === actual.nlink
+  if (!expected || !actual) return false
+  // ACL batches return plain identities, while a later lstat returns fs.Stats.
+  const before = fileIdentity(expected), after = fileIdentity(actual)
+  return before.dev === after.dev && before.ino === after.ino &&
+    before.file === after.file && before.directory === after.directory && before.nlink === after.nlink
 }
 
 export function sameWindowsPrivateSnapshot(expected, actual) {
-  const before = fileIdentity(expected), after = fileIdentity(actual)
-  return sameWindowsPrivateIdentity(before, after) && before.size === after.size &&
-    before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs
+  return sameWindowsPrivateIdentity(expected, actual) && expected.size === actual.size &&
+    expected.mtimeMs === actual.mtimeMs && expected.ctimeMs === actual.ctimeMs
 }
 
 function privatePathIdentity(path) {
@@ -116,6 +118,21 @@ export function requireWindowsPrivateDirectory(path, { create = false } = {}) {
 }
 
 export function requireWindowsPrivatePaths(paths) {
+  return authorizeEntries(paths, sameApprovedEntry)
+}
+
+// SQLite replaces journal files and updates the database in place. Keep the
+// ACL, link and file identity checks, but leave content consistency to SQLite.
+// Other consumers, including episode records, still require exact snapshots.
+export function requireWindowsPrivateDatabase(file, sidecars) {
+  const directory = dirname(file)
+  const approved = authorizeEntries([directory, file, ...sidecars], sameWindowsPrivateIdentity)
+  if (!approved.get(directory).directory || !approved.get(file).file ||
+      sidecars.some(path => !approved.get(path).file)) throw new Error()
+  return approved.get(file)
+}
+
+function authorizeEntries(paths, matches) {
   if (!Array.isArray(paths) || !paths.length || paths.some(path => typeof path !== 'string')) throw new Error()
   for (const path of paths) local(path)
   const before = new Map(paths.map(path => [path, privatePathIdentity(path)]))
@@ -123,7 +140,7 @@ export function requireWindowsPrivatePaths(paths) {
   const verified = new Map()
   for (const path of paths) {
     const after = privatePathIdentity(path)
-    if (!sameApprovedEntry(before.get(path), after)) throw new Error()
+    if (!matches(before.get(path), after)) throw new Error()
     verified.set(path, after)
   }
   return verified

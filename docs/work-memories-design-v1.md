@@ -1,5 +1,7 @@
 # 工作台记忆管理模块设计（复刻 OpenAI Codex Memories）v1
 
+> 历史方案，本文的两阶段生成、全局汇总与手动运行接口均已退役。当前实现见[桌面长期记忆设计](desktop-episodic-memory-design-v1.md)。
+
 状态：设计完成，待确认后按阶段实施。  
 参考实现：`openai/codex`（`codex-rs/memories/read`、`codex-rs/memories/write`、`codex-rs/ext/memories/templates/memories/read_path.md`、`codex-rs/tui/src/bottom_pane/memories_settings_view.rs`）。  
 关联文档：[架构与依赖边界](architecture-refactoring-design-v1.md)、[桌面插件与工作台设计](desktop-plugins-and-work-design-v1.md)、[双端功能对等清单](workbench-feature-parity.md)、[多语言设置设计](i18n-language-settings-design-v1.md)。

@@ -4,6 +4,7 @@ import { DESKTOP } from '../../../core/contracts/spec.js'
 import { getActiveProvider } from '../../shared/models/store.js'
 import { createPiHost, personaPrompt } from '../pi-host.js'
 import { createFishRuntime } from '../fish-runtime.js'
+import { companionWorkSearch } from '../work/memories/companion-read.js'
 import { registerChatRoutes } from '../chat-http.js'
 import { workPlugins } from '../work/manifest.js'
 import { contributions } from './contributions.js'
@@ -18,6 +19,7 @@ import { cuaPlugin } from './cua-http.js'
 import { install as installCuaTools } from './cua-tools.js'
 import { install as installProactive } from './proactive.js'
 import { install as installMemory } from './memory.js'
+import { createEpisodeMemory } from './episode-memory.js'
 import { install as installVoice } from './voice.js'
 import { install as installTasks } from './tasks.js'
 import { schedulePlugin, skillsPlugin, migrationPlugin, perceptionPlugin } from './services.js'
@@ -100,9 +102,21 @@ function plugin(id, title, permissions, install, options = {}) {
         runtime, ctx, route, peer, ...context, context, track, ready, signal: host.signal, notice: runtime.notice,
         ...(entry.id === 'desktop.preferences' && { desktopDir: host.desktopDir, onPreferenceChange: host.onPreferenceChange }),
         ...(entry.id === 'companion.pi' && { desktopDir: host.desktopDir }),
+        ...(entry.id === 'companion.memory' && {
+          episodeMemory: host.episodeMemory,
+          createEpisodes: () => createEpisodeMemory({
+            resources, enabled: () => !host.signal.aborted && resources.getConfig().memory?.enabled === true,
+            getProvider: () => peer('connections.models')?.getProvider(), getPi: () => peer('companion.pi'),
+          }),
+        }),
         ...(entry.id === 'companion.chat' && {
           desktopDir: host.desktopDir,
-          createChatRuntime: opts => createFishRuntime({ ...opts, registry: host.registry, readOnly: host.registry.readOnly, sendTurn: host.sendTurn }),
+          createChatRuntime: opts => createFishRuntime({ ...opts, registry: host.registry, readOnly: host.registry.readOnly,
+            sendTurn: host.sendTurn, getEpisodes: () => active.get('companion.memory')?.episodes,
+            workMemory: companionWorkSearch(host.desktopDir, host.workMemory ?? {
+              enabled: () => active.has('work.memories') && active.has('companion.memory') &&
+                !host.signal.aborted && resources.getConfig().memory?.enabled === true,
+            }) }),
         }),
         ...(['companion.proactive', 'companion.schedule'].includes(entry.id) && { desktopResources: host.desktopResources }),
         ...(entry.id === 'desktop.migration' && { pluginVersion: host.pluginVersion }),
@@ -124,7 +138,7 @@ function plugin(id, title, permissions, install, options = {}) {
 function persona({ resources, isActive }) {
   return {
     statePath: resources.paths.state, profileDirectory: resources.paths.personalProfile,
-    memoryRoot: resources.paths.memory, memoryEnabled: resources.getConfig().memory?.enabled !== false, isActive,
+    isActive,
   }
 }
 
@@ -135,7 +149,7 @@ async function chatPlugin({ runtime, logger, notice, peer, desktopDir, hostMode,
     desktopName: hostMode?.shell?.name,
     sessionFile: join(desktopDir, DESKTOP.files.session),
     getProvider: () => peer('connections.models')?.getProvider(),
-    systemPrompt: () => personaPrompt(peer('companion.persona')),
+    systemPrompt: tools => personaPrompt(peer('companion.persona'), tools),
     fallbackSend: driver ? (text, options) => driver.send(text, options) : undefined,
   })
   try {
@@ -164,7 +178,9 @@ export const desktopPlugins = [
   plugin('desktop.ui-kit', '组件库', ['routes'], null, { ...page('ui-kit'), local: true }),
   plugin('desktop.preferences', '桌面偏好', ['routes', 'power'], ({ runtime, context, desktopDir, onPreferenceChange }) =>
     installPreferences(runtime, { ...context, desktopDir, onPreferenceChange }), native('preferences')),
-  plugin('desktop.config', '系统设置', ['routes', 'config.write'], feature(installConfig), page('preferences')),
+  plugin('desktop.config', '系统设置', ['routes', 'config.write'], ({ runtime, context, peer }) =>
+    installConfig(runtime, { ...context, onMemoryPause: () => peer('companion.memory')?.pause?.() }),
+    { ...page('preferences'), notify: ['companion.memory'] }),
   plugin('connections.models', '模型厂商', ['routes', 'models.manage', 'network'], ports => {
     connectionPlugin({ ...ports, kind: 'models' })
     return { getProvider: () => getActiveProvider(ports.resources.paths.models) }
@@ -197,9 +213,9 @@ export const desktopPlugins = [
     schedulePlugin({ ...ports, getActiveSessionId: ports.peer('companion.proactive')?.service?.activeSessionId }), { ...page('schedule'), optional: [...chat, 'companion.proactive'] }),
   plugin('companion.skills', '技能', ['tools', 'routes', 'skills.write'], skillsPlugin, page('skills')),
   plugin('companion.diary', '日记', ['tools', 'routes', 'diary.write'], diaryPlugin, { views: ['diary'], requires: ['companion.state'] }),
-  plugin('companion.memory', '记忆', ['events', 'chat.read', 'memory.write'], ({ runtime, context, peer }) =>
-    installMemory(runtime, { ...context, skillsService: peer('companion.skills')?.service }),
-    { requires: chat, optional: ['companion.skills'] }),
+  plugin('companion.memory', '记忆', ['events', 'chat.read', 'memory.write'], ({ runtime, context, episodeMemory, createEpisodes }) =>
+    installMemory(runtime, { ...context, episodeMemory, createEpisodes }),
+    { requires: chat, optional: ['connections.models', 'companion.pi'] }),
   plugin('companion.events', '感知记录', ['routes', 'events', 'chat.read', 'models.use', 'timer'], eventsPlugin,
     { requires: chat, optional: ['connections.models'], views: ['sense'] }),
   plugin('companion.perception', '本机感知', ['routes', 'tools', 'perception', 'process'], perceptionPlugin, { writeOnly: true }),

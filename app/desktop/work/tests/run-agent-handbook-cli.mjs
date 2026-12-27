@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { channel } from 'node:diagnostics_channel'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
@@ -45,8 +46,7 @@ async function fixture(t, { memoriesEnabled = true } = {}) {
   installHistoryViews(db)
 
   let available = memoriesEnabled
-  const memories = createMemories({ ...database, directory:desktop, textGeneration:{ configured:()=>false },
-    enabled:()=>available, agentRoleContext:()=>({ roles:db.prepare('SELECT id,title,whenToUse FROM agentRole').all(), providers:[] }) })
+  const memories = createMemories({ ...database, directory:desktop, enabled:()=>available })
   const agent = buildWorkAgent(bin)
   const children = [], group = backgroundGroup(() => {}), retained = []
   const runner = { background:()=>true, agentEnabled:()=>true, status:()=>undefined,
@@ -135,9 +135,19 @@ test('FishAgent roles remember persists role and project preferences through the
 
 test('a connected A-turn socket cannot apply a delayed request after the bridge binds turn B', async t => {
   const f = await fixture(t)
-  const socket = connectTool(f.bridge.environment.CHONKYFISH_AGENT_SOCKET)
+  const endpoint = f.bridge.environment.CHONKYFISH_AGENT_SOCKET
+  // A Windows client can report connect before the server accepts its pipe.
+  // Rebind after the server has captured turn A, before it receives the frame.
+  const connections = channel('net.server.socket')
+  const accepted = Promise.withResolvers()
+  const observe = ({ socket }) => {
+    if (socket.server?.address() === endpoint.split('#')[0]) accepted.resolve()
+  }
+  connections.subscribe(observe)
+  t.after(() => connections.unsubscribe(observe))
+  const socket = connectTool(endpoint)
   socket.on('error', () => {})
-  await once(socket, 'connect')
+  await Promise.all([once(socket, 'connect'), accepted.promise])
   f.bind({ turnId:'turn-b', agentContext:{ roleSettingsAllowed:true } })
   const response = new Promise(resolve=>{
     let data=''
@@ -145,7 +155,7 @@ test('a connected A-turn socket cannot apply a delayed request after the bridge 
     socket.on('data', chunk=>{ data += chunk })
     socket.once('end', ()=>resolve(JSON.parse(data)))
   })
-  socket.end(JSON.stringify({ command:'roles', payload:{ action:'remember', roleId:'ui', scope:'role', topic:'late-write', preference:'Must stay in turn A.' } }))
+  socket.write(JSON.stringify({ command:'roles', payload:{ action:'remember', roleId:'ui', scope:'role', topic:'late-write', preference:'Must stay in turn A.' } }) + '\n')
   const result = await response
   assert.match(result.error, /当前轮次不可用或已结束/)
   assert.doesNotMatch(f.memories.readRoleHandbook('ui', projectId), /Must stay in turn A/)
@@ -224,9 +234,7 @@ test('role deletion cleanup stays deleted after memory service rebuild', async t
   await f.memories.close()
   f.db.prepare(`INSERT INTO agentRole(id,title,providerId,model,effort,whenToUse,updatedAt)
     VALUES('ui','Recreated UI role','agy','gemini-2.5-pro','','Own UI changes',?)`).run(new Date().toISOString())
-  const rebuilt = createMemories({ ...f.database, directory:f.directory,
-    textGeneration:{ configured:()=>false }, enabled:()=>true,
-    agentRoleContext:()=>({ roles:f.db.prepare('SELECT id,title,whenToUse FROM agentRole').all(), providers:[] }) })
+  const rebuilt = createMemories({ ...f.database, directory:f.directory, enabled:()=>true })
   assert.equal(rebuilt.readRoleHandbook('ui', projectId), '')
   await rebuilt.close()
 })

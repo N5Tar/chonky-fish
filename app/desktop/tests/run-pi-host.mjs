@@ -36,6 +36,7 @@ rl.on('line', line => {
   const message = { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '游过来啦' }] } }
   const settled = { type: 'agent_settled', aborted: false }
   process.stdout.write(JSON.stringify(reply) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'compaction_start', reason: 'threshold' }) + '\\n')
   process.stdout.write(JSON.stringify(message) + '\\n')
   process.stdout.write(JSON.stringify(settled) + '\\n')
 })
@@ -58,7 +59,11 @@ await test('一轮对话把用户的话写给进程，并读回助手文字', as
         return spawn(command, args, options)
       },
     })
-    const result = await host.send('你好')
+    const reasons = []
+    const result = await host.send('你好', { sessionId: 'epoch-a', onCompaction: reason => reasons.push(reason) })
+    assert.deepEqual(reasons, ['threshold'])
+    assert.equal(seen[0].args[seen[0].args.indexOf('--session-id') + 1], 'epoch-a')
+    assert.throws(() => host.send('你好', { sessionId: '../unsafe' }))
     assert.equal(result.text, '游过来啦')
     const lines = readFileSync(fake.log, 'utf8').trim().split('\n')
     assert.equal(lines.length, 1)
@@ -69,7 +74,7 @@ await test('一轮对话把用户的话写给进程，并读回助手文字', as
     assert.equal(seen[0].args[seen[0].args.indexOf('--session-dir') + 1], sessionDir)
     assert.equal(sessionDir.includes(`${homedir()}/.dsh`), false)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   }
 })
 
@@ -100,7 +105,7 @@ await test('人格文本来自 core，不在桌面里再写一份', () => {
     const source = readFileSync(new URL('../pi-host.js', import.meta.url), 'utf8')
     assert.equal(source.includes('我的个人资料放在这里'), false)
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   }
 })
 
@@ -111,7 +116,7 @@ await test('每轮人格只包含启用的工具和记忆，日记不会引用�
     personaContext: { memoryRoot, isActive: id => !disabled.has(id) },
   })
   const prompt = () => host.args.at(-1)
-  assert.ok(prompt().includes(memoryRoot))
+  assert.equal(prompt().includes(memoryRoot), false)
   assert.match(prompt(), /fish_schedule/)
   disabled.add('companion.memory')
   assert.equal(prompt().includes(memoryRoot), false)
@@ -142,7 +147,7 @@ await test('停用 Pi 或模型连接后不拉起进程，也不创建会话目�
       assert.equal(existsSync(sessionDir), false)
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   }
 })
 

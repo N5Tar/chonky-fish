@@ -185,6 +185,17 @@ async function verifyWorkGrants() {
     assert.equal(active(host, background.id), active(host, owner) && patch[background.id] !== false)
     await host.close()
   }
+  const episodes = { ...byId('work.memories'), start() {} }
+  for (const patch of [{}, { [episodes.id]: false }, { [owner]: false }]) {
+    const selection = { ...original.selection }
+    delete selection[episodes.id]
+    writeFileSync(file, JSON.stringify({ schema: DESKTOP.plugins.preEpisodesSchema, revision: 'pre-episodes',
+      selection: { ...selection, ...patch } }))
+    host = await launch([...definitions, episodes])
+    assert.equal(active(host, episodes.id), active(host, owner) && patch[episodes.id] !== false)
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).schema, DESKTOP.plugins.schema)
+    await host.close()
+  }
   const taskHub = { ...byId('work.tasks'), start() {} }
   assert.equal(taskHub.defaultWith, owner)
   for (const patch of [{}, { [taskHub.id]: false }, { [owner]: false }, { [browser]: false }]) {

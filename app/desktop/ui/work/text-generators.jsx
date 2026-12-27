@@ -56,56 +56,64 @@ function ModelRow({ task:[name,label,hint], data, choices, run, busy }) {
   const selected = data.selections[name]
   const value = selected ? JSON.stringify([selected.provider, selected.model]) : ''
   const effective = selected || data.selections.title
+  const automatic = name === 'title' ? t('textGeneration.autoCurrentCli') :
+    name === 'memory' && !data.selections.title ? t('textGeneration.autoLocalDefault') : t('textGeneration.followTitle')
   const [tested, setTested] = useState('')
-  const current = choices.find(c => c.id === selected?.provider)
-  const listed = !selected || current?.models.includes(selected.model)
+  const current = choices.find(c => c.id === effective?.provider)
+  const listed = !effective || current?.models.includes(effective.model)
   const valid = listed || current?.cli
   return <div className="pr-line">
     <div className="pr-grow"><strong>{label}</strong><small>{hint}</small></div>
     <div className="pr-value">
-      <Dropdown aria-label={label+'模型'} value={value} disabled={busy} onChange={e=>{
+      <Dropdown aria-label={t('textGeneration.modelPicker', { label })} value={value} disabled={busy} onChange={e=>{
         const [provider, model] = e.target.value ? JSON.parse(e.target.value) : [null,null]
         setTested('')
         run({ op:'select', name, provider, model })
       }}>
-        <option value="">{name === 'title' ? t('textGeneration.autoCurrentCli') : t('textGeneration.followTitle')}</option>
-        {!listed && <option value={value} disabled={!valid}>{valid ? current.name : t('textGeneration.unavailable')} · {selected.model}</option>}
+        <option value="">{automatic}</option>
+        {selected && !listed && <option value={value} disabled={!valid}>{valid ? current.name : t('textGeneration.unavailable')} · {selected.model}</option>}
         {choices.map(c=><optgroup key={c.id} label={c.name}>{c.models.map(model=>
           <option key={model} value={JSON.stringify([c.id,model])}>{c.name} · {model}</option>)}</optgroup>)}
       </Dropdown>
       {effective && <button disabled={busy || !valid} aria-label={t('textGeneration.testModel', { label })} onClick={async()=>{
         setTested('')
-        if (await run({ op:'test', ...effective })) setTested(JSON.stringify(effective))
+        if (await run({ op:'test', name, ...effective })) setTested(JSON.stringify(effective))
       }}>{tested === JSON.stringify(effective) ? <><Check/>{t('textGeneration.modelReady')}</> : t('textGeneration.test')}</button>}
     </div>
   </div>
 }
 
-export function TextGenerators({ workspace, providers }) {
-  useLocale()
-  const tasks = [
-    ['title','文本生成','会话标题等短文本'],
-    ['git','版本控制','分支名称、提交信息和 PR 描述'],
-    ['memory',t('memories.textTask'),t('memories.textTaskHelp')],
-    ['speech','语音后处理','整理转写文本，保留原意'],
-  ]
+export function useTextGenerators(workspace, enabled) {
   const [data, setData] = useState(null)
-  const [edit, setEdit] = useState(null)
-  const [recent, setRecent] = useState('')
-  const [remove, setRemove] = useState(null)
   const [error, fail] = useState('')
   const [busy, setBusy] = useState(false)
   async function run(input) {
     if (busy) return
     setBusy(true)
     fail('')
+    if (input.op === 'read') setData(null)
     try {
       const next = await workspace.providers({ action:'textGenerators', ...input })
       if (next.generators) setData(next)
       return next
     } catch (e) { fail(e.message) } finally { setBusy(false) }
   }
-  useEffect(()=>{ run({ op:'read' }) }, [])
+  useEffect(()=>{ if (enabled) run({ op:'read' }) }, [enabled])
+  return { data, error, fail, busy, run }
+}
+
+export function TextGenerators({ providers, generators }) {
+  useLocale()
+  const { data, error, fail, busy, run } = generators
+  const tasks = [
+    ['title', t('textGeneration.title'), t('textGeneration.titleHelp')],
+    ['git','版本控制','分支名称、提交信息和 PR 描述'],
+    ['speech','语音后处理','整理转写文本，保留原意'],
+    ['memory', t('textGeneration.memory'), t('textGeneration.memoryHelp')],
+  ]
+  const [edit, setEdit] = useState(null)
+  const [recent, setRecent] = useState('')
+  const [remove, setRemove] = useState(null)
   const choices = generatorChoices(data, providers)
   function open(entry) { setRecent(''); setRemove(null); setEdit(entry); fail('') }
   return <section className="tg">
@@ -113,7 +121,7 @@ export function TextGenerators({ workspace, providers }) {
       <button disabled={busy} onClick={()=>open({})}><Plus/>添加生成器</button></div>
     <div className="tg-card">
       {!edit && data?.generators.length === 0 && <div className="tg-empty"><strong>尚未添加文本生成器</strong>
-        <small>默认使用当前 CLI。也可以连接独立 API 生成短文本。</small></div>}
+        <small>{t('textGeneration.emptyHelp')}</small></div>}
       {data?.generators.map(row=><div key={row.id} className="pr-line">
         <div className="pr-grow"><strong>{row.name}</strong><small>{row.endpoint} · {row.models.length} 个模型{row.hasKey ? ' · 已设置密钥' : ''}</small></div>
         {remove === row.id ? <><small>移除并重置关联选择？</small>
@@ -133,34 +141,6 @@ export function TextGenerators({ workspace, providers }) {
           <Switch label="整理语音转写" checked={data.cleanup} disabled={busy} onChange={enabled=>run({ op:'cleanup', enabled })}/></div>
       </>}
     </div>
-    <small>适用于本机所有项目。选用 API 后，对应用途的首条消息、代码差异或转写文本会发送至该服务。上下文压缩由对话 CLI 负责。</small>
+    <small>{t('textGeneration.dataSharing')}</small>
   </section>
-}
-
-export function MemoryModelSelector({ workspace, onModelChange, refreshKey = 0 }) {
-  useLocale()
-  const [data, setData] = useState(null)
-  const [error, fail] = useState('')
-  const [busy, setBusy] = useState(false)
-  async function run(input) {
-    if (busy) return null
-    setBusy(true)
-    fail('')
-    try {
-      const next = await workspace.providers({ action:'textGenerators', ...input })
-      if (Array.isArray(next?.generators) && next?.selections && typeof next.selections === 'object') {
-        setData(next)
-        if (input.op === 'select') await onModelChange?.()
-      }
-      return next
-    } catch (cause) { fail(cause.message); return null }
-    finally { setBusy(false) }
-  }
-  useEffect(() => { run({ op:'read' }) }, [refreshKey])
-  const choices = generatorChoices(data, workspace.view().state.providers)
-  const task = ['memory', t('memories.textTask'), t('memories.textTaskHelp')]
-  return <div className="memory-model-selector">
-    {data ? <ModelRow {...{ task, data, choices, run, busy }} /> : <small role="status">{t('textGeneration.loading')}</small>}
-    {error && <small className="pr-error" role="alert">{error}</small>}
-  </div>
 }

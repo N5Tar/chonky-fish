@@ -5,13 +5,13 @@
  *   - 旁白投递（deliver）记入活跃会话，但不抽取为 owner 语义事件
  *   - runtime.reset() 切换 epoch 后不与旧 turn 冲突，新轮次继续正常提取
  *   - 非流式 JSON 模型响应兼容；只读模式不启动采集/记忆写入
- *   - 记忆技能发布到 skills 目录，活跃会话写入 memory/sessions/YYYY-MM-DD.md
+ *   - 只使用新的长期记忆工具，旧记忆技能和活跃索引不再创建
  *
  *   node app/desktop/tests/run-memory-events.mjs
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { shanghaiStamp } from '../../../core/modules/memory/core.js'
@@ -111,7 +111,7 @@ async function startMockOpenAi({ mode = 'sse', chatReply = '哇，主人也喜�
   }
 }
 
-await test('技能插件停用时仍写活跃会话索引，不调用技能服务或自行写库', async () => {
+await test('技能插件停用时不写旧索引，不调用技能服务或自行写库', async () => {
   const home = makeTempHome()
   const paths = { memory: join(home, 'memory'), skills: join(home, 'skills'), workspace: home }
   const runtime = createFishRuntime({
@@ -130,15 +130,14 @@ await test('技能插件停用时仍写活跃会话索引，不调用技能服�
     await runtime.close()
     assert.equal(writes, 0)
     assert.equal(existsSync(paths.skills), false)
-    const day = shanghaiStamp(Date.parse(runtime.getEntries()[0].at)).date
-    assert.ok(readFileSync(join(paths.memory, 'sessions', day + '.md'), 'utf8').includes(runtime.sessionId))
+    assert.equal(existsSync(paths.memory), false)
   } finally {
     await runtime.close()
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-await test('未配模型时事件引擎只采集 turn 并落库；同时发布记忆技能并写活跃会话索引', async () => {
+await test('未配模型时事件引擎只采集 turn 并落库；不发布旧记忆技能或会话索引', async () => {
   const home = makeTempHome()
   const server = await startPageServer({
     homeRoot: home,
@@ -148,14 +147,10 @@ await test('未配模型时事件引擎只采集 turn 并落库；同时发布�
   })
   try {
     const base = `http://127.0.0.1:${server.port}`
-    // 1. 记忆技能已写入 skills 目录，且不覆盖已有技能
-    const memorySkillPath = join(home, 'chonkyfish', 'skills', 'memory.json')
-    const skillDoc = JSON.parse(readFileSync(memorySkillPath, 'utf8'))
-    assert.equal(skillDoc.skillId, 'memory')
-    assert.match(skillDoc.snapshots.at(-1).guide, /我的记忆/)
+    assert.equal(existsSync(join(home, 'chonkyfish', 'skills', 'memory.json')), false)
     const skillsList = await (await fetch(`${base}/chonkyfish/skills`)).json()
     assert.equal(skillsList.ok, true)
-    assert.equal(skillsList.data.items.some(item => item.skillId === 'memory'), true)
+    assert.equal(skillsList.data.items.some(item => item.skillId === 'memory'), false)
 
     // 2. 跑一轮对话（未配模型）
     const turnRes = await fetch(`${base}/desktop/turn`, {
@@ -178,11 +173,8 @@ await test('未配模型时事件引擎只采集 turn 并落库；同时发布�
     assert.deepEqual(eventsPayload.events, [])
     assert.equal(eventsPayload.stats.jobs.pending, 1)
 
-    // 5. active-sessions 索引记录了当天的 desktop 会话
     await server.modules.memory.close()
-    const today = shanghaiStamp(Date.now()).date
-    const indexText = readFileSync(join(home, 'chonkyfish', 'memory', 'sessions', `${today}.md`), 'utf8')
-    assert.match(indexText, /^- desktop \| 首次 \d{2}:\d{2} \| 最近 \d{2}:\d{2}$/m)
+    assert.equal(existsSync(join(home, 'chonkyfish', 'memory', 'sessions')), false)
   } finally {
     await server.close()
     rmSync(home, { recursive: true, force: true })
@@ -318,11 +310,8 @@ await test('旁白投递跳过语义提取；reset 切换 epoch 后新轮次继�
     assert.equal(body.events[0].evidenceStatus, 'intent')
     assert.equal(body.events[0].sessionId, 'desktop')
 
-    // 4. 活跃会话记录不受 reset 影响，当天仍有 desktop 索引
     await server.modules.memory.close()
-    const today = shanghaiStamp(Date.now()).date
-    const indexText = readFileSync(join(home, 'chonkyfish', 'memory', 'sessions', `${today}.md`), 'utf8')
-    assert.match(indexText, /^- desktop \| 首次 \d{2}:\d{2} \| 最近 \d{2}:\d{2}$/m)
+    assert.equal(existsSync(join(home, 'chonkyfish', 'memory', 'sessions')), false)
   } finally {
     await server.close()
     await mockApi.close()
@@ -334,7 +323,7 @@ await test('只读模式下不启动事件引擎与记忆写入，保留 page-se
   const home = makeTempHome()
   const seed = await startPageServer({ homeRoot: home, dshRunning: false, logger: { warn: () => {} } })
   await seed.close()
-  // 清理首次启动写入的 memory 技能，验证只读模式下不会补写
+  // 只读模式下同样不补写旧技能
   rmSync(join(home, 'chonkyfish', 'skills', 'memory.json'), { force: true })
 
   const ro = await startPageServer({
@@ -406,14 +395,19 @@ await test('重启后不覆盖已有 memory 技能，且新对话 turn/seq 单�
 
   // 修改已有 memory 技能，验证重启不会覆盖用户自定义内容
   const memorySkillPath = join(home, 'chonkyfish', 'skills', 'memory.json')
-  const customSkill = JSON.parse(readFileSync(memorySkillPath, 'utf8'))
-  customSkill.snapshots.at(-1).guide += '\n\n自定义补充'
+  mkdirSync(join(home, 'chonkyfish', 'skills'), { recursive: true })
+  const customSkill = { skillId: 'memory', snapshots: [{ guide: '自定义补充' }] }
   writeFileSync(memorySkillPath, JSON.stringify(customSkill))
 
   const second = await startPageServer({ homeRoot: home, dshRunning: false, logger: { warn: () => {} } })
   try {
     const afterRestartSkill = JSON.parse(readFileSync(memorySkillPath, 'utf8'))
-    assert.match(afterRestartSkill.snapshots.at(-1).guide, /自定义补充/)
+    assert.deepEqual(afterRestartSkill, customSkill)
+    const skills = args => second.runtime.tools.execute('fish_skill', args).then(JSON.parse)
+    const listed = await skills({ action: 'list' })
+    assert.equal(listed.ok, true)
+    assert.doesNotMatch(JSON.stringify(listed), /"memory"|自定义补充/)
+    assert.equal((await skills({ action: 'read', skillId: 'memory', section: 'guide' })).error.code, 'NOT_FOUND')
 
     await second.runtime.send('我超爱吃豚骨拉面')
     const summary = await second.modules.events.runOnce()

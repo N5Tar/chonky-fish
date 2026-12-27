@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
-import { DESKTOP } from '../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../core/contracts/spec.js'
 import { visualHead } from '../desktop/ui/work/visual-head.mjs'
 import { drivers } from '../desktop/work/drivers.js'
 import { workMcpRoutes } from '../desktop/modules/mcp-routes.js'
@@ -128,6 +128,7 @@ export function petBuildConfig() {
     WORK_AGENT_TOOL: DESKTOP.files.workAgent,
     WORK_BUILTIN_SKILLS: DESKTOP.files.workBuiltinSkills,
     WORK_ISSUE_TOOL: DESKTOP.files.workIssue,
+    WORK_MEMORY_TOOL: EPISODES.cli,
     WORK_PANEL_TOOL: DESKTOP.files.workPanel,
     WORK_TASK_TOOL: DESKTOP.files.workTask,
     WORK_BROWSER_TOOL: DESKTOP.files.workBrowser,

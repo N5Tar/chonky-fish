@@ -1,3 +1,4 @@
+import { isCompactCommand, isNativeCommand } from '../algorithms/composer.js'
 import { promptBlocks } from './attachments.js'
 // https://antigravity.google/docs/ide/extensions/acp/ and ACP v1.
 import { isAbsolute, relative } from 'node:path'
@@ -281,6 +282,55 @@ function terminal(response, tools) {
   return { status: 'completed' }
 }
 
+// A reply boundary determines where a steer belongs on screen. Only the
+// matching session/prompt response can confirm its delivery. Hold subsequent
+// reply text in order while leaving tools, questions and approvals live.
+function steeringDisplay(rpc) {
+  const pending = [], ordered = []
+  let chars = 0
+  function checkCapacity(extra = 0) {
+    if (chars + extra > DESKTOP.work.maxTurnChars || pending.length + ordered.length >= DESKTOP.work.maxTurnEvents) {
+      throw new ProtocolError('等待插话回执时，执行器返回的消息过多。')
+    }
+  }
+  function flush(closing = false) {
+    let count = 0
+    for (const item of ordered) {
+      if (item.type === 'delta') {
+        chars -= item.text.length
+        rpc.emit(item)
+      } else if (item.accepted) rpc.emit({ type: 'steered', id: item.id })
+      else if (!closing && item.accepted === undefined) break
+      count++
+    }
+    if (count) ordered.splice(0, count)
+  }
+  return {
+    checkCapacity,
+    submit(id) {
+      const receipt = { id }
+      pending.push(receipt)
+      return receipt
+    },
+    settle(receipt, response) {
+      receipt.accepted = !response.error && response.result?.stopReason === 'end_turn'
+      if (response.error) rpc.emit({ type: 'steerFailed', id: receipt.id })
+      flush()
+    },
+    boundary(closing = false) {
+      for (const receipt of pending) ordered.push(receipt)
+      pending.length = 0
+      flush(closing)
+    },
+    emit(event) {
+      if (event.type !== 'delta' || !ordered.length) return rpc.emit(event)
+      checkCapacity(event.text.length)
+      chars += event.text.length
+      ordered.push(event)
+    },
+  }
+}
+
 export async function agy(rpc) {
   // agy takes the exact combined model ID. Never silently drop a Codex override.
   if (rpc.options.effort != null && rpc.options.effort !== '') {
@@ -291,38 +341,40 @@ export async function agy(rpc) {
   const input = (text) => promptBlocks(text, rpc.options.provider, { ...rpc.options, images })
   const compactions = new Map()
   const { sessionId } = rpc.identity
-  const compact = rpc.options.text.trim() === '/compact'
+  const compact = isCompactCommand(rpc.options.text)
+  const native = isNativeCommand(rpc.options.text)
   const prompt = []
-  // ACP has no developer context field. Leave native slash commands first.
-  if (newUnderlyingSession && rpc.options.workbenchInstructions && !rpc.options.text.trimStart().startsWith('/')) {
+  // ACP has no developer context field. Leave native commands first.
+  if (!native && newUnderlyingSession && rpc.options.workbenchInstructions) {
     prompt.push({ type: 'text', text: '<fish_instructions>\n' + rpc.options.workbenchInstructions + '\n</fish_instructions>\n\n' })
   }
-  if (rpc.options.panelInstructions && !rpc.options.text.trimStart().startsWith('/')) {
+  if (!native && rpc.options.panelInstructions) {
     prompt.push({ type: 'text', text: '<fish_panel>\n' + rpc.options.panelInstructions + '\n</fish_panel>\n\n' })
   }
-  if (rpc.options.taskInstructions && !rpc.options.text.trimStart().startsWith('/')) {
+  if (!native && rpc.options.taskInstructions) {
     prompt.push({ type: 'text', text: '<fish_tasks>\n' + rpc.options.taskInstructions + '\n</fish_tasks>\n\n' })
   }
-  if ((newUnderlyingSession || rpc.options.injectMemory) && rpc.options.memoryInstructions && !rpc.options.text.trimStart().startsWith('/')) {
+  if (!native && (newUnderlyingSession || rpc.options.injectMemory) && rpc.options.memoryInstructions) {
     prompt.push({ type: 'text', text: '<fish_memory>\n' + rpc.options.memoryInstructions + '\n</fish_memory>\n\n' })
   }
-  if (rpc.options.waitInstructions && !rpc.options.text.trimStart().startsWith('/')) {
+  if (!native && rpc.options.waitInstructions) {
     prompt.push({ type: 'text', text: '<fish_wait>\n' + rpc.options.waitInstructions + '\n</fish_wait>\n\n' })
   }
-  if (rpc.options.visualInstructions && !rpc.options.text.trimStart().startsWith('/')) {
+  if (!native && rpc.options.visualInstructions) {
     prompt.push({ type: 'text', text: '<fish_visual>\n' + rpc.options.visualInstructions + '\n</fish_visual>\n\n' })
   }
-  if (rpc.options.browserInstructions && !rpc.options.text.trimStart().startsWith('/')) {
+  if (!native && rpc.options.browserInstructions) {
     prompt.push({ type: 'text', text: '<fish_browser>\n' + rpc.options.browserInstructions + '\n</fish_browser>\n\n' })
   }
-  if (rpc.options.agentInstructions && !rpc.options.text.trimStart().startsWith('/')) {
+  if (!native && rpc.options.agentInstructions) {
     prompt.push({ type: 'text', text: rpc.options.agentInstructions + '\n\n' })
   }
   if (rpc.options.handoff) prompt.push({ type: 'text', text: rpc.options.handoff + '\n\nUser message:\n' })
   prompt.push(...input(rpc.options.text))
   const tools = new Map()
   const agents = agyAgents(rpc)
-  const stream = agyText(rpc)
+  const display = steeringDisplay(rpc)
+  const stream = agyText({ options: rpc.options, next: timeout => rpc.next(timeout), emit: display.emit })
   let plan
   const id = rpc.start('session/prompt', { sessionId, prompt })
   if (rpc.options.handoff) rpc.options.onHandoff?.()
@@ -333,7 +385,6 @@ export async function agy(rpc) {
     rpc.notify('session/cancel', { sessionId, ...(rpc.options.provider === 'grok' && { _meta:{cancelTrigger:'ctrl_c'} }) })
     return !prompts.size
   }
-  const deferred = new Set()
   const group = rpc.options.background
   const nativeWaits = () => group && rpc.options.provider === 'agy'
     ? [...group.items.values()].filter(task => task.native && task.awaited) : []
@@ -344,14 +395,10 @@ export async function agy(rpc) {
     rpc.options.onBackgroundChange?.()
   }
   let boundary = false, last, failure
-  function release() {
-    for (const input of deferred) rpc.emit({ type: 'steered', id: input })
-    deferred.clear()
-  }
   function steer(inputId, text) {
+    display.checkCapacity()
     const request = rpc.send('session/prompt', { sessionId, prompt: input(text) })
-    prompts.set(request, inputId)
-    deferred.add(inputId)
+    prompts.set(request, display.submit(inputId))
     holding(false)
   }
   function deliverHeldResults() {
@@ -391,9 +438,8 @@ export async function agy(rpc) {
     if (!msg.method && prompts.has(msg.id)) {
       const input = prompts.get(msg.id)
       prompts.delete(msg.id)
-      if (input && msg.error) {
-        if (deferred.delete(input)) rpc.emit({ type: 'steerFailed', id: input })
-      } else {
+      if (input) display.settle(input, msg)
+      if (!input || !msg.error) {
         const reason = msg.result?.stopReason
         if (reason !== 'cancelled' && reason !== 'end_turn') failure = msg
         if (!last || msg.id > last.id) last = msg
@@ -401,11 +447,11 @@ export async function agy(rpc) {
       }
       if (prompts.size) continue
       stream.close()
+      display.boundary()
       const remaining = [...tools.values()].filter(tool => !group || !(tool.background || tool.children))
       // agy can finish its prompt while a question on a native continuation
       // is still open. Keep the same RPC reader alive through the answer.
       if (rpc.options.provider === 'agy' && rpc.waitingForInput && !failure && last.result?.stopReason === 'end_turn') {
-        release()
         settled = replyOpen = true
         continue
       }
@@ -417,7 +463,6 @@ export async function agy(rpc) {
         if (session && rpc.options.provider === 'agy') session.reapplyModel = true
       }
       if (result.status === 'completed' && nativeWaits().length) {
-        release()
         settled = replyOpen = true
         if (!deliverHeldResults()) holding(true)
         continue
@@ -447,7 +492,6 @@ export async function agy(rpc) {
       } else {
         agents.close(result.status)
       }
-      if (result.status === 'completed') release()
       if (plan?.status === 'running') rpc.emit({ ...plan, status: result.status === 'completed' ? 'completed' : 'failed' })
       return result
     }
@@ -496,7 +540,7 @@ export async function agy(rpc) {
       }
       if (isText || newTool) {
         if (newTool || boundary) stream.close()
-        if (boundary) release()
+        if (boundary) display.boundary()
         boundary = false
       }
       if (isText) stream.receive(event)
@@ -513,5 +557,7 @@ export async function agy(rpc) {
   } finally {
     if (group?.onResult) group.onResult = null
     if (!handedOff) agents.close(rpc.signal?.aborted ? 'cancelled' : 'failed')
+    // On EOF keep text and confirmed receipts. The queue owns unanswered inputs.
+    display.boundary(true)
   }
 }

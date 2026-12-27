@@ -4,6 +4,7 @@ import { lstatSync, realpathSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, isAbsolute, join } from 'node:path'
 import { drivers } from './drivers.js'
+import { codexMemoryRoute } from './algorithms/text-generation.js'
 import { promisify } from 'node:util'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { windowsExecutable, verifyWindowsExecutable, verifyWindowsExecutableAsync } from '../../shared/platform/windows-work-security.js'
@@ -236,9 +237,10 @@ export async function agyModelOutput(signal, runtime) {
 // Text generation is separate from a full-access work turn. Pin every
 // capability probe and the final invocation to the same signed installation.
 export async function codexBranchNameOutput({ cwd, model, prompt, schema, output, signal, runtime, source,
-  timeoutMs = work.branchNameTimeoutMs, onStep }) {
+  timeoutMs = work.branchNameTimeoutMs, onStep, memory }) {
   if (!isAbsolute(cwd)) throw new Error()
   signal.throwIfAborted()
+  const route = memory ? codexMemoryRoute(runtime?.args) : []
   const target = executable('codex', runtime?.binaryPath)
   const path = verifiedPath('codex', runtime?.binaryPath)
   const env = environment('codex', runtime)
@@ -249,7 +251,7 @@ export async function codexBranchNameOutput({ cwd, model, prompt, schema, output
     const timeout = input ? timeoutMs : work.branchListTimeoutMs
     return new Promise((resolve, reject) => {
       let stdinFailed = false
-      const child = execFile(path, args, { cwd, env, signal, windowsHide: true, killSignal: 'SIGKILL',
+      const child = execFile(path, [...route, ...args], { cwd, env, signal, windowsHide: true, killSignal: 'SIGKILL',
         timeout, maxBuffer: work.maxFrameBytes, encoding: 'utf8' }, (error, stdout, stderr) => {
         const outcome = !error ? 'succeeded'
           : error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output-limit'
@@ -296,7 +298,7 @@ export async function codexBranchNameOutput({ cwd, model, prompt, schema, output
     if ((await enabledServers('mcp-verify')).length) return false
   }
   await run('generate', ['exec', ...overrides, '--ephemeral', '--thread-source', source, '--skip-git-repo-check',
-    '--sandbox', 'read-only', '--model', model, '--config', 'model_reasoning_effort="low"',
+    '--sandbox', 'read-only', ...(model ? ['--model', model] : []), '--config', 'model_reasoning_effort="low"',
     '--output-schema', schema, '--output-last-message', output, '-'], prompt)
   return true
 }
@@ -328,6 +330,8 @@ function spawnCli(provider, cwd, signal, tools, runtime, args) {
   // GitHub task credentials stay in the work host for the native task adapter.
   // They are never inherited by a coding CLI, even through custom runtime env.
   delete env.GITHUB_TOKEN
+  delete env.CHONKYFISH_MEMORY
+  delete env.CHONKYFISH_MEMORY_SOCKET
   delete env.CHONKYFISH_PANEL
   delete env.CHONKYFISH_PANEL_SOCKET
   delete env.CHONKYFISH_ENV
@@ -337,7 +341,7 @@ function spawnCli(provider, cwd, signal, tools, runtime, args) {
   }
   for (const key of ['CHONKYFISH_VISUAL', 'CHONKYFISH_VISUAL_DIR', 'CHONKYFISH_BROWSER', 'CHONKYFISH_BROWSER_SOCKET',
     'CHONKYFISH_WORK_THREAD', 'CHONKYFISH_WAIT', 'CHONKYFISH_WAIT_SOCKET', 'CHONKYFISH_ISSUE', 'CHONKYFISH_ISSUE_SOCKET',
-    'CHONKYFISH_PANEL', 'CHONKYFISH_PANEL_SOCKET',
+    'CHONKYFISH_PANEL', 'CHONKYFISH_PANEL_SOCKET', 'CHONKYFISH_MEMORY', 'CHONKYFISH_MEMORY_SOCKET',
     'CHONKYFISH_AGENT', 'CHONKYFISH_AGENT_SOCKET', 'CHONKYFISH_TASK', 'CHONKYFISH_TASK_SOCKET', 'CHONKYFISH_ENV']) {
     if (tools?.[key]) env[key] = tools[key]
   }

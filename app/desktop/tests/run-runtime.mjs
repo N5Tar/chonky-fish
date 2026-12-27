@@ -8,7 +8,7 @@ import { createServer } from 'node:http'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { contextWindow, createDesktopRegistry, createFishRuntime, repairToolPairs, sanitizeAssistantText } from '../fish-runtime.js'
+import { createDesktopRegistry, createFishRuntime, repairToolPairs, sanitizeAssistantText } from '../fish-runtime.js'
 import { startPageServer } from '../page-server.js'
 
 const results = []
@@ -302,15 +302,71 @@ await test('网络瞬断 (UND_ERR_SOCKET: other side closed) 自动换新连接�
   }
 })
 
-await test('上下文截断与工具配对修复', () => {
-  const entries = [
-    { role: 'user', content: 'a' },
-    { role: 'assistant', content: null, tool_calls: [{ id: 't1', function: { name: 'x', arguments: '{}' } }] },
-    { role: 'tool', tool_call_id: 't1', content: 'r' },
-    { role: 'assistant', content: 'b' },
-    { role: 'user', content: 'c' },
-  ]
-  assert.equal(contextWindow(entries, 2)[0].content, 'a')
+await test('直连保留超过 2000 条的完整历史，排队期间不提前发送下一条主人消息', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cf-history-'))
+  const sessionFile = join(dir, 'session.json')
+  const model = await fakeModel([{ text: '答甲' }, { text: '答乙' }])
+  try {
+    const initial = createFishRuntime({ sessionFile })
+    await initial.close()
+    const session = JSON.parse(readFileSync(sessionFile))
+    session.entries = Array.from({ length: 2002 }, (_, i) => ({
+      id: String(i), role: i % 2 ? 'assistant' : 'user', visible: true, content: '原文' + i,
+    }))
+    writeFileSync(sessionFile, JSON.stringify(session))
+    const runtime = createFishRuntime({ sessionFile, getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
+    let events = 0
+    runtime.on('context/compaction', () => events++)
+    await Promise.all([runtime.send('甲'), runtime.send('乙')])
+    assert.equal(model.requests[0].messages[1].content, '原文0')
+    assert.equal(model.requests[0].messages.at(-1).content, '甲')
+    assert.deepEqual(model.requests[1].messages.slice(-3).map(m => m.content), ['甲', '答甲', '乙'])
+    assert.equal(events, 0)
+    await runtime.close()
+    const reopened = createFishRuntime({ sessionFile })
+    assert.equal(reopened.getEntries().length, 2006)
+    assert.equal(reopened.getEntries()[0].content, '原文0')
+    await reopened.close()
+  } finally {
+    await model.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('Pi 按 epoch 续聊，只有压缩触发时才发出已完成的主人原文', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cf-pi-history-'))
+  const sessionFile = join(dir, 's.json')
+  const calls = [], events = []
+  const fallbackSend = async (text, { sessionId, onCompaction }) => {
+    calls.push([text, sessionId])
+    if (text === '出错') throw new Error('failed')
+    if (text === '触发') onCompaction('threshold')
+    return { text: '回复' }
+  }
+  try {
+    const runtime = createFishRuntime({ sessionFile, fallbackSend })
+    const epoch = runtime.epoch
+    await runtime.send('之前')
+    await runtime.close()
+    const next = createFishRuntime({ sessionFile, fallbackSend })
+    next.on('context/compaction', snapshot => events.push(snapshot))
+    await next.deliver(next.sessionId, '旁白', { wait: true })
+    await next.send('出错')
+    await Promise.all(['甲', '乙', '触发', '将来'].map(text => next.send(text)))
+    assert.deepEqual(calls.map(([text]) => text), ['之前', '旁白', '出错', '甲', '乙', '触发', '将来'])
+    assert.ok(calls.every(([, id]) => id === epoch))
+    assert.equal(events.length, 1)
+    assert.deepEqual(events[0].messages.map(m => m.text), ['之前', '甲', '乙'])
+    assert.ok(Object.isFrozen(events[0].messages[0]))
+    next.reset()
+    await next.send('触发')
+    assert.notEqual(calls.at(-1)[1], epoch)
+    assert.deepEqual(events[1].messages, [])
+    await next.close()
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
+await test('工具配对修复', () => {
   const repaired = repairToolPairs([
     { role: 'assistant', content: null, tool_calls: [{ id: 'a' }, { id: 'b' }] },
     { role: 'tool', tool_call_id: 'a', content: 'ok' },

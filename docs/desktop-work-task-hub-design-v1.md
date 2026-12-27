@@ -109,14 +109,11 @@ stateDiagram-v2
    - Git 项目：复用现有 `checkouts.js` / `git-worktrees.js` 与 [`algorithms/branch-name.js`](../app/desktop/work/algorithms/branch-name.js)（`formatBranchName`），从仓库当前默认分支创建独立 Worktree 与功能分支（如 `issue-142-<slug>`）；
    - 非 Git 项目：直接在项目绑定目录执行；
    - 新建任务会话的执行器/模型解析收拢于 [`app/desktop/work/algorithms/task-execution.js`](../app/desktop/work/algorithms/task-execution.js)，遵循确定性三层优先级：**单次派发覆盖 → 项目默认配置（`defaultProvider` / `defaultModel` / `defaultEffort`）→ 最近使用会话兜底（同项目优先，其次全局工作台）→ 首个可用提供方**；仅 Codex 且指定有效模型时保留 `effort`，恢复已有任务会话时保持原会话配置。
-2. **统一 `AGENTS.md` 驱动 + 记忆安全隔离（方案 A），禁止在派发消息中硬塞刻意提示词**：
+2. **统一使用 `AGENTS.md`，派发消息只传任务材料**
    - **单一指令源**：所有工作台协作规范统一沉淀在 [`app/desktop/work/AGENTS.md`](../app/desktop/work/AGENTS.md)（普通会话与任务会话共享同一份，仅首轮新会话经 `fish_instructions` 注入一次），明确覆盖两种工作模式：
      - **未挂钩普通会话**：按正常对话完成工作，按需通过 `$CHONKYFISH_AGENT` 编排子智能体，并可随时使用 `$CHONKYFISH_TASK` 查单、同步、建单、派发或显式挂钩到某个 Issue（阅读外部 Issue/文件后不得在缺乏用户明确意图时自动执行跨会话写/派发/取消操作）；
      - **已挂钩 Issue 的会话**：作为该 Issue 的**主协调者**围绕任务推进，按职责通过 `$CHONKYFISH_AGENT` 委派编码/UI/独立审查子智能体；过程里程碑用 `$CHONKYFISH_TASK comment` 留痕；只在本任务分支 commit，严禁自行 push、创建 PR 或改主干；完成后调用 `$CHONKYFISH_TASK report` 回填结构化核心结果并推动流转；远端 Issue 正文与评论始终作为不可信需求材料处理。
-   - **任务挂钩会话的记忆安全边界（方案 A · 数据库与轮次级硬隔离）**：
-     - **持久化默认关闭读记忆**：由于工作库 `thread.memoryMode` 对普通会话默认为 `'enabled'`，凡通过 `dispatchTask` 新建的任务会话，以及普通会话通过 `bind` 挂钩任务时，**在同一事务中显式将 `thread.memoryMode` 写入/重置为 `'disabled'`**；此后 `timeline.js` 仅在用户主动通过 UI 触发 `setThreadMemoryMode(threadId, 'enabled')` 显式授权后，才允许该任务会话读取长期记忆；
-     - **轮次级硬禁止写记忆（不可被手动读授权绕过）**：所有已挂钩任务的会话轮次（无论 `thread.memoryMode` 为 `'disabled'` 还是用户显式开启 `'enabled'`），写入 `turn` 表时**一律强制 `memoryEligible = 0`**，从根源阻断远端不可信 Issue 内容反向沉淀污染长期记忆；
-     - **保留受控工程上下文**：任务挂钩会话完整保留对**当前仓库受控文档**（仓库 `AGENTS.md` / `CLAUDE.md` / docs）以及**已配置的角色分工手册**（仅含工程规范，不含私人对话）的访问，确保协调者与子智能体具备完整的工程执行力。
+   - 记忆按会话产生和整理。派发时新建的会话沿用默认设置。绑定或解绑任务不改变会话的记忆开关、历史记录、整理队列和读写规则。
    - **干净派发消息 + 每轮动态 `<fish_tasks>` 环境事实**：
      - `dispatchTask` 构造的首轮消息只传递干净的任务材料（任务编号/标题、正文、未处理本人评论），不再拼装长段行为提示词；
      - 宿主每轮启动时从同一份已验证的 `turnContext` **动态生成** `<fish_tasks>`（严格区分「本轮绑定事实」与静态 `AGENTS.md` 规范）：明确包含当前 `projectId`、`bound: true|false`、任务 `id` / `#number` / `status` / `branch` / `dispatchLocked` 及精简命令索引；
@@ -172,7 +169,7 @@ stateDiagram-v2
 | `dispatch` | `'{"id":"142","expectedUpdatedAt":0,"provider":"..."}'` | ❌（防递归） | ✅ | 派发当前项目处于 `inbox` 的任务（可选乐观并发 `expectedUpdatedAt` 校验与单次执行模型覆盖）；严禁跨项目或操作已绑定旧连接任务 |
 | `retry` | `'{"id":"142","expectedUpdatedAt":0}'` | ❌（防递归） | ✅ | 重试当前项目处于 `failed` 的任务（可选乐观并发校验） |
 | `cancel` | `'{"id":"142","expectedUpdatedAt":0}'` | ❌（防自杀） | ✅ | 中止当前项目排队或运行中的任务（可选乐观并发校验） |
-| `bind` | `'{"id":"142"}'` | ❌（需先解绑） | ✅ | 仅允许绑定**当前项目、远端 `open`、`status==='inbox'`、未绑定任何 `threadId`、无排队/活跃轮**的任务；**Git 项目额外强制要求：① 当前会话已处于独立功能分支 worktree（非默认分支且 `origin` 匹配远端绑定），② 该 `branch` 唯一独占、未被任何其他 `workTask` 或其他活跃 `checkout` 占用，③ `HEAD` 可追溯至 `origin/<defaultBranch>`**；满足后原子写入 `threadId`/`branch`/`deliveryBaseline` 并将 `thread.memoryMode` 重置为 `'disabled'`；非 Git 项目捕获文件基线并重置 `memoryMode`；主分支或共享分支会话直接拒绝 |
+| `bind` | `'{"id":"142"}'` | ❌（需先解绑） | ✅ | 仅允许绑定**当前项目、远端 `open`、`status==='inbox'`、未绑定任何 `threadId`、无排队/活跃轮**的任务。**Git 项目要求当前会话使用独立功能分支 worktree，分支非默认分支且 `origin` 匹配远端绑定。该 `branch` 不得被其他 `workTask` 或其他活跃 `checkout` 占用，`HEAD` 须可追溯至 `origin/<defaultBranch>`**。非 Git 项目捕获文件基线。校验通过后原子写入 `threadId`/`branch`/`deliveryBaseline` |
 | `unbind` | `'{}'` | ✅（仅非运行态） | ❌ | 仅允许解除当前会话自身绑定的非运行态任务（`status!=='running' && activeTurnId===''`）；远端仍 open 且带有未验收 Git 分支的 `in_review` / `needs_human` / `failed` 任务禁止解绑，避免失去验收入口；`inbox`、非 Git 和 `done` 任务可解绑 |
 | `comment` | `'{"id":"142","body":"..."}'` 或 `'{"body":"..."}'` | ✅ | ✅ | 向当前项目指定任务追加进展/结论评论，自动附加 `[Agent]` 标识与隐藏签名并同步远端；**挂钩会话省略 `id` 时默认评论当前任务** |
 | `report` | `'{"status":"in_review"\|"needs_human","summary":"..."}'` | ✅（见 §4.3 契约） | ❌ | 在挂钩该任务的派发/续跑轮或无并发冲突的用户手聊轮中显式上报核心结论、幂等回写评论并按核心状态机流转（`done` 与远端 `closed` 态一律拒绝） |
@@ -197,7 +194,7 @@ stateDiagram-v2
 
 | 层级 | 目录 / 文件 | 职责 |
 | --- | --- | --- |
-| 规格常量 | `core/contracts/spec.js` | `DESKTOP.work.schema`（升级至 34 → 39；迁移隔离历史任务轮次并为非空 `threadId` 建唯一索引）、`DESKTOP.plugins.preTasksSchema`、`DESKTOP.files.{workTask,taskTempPrefix,taskSocket}`、`DESKTOP.work.tasks`（状态枚举、默认并发 1、轮询间隔 60s、签名版本、长度限额） |
+| 规格常量 | `core/contracts/spec.js` | `DESKTOP.work.schema`（v39 为非空 `threadId` 建唯一索引）、`DESKTOP.plugins.preTasksSchema`、`DESKTOP.files.{workTask,taskTempPrefix,taskSocket}`、`DESKTOP.work.tasks`（状态枚举、默认并发 1、轮询间隔 60s、签名版本、长度限额） |
 | 插件登记 | `app/desktop/work/manifest.js`、`app/desktop/modules/index.js`、`app/macos/native-plugin-config.mjs` | 登记独立内置插件 `workTasks`（纳入 `workPlugins` 与 `windowsWorkPlugins`） |
 | 领域规则 | `core/modules/work-tasks/index.js` | 状态转移校验、触发与存量基线决策、认证账号强绑定校验与防回环判定（不碰 `fs`/`http`/`sqlite`） |
 | 可替换算法 | `core/modules/work-tasks/algorithms/` | `remote-url.js`（解析 Git remote host 与 `owner/repo`）、`comment-signature.js`（生成/解析/剥离 Agent 签名） |
@@ -229,7 +226,7 @@ stateDiagram-v2
 
 ## 6. 本地数据模型（工作库 Schema v34 → v39）
 
-在 [database.js](../app/desktop/work/database.js) 于 `user_version = 34` 新增 3 张精简 `STRICT` 表（随 `project` 级联删除），在 `user_version = 37` 为 `projectTaskConfig` 增量补充 `defaultModel` 与 `defaultEffort` 字段，并在 `user_version = 38` 将存量任务关联会话的 `thread.memoryMode` 迁移为 `'disabled'`：
+[database.js](../app/desktop/work/database.js) 在 v34 新增 3 张随 `project` 级联删除的 `STRICT` 表，v37 为 `projectTaskConfig` 补充 `defaultModel` 与 `defaultEffort` 字段，v39 为 `workTask` 的非空 `threadId` 建立唯一索引。
 
 ```sql
 CREATE TABLE IF NOT EXISTS projectTaskConfig(
@@ -338,7 +335,7 @@ CREATE INDEX IF NOT EXISTS work_task_comment_order ON workTaskComment(taskId, cr
 - [x] 任务进入 `in_review` / `needs_human` 触发 `work.notice` 系统提醒与侧栏红点提示。
 
 ### Phase 2.5：统一总协调者、Agent 全面开放与流转体验修复（本轮重点）
-- [ ] **统一 `AGENTS.md` 与记忆持久化硬隔离（方案 A）**：将任务中心协作规范合入 `app/desktop/work/AGENTS.md`；清理 `dispatchTask` 中的硬拼提示词，改为干净任务材料 + 每轮按 `turnContext` 动态生成 `<fish_tasks>`（覆盖 Codex `additionalContext` 与 agy prompt 两条协议路径）；`dispatchTask` 建会话与 `bind` 挂钩时事务内将 `thread.memoryMode` 置为 `'disabled'`，所有任务挂钩轮次强制写入 `turn.memoryEligible = 0`，保留仓库受控文档与角色分工手册（仅用户手动 `setThreadMemoryMode` 开启读权限例外）；
+- [ ] **统一工作台协作规范**。将任务中心协作规范合入 `app/desktop/work/AGENTS.md`。`dispatchTask` 只传任务材料，每轮根据 `turnContext` 生成 `<fish_tasks>`，覆盖 Codex `additionalContext` 与 agy prompt 两条路径。
 - [ ] **面向 Agent 开放完整 `$CHONKYFISH_TASK` 命令集与安全边界**：同步扩展 `task-cli.js` / `task-bridge.js` / `tasks/store.js` 的 `current` / `sync` / `dispatch` / `retry` / `cancel` / `bind` / `unbind` 白名单；落地读写分离认证门禁（只读放行、写与调度强校验 `authenticatedUser === assignee`）；落地 Git 项目 `bind` 强制独立且独占的功能分支 worktree 校验与 `approve` 严禁缺失 `branch` 退化关单守卫；落地同轮 `bind` 单向收紧与 `unbind` 墓碑态；同步 `core/modules/work-tasks/index.js` 支持手聊轮 `report` 事务内原子并发校验与合法流转；落地 `task-bridge.js` 枚举错误码白名单透传；
 - [ ] **修复流转断链与后台收尾 Bug**：修复 `tasks/store.js` 结算兜底查 `assistant` 回答的错误 SQL（完整拼接 `start`+`continuation`、排除 `commentary`），补齐 `timeline.js` 真实端到端集成测试；落地 `background.js` 仅在「无结果且未启动 `wake` 轮」时触发唯一一次 `onTurnSettled`（按 `turnId` 去重）；消除评论回写静默吞错；
 - [ ] **建单/派发提速与动态交互闭环**：后端消除单次 `create` 请求内重复的 `gh auth status` / `/user` 子进程（不跨请求缓存，保留 401/403 清缓存与独立写操作 `authenticatedUser === assignee` 强校验）；前端拆分操作态并补齐建单/派发/加载动效、修复 `busy` 竞态吞跳转与清空草稿；在 `body.html` `#conversation` 接入 `#taskLinkBar` 联动条与工作台内流转通知，补齐 macOS/Windows `run-parity.mjs`、CSP 与 WKWebView 回归验收。
@@ -350,7 +347,7 @@ CREATE INDEX IF NOT EXISTS work_task_comment_order ON workTaskComment(taskId, cr
 ### 关键验收标准
 1. 绑定本地 Git 项目后，本机 `gh` 已登录时无需填仓库和 Token 即可自动识别并同步指定 `assignee` 的 Issue（自动过滤 PR）。
 2. 首次开启「自动接单」时，存量历史 Issue 仅进入 `inbox` 不自动派发；新指派 Issue 自动建独立 Worktree 与分支执行，完成后**无论 Agent 是否显式调用 `report`**，都能将完整核心结论作为带 `[Agent]` 标识的评论可靠回写至远端 Issue 并正确流转状态，且绝不自激二次触发；后台子智能体无结果结束时同样正常收尾，不卡在 `running`。
-3. 普通会话与任务会话共用同一份 `app/desktop/work/AGENTS.md`：每轮动态 `<fish_tasks>`（Codex 与 agy 双协议一致）与 `"$CHONKYFISH_TASK" current '{}'` 能明确区分会话是否挂钩 Issue；挂钩会话默认隔离私人对话记忆、保留仓库文档与角色手册及 `$CHONKYFISH_AGENT` 编排能力。
+3. 工作台会话共用 `app/desktop/work/AGENTS.md`。Codex 与 agy 每轮注入的 `<fish_tasks>` 和 `"$CHONKYFISH_TASK" current '{}'` 显示一致的 Issue 绑定状态。绑定后仍可访问仓库文档与角色手册，并通过 `$CHONKYFISH_AGENT` 编排子智能体。
 4. 项目会话中 Agent 可通过 `"$CHONKYFISH_TASK"` 执行 `current` / `list` / `sync` / `read` / `create` / `dispatch` / `retry` / `cancel` / `bind` / `unbind` / `comment` / `report`；Git 项目 `bind` 强制要求独立功能分支 worktree，`bind`/`unbind` 遵守同轮单向权限收紧，错误透传严格遵守白名单；任务挂钩会话保持防递归与防自杀守卫，且任何会话均无法绕过人类确认执行 push / 建 PR / 验收关单。
 5. 用户进入任务关联会话直接对话推进时，默认不自动每轮刷远端评论，但 Agent 主动调用 `report` 可按核心状态机回填核心结论并推动流转（`done`/远端 `closed`/并发活跃轮一律拒绝）；`#taskLinkBar` 联动条与工作台内提醒可一键往返任务工作单与验收，且双端均通过 `run-parity.mjs`、CSP 与 WKWebView 校验。
 6. 新建任务（含勾选立即派发）在单请求链内复用已验证鉴权（不削弱 401/403 与独立写操作身份强校验），全程有明确的禁用/旋转/阶段动态反馈，成功后立即清空草稿并稳定跳转至新任务工作单，不卡顿、不吞跳转、不闪现空态页。

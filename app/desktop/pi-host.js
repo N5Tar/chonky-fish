@@ -6,7 +6,9 @@ import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { DESKTOP } from '../../core/contracts/spec.js'
+import { fileURLToPath } from 'node:url'
+import { DESKTOP, EPISODES } from '../../core/contracts/spec.js'
+import { episodeInstructions } from '../../core/modules/memory/episode-tools.js'
 import { createModulePrompt, DEFAULT_PROMPT_MODULES } from '../../core/modules/persona/modules.js'
 import { createPanelSupplement } from '../shared/storage/persona.js'
 import { readProfileOverview } from '../shared/resources/profile-overview.js'
@@ -18,12 +20,12 @@ export function defaultSessionDir() {
 /** 与 DSH 鱼鱼会话的 danger-full-access 对齐：工具按启动用户的权限直接执行。 */
 export const FULL_ACCESS_NOTICE = '全权限：读文件、改文件和执行命令按启动这个程序的用户权限直接执行，没有沙箱，也不会先弹出确认。'
 
-// 只选当前插件实际提供的能力。记忆说明同时引用文件工具和 fish_skill。
+// 只选当前插件实际提供的能力。
 const promptOwners = {
   'personal-profile': ['companion.persona', 'companion.tools'],
   'profile-overview': ['companion.persona'],
   'voice-expression': ['companion.voice'],
-  memory: ['companion.memory', 'companion.skills', 'companion.tools'],
+  memory: ['companion.memory'],
 }
 
 function activePromptModules(isActive) {
@@ -38,19 +40,26 @@ function activePromptModules(isActive) {
   })
 }
 
-export function personaPrompt(context = {}) {
+export function personaPrompt(context = {}, tools = []) {
   const personaActive = !context.isActive || context.isActive('companion.persona')
   const supplement = personaActive && context.statePath
     ? createPanelSupplement({ statePath: context.statePath, defaultProfileDirectory: context.profileDirectory })
     : null
   const panel = supplement ? supplement.readState() : { prompt: '', profileDirectory: context.profileDirectory || '' }
+  const episodeSearch = tools?.some?.(tool => tool.function?.name === EPISODES.searchTool)
   const modules = createModulePrompt({
-    modules: activePromptModules(context.isActive),
+    modules: activePromptModules(context.isActive).map(module => {
+      if (module.id !== 'memory') return module
+      return { ...module, render: () => episodeSearch ? [
+        '记忆查询工具为 ' + EPISODES.searchTool + '。',
+        episodeInstructions,
+        tools.some(tool => tool.function.name === EPISODES.workTool)
+          ? '可以自主查询工作台记忆，只读参考，不复制到其他记忆或文件。' : '',
+      ].filter(Boolean).join('\n') : '' }
+    }),
     readContext: () => ({
       ...panel,
       profileOverview: personaActive && panel.profileDirectory ? readProfileOverview(panel.profileDirectory, () => {}) : '',
-      memoryRoot: context.memoryRoot,
-      memoryEnabled: context.memoryEnabled !== false,
       dingtalk: context.dingtalk,
     }),
   })
@@ -64,33 +73,54 @@ export function createPiHost({
   personaContext = {},
   spawnImpl = spawn,
 } = {}) {
-  const launchArgs = () => [
+  const launchArgs = (sessionId, extractionPrompt, tools) => [
     ...argsPrefix,
     '--mode', 'rpc',
     '--session-dir', sessionDir,
-    '--append-system-prompt', personaPrompt(personaContext),
+    ...(extractionPrompt
+      ? ['--no-session', '--no-tools', '--no-extensions', '--no-skills', '--no-context-files',
+        '--no-prompt-templates', '--system-prompt', extractionPrompt]
+      : [...(sessionId ? ['--session-id', sessionId] : []),
+        ...(tools?.length ? ['--extension', fileURLToPath(new URL('./pi-memory-extension.js', import.meta.url))] : []),
+        '--append-system-prompt', personaPrompt(personaContext, tools)]),
   ]
   return {
     command,
     get args() { return launchArgs() },
     sessionDir,
     notice: FULL_ACCESS_NOTICE,
-    send(text, { signal } = {}) {
+    send(text, { signal, sessionId, onCompaction, memory, extractionPrompt } = {}) {
+      if (sessionId !== undefined && (typeof sessionId !== 'string' || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(sessionId))) {
+        throw new TypeError('Invalid Pi session id')
+      }
       if (typeof text !== 'string' || text.trim() === '') throw new TypeError('send requires text')
       if (personaContext.isActive && (!personaContext.isActive('companion.pi') || !personaContext.isActive('connections.models'))) {
         throw new Error('桌面 Pi 驱动或模型连接已停用。')
       }
       signal?.throwIfAborted()
       mkdirSync(sessionDir, { recursive: true })
-      const child = spawnImpl(command, launchArgs(), {
+      const tools = !extractionPrompt && memory?.definitions
+      const child = spawnImpl(command, launchArgs(sessionId, extractionPrompt, tools), {
         cwd: sessionDir,
+        ...(tools?.length && { env: { ...process.env, CHONKYFISH_MEMORY_TOOLS: JSON.stringify(tools) } }),
         stdio: ['pipe', 'pipe', 'pipe'],
         signal,
       })
+      const closed = new Promise(resolve => child.once('close', resolve))
       let stderr = ''
       let finished = false
       child.stderr?.on('data', chunk => { stderr += chunk.toString('utf8') })
-      const settled = readAssistantText(child.stdout)
+      const settled = readAssistantText(child.stdout, onCompaction, async record => {
+        const reply = { id: record.id, type: 'extension_ui_response', cancelled: true }
+        if (record.method === 'input' && record.title === 'chonkyfish.memory' && tools?.length) {
+          try {
+            const { name, args } = JSON.parse(record.placeholder)
+            reply.value = JSON.stringify(await memory.execute(name, args))
+            delete reply.cancelled
+          } catch { /* malformed query or disabled memory */ }
+        }
+        if (!finished && child.stdin.writable) child.stdin.write(JSON.stringify(reply) + '\n')
+      })
       const failed = new Promise((resolve, reject) => {
         child.once('error', reject)
         child.stdin.once('error', reject)
@@ -103,6 +133,7 @@ export function createPiHost({
         finished = true
         child.stdin.end()
         child.kill()
+        return closed
       })
     },
   }
@@ -116,7 +147,7 @@ function assistantText(message) {
   return content.filter(block => block && block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('')
 }
 
-function readAssistantText(stdout) {
+function readAssistantText(stdout, onCompaction, onDialog) {
   return new Promise((resolve, reject) => {
     let buffer = ''
     let text = ''
@@ -124,9 +155,19 @@ function readAssistantText(stdout) {
       if (line.endsWith('\r')) line = line.slice(0, -1)
       if (!line) return false
       const record = JSON.parse(line)
+      if (record.type === 'extension_ui_request' && ['input', 'confirm', 'select', 'editor'].includes(record.method)) {
+        onDialog(record).catch(reject)
+      }
+      if (record.type === 'response' && record.command === 'prompt' && record.data?.disposition === 'handled') {
+        resolve({ text: '' })
+        return true
+      }
       if (record.type === 'response' && record.command === 'prompt' && record.success === false) {
         reject(new Error(record.error || 'prompt rejected'))
         return true
+      }
+      if (record.type === 'compaction_start' || record.type === 'auto_compaction_start') {
+        onCompaction?.(record.reason)
       }
       if (record.type === 'message_end') text += assistantText(record.message)
       if (record.type === 'agent_settled') {
@@ -136,8 +177,9 @@ function readAssistantText(stdout) {
       }
       return false
     }
+    stdout.setEncoding('utf8')
     stdout.on('data', chunk => {
-      buffer += chunk.toString('utf8')
+      buffer += chunk
       let index = buffer.indexOf('\n')
       while (index !== -1) {
         const line = buffer.slice(0, index)

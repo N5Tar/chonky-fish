@@ -357,8 +357,8 @@ ${transfer ? `    <!-- Tab 3: 资料导入 / 导出 -->
           <p class="lead" style="margin-top:4px;font-size:12.5px">在另一台电脑上继续保留大肥鱼的养成资料。</p>
         </div>
         <div class="info-banner" role="note">
-          包含：身份与人格、钱包与账本、日记、活动技能库、通用偏好，以及已经整理好的记忆。<br/>
-          不包含：聊天、工作区、事件记忆、本机会话索引、社交连接和定时任务。资料含私人数据请妥善保管。
+          可以带走身份与人格、钱包与账本、日记、活动技能库、通用偏好和旧版记忆文件。<br/>
+          桌宠和工作台的新长期记忆、聊天、工作区、事件库、会话索引、社交连接和定时任务留在本机。请妥善保管导出的私人资料。
         </div>
         <div id="migration-status-note" class="field-hint">${!migration ? '只读模式下无法检查或迁移资料。' : ''}</div>
         <div id="migration-error" class="error-banner" role="alert" hidden></div>
@@ -379,7 +379,7 @@ ${transfer ? `    <!-- Tab 3: 资料导入 / 导出 -->
           <div class="transfer-counts" id="migration-preview-counts"></div>
           <p class="field-hint" id="migration-preview-warnings" style="margin-top:10px"></p>
           <div id="migration-replace-warn" class="readonly-banner" style="margin-top:10px" hidden>
-            导入会替换已整理的记忆和其他纳入迁移的资料。现有资料会先备份；本机会话索引保持不变。
+            导入前会先备份现有资料，再替换迁移包内的项目。桌宠切换身份后不会沿用原身份的长期记忆。工作台记忆不受影响。
           </div>
           <div class="head-controls" style="margin-top:12px">
             <button type="button" class="btn btn-primary" id="migration-download-btn" hidden>下载资料包</button>

@@ -8,7 +8,12 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { DESKTOP } from '../../../../core/contracts/spec.js'
 import { branchMessage, formatBranchName } from '../algorithms/branch-name.js'
+import { argumentsOf, defaults } from '../algorithms/provider-settings.js'
+import { codexMemoryRoute } from '../algorithms/text-generation.js'
+import { generateAgyText } from '../agy-text-generation.js'
 import { generateBranchName, generateCodexText } from '../branch-name.js'
+import { installation } from '../cli.js'
+import { workRunner } from '../runner.js'
 
 const mac = { skip: process.platform !== 'darwin' }
 const { files, work } = DESKTOP
@@ -25,11 +30,12 @@ test('T3 default prefix, Latin folding, fallback and truncation boundaries', () 
 // provider is involved, even if a local Codex installation is available.
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(os.tmpdir(), 'cf-name-test-')))
-  const exe = join(root, '.local/bin/codex')
+  const windows = process.platform === 'win32'
+  const exe = windows ? join(root, ...DESKTOP.windows.codexBinary) : join(root, '.local/bin/codex')
   mkdirSync(dirname(exe), { recursive: true })
   writeFileSync(exe, 'mock', { mode: 0o755 })
   const saved = { homedir: os.homedir, tmpdir: os.tmpdir, env: process.env,
-    spawnSync: childProcess.spawnSync, execFile: childProcess.execFile }
+    spawnSync: childProcess.spawnSync, execFile: childProcess.execFile, execFileSync: childProcess.execFileSync }
   const calls = [], checks = []
   const servers = [{ name: 'example', enabled: true }, { name: 'example.2', enabled: true }]
   const state = {
@@ -45,11 +51,19 @@ function fixture(t) {
     process.env = saved.env
     childProcess.spawnSync = saved.spawnSync
     childProcess.execFile = saved.execFile
+    childProcess.execFileSync = saved.execFileSync
     syncBuiltinESMExports()
     rmSync(root, { force: true, recursive: true })
   })
   os.homedir = os.tmpdir = () => root
   process.env = { HOME: root, CODEX_HOME: join(root, 'account'), OPENAI_API_KEY: 'injected' }
+  if (windows) {
+    Object.assign(process.env, { SystemRoot: root, LOCALAPPDATA: root })
+    childProcess.execFileSync = (cmd, args, options) => {
+      assert.equal(JSON.parse(options.env.CHONKYFISH_FS_REQUEST).paths[0], exe)
+      return 'OK'
+    }
+  }
   childProcess.spawnSync = (cmd, args) => {
     checks.push({ cmd, args })
     return { status: state.signed ? 0 : 1 }
@@ -86,11 +100,52 @@ function fixture(t) {
   return { root, exe, state, calls, checks, generate }
 }
 
+test('记忆整理只接受单个 Codex 提供方参数，agy 自定义参数在读取本机配置前拒绝', async () => {
+  assert.deepEqual(codexMemoryRoute([]), [])
+  assert.deepEqual(codexMemoryRoute(argumentsOf('-c model_provider=team')), ['--config', 'model_provider=team'])
+  assert.deepEqual(codexMemoryRoute(['--config=model_provider="team.v2"']), ['--config', 'model_provider="team.v2"'])
+  for (const args of [
+    ['--profile', 'team'], ['--config'], ['--config', 'model_provider='], ['--config', 'features.hooks=true'],
+    ['--config', 'model_provider=team', '-c', 'model_provider=other'], ['-c', 'model_provider=team --dangerous'],
+    ['--config', 'model_provider="team'], ['--dangerously-bypass-approvals-and-sandbox'],
+  ]) assert.throws(() => codexMemoryRoute(args), /启动参数/)
+  const runtime = { args: ['--dangerously-skip-permissions'], env: { GEMINI_CLI_HOME: 'blocked' } }
+  await assert.rejects(generateAgyText({ runtime, memory: true }), /启动参数/)
+  await assert.rejects(generateAgyText({ runtime }), /隔离配置目录/)
+})
+
+test('记忆整理的检查和生成沿用同一 Codex 提供方，拒绝混入权限参数，普通文本不受影响',
+  { skip: !['darwin', 'win32'].includes(process.platform) }, async t => {
+    const { root, state, calls } = fixture(t)
+    assert.equal(installation('codex').available, true)
+    const provider = 'codex.team', runtime = { args: argumentsOf('--config model_provider=team') }
+    const runner = workRunner(root, () => true)
+    t.after(() => runner.close())
+    runner.configure({ entries: new Map([[provider, defaults(provider)]]), runtime: () => runtime })
+    const options = { provider, model: '', prompt: 'private input', signal: new AbortController().signal }
+    state.output = JSON.stringify({ text: 'ok' })
+    assert.equal(await runner.generateText({ ...options, memory: true }), 'ok')
+    assert.equal(calls.length, 6)
+    for (const { args } of calls) assert.deepEqual(args.slice(0, 2), runtime.args)
+    const request = calls.at(-1)
+    assert.deepEqual(calls.filter(call => call.input), [request])
+    assert.ok(!request.args.includes('--model'))
+    for (const flag of ['--ephemeral', 'read-only', 'features.hooks=false', 'features.shell_tool=false',
+      'mcp_servers.example.enabled=false']) assert.ok(request.args.includes(flag), flag)
+    calls.length = 0
+    runtime.args.push('--config', 'features.shell_tool=true')
+    await assert.rejects(runner.generateText({ ...options, memory: true }), /启动参数/)
+    assert.equal(calls.length, 0)
+    assert.equal(await runner.generateText({ ...options, model: 'test-model' }), 'ok')
+    assert.ok(calls.every(({ args }) => !args.includes('model_provider=team') && !args.includes('features.shell_tool=true')))
+    assert.ok(calls.at(-1).args.includes('test-model'))
+  })
+
 test('Codex diagnostics identify which command timed out and separate output limits', mac, async t => {
   const { root, state } = fixture(t)
   const steps = []
   const generate = () => generateCodexText({ cwd: root, model: 'test-model', prompt: 'private input',
-    timeoutMs: work.memories.timeoutMs, throwOnError: true, onStep: step => steps.push(step) })
+    throwOnError: true, onStep: step => steps.push(step) })
   state.failure = { matches: args => args.includes('--help'), error: { killed: true } }
   await assert.rejects(generate(), /文本生成超时/)
   assert.deepEqual(steps.map(({ step, outcome }) => [step, outcome]), [['version', 'succeeded'], ['help', 'timeout']])

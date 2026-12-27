@@ -86,26 +86,27 @@ async function openCodex(t, options = {}, result = codexThread, input = [{ type:
     ...(options.model && (!options.sessionId || options.changeModel) && { model: options.model }), ...(options.sessionId && { threadId: sessionId, excludeTurns: true }),
   })
   f.reply(thread, result)
-  if (options.text === '/compact') {
+  if (options.text?.trim() === '/compact') {
     const prompt = await f.take('thread/compact/start')
     assert.deepEqual(prompt.params, { threadId: sessionId })
     return { ...f, prompt }
   }
   const prompt = await f.take('turn/start')
-  const expectWorkbench = !!options.workbenchInstructions && !options.sessionId && options.text !== '/compact' &&
-    !String(options.text ?? '测试').trimStart().startsWith('/')
-  const expectMemory = !!options.memoryInstructions && (!options.sessionId || options.injectMemory) && options.text !== '/compact' &&
-    !String(options.text ?? '测试').trimStart().startsWith('/')
-  const expectPanel = !!options.panelInstructions && !String(options.text ?? '').trimStart().startsWith('/')
-  const expectTask = !!options.taskInstructions && options.text !== '/compact' && !String(options.text ?? '测试').trimStart().startsWith('/')
+  const help = options.text?.trim() === '/help'
+  const expectWorkbench = !!options.workbenchInstructions && !options.sessionId && !help
+  const expectMemory = !!options.memoryInstructions && (!options.sessionId || options.injectMemory) && !help
+  const expectPanel = !!options.panelInstructions && !help
+  const expectTask = !!options.taskInstructions && !help
   assert.deepEqual(prompt.params, {
     threadId: sessionId, input, ...(options.effort && { effort: options.effort }),
-    ...((expectWorkbench || options.visualInstructions || options.browserInstructions || expectMemory || expectTask || expectPanel) && { additionalContext: {
+    ...((expectWorkbench || options.visualInstructions || options.browserInstructions || options.waitInstructions || options.agentInstructions || expectMemory || expectTask || expectPanel) && { additionalContext: {
       ...(expectWorkbench && { fish_instructions: { kind: 'application', value: options.workbenchInstructions } }),
       ...(expectPanel && { fish_panel: { kind: 'application', value: options.panelInstructions } }),
       ...(expectTask && { fish_tasks: { kind: 'application', value: options.taskInstructions } }),
+      ...(options.waitInstructions && { fish_wait: { kind: 'application', value: options.waitInstructions } }),
       ...(options.visualInstructions && { fish_visual: { kind: 'application', value: options.visualInstructions } }),
       ...(options.browserInstructions && { fish_browser: { kind: 'application', value: options.browserInstructions } }),
+      ...(options.agentInstructions && { fish_agents: { kind: 'application', value: options.agentInstructions } }),
       ...(expectMemory && { fish_memory: { kind: 'application', value: options.memoryInstructions } }),
     } }),
   })
@@ -249,12 +250,45 @@ test('workbench AGENTS.md instructions layer only onto fresh sessions without to
   }
 })
 
+test('Codex and ACP keep tool instructions for ordinary slash-prefixed text and preserve native compact', async t => {
+  const instructions = {
+    workbenchInstructions: 'Workbench', panelInstructions: 'FishPanel', taskInstructions: 'FishTask',
+    memoryInstructions: 'FishMemory', waitInstructions: 'FishWait', visualInstructions: 'FishVisual',
+    browserInstructions: 'FishBrowser', agentInstructions: 'FishAgent', injectMemory: true,
+  }
+  const hello = { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } }
+  for (const resume of [false, true]) {
+    const options = { ...instructions, ...(resume && { sessionId }) }
+    let expected
+    for (const text of ['普通文字', '/api 是默认前缀，请记住', '  /var/log/app 请检查', '/help 页面', '/compact 参数']) {
+      const f = await openCodex(t, { ...options, text }, codexThread, [{ type: 'text', text }])
+      const a = await openAgy(t, { ...options, text }, hello)
+      const contexts = [f.prompt.params.additionalContext, a.prompt.params.prompt.slice(0, -1)]
+      expected ??= contexts
+      assert.deepEqual(contexts, expected, text)
+      assert.equal(contexts[1].length, resume ? 7 : 8)
+      f.reply(f.prompt, { turn: { id: turnId } })
+      f.send(codexEnd('completed'))
+      a.reply(a.prompt, { stopReason: 'end_turn' })
+      assert.equal((await f.done).status, 'completed')
+      assert.equal((await a.done).status, 'completed')
+    }
+  }
+  const f = await openCodex(t, { ...instructions, text: ' /compact ' })
+  f.reply(f.prompt, {})
+  f.send(codexEvent('turn/started', { turn: { id: turnId } }), codexEnd('completed'))
+  assert.equal((await f.done).status, 'completed')
+  const a = await openAgy(t, { ...instructions, text: '/compact' }, hello, [{ type: 'text', text: '/compact' }])
+  a.reply(a.prompt, { stopReason: 'end_turn' })
+  assert.equal((await a.done).status, 'completed')
+})
+
 test('FishTask and FishPanel instructions stay available on resumed turns and skip native slash commands', async t => {
   const panelInstructions = 'FishPanel scripts.list'
   const taskInstructions = 'Use "$CHONKYFISH_TASK" list \'{}\' to inspect tasks.'
   for (const options of [{ taskInstructions }, { taskInstructions, sessionId }, { taskInstructions, text: '/help' }]) {
     const f = await openCodex(t, { ...options, panelInstructions }, codexThread, options.text ? [{ type: 'text', text: options.text }] : undefined)
-    const expected = options.text?.startsWith('/') ? undefined : taskInstructions
+    const expected = options.text === '/help' ? undefined : taskInstructions
     assert.equal(f.prompt.params.additionalContext?.fish_tasks?.value, expected)
     f.reply(f.prompt, { turn: { id: turnId } })
     f.send(codexEnd('completed'))
@@ -264,7 +298,7 @@ test('FishTask and FishPanel instructions stay available on resumed turns and sk
   for (const options of [{ taskInstructions }, { taskInstructions, sessionId }, { taskInstructions, text: '/help' }]) {
     const a = await openAgy(t, { ...options, panelInstructions }, resumeHello)
     const chunks = a.prompt.params.prompt.map(part => part.text)
-    const expected = options.text?.startsWith('/') ? false : true
+    const expected = options.text !== '/help'
     assert.equal(chunks.includes('<fish_panel>\n' + panelInstructions + '\n</fish_panel>\n\n'), expected)
     assert.equal(chunks.some(chunk => chunk === '<fish_tasks>\n' + taskInstructions + '\n</fish_tasks>\n\n'), expected)
     a.reply(a.prompt, { stopReason: 'end_turn' })
@@ -1220,6 +1254,53 @@ for (const reverse of [false, true]) test('agy steers on the same session across
     { type: 'delta', id: 1, text: '之前' }, { type: 'delta', id: 1, text: '还有' }, { type: 'steered', id: 'input' },
     { type: 'delta', id: 2, text: '之后' },
   ])
+})
+
+test('agy late rejection leaves the original reply intact and never confirms the steer', async t => {
+  let steer
+  const f = await openAgy(t, { onSteerReady: fn => { steer = fn }, approve: () => 'yes' }, modernAgy)
+  f.send(textChunk('开始'))
+  steer('late', '尚未送达')
+  const extra = await f.take('session/prompt')
+  f.send(update({ sessionUpdate: 'usage_update' }), textChunk('继续'), permission('permission'))
+  assert.equal((await f.take()).result.outcome.optionId, 'yes')
+  assert.equal(f.events.some(event => event.type === 'steered'), false)
+  f.send({ id: extra.id, error: { code: -32600 } })
+  f.reply(f.prompt, { stopReason: 'end_turn' })
+  assert.equal((await f.done).status, 'completed')
+  assert.deepEqual(f.events.filter(e => e.type.startsWith('steer')), [{ type: 'steerFailed', id: 'late' }])
+  assert.deepEqual(f.events.filter(e => e.type === 'delta').map(e => e.text), ['开始', '继续'])
+})
+
+test('agy steers settle individually in submission order across reversed responses and reply boundaries', async t => {
+  let steer
+  const f = await openAgy(t, { onSteerReady: fn => { steer = fn } }, modernAgy)
+  const send = id => { steer(id, id); return f.take('session/prompt') }
+  const first = await send('first'), rejected = await send('rejected')
+  f.send(textChunk('之前'), update({ sessionUpdate: 'usage_update' }), textChunk('中间'), permission('barrier'))
+  await f.take()
+  const last = await send('last')
+  f.send(update({ sessionUpdate: 'usage_update' }), textChunk('之后'))
+  f.reply(last, { stopReason: 'end_turn' })
+  f.send({ id: rejected.id, error: { code: -32600 } })
+  f.reply(f.prompt, { stopReason: 'end_turn' })
+  f.reply(first, { stopReason: 'end_turn' })
+  assert.equal((await f.done).status, 'completed')
+  assert.deepEqual(f.events.filter(e => e.type === 'steerFailed'), [{ type: 'steerFailed', id: 'rejected' }])
+  assert.deepEqual(f.events.filter(e => e.type === 'delta' || e.type === 'steered').map(e => e.text ?? e.id),
+    ['之前', 'first', '中间', 'last', '之后'])
+})
+
+test('agy disconnect preserves reply text without confirming an unanswered steer', async t => {
+  let steer
+  const f = await openAgy(t, { onSteerReady: fn => { steer = fn } }, modernAgy)
+  steer('unconfirmed', '尚未确认')
+  await f.take('session/prompt')
+  f.reply(f.prompt, { stopReason: 'end_turn' })
+  f.send(textChunk('仍在回复'))
+  f.child.stdout.end()
+  assert.equal((await f.done).status, 'unknown')
+  assert.deepEqual(f.events.slice(1), [{ type: 'delta', id: 1, text: '仍在回复' }])
 })
 
 test('agy rejects a follow-up without killing the original turn, older versions only queue', async t => {

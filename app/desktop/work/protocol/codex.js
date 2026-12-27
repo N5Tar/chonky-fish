@@ -1,3 +1,4 @@
+import { isCompactCommand, isNativeCommand } from '../algorithms/composer.js'
 import { promptBlocks } from './attachments.js'
 // https://developers.openai.com/codex/app-server/ (v2).
 import { sameDirectory } from '../project.js'
@@ -177,25 +178,26 @@ export async function codex(rpc) {
   if (forked) rpc.options.onNativeFork?.()
   const threadId = rpc.identity.sessionId
   const browser = rpc.options.browserTool && browserCalls(rpc, threadId, rpc.options.browserTool)
-  const compact = text.trim() === '/compact'
+  const compact = isCompactCommand(text)
+  const native = isNativeCommand(text)
   const input = []
   if (handoff && !forked) input.push({ type: 'text', text: handoff + '\n\nUser message:\n' })
   input.push(...promptBlocks(text, 'codex', rpc.options))
   const context = {}
-  if (!compact && !rpc.options.sessionId && rpc.options.workbenchInstructions && !text.trimStart().startsWith('/')) {
+  if (!native && !rpc.options.sessionId && rpc.options.workbenchInstructions) {
     context.fish_instructions = { kind: 'application', value: rpc.options.workbenchInstructions }
   }
-  if (!compact && rpc.options.panelInstructions && !text.trimStart().startsWith('/')) {
+  if (!native && rpc.options.panelInstructions) {
     context.fish_panel = { kind: 'application', value: rpc.options.panelInstructions }
   }
-  if (!compact && rpc.options.taskInstructions && !text.trimStart().startsWith('/')) {
+  if (!native && rpc.options.taskInstructions) {
     context.fish_tasks = { kind: 'application', value: rpc.options.taskInstructions }
   }
   if (rpc.options.waitInstructions) context.fish_wait = { kind: 'application', value: rpc.options.waitInstructions }
   if (rpc.options.visualInstructions) context.fish_visual = { kind: 'application', value: rpc.options.visualInstructions }
   if (rpc.options.browserInstructions) context.fish_browser = { kind: 'application', value: rpc.options.browserInstructions }
   if (rpc.options.agentInstructions) context.fish_agents = { kind: 'application', value: rpc.options.agentInstructions }
-  if (!compact && (!rpc.options.sessionId || rpc.options.injectMemory) && rpc.options.memoryInstructions && !text.trimStart().startsWith('/')) {
+  if (!native && (!rpc.options.sessionId || rpc.options.injectMemory) && rpc.options.memoryInstructions) {
     context.fish_memory = { kind: 'application', value: rpc.options.memoryInstructions }
   }
   const id = compact ? rpc.start('thread/compact/start', { threadId }) : rpc.start('turn/start', { threadId, input, ...(effort && { effort }),

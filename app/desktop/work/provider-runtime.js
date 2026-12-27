@@ -64,11 +64,11 @@ export function providerRuntime(directory, enabled) {
   let changed, interval, closed = false
   const runtime = id => registry.runtime(id)
   const permitted = id => registry.entries.has(id) && !registry.entries.get(id).invalid && enabled(providers[driverOf(id)])
+  const binaryPath = c => c.binaryPath.startsWith('~/') ? join(homedir(), c.binaryPath.slice(2)) : c.binaryPath
   function health(id) {
     if (!permitted(id)) return { available: false, reason: '请在插件中启用工作台和对应执行器，然后重启应用。', model: '' }
     const c = registry.entries.get(id)
-    const path = c.binaryPath.startsWith('~/') ? join(homedir(), c.binaryPath.slice(2)) : c.binaryPath
-    return monitor.inspect(c.driver, path)
+    return monitor.inspect(c.driver, binaryPath(c))
   }
   function catalog(id) {
     if (!catalogs.has(id)) catalogs.set(id, createModelCatalog(health, {
@@ -162,6 +162,11 @@ export function providerRuntime(directory, enabled) {
   }
   return {
     runtime, inspect, refreshModels, status, checkProviders, manageProvider,
+    async readyForText(id) {
+      if (closed || !permitted(id)) return false
+      const c = registry.entries.get(id)
+      return monitor.ready(c.driver, binaryPath(c))
+    },
     async readyForUsage(id) {
       if (!permitted(id)) return false
       const driver = driverOf(id)

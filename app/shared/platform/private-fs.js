@@ -1,7 +1,9 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync } from 'node:fs'
+import { dirname } from 'node:path'
 import process from 'node:process'
 import {
   requireWindowsPrivateDirectory,
+  requireWindowsPrivateDatabase,
   requireWindowsPrivateFile,
   requireWindowsPrivatePaths,
   sameWindowsPrivateIdentity,
@@ -21,8 +23,9 @@ function checkPosixOwner(stat) {
 }
 
 function verifyApproved(path, aclVerified) {
-  const expected = aclVerified?.get(path)
-  if (!win || !expected) return null
+  if (!win || !aclVerified) return null
+  const expected = aclVerified.get(path)
+  if (!expected) fail()
   const stat = entryStat(path)
   const match = expected.directory ? sameWindowsPrivateIdentity(expected, stat) : sameWindowsPrivateSnapshot(expected, stat)
   if (!stat || !match) fail()
@@ -31,6 +34,30 @@ function verifyApproved(path, aclVerified) {
 
 export function verifyPrivatePaths(paths) {
   return win ? requireWindowsPrivatePaths([...new Set(paths)]) : undefined
+}
+
+// Only a live SQLite reader may accept data changes during ACL verification.
+export function inspectPrivateDatabase(file) {
+  const original = inspectPrivateFileStat(file)
+  const sidecars = () => ['-journal', '-shm', '-wal'].map(s => file + s).filter(entryStat)
+  const existing = sidecars()
+  if (win) {
+    let approved
+    try { approved = requireWindowsPrivateDatabase(file, existing) }
+    catch (error) {
+      // COMMIT can remove the journal and the next writer can recreate it under
+      // the same name during the ACL check. Revalidate the entire set once.
+      if (!existing.includes(file + '-journal')) throw error
+      approved = requireWindowsPrivateDatabase(file, sidecars())
+    }
+    if (!sameWindowsPrivateIdentity(original, approved)) fail()
+  } else {
+    inspectPrivateDirectory(dirname(file))
+    for (const path of existing) inspectPrivateFile(path)
+  }
+  return () => {
+    if (!sameWindowsPrivateIdentity(original, inspectPrivateFileStat(file))) fail()
+  }
 }
 
 export function inspectPrivateDirectory(path, { create = false } = {}, aclVerified) {
@@ -55,7 +82,7 @@ export function inspectPrivateDirectory(path, { create = false } = {}, aclVerifi
 export function inspectPrivateFile(path, aclVerified) {
   let stat
   if (win) {
-    if (aclVerified?.has(path)) stat = verifyApproved(path, aclVerified)
+    if (aclVerified) stat = verifyApproved(path, aclVerified)
     else {
       const approved = requireWindowsPrivateFile(path)
       stat = entryStat(path)
@@ -77,7 +104,7 @@ export function inspectPrivateFileStat(path) {
 
 export function readPrivateFile(path, maxBytes, aclVerified) {
   const before = inspectPrivateFile(path, aclVerified)
-  if (before.size > maxBytes) throw new Error('记忆文件超出预览上限。')
+  if (before.size > maxBytes) throw Object.assign(new Error('记忆文件超出预览上限。'), { code: 'PRIVATE_FILE_TOO_LARGE' })
   const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
   const fd = openSync(path, flags)
   try {

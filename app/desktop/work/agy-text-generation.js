@@ -1,6 +1,6 @@
 import { lstat, mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative, sep } from 'node:path'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { launchAgyText } from './cli.js'
 import { Connection, isRecord, ProtocolError } from './protocol/rpc.js'
@@ -35,7 +35,8 @@ export async function textReply(rpc) {
   const { sessionId } = rpc.identity
   for (const entry of await readdir(rpc.options.cwd, { recursive: true, withFileTypes: true })) {
     const path = join(entry.parentPath, entry.name)
-    if (!entry.isDirectory() || !files.agyTextDirectories.includes(path.slice(rpc.options.cwd.length + 1))) throw new Error()
+    const name = relative(rpc.options.cwd, path).split(sep).join('/')
+    if (!entry.isDirectory() || !files.agyTextDirectories.includes(name)) throw new Error()
   }
   const id = rpc.start('session/prompt', { sessionId, prompt: [{ type: 'text', text: rpc.options.prompt }],
     ...(Number.isSafeInteger(rpc.options.maxTokens) && { maxTokens: rpc.options.maxTokens }) })
@@ -66,7 +67,8 @@ export async function textReply(rpc) {
   }
 }
 
-export async function generateAgyText({ runtime, model, prompt, signal, maxOutputChars, maxTokens }) {
+export async function generateAgyText({ runtime, model, prompt, signal, maxOutputChars, maxTokens, memory }) {
+  if (memory && runtime.args?.length) throw new Error('agy 启动参数无法安全用于记忆整理。')
   await checkProfile(runtime)
   const cwd = await realpath(await mkdtemp(join(tmpdir(), files.textTempPrefix)))
   let cli

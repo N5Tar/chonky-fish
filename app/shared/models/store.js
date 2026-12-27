@@ -44,7 +44,10 @@ function clean(row, existingById) {
   try { url = new URL(baseUrl) } catch { return null }
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
   const models = cleanModelsList(row.models !== undefined ? row.models : prev?.models)
-  return { id, name, baseUrl, model, apiKey, ...(models.length ? { models } : {}) }
+  const window = row.contextWindow === undefined && prev?.model === model && prev.baseUrl === baseUrl
+    ? prev.contextWindow : row.contextWindow
+  const context = Number.isSafeInteger(window) && window > 0 ? { contextWindow: window } : {}
+  return { id, name, baseUrl, model, apiKey, ...context, ...(models.length ? { models } : {}) }
 }
 
 function writeAtomic(file, payload) {
@@ -105,6 +108,7 @@ export function publicProvider(provider) {
     name: provider.name,
     baseUrl: provider.baseUrl,
     model: provider.model,
+    ...(provider.contextWindow ? { contextWindow: provider.contextWindow } : {}),
     hasApiKey: Boolean(provider.apiKey),
     ...(provider.apiKey ? { apiKeyMask: maskApiKey(provider.apiKey) } : {}),
     ...(Array.isArray(provider.models) && provider.models.length ? { models: provider.models } : {}),

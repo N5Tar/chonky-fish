@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP } from '../../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../../core/contracts/spec.js'
 import { requireWindowsDesktopHome } from '../../shared/platform/windows-desktop-home.js'
 import { startWorkHost } from '../../desktop/work/host.js'
 import { windowsGitTool } from './git.js'
@@ -29,6 +29,11 @@ export function startWindowsWorkHost() {
         WAIT: DESKTOP.files.workWait, VISUAL: DESKTOP.files.workVisual })) {
         const path = fileURLToPath(new URL('../../../' + name, import.meta.url))
         if (existsSync(path)) process.env['CHONKYFISH_WORK_' + id] = path
+      }
+      delete process.env.CHONKYFISH_WORK_MEMORY
+      if ((process.env.CHONKYFISH_WORK_PLUGINS || '').split(',').includes('work.memories')) {
+        const tool = fileURLToPath(new URL('../../../' + EPISODES.cli, import.meta.url))
+        if (existsSync(tool)) process.env.CHONKYFISH_WORK_MEMORY = tool
       }
       delete process.env.CHONKYFISH_WORK_PANEL
       if ((process.env.CHONKYFISH_WORK_PLUGINS || '').split(',').includes('work.details')) {

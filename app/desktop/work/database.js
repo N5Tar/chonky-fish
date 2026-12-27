@@ -358,50 +358,13 @@ export function openDatabase(directory) {
     if (version < 31) {
       const memoryColumns = [
         ['settings', 'useMemories', 'INTEGER NOT NULL DEFAULT 1 CHECK(useMemories IN (0,1))'],
-        ['settings', 'generateMemories', 'INTEGER NOT NULL DEFAULT 1 CHECK(generateMemories IN (0,1))'],
         ['thread', 'memoryMode', "TEXT NOT NULL DEFAULT 'enabled' CHECK(memoryMode IN ('enabled','disabled'))"],
-        ['message', 'memoryCitations', 'TEXT'],
-        ['turn', 'memoryGeneration', 'INTEGER NOT NULL DEFAULT 0 CHECK(memoryGeneration>=0)'],
-        ['turn', 'memoryEligible', 'INTEGER NOT NULL DEFAULT 1 CHECK(memoryEligible IN (0,1))'],
       ]
       for (const [table, name, definition] of memoryColumns) {
         if (!db.prepare('PRAGMA table_info(' + table + ')').all().some(column => column.name === name)) {
           db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition)
         }
       }
-      db.exec(`
-        CREATE TABLE IF NOT EXISTS memoryStage1(
-          threadId TEXT PRIMARY KEY REFERENCES thread(id) ON DELETE CASCADE,
-          status TEXT NOT NULL CHECK(status IN ('pending','succeeded','succeeded_no_output','failed')),
-          sourceTurnId TEXT,
-          sourceUpdatedAt TEXT NOT NULL,
-          rolloutSlug TEXT NOT NULL DEFAULT '',
-          rolloutSummary TEXT NOT NULL DEFAULT '',
-          rawMemory TEXT NOT NULL DEFAULT '',
-          usageCount INTEGER NOT NULL DEFAULT 0,
-          lastUsageAt TEXT,
-          selectedForPhase2 INTEGER NOT NULL DEFAULT 0 CHECK(selectedForPhase2 IN (0,1)),
-          selectedSourceUpdatedAt TEXT,
-          generatedAt TEXT,
-          attemptStatus TEXT CHECK(attemptStatus IS NULL OR attemptStatus IN ('pending','failed')),
-          attemptSourceTurnId TEXT,
-          attemptSourceUpdatedAt TEXT,
-          retryCount INTEGER NOT NULL DEFAULT 0,
-          retryAfter TEXT,
-          lastError TEXT NOT NULL DEFAULT ''
-        ) STRICT;
-        CREATE INDEX IF NOT EXISTS memory_stage1_phase2 ON memoryStage1(status,usageCount DESC,lastUsageAt DESC);
-        CREATE TABLE IF NOT EXISTS memoryJob(
-          id TEXT PRIMARY KEY,
-          status TEXT NOT NULL DEFAULT 'idle' CHECK(status IN ('idle','running','succeeded','failed')),
-          generation INTEGER NOT NULL DEFAULT 0 CHECK(generation>=0),
-          watermark TEXT NOT NULL DEFAULT '',
-          lastRunAt TEXT,
-          lastSuccessAt TEXT,
-          lastError TEXT NOT NULL DEFAULT ''
-        ) STRICT;
-        INSERT OR IGNORE INTO memoryJob(id,status) VALUES('phase2','idle');
-      `)
     }
     if (version < 32) {
       const agentThreadColumns = new Set(db.prepare('PRAGMA table_info(agentThread)').all().map(column => column.name))
@@ -478,12 +441,6 @@ export function openDatabase(directory) {
       if (!taskConfigColumns.has('defaultEffort')) db.exec("ALTER TABLE projectTaskConfig ADD COLUMN defaultEffort TEXT NOT NULL DEFAULT ''")
     }
     if (version < 39) db.exec(`
-      UPDATE thread SET memoryMode='disabled'
-        WHERE id IN (SELECT threadId FROM workTask WHERE threadId IS NOT NULL);
-      UPDATE turn SET memoryEligible=0
-        WHERE threadId IN (SELECT threadId FROM workTask WHERE threadId IS NOT NULL);
-      DELETE FROM memoryStage1
-        WHERE threadId IN (SELECT threadId FROM workTask WHERE threadId IS NOT NULL);
       UPDATE workTask SET threadId=NULL
         WHERE threadId IS NOT NULL AND rowid NOT IN (
           SELECT max(rowid) FROM workTask WHERE threadId IS NOT NULL GROUP BY threadId
@@ -500,10 +457,7 @@ export function openDatabase(directory) {
       CREATE TEMP TRIGGER retain_fork_history BEFORE DELETE ON thread
       WHEN EXISTS(SELECT 1 FROM turn t JOIN forkHistory h ON h.turnId=t.id WHERE t.threadId=OLD.id)
       BEGIN
-        DELETE FROM memoryStage1 WHERE sourceTurnId IN (
-          SELECT t.id FROM turn t JOIN forkHistory h ON h.turnId=t.id WHERE t.threadId=OLD.id
-        );
-        UPDATE turn SET threadId=(SELECT threadId FROM forkHistory WHERE turnId=turn.id LIMIT 1),memoryEligible=0
+        UPDATE turn SET threadId=(SELECT threadId FROM forkHistory WHERE turnId=turn.id LIMIT 1)
           WHERE threadId=OLD.id AND EXISTS(SELECT 1 FROM forkHistory WHERE turnId=turn.id);
         UPDATE message SET threadId=(SELECT threadId FROM turn WHERE id=message.turnId)
           WHERE threadId=OLD.id AND EXISTS(SELECT 1 FROM forkHistory WHERE turnId=message.turnId);
@@ -513,13 +467,61 @@ export function openDatabase(directory) {
     if (version < 40 && !db.prepare('PRAGMA table_info(thread)').all().some(column => column.name === 'agyPermission')) {
       db.exec("ALTER TABLE thread ADD COLUMN agyPermission TEXT NOT NULL DEFAULT 'full' CHECK(agyPermission IN ('full','ask'))")
     }
+    // Enrol only new owner messages. Never retroactively process pre-upgrade conversations.
+    if (version < 41) db.exec(`
+      CREATE TABLE IF NOT EXISTS episodeStream(
+        id TEXT PRIMARY KEY, threadId TEXT UNIQUE REFERENCES thread(id) ON DELETE SET NULL,
+        count INTEGER NOT NULL DEFAULT 0
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS episodeInput(
+        messageId TEXT PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+        stream TEXT NOT NULL REFERENCES episodeStream(id) ON DELETE CASCADE
+      ) STRICT;
+    `)
+    if (version < 42) {
+      // v41 kept the old generation switch on upgraded databases but ignored it.
+      // Honor either opt-out once, then leave subsequent single-switch choices alone.
+      if (db.prepare('PRAGMA table_info(settings)').all().some(column => column.name === 'generateMemories')) {
+        db.exec('UPDATE settings SET useMemories=0 WHERE generateMemories=0')
+      }
+      // Entries predating the unified opt-out were never eligible for replay.
+      if (version === 41) db.exec('DELETE FROM episodeInput')
+    }
+    if (version === 42) {
+      // Keep the enrolled queue. v42 also kept quote-only references for
+      // drivers without a helper, which were never queued for extraction.
+      db.exec(`
+        DELETE FROM episodeInput WHERE generation IS NULL;
+        ALTER TABLE episodeInput DROP COLUMN generation;
+        ALTER TABLE episodeInput DROP COLUMN model;
+      `)
+    }
+    if (version < 44) {
+      // Freeze the optional history range once. Upgrading never queues a message.
+      if (!db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryHistoryThrough')) {
+        db.exec('ALTER TABLE thread ADD COLUMN memoryHistoryThrough INTEGER')
+      }
+      if (!db.prepare('PRAGMA table_info(episodeStream)').all().some(c => c.name === 'failureReason')) {
+        db.exec('ALTER TABLE episodeStream ADD COLUMN failureReason TEXT')
+      }
+      db.exec(`UPDATE thread SET memoryHistoryThrough=(
+        SELECT max(m.seq) FROM message m JOIN turn t ON t.id=m.turnId
+        WHERE m.threadId=thread.id AND t.threadId=thread.id AND t.status='completed' AND t.retrySuggested=0
+          AND (m.role='user' OR (m.role='assistant' AND coalesce(m.phase,'') IN ('','final_answer')))
+      ) WHERE memoryMode='enabled' AND NOT EXISTS(SELECT 1 FROM episodeStream s WHERE s.threadId=thread.id)`)
+    }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // Crash recovery is a view-only transition. Replaying a prompt or old approval is unsafe.
     db.exec(`
       CREATE INDEX IF NOT EXISTS turn_thread ON turn(threadId);
+      CREATE INDEX IF NOT EXISTS episode_input_stream ON episodeInput(stream);
       UPDATE turn SET status='unknown',error='连接已中断，上次执行结果未知。'
         WHERE status IN ('starting','running','waiting','cancelling');
       UPDATE turn SET status='cancelled',error='执行器已断开，后台任务未恢复。' WHERE status='background';
+      DELETE FROM episodeInput WHERE messageId IN (
+        SELECT i.messageId FROM episodeInput i JOIN message m ON m.id=i.messageId
+        JOIN turn t ON t.id=m.turnId WHERE t.status!='completed' OR t.retrySuggested=1
+      );
       UPDATE message SET status='failed' WHERE status='running';
       DELETE FROM pending;
       UPDATE followUp SET state='unconfirmed' WHERE state='steering';

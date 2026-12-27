@@ -14,13 +14,16 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { buildWorkWait } from '../tools/build-work-wait.mjs'
+import { buildWorkTask } from '../tools/build-work-task.mjs'
 import { createTurnExecutor } from '../turn-executor.js'
+import { workMemories } from '../manifest.js'
 import { openWorkspace } from '../store.js'
 import { openDatabase } from '../database.js'
 import { backgroundGroup, backgroundQueue } from '../background.js'
 import { evaluateWaitHealth, formatSilentHint } from '../algorithms/background.js'
 import { waitBridge } from '../wait-bridge.js'
 import { connectTool } from '../tool-socket.js'
+import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
 
 async function until(test) {
   for (let n = 0; n < 300; n++) {
@@ -32,15 +35,19 @@ async function until(test) {
 
 const win = process.platform === 'win32'
 
-function fixture(t, provider = 'codex', enabled = true) {
+function fixture(t, provider = 'codex', enabled = true, memory = false) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'fish-wait-test-')))
   const path = join(root, 'tree'), directory = join(root, 'private')
   mkdirSync(path)
   mkdirSync(directory)
   const tool = buildWorkWait(root)
   if (tool) process.env.CHONKYFISH_WORK_WAIT = tool
+  if (memory) {
+    buildWorkTask(root)
+    process.env.CHONKYFISH_WORK_MEMORY = join(root, EPISODES.cli)
+  }
   const codex = provider === 'codex'
-  const prompts = [], children = [], requests = []
+  const prompts = [], children = [], requests = [], batches = []
   const session = 'provider-session'
   let environment, child
   function send(msg) {
@@ -54,7 +61,7 @@ function fixture(t, provider = 'codex', enabled = true) {
     if (codex) event('turn/completed', { turn: { id, status: 'completed' } }, id)
     else send({ id: prompts[n-1].id, result: { stopReason: 'end_turn' } })
   }
-  const executor = createTurnExecutor(() => false, null, (_provider, _cwd, _signal, env) => {
+  const executor = createTurnExecutor(plugin => memory && plugin === workMemories, null, (_provider, _cwd, _signal, env) => {
     environment = env
     child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
       stderr: new PassThrough(), pid: process.pid })
@@ -66,7 +73,7 @@ function fixture(t, provider = 'codex', enabled = true) {
       const { id, method } = request
       const reply = result => send({ id, result })
       if (method === 'initialize') reply(codex ? { userAgent: 'test' } : { protocolVersion: 1, agentCapabilities: {} })
-      else if (method === 'thread/start') reply({ thread: { id: session }, model: 'm' })
+      else if (method === 'thread/start' || method === 'thread/resume') reply({ thread: { id: session }, model: 'm' })
       else if (method === 'session/new') reply({ sessionId: session, models: { currentModelId: 'm' } })
       else if (method === 'thread/backgroundTerminals/list') reply({ data: [{ processId: command.processId }] })
       else if (method === 'thread/backgroundTerminals/terminate') {
@@ -82,14 +89,22 @@ function fixture(t, provider = 'codex', enabled = true) {
     })
     return { child: peer, async close() { peer.stdout.end(); peer.stdin.end() } }
   })
-  const workspace = openWorkspace({ directory, protectedRoots: [], runner: {
+  const workspace = openWorkspace({ directory, protectedRoots: [], memoriesEnabled: () => memory, runner: {
     ...executor, inspect: () => ({ available: true }), notices: () => true, background: () => enabled,
+    ...(memory && { configure() {}, status: () => ({}), inspect: () => ({ available: true, models: [] }),
+      generateText({ memory, prompt }) {
+        if (!memory) return '标题'
+        batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(({ role, text }) => ({ role, text })))
+        return '{"events":[]}'
+      },
+    }),
   } })
   const notices = []
   workspace.subscribe(event => { if (event.kind) notices.push(event) })
   t.after(async () => {
     await workspace.close()
     delete process.env.CHONKYFISH_WORK_WAIT
+    if (memory) delete process.env.CHONKYFISH_WORK_MEMORY
     await rm(root, { recursive: true, force: true, maxRetries:8 })
   })
   const request = (type, body = {}, ok = true) => {
@@ -99,12 +114,12 @@ function fixture(t, provider = 'codex', enabled = true) {
   }
   const { projectId } = request('openProject', { path })
   const { threadId } = request('createThread', { projectId, provider })
-  const thread = () => request('snapshot').state.threads[0]
-  const save = draft => request('saveDraft', { threadId, draft })
-  const start = async draft => {
-    save(draft)
+  const thread = (id = threadId) => request('snapshot').state.threads.find(row => row.id === id)
+  const save = (draft, id = threadId) => request('saveDraft', { threadId: id, draft })
+  const start = async (draft, id = threadId) => {
+    save(draft, id)
     const n = prompts.length
-    const { turnId } = request('startTurn', { draft, threadId, inputId: randomUUID() })
+    const { turnId } = request('startTurn', { draft, threadId: id, inputId: randomUUID() })
     await until(() => prompts.length === n + 1)
     return turnId
   }
@@ -113,7 +128,7 @@ function fixture(t, provider = 'codex', enabled = true) {
   })).stdout)
   return { readAgent: messageId => workspace.handle({ requestId: randomUUID(), type: 'agentThread', threadId, messageId }),
     threadId, thread, start, save, event, send, end, request, run, command, requests, session,
-    prompts, children, notices, env: () => environment }
+    prompts, children, notices, batches, env: () => environment }
 }
 
 test('Codex 轮次结束后保留命令、继续输出、原会话自动续跑一次，不伪造主人消息或消费新草稿', async t => {
@@ -149,15 +164,149 @@ test('Codex 轮次结束后保留命令、继续输出、原会话自动续跑�
   assert.equal(f.prompts.length, 2)
 })
 
+for (const [before, after] of [[false, false], [false, true], [true, false], [true, true]]) {
+  test('Codex 后台命令跨记忆开关复用同一连接并只续跑一次 ' + before + ' → ' + after, async t => {
+    const f = fixture(t, 'codex', true, true)
+    const setMemory = useMemories => f.request('memories', { input: { action: 'setSettings', useMemories } })
+    const checkMemory = async enabled => {
+      assert.equal(Boolean(f.prompts.at(-1).params.additionalContext?.fish_memory), enabled)
+      const endpoint = f.env().CHONKYFISH_MEMORY_SOCKET
+      if (!enabled && !endpoint) return
+      assert.ok(endpoint)
+      const socket = connectTool(endpoint)
+      socket.setEncoding('utf8')
+      socket.write(JSON.stringify({ command: 'memory_search', args: { subject: '编译' } }) + '\n')
+      let response = ''
+      for await (const chunk of socket) response += chunk
+      const result = JSON.parse(response)
+      assert.equal(result.ok, enabled)
+      if (enabled) assert.deepEqual(result.data, [])
+    }
+    setMemory(before)
+    await f.start('启动编译')
+    await checkMemory(before)
+    f.event('item/started', { item: f.command })
+    f.end()
+    await until(() => f.thread().status === 'background')
+    const [task] = f.thread().background
+    setMemory(after)
+    await f.start('现在检查文档')
+    assert.equal(f.children.length, 1)
+    assert.equal(f.thread().background[0].id, task.id)
+    await checkMemory(after)
+    f.end(2)
+    await until(() => f.thread().status === 'completed')
+    const done = { item: { ...f.command, aggregatedOutput: '编译结束', exitCode: 0, status: 'completed' } }
+    f.event('item/completed', done)
+    f.event('item/completed', done)
+    await until(() => f.prompts.length === 3)
+    assert.match(f.prompts[2].params.input[0].text, /编译结束/)
+    await checkMemory(after)
+    f.end(3)
+    await until(() => f.thread().status === 'completed')
+    assert.equal(f.thread().messages.find(m => m.id === task.id).status, 'completed')
+    assert.equal(f.thread().background, undefined)
+    assert.equal(f.children.length, 1)
+    assert.equal(f.prompts.length, 3)
+  })
+}
+
+test('Codex 后台自动续跑时压缩先整理已完成对话，闲置后只整理本轮最终回复', async t => {
+  const f = fixture(t, 'codex', true, true)
+  const status = () => f.request('snapshot').state.memoryStatus
+  await f.start('编译')
+  f.event('item/started', { item: f.command })
+  f.end()
+  await until(() => f.thread().status === 'background')
+  f.event('item/completed', { item: { ...f.command, aggregatedOutput: '自动结果', exitCode: 0, status: 'completed' } })
+  await until(() => f.prompts.length === 2)
+  f.event('item/completed', { item: { type: 'contextCompaction', id: 'compact' } }, 'turn2')
+  f.event('item/completed', { item: { type: 'agentMessage', id: 'progress', phase: 'commentary', text: '正在检查' } }, 'turn2')
+  f.event('item/completed', { item: { type: 'agentMessage', id: 'answer', phase: 'final_answer', text: '编译成功' } }, 'turn2')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  f.end(2)
+  await until(() => f.thread().status === 'completed' && !status().running)
+  assert.deepEqual(f.batches, [[{ role: 'user', text: '编译' }]])
+  assert.equal(status().hasPending, true)
+  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
+  t.mock.timers.reset()
+  await until(() => !status().running)
+  assert.deepEqual(f.batches, [[{ role: 'user', text: '编译' }], [{ role: 'assistant', text: '编译成功' }]])
+  assert.equal(status().hasPending, false)
+})
+
+test('Codex 后台唤醒后整理原始输入、已送达的用户插话和最终回复，排除自动结果', async t => {
+  const f = fixture(t, 'codex', true, true)
+  await f.start('编译')
+  f.event('item/started', { item: f.command })
+  f.end()
+  await until(() => f.thread().status === 'background')
+  f.event('item/completed', { item: { ...f.command, aggregatedOutput: '自动结果', exitCode: 0, status: 'completed' } })
+  await until(() => f.prompts.length === 2)
+  assert.match(f.prompts[1].params.input[0].text, /自动结果/)
+
+  const draft = '以后编译时也运行测试', inputId = randomUUID()
+  f.save(draft)
+  f.request('followUp', { threadId: f.threadId, turnId: f.thread().turnId, inputId, draft, mode: 'steer' })
+  await until(() => f.requests.some(r => r.method === 'turn/steer' && r.params.clientUserMessageId === inputId))
+  f.event('item/started', { item: { type: 'userMessage', id: 'added', clientId: inputId } }, 'turn2')
+  await until(() => f.thread().messages.some(m => m.role === 'user' && m.text === draft))
+  f.event('item/completed', { item: { type: 'agentMessage', id: 'answer', phase: 'final_answer', text: '测试通过' } }, 'turn2')
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  f.end(2)
+  await until(() => f.thread().status === 'completed')
+  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
+  t.mock.timers.reset()
+  await until(() => f.batches.length && !f.request('snapshot').state.memoryStatus.running)
+  assert.deepEqual(f.batches, [[{ role: 'user', text: '编译' }, { role: 'user', text: draft }, { role: 'assistant', text: '测试通过' }]])
+  assert.equal(f.request('snapshot').state.memoryStatus.hasPending, false)
+})
+
+for (const awaited of [false, true]) test(awaited
+  ? '等待后台命令和自动续跑结束后才整理其他会话'
+  : '转为常驻后台命令后唤醒其他会话已到期的记忆整理', async t => {
+  const f = fixture(t, 'codex', true, true)
+  const other = f.request('createThread', { projectId: f.thread().projectId, provider: 'codex' }).threadId
+  const status = () => f.request('snapshot').state.memoryStatus
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await f.start('周报改到周四', other)
+  f.end()
+  await until(() => f.thread(other).status === 'completed')
+  await f.start('启动命令')
+  f.event('item/started', { item: f.command }, 'turn2')
+  await until(() => f.thread().messages.length === 2)
+  if (awaited) await f.run('wait', f.command.processId)
+  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
+  t.mock.timers.reset()
+  assert.equal(status().running, false)
+  f.end(2)
+  await until(() => f.thread().status === 'background')
+  assert.equal(f.thread().backgroundWaiting, awaited)
+  if (awaited) {
+    assert.equal(status().running, false)
+    assert.deepEqual(f.batches, [])
+    f.event('item/completed', { item: { ...f.command, status: 'completed' } }, 'turn2')
+    await until(() => f.prompts.length === 3)
+    assert.equal(status().running, false)
+    f.end(3)
+  }
+  await until(() => f.batches.length && !status().running)
+  assert.deepEqual(f.batches, [[{ role: 'user', text: '周报改到周四' }]])
+  assert.equal(status().lastError, '')
+})
+
 test('后台任务停止只接受当前会话，终止对应的 Codex 进程且不续跑', async t => {
-  const f = fixture(t)
+  const f = fixture(t, 'codex', true, true)
   const turnId = await f.start('开始')
   f.event('item/started', { item: f.command })
   f.end()
   await until(() => f.thread().status === 'background')
+  assert.equal(f.request('snapshot').state.memoryStatus.hasPending, true)
   f.request('stopBackground', { threadId: f.threadId, turnId: 'stale' }, false)
   f.request('stopBackground', { threadId: f.threadId, turnId })
   await until(() => f.thread().status === 'cancelled')
+  assert.equal(f.request('snapshot').state.memoryStatus.hasPending, false)
   assert.deepEqual(f.requests.find(r => r.method.endsWith('/terminate')).params,
     { threadId: f.session, processId: f.command.processId })
   assert.equal(f.prompts.length, 1)
@@ -388,13 +537,15 @@ test('FishWait 批量标记已有的原生后台命令，未匹配 ID 不会创�
 })
 
 test('执行器在后台等待时断开，不重启 CLI 或重发初始提示', async t => {
-  const f = fixture(t)
+  const f = fixture(t, 'codex', true, true)
   await f.start('任务')
   f.event('item/started', { item:f.command })
   f.end()
   await until(() => f.thread().status === 'background')
+  assert.equal(f.request('snapshot').state.memoryStatus.hasPending, true)
   f.children[0].stdout.end()
   await until(() => f.thread().status === 'failed')
+  assert.equal(f.request('snapshot').state.memoryStatus.hasPending, false)
   assert.equal(f.thread().background, undefined)
   assert.equal(f.children.length, 1)
   assert.equal(f.prompts.length, 1)

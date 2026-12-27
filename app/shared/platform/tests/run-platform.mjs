@@ -60,6 +60,12 @@ try {
     const dirApproved = { dev: 3, ino: 12, file: false, directory: true, nlink: 2,
       size: 0, mtimeMs: 30, ctimeMs: 40 }
     assert.equal(sameWindowsPrivateIdentity(dirApproved, { ...dirApproved, mtimeMs: 55, ctimeMs: 60 }), true)
+    const current = await stat(root)
+    const directory = { dev: current.dev, ino: current.ino, nlink: current.nlink, file: false, directory: true }
+    assert.equal(sameWindowsPrivateIdentity(directory, current), true)
+    assert.equal(sameWindowsPrivateIdentity({ ...directory, ino: -1 }, current), false)
+    assert.equal(sameWindowsPrivateIdentity({ ...directory, directory: false, file: true }, current), false)
+    assert.equal(sameWindowsPrivateSnapshot(approved, undefined), false)
     const securitySource = await readFile(new URL('../windows-work-security.js', import.meta.url), 'utf8')
     assert.match(securitySource, /requireWindowsPrivateDirectory[\s\S]*?sameWindowsPrivateIdentity\(prior, after\)/)
     assert.doesNotMatch(securitySource, /requireWindowsPrivateDirectory[\s\S]*?sameWindowsPrivateSnapshot\(prior, after\)/)

@@ -47,10 +47,14 @@ export async function streamCompletion({ baseUrl, apiKey, model, messages, tools
     }
     let content = ''
     let finishReason = ''
+    let promptTokens
     let notifiedToolStart = false
     const calls = new Map()
     try {
       for await (const record of readSseRecords(response.body)) {
+        if (Number.isSafeInteger(record?.usage?.prompt_tokens) && record.usage.prompt_tokens > 0) {
+          promptTokens = record.usage.prompt_tokens
+        }
         const choice = record?.choices?.[0]
         if (!choice) continue
         const delta = choice.delta || {}
@@ -76,7 +80,7 @@ export async function streamCompletion({ baseUrl, apiKey, model, messages, tools
         }
         if (choice.finish_reason) finishReason = choice.finish_reason
       }
-      return { content, toolCalls: cleanToolCalls(calls), finishReason }
+      return { content, toolCalls: cleanToolCalls(calls), finishReason, ...(promptTokens && { promptTokens }) }
     } catch (error) {
       if (error?.name === 'AbortError' || signal?.aborted) throw error
       if (!content && calls.size === 0 && attempt < retries && isRetryableNetworkError(error)) {
@@ -88,6 +92,11 @@ export async function streamCompletion({ baseUrl, apiKey, model, messages, tools
       throw wrapped
     }
   }
+}
+
+export function contextOverflow(error) {
+  return [400, 413, 422].includes(error?.status) &&
+    /context_length_exceeded|maximum context length|context window (?:is )?(?:full|exceeded)|exceeds? (?:the )?(?:model.s )?(?:maximum )?context (?:length|window)/i.test(error.detail || '')
 }
 
 function toolsUnsupported(error) {
@@ -106,17 +115,38 @@ function toolsUnsupported(error) {
  *   onToolCall?: (call: object) => void,
  *   onToolResult?: (call: object, text: string) => void,
  *   refreshTools?: () => object[],            // 工具管理操作可能改变下一步可用的工具
+ *   contextPolicy?: object, // 仅替换本轮起始上下文，保留已执行的工具结果
  *   onMessage?: (message: object) => void,       // 每追加一条 assistant / tool 消息就回调
  *   fetchImpl?: typeof fetch, signal?: AbortSignal,
  * }} options
  * @returns {Promise<{ text: string, appended: Array<object>, steps: number }>}
  */
 export async function runToolLoop({
-  baseUrl, apiKey, model, messages, tools = [], refreshTools, executeTool, maxSteps = 8,
+  baseUrl, apiKey, model, messages, tools = [], refreshTools, executeTool, maxSteps = 8, contextPolicy,
   onDelta, onToolCallStart, onToolCall, onToolResult, onMessage, fetchImpl = fetch, signal,
 }) {
-  const history = [...messages]
+  let history = [...messages]
   const appended = []
+  let compacted = false
+  async function complete(options) {
+    async function compact(reason) {
+      const replacement = await contextPolicy.compact(reason)
+      if (!replacement) return false
+      compacted = true
+      history = [...replacement, ...appended]
+      return true
+    }
+    if (!compacted && contextPolicy?.due(history, options.tools)) await compact('threshold')
+    const request = () => streamCompletion({ baseUrl, apiKey, model, messages: history, fetchImpl, signal, onDelta, ...options })
+    let result
+    try { result = await request() }
+    catch (error) {
+      if (!contextPolicy || compacted || !contextOverflow(error) || signal?.aborted || !await compact('overflow')) throw error
+      result = await request()
+    }
+    if (result.promptTokens) contextPolicy?.observe(history, options.tools, result.promptTokens)
+    return result
+  }
   let activeTools = Array.isArray(tools) ? tools : []
   let useTools = true
   let text = ''
@@ -130,9 +160,9 @@ export async function runToolLoop({
     steps += 1
     let result
     try {
-      result = await streamCompletion({ baseUrl, apiKey, model, messages: history, tools: activeTools, fetchImpl, signal, onDelta, onToolCallStart })
+      result = await complete({ tools: activeTools, onToolCallStart })
     } catch (error) {
-      if (activeTools.length && toolsUnsupported(error)) {
+      if (activeTools.length && !contextOverflow(error) && toolsUnsupported(error)) {
         useTools = false
         activeTools = []
         steps -= 1
@@ -167,7 +197,7 @@ export async function runToolLoop({
     if (useTools && refreshTools) activeTools = refreshTools()
   }
   // 步数用完：再要一次不带工具的总结，避免以工具调用结尾。
-  const final = await streamCompletion({ baseUrl, apiKey, model, messages: history, tools: [], fetchImpl, signal, onDelta })
+  const final = await complete({ tools: [] })
   push({ role: 'assistant', content: final.content || '' })
   return { text: final.content || text, appended, steps: steps + 1 }
 }

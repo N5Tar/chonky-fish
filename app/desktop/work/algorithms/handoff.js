@@ -1,6 +1,7 @@
 // Adapted from T3 Code handoffBudget / ContextHandoffDelivery (MIT, see app/desktop/ui/work/T3-LICENSE.txt).
 import { DESKTOP } from '../../../../core/contracts/spec.js'
 import { decodeDraft, issuePrompt, promptText } from './composer.js'
+import { requiresNewTurn } from './follow-up.js'
 
 const limits = DESKTOP.work.handoff
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value))
@@ -18,7 +19,12 @@ export function handoffBudget(draft, readReply, usage, nativeBytes = 0) {
   return Math.max(0, Math.min(limits.tokenCap, limits.byteCap, window - native - current - reserve))
 }
 
-export const defersHistory = text => /^\s*\/[^\s/]+(?:\s|$)/u.test(text)
+export const defersHistory = requiresNewTurn
+
+// Both live replies and stored conversation history use the same precedence.
+export function finalReply(replies) {
+  return replies.findLast(reply => reply.phase === 'final_answer') ?? replies.findLast(reply => !reply.phase)
+}
 
 // The message table can split a single reply across rows. Charge its combined
 // size before choosing messages so a small trailing fragment can't be replayed.

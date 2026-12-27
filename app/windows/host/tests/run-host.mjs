@@ -90,7 +90,7 @@ test('independent local host, panel registration, streaming chat, recovery and n
     host = await startPageServer(options)
     assert.equal(host.hostMode.sharedWithDsh, false)
     assert.deepEqual(host.catalog.plugins.filter(p => p.status !== 'active').map(p => p.id).sort(),
-      ['connections.cua', 'work.cua', 'work.memories', 'work.notice'])
+      ['connections.cua', 'work.cua', 'work.notice'])
     await assert.rejects(startPageServer(options), /另一桌面宿主/)
     assert.equal((await get(routes.page, { headers: { Origin: 'https://example.invalid' } })).status, 403)
     assert.equal((await get(routes.page, { headers: { Origin: 'null' } })).status, 403)

@@ -7,7 +7,7 @@ import { cp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP } from '../../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../../core/contracts/spec.js'
 import { installerPath, shellConfig } from '../build.mjs'
 
 const root = fileURLToPath(new URL('../.build/', import.meta.url))
@@ -68,12 +68,24 @@ try {
   for (const path of ['node.exe', 'ChonkyFish.exe', 'resources/app/windows/voice.js', 'resources/app/windows/ui/index.html', 'resources/Welcome/welcome.js'])
     assert(existsSync(join(app, path)), path)
   const html = readFileSync(join(res, 'app/windows/ui/index.html'), 'utf8')
-  for (const id of ['findThread', 'draftHeading', 'startScratch', 'showBrowser', 'modelPicker'])
+  for (const id of ['findThread', 'draftHeading', 'startScratch', 'showBrowser', 'modelPicker', 'memorySettings'])
     assert.ok(html.includes('id="' + id + '"'), '缺少工作台组件 ' + id)
   for (const path of ['app/macos', 'app/desktop/ui/work/client.js', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/dsh/host', 'node_modules/esbuild', 'client.js', '.git']) assert(!existsSync(join(res, path)), path)
   assert(!readdirSync(res, { recursive: true }).some(file => /(^|[\\/])(\.env|tests|\.ai)([\\/]|$)|\.(sqlite|pem|key|pfx)$/i.test(file)))
   const env = { ...process.env, PATH: join(process.env.SystemRoot, 'System32'), TEMP: tmp, TMP: tmp, DSH_HOME: join(tmp, 'never-write') }
   for (const name of ['NODE_PATH', 'NODE_OPTIONS', 'DOTNET_ROOT', 'DOTNET_EXE', 'WEBVIEW2_USER_DATA_FOLDER']) delete env[name]
+  const guide = execFileSync(join(app,'node.exe'), [join(res, EPISODES.cli), 'guide'],
+    { cwd: res, windowsHide: true, env, encoding: 'utf8' })
+  assert.match(guide, /memory_search[\s\S]*memory_write[\s\S]*memory_update[\s\S]*memory_forget/)
+  assert.match(guide, /上一条答复.*最终答复/)
+  for (const file of ['app/desktop/pi-memory-extension.js', 'app/desktop/work/memories/companion-worker.js',
+    'app/desktop/work/memories/idle-extraction.js', 'app/desktop/work/memories/algorithms/idle.js',
+    'app/desktop/work/memories/extraction.js', 'app/desktop/work/memories/pending-inputs.js', 'app/desktop/work/memories/turn-access.js',
+    'app/desktop/work/memories/history.js',
+    'app/shared/storage/memory/episode-worker.js']) assert.ok(existsSync(join(res, file)), file)
+  for (const file of ['phase1.js', 'phase2.js', 'read.js', 'sources.js', 'diagnostics.js', 'algorithms/select.js'])
+    assert(!existsSync(join(res, 'app/desktop/work/memories', file)), file)
+  console.log('Bundled FishMemory, Pi extension and memory workers OK')
   execFileSync(join(app, 'node.exe'), ['--input-type=module', '-e', `
     import { matchesIssueSelection } from './app/desktop/work/algorithms/issue-selection.js'
     const markdown = '**选段** &amp; [链接](https://example.invalid)'
@@ -97,6 +109,8 @@ try {
   })
   console.log(log)
   assert.match(log, /Windows smoke test OK/)
+  assert.match(log, /Memory generator uses the local CLI default when unconfigured OK/)
+  assert.match(log, /Workbench memory default, pause and resume OK/)
   if (process.argv.includes('--codex')) {
     execFileSync(process.execPath, [fileURLToPath(new URL('../work/tests/run-installed-codex.mjs', import.meta.url)), app],
       { stdio: 'inherit', cwd: tmp, timeout: 90_000, windowsHide: true })

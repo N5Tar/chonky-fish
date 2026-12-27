@@ -37,10 +37,11 @@ export async function generateBranchName({ cwd, text, signal, runtime, models = 
 }
 
 export async function generateCodexText({ cwd, model, prompt, signal, runtime, field = 'text',
-  timeoutMs = work.branchNameTimeoutMs, throwOnError = false, onStep }) {
+  timeoutMs = work.branchNameTimeoutMs, throwOnError = false, onStep, memory }) {
   let dir
   try {
-    if (!isModelId(model) || /claude[\s_.:/-]*code/i.test(model)) {
+    // An empty picker value requests the CLI default. A branch always has a named model.
+    if ((model === '' ? field !== 'text' : !isModelId(model)) || /claude[\s_.:/-]*code/i.test(model)) {
       if (throwOnError) throw new Error('所选 Codex 模型不支持文本生成。')
       return null
     }
@@ -53,7 +54,7 @@ export async function generateCodexText({ cwd, model, prompt, signal, runtime, f
     const generated = await codexBranchNameOutput({
       cwd: cwd || dir, model, runtime, prompt: field === 'branch' ? prompt :
         'Return the requested text in the JSON field "text".\n' + prompt,
-      source: field === 'branch' ? 'branch_name' : 'text_generation', schema: schemaPath, output, signal: bounded, timeoutMs, onStep,
+      source: field === 'branch' ? 'branch_name' : 'text_generation', schema: schemaPath, output, signal: bounded, timeoutMs, onStep, memory,
     })
     if (!generated || bounded.aborted) {
       if (throwOnError) throw new Error(bounded.aborted ? 'Codex 文本生成超时或已取消。' : 'Codex CLI 版本或沙箱能力不支持隔离文本生成。')

@@ -60,26 +60,11 @@ static BOOL ValidWorkFlag(id value) {
     return value == (__bridge id)kCFBooleanTrue || value == (__bridge id)kCFBooleanFalse;
 }
 
-static BOOL ValidMemoryPath(id value) {
-    if (![value isKindOfClass:NSString.class] || [value length] > CHONKYFISH_WORK_MAX_PATH) return NO;
-    return [value rangeOfString:@"\\A[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\\.md\\z"
-        options:NSRegularExpressionSearch].location == 0;
-}
-
 static BOOL ValidMemoriesInput(NSDictionary *input) {
     NSString *action = input[@"action"];
     if (![action isKindOfClass:NSString.class]) return NO;
-    if ([@[@"status", @"runNow", @"reset"] containsObject:action]) return input.count == 1;
-    if ([action isEqual:@"readFile"]) return input.count == 2 && ValidMemoryPath(input[@"path"]);
-    if ([action isEqual:@"setSettings"]) {
-        if (input.count < 2 || input.count > 3) return NO;
-        for (id key in input) if (![@[@"action", @"useMemories", @"generateMemories"] containsObject:key]) return NO;
-        BOOL hasUse = input[@"useMemories"] != nil;
-        BOOL hasGenerate = input[@"generateMemories"] != nil;
-        return (hasUse || hasGenerate) && (!hasUse || ValidWorkFlag(input[@"useMemories"])) &&
-            (!hasGenerate || ValidWorkFlag(input[@"generateMemories"]));
-    }
-    return NO;
+    if ([@[@"status", @"reset", @"importHistory"] containsObject:action]) return input.count == 1;
+    return [action isEqual:@"setSettings"] && input.count == 2 && ValidWorkFlag(input[@"useMemories"]);
 }
 
 static BOOL ValidProviderID(id value);
@@ -1074,8 +1059,8 @@ static void (^NoticeHandler)(WorkNoticeKind);
         WKWebView *webView = _web;
         BOOL confirmed = ConfirmWorkAction(
             WorkL(@"重置全部工作台记忆？", @"Reset all Workbench memories?"),
-            WorkL(@"这会清空工作台记忆提炼记录与 MEMORY.md，将子智能体分工恢复为预置默认。原始会话记录会保留。",
-                  @"This clears workbench memory extractions and MEMORY.md and restores preset subagent roles. Original conversation history is preserved."),
+            WorkL(@"这会永久清空所有项目的工作台长期记忆。原始会话、角色设置和桌宠记忆会保留。",
+                  @"This permanently clears Workbench memories for all projects. Conversations, role settings and companion memories are kept."),
             WorkL(@"重置记忆", @"Reset Memories"), YES);
         BOOL current = self == CurrentWork && host == _host && webView == _web && WorkEnabled() &&
             [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_MEMORIES] &&

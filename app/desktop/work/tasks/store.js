@@ -7,7 +7,7 @@ import { classifyTaskComment, shouldAutoDispatch,
   transitionTaskStatus, canReportTaskStatus } from '../../../../core/modules/work-tasks/index.js'
 import { formatTaskComment, parseTaskComment } from '../../../../core/modules/work-tasks/algorithms/comment-signature.js'
 import { locked, now, reject } from '../database.js'
-import { redactSecrets } from '../memories/algorithms/redact.js'
+import { redactSecrets } from '../../../shared/adapters/memory/algorithms/redact.js'
 import { driverOf, providerId } from '../algorithms/provider-settings.js'
 import { isEffort, isModelId } from '../models.js'
 import { finalAnswer as fallbackFinalAnswer } from './algorithms/final-answer.js'
@@ -940,8 +940,6 @@ export function createTaskStore({ db, transaction, adapters, enabled = () => fal
         const changed = db.prepare("UPDATE workTask SET threadId=?,branch=?,deliveryBaseline=?,lastHandledCommentId=?,updatedAt=? WHERE id=? AND projectId=? AND threadId IS NULL AND status='inbox' AND remoteState='open' AND activeTurnId='' AND updatedAt=?")
           .run(context.threadId,branch,deliveryBaseline,latestCommentId,nowMs(),item.id,context.projectId,item.updatedAt)
         if (!changed.changes) reject('任务状态已变化，请重新读取后重试。','TASK_CONFLICT')
-        db.prepare("UPDATE thread SET memoryMode='disabled' WHERE id=?").run(context.threadId)
-        db.prepare('UPDATE turn SET memoryEligible=0 WHERE id=? AND threadId=?').run(context.turnId,context.threadId)
       })
       Object.assign(context,{taskId:item.id,dispatchLocked:true})
       push(); return {bound:true,task:task(getTask.get(item.id,context.projectId))}

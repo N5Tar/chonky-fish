@@ -46,6 +46,18 @@ export const SOCIAL = Object.freeze({
 /** agent preset 名：鱼鱼会话 =（cwd 在工作区内, header.agentPreset === 该值） */
 export const PRESET = 'chonkyfish'
 
+/** 统一的桌面长期记忆规格。桌宠与工作台各自持有独立的存储根目录。 */
+export const EPISODES = Object.freeze({
+  version: 1, root: 'companion-episodes', records: 'records', index: 'lookup.sqlite',
+  control: 'state.json', temporary: '.pending', extension: '.md',
+  history: 2, maxBytes: 32_768, maxField: 64, maxBody: 600, shortId: 12, busyMs: 3000,
+  maxQuery: 120, maxResults: 3,
+  workTool: 'work_memory_search', searchTool: 'memory_search',
+  workRoot: 'work-episodes', cli: 'FishMemory', socket: 'episode.sock', tempPrefix: 'cf-episode-',
+  maxTerms: 5, maxConditions: 4, batchChars: 6000, maxQuote: 600, maxPerMessage: 8,
+  extractionTimeoutMs: 90000, titleChars: 30, aclBatchChars: 24000,
+})
+
 /**
  * 插件 home 下的固定文件名。
  * events.db 是 SQLite 库；其它都是 UTF-8 JSON（写入一律 2 空格缩进 + 换行）。
@@ -230,14 +242,9 @@ export const DESKTOP = Object.freeze({
     branchOutput: 'branch-output.json',
     workStore: 'workspace.sqlite',
     workMemories: 'memories',
-    workMemoryDiagnostics: 'memory-diagnostics.jsonl',
     workMemoryFiles: Object.freeze({
-      summary: 'memory_summary.md',
       index: 'MEMORY.md',
-      raw: 'raw_memories.md',
-      rollouts: 'rollout_summaries',
       temporaryPrefix: '.chonkyfish-tmp-',
-      baseline: 'memory-baseline.json',
     }),
     workProviderKey: 'provider.key',
     workModelCacheSuffix: '-models.json',
@@ -293,7 +300,7 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 40,
+    schema: 44,
     tasks: Object.freeze({
       environment: Object.freeze({
         pollMs: 3000, timeoutMs: 120000, download: 'https://cli.github.com/',
@@ -319,31 +326,11 @@ export const DESKTOP = Object.freeze({
       ipcTimeoutMs: 30_000,
     }),
     memories: Object.freeze({
+      idleDelayMs: 5 * 60_000,
+      responseRetries: 1,
       roleHandbooksDirectory: 'role-handbooks',
       maxRoleHandbookBytes: 32_000,
-      idleDelayMs: 5 * 60_000,
-      incrementalThreadThreshold: 3,
-      incrementalCharThreshold: 12_000,
-      maxRolloutAgeDays: 30,
-      maxUnusedDays: 30,
-      phase1Concurrency: 3,
-      phase1BatchLimit: 6,
-      phase2TopN: 40,
-      retryBackoffMs: Object.freeze([5 * 60_000, 30 * 60_000, 2 * 3600_000]),
-      maxInputChars: 36_000,
       maxTokens: 8192,
-      maxSummaryBytes: 9_000,
-      maxRawMemoryBytes: 12_000,
-      maxMemoryMdBytes: 48_000,
-      maxSummaryMdBytes: 8_000,
-      timeoutMs: 90_000,
-      maxSlugChars: 64,
-      rolloutIdChars: 8,
-      maxCitations: 40,
-      maxCitationNoteChars: 240,
-      lookupSteps: 6,
-      maxDiffBytes: 4 * 1024 * 1024,
-      maxDiagnosticsBytes: 128 * 1024,
     }),
     issues: Object.freeze({ toolPageChars: 4000, maxNotes: 256, maxIssues: 512 }),
     scratch: Object.freeze({ words: 5, nameChars: 48, shortIdChars: 8 }),
@@ -528,7 +515,8 @@ export const DESKTOP = Object.freeze({
     envCaches: 'CHONKYFISH_STORAGE_CACHES',
   }),
   plugins: Object.freeze({
-    schema: 14,
+    schema: 15,
+    preEpisodesSchema: 14,
     preTasksSchema: 13,
     preCuaSchema: 12,
     preMcpSchema: 11,
@@ -571,9 +559,8 @@ export const DESKTOP = Object.freeze({
     uiComponentsJs: '/desktop/ui/components.js',
   }),
   chat: Object.freeze({
+    context: Object.freeze({ defaultWindow: 128000, reserveTokens: 16384, keepRecentTokens: 20000 }),
     maxToolSteps: 12,
-    contextEntries: 80,
-    maxEntries: 2000,
     maxToolResultChars: 16000,
     maxBodyBytes: 64 * 1024,
   }),
@@ -693,7 +680,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     enabled: true,
     maxContentChars: 50000,
   }),
-  /** 活跃会话索引和记忆目录。关闭后不监听、不注册 memory skill。 */
+  /** 桌面端控制桌宠长期记忆与工作台只读查询，DSH 使用自己的会话索引和技能。 */
   memory: Object.freeze({ enabled: true }),
   voice: DEFAULT_VOICE_CONFIG,
 })

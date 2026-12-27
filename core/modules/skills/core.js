@@ -160,7 +160,7 @@ function summary(state) {
 }
 
 /** Local knowledge only. Calls never publish, authorize actions, or verify claims. */
-export function createSkillService({ storage } = {}) {
+export function createSkillService({ storage, isVisible = () => true } = {}) {
   const required = ['ensureReady', 'listIds', 'read', 'exists', 'write'];
   if (!storage || required.some(method => typeof storage[method] !== 'function') || typeof storage.lockKey !== 'string' || !storage.lockKey) {
     throw new TypeError('createSkillService requires a skill storage port');
@@ -191,6 +191,7 @@ export function createSkillService({ storage } = {}) {
         catch { fail('INVALID_ARGUMENT', 'Invalid skill archive; no changes saved'); }
       }
       const id = input.action === 'list' ? null : skillId(archive ? archive.skillId : input.skillId);
+      if (id && !isVisible(id)) fail('NOT_FOUND', 'Skill is not available')
       return serialize(storage.lockKey, async () => {
         await storage.ensureReady();
         const guideRead = input.action === 'read' && input.section === 'guide';
@@ -201,6 +202,7 @@ export function createSkillService({ storage } = {}) {
         if (input.action === 'list') {
           const entries = [];
           for (const entryId of await listIds(storage)) {
+            if (!isVisible(entryId)) continue
             const state = await load(storage, entryId);
             if (state) entries.push(summary(state));
           }

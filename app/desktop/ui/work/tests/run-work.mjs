@@ -326,6 +326,58 @@ test('添加项目即进入空白输入，可切换执行器，反复新建不�
   assert.equal(restored.thread.provider, 'agy')
 })
 
+test('空白会话可在首发前关闭记忆，沿用草稿 ID 并等设置回执后再允许发送', async () => {
+  const { model, sent, state, reply } = fixture({ projects: [project], threads: [], providers })
+  const id = model.view().thread.id
+  assert.deepEqual(sent, [])
+  const change = model.setThreadMemoryMode(id, 'disabled')
+  const save = sent.shift()
+  assert.equal(save.type, 'saveSessionDraft')
+  assert.equal(save.threadId, id)
+  assert.equal(save.draft, '')
+  assert.deepEqual(sent, [])
+  const item = savedDraft(save)
+  state.threads.push(item)
+  reply(save)
+  await new Promise(resolve => setImmediate(resolve))
+  const mode = sent.shift()
+  assert.equal(mode.type, 'setThreadMemoryMode')
+  assert.equal(mode.threadId, id)
+  assert.equal(mode.mode, 'disabled')
+  model.editDraft('第一条')
+  assert.equal(model.view().canSend, false)
+  model.action('startTurn')
+  assert.deepEqual(sent, [])
+  item.memoryMode = 'disabled'
+  reply(mode)
+  await change
+  assert.equal(model.view().thread.memoryMode, 'disabled')
+  assert.equal(model.view().canSend, true)
+  model.action('startTurn')
+  const update = sent.shift()
+  item.draft = update.draft
+  reply(update)
+  assert.equal(sent[0].type, 'startTurn')
+  assert.equal(sent[0].threadId, id)
+})
+
+test('关闭记忆时切换会话，迟到的草稿回执不能修改任何会话的开关', async () => {
+  const { model, sent, state, reply } = fixture({ projects: [project], threads: [thread('a')], providers })
+  model.action('newSession')
+  model.editDraft('保留尚未发送的输入')
+  const change = model.setThreadMemoryMode(model.view().thread.id, 'disabled')
+  const save = sent.shift()
+  assert.equal(save.draft, '保留尚未发送的输入')
+  model.select('p', 'a')
+  state.threads.push(savedDraft(save))
+  reply(save)
+  await assert.rejects(change, /会话已变更/)
+  assert.equal(model.view().thread.id, 'a')
+  assert.deepEqual(sent, [])
+  model.select('p', save.threadId)
+  assert.equal(model.view().busy, false)
+})
+
 test('从标题切换项目移动当前草稿，从侧栏重选已有项目恢复最近正式会话', () => {
   const { model, sent, state, reply } = fixture({ projects: [project, secondProject], threads: [thread('a')], providers })
   model.action('newSession')

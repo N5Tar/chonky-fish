@@ -2,6 +2,8 @@
 
 状态：阶段 1–2 为既有设计，阶段 3 为本次新增设计，待实施验证。
 
+> 第 2、3、8、9 节涉及的两阶段记忆提炼和模型偏好自动同步已退役，下文仅保留设计沿革。当前实现见[桌面长期记忆](desktop-episodic-memory-design-v1.md)。角色绑定和工作手册仍由用户管理。
+
 适用范围：macOS / Windows 桌面端工作台（共用 `app/desktop/`，双端对等）  
 相关文档：[desktop-plugins-and-work-design-v1.md](desktop-plugins-and-work-design-v1.md)、[work-memories-design-v1.md](work-memories-design-v1.md)、[workbench-feature-parity.md](workbench-feature-parity.md)、[architecture-refactoring-design-v1.md](architecture-refactoring-design-v1.md)
 
@@ -50,10 +52,10 @@ flowchart LR
 ## 3. 记忆「模型使用偏好」与自动同步
 
 ### 3.1 扩展现有记忆流水线
-直接复用 [phase1.js](../app/desktop/work/memories/phase1.js) 与 [phase2.js](../app/desktop/work/memories/phase2.js)，不新建后台任务系统：
+直接复用 `phase1.js` 与 `phase2.js`，不新建后台任务系统：
 
 1. **防自回灌（先堵住输入污染）**：
-   - 在 [memories/algorithms/prompts.js](../app/desktop/work/memories/algorithms/prompts.js#L5) 将 `controls` 正则扩展为 `fish_(?:wait|visual|browser|memory|language|agents)`，确保 `<fish_agents>` 绝不进入 Stage 1 证据文本。
+   - 在 `memories/algorithms/prompts.js` 将 `controls` 正则扩展为 `fish_(?:wait|visual|browser|memory|language|agents)`，确保 `<fish_agents>` 绝不进入 Stage 1 证据文本。
 
 2. **Stage 1（单会话提炼）**：
    - SQLite v32 为 `turn` 补充 `selectedEffort TEXT`（由 `timeline.js` 在开轮时写入 `effort || null`）。
@@ -63,7 +65,7 @@ flowchart LR
 3. **Stage 2（全量整合）**：
    - `stage2Prompt` 传入当前精简的 `{ roles, providers }` 清单，确保模型复用既有角色 slug（如 `ui`、`review`）与真实注册提供方 ID。
    - `MEMORY.md` 保留可追溯的证据。执行绑定在 `agentRole` 中生效，角色经验写入对应工作手册。`memory_summary.md` 无需重复收录执行绑定或角色手册。
-   - [parse.js](../app/desktop/work/memories/algorithms/parse.js) 解析可选的 `modelPreferences`。阶段 3 将每项限定为已存在角色的执行绑定，即使通用 Markdown 的 `noOp` 为 `true`，也可独立更新绑定。
+   - `parse.js` 解析可选的 `modelPreferences`。阶段 3 将每项限定为已存在角色的执行绑定，即使通用 Markdown 的 `noOp` 为 `true`，也可独立更新绑定。
      ```json
      {
        "noOp": false,
@@ -80,7 +82,7 @@ flowchart LR
      }
      ```
    - 有证据的变更按角色增量提交。省略 `modelPreferences` 或返回空数组时保留现有绑定，未列出的角色也保留原值。后续有明确证据时，新绑定可覆盖先前设置，角色 ID、名称和职责继续由「子智能体分工」维护。
-   - [phase2.js](../app/desktop/work/memories/phase2.js) 在发布事务内仅同步 `(providerId, model, effort)`，同值跳过写入。显式清除绑定和恢复默认由既有设置或重置流程执行。阶段 3 替换原先由 Stage 2 全量覆盖角色表的逻辑。
+   - `phase2.js` 在发布事务内仅同步 `(providerId, model, effort)`，同值跳过写入。显式清除绑定和恢复默认由既有设置或重置流程执行。阶段 3 替换原先由 Stage 2 全量覆盖角色表的逻辑。
 
 ### 3.2 校验与自动合并（遵循架构 6.4，纯算法）
 落位 `app/desktop/work/memories/algorithms/model-preferences.js` 与 `app/desktop/work/algorithms/agent-routing.js`，由 `store.js` 向 `createMemories` 注入只读的提供方/模型校验回调：

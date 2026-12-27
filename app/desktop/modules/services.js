@@ -37,6 +37,9 @@ function installScheduleReadOnly(runtime, { resources }) {
   })
 }
 
+// Keep the retired memory handbook on disk without advertising it as an active skill.
+const desktopSkill = id => id !== 'memory'
+
 /** 只读模式下的技能查看：读文件，不注册工具、拒绝导入写入。 */
 function installSkillsReadOnly(runtime, { resources }) {
   const storage = createSkillFileStorage({
@@ -47,7 +50,7 @@ function installSkillsReadOnly(runtime, { resources }) {
     withMigrationWrite: resources.withMigrationWrite || (operation => operation()),
     withMigrationRead: resources.withMigrationRead || (operation => operation()),
   })
-  const service = createSkillService({ storage })
+  const service = createSkillService({ storage, isVisible: desktopSkill })
   return runtime.routes.register({
     kind: 'exact',
     path: resources.routes.skills,
@@ -88,7 +91,7 @@ export function skillsPlugin({ runtime, hostMode, ctx, resources, ready }) {
     installSkillsReadOnly(runtime, { resources })
     return
   }
-  return installSkills(ctx, { resources, ready })
+  return installSkills(ctx, { resources, ready, isVisible: desktopSkill })
 }
 
 export function perceptionPlugin({ ctx, resources, ready }) {

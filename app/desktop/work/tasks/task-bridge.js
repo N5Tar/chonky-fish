@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { turnToolBridge } from '../turn-tool-bridge.js'
 import { DESKTOP } from '../../../../core/contracts/spec.js'
 import { WorkError } from '../database.js'
-import { redactSecrets } from '../memories/algorithms/redact.js'
+import { redactSecrets } from '../../../shared/adapters/memory/algorithms/redact.js'
 
 const { files } = DESKTOP
 const denied = '任务工具当前不可用或本轮已结束。'

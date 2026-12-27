@@ -29,15 +29,17 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
   const edits = new Map()
   const errors = new Map()
   const waiters = new Set()
-  // 空白会话只在窗口中预留 ID。保存正文后由宿主快照接管，首发受理后沿用同一 ID。
+  // 空白会话只在窗口中预留 ID。保存草稿或设置后由宿主快照接管，首发沿用同一 ID。
   const local = new Map()
+  const changingDraftMemory = new Set()
   let openedPreview = ''
   const project = () => state.projects.find(item => item.id === projectId)
   const stored = id => state.threads.find(item => item.id === id)
   const findThread = id => stored(id) || local.get(id)
   const textOf = item => edits.get(item?.id)?.draft ?? item?.draft ?? ''
   const outstanding = () => [...pending.values(), ...queue]
-  const busy = () => outstanding().some(task => blocking(task) && (task.body.threadId ?? task.movingDraftId ?? null) === threadId)
+  const busy = () => changingDraftMemory.has(threadId) ||
+    outstanding().some(task => blocking(task) && (task.body.threadId ?? task.movingDraftId ?? null) === threadId)
   const waitingSend = id => outstanding().find(item => submitting(item) && item.body.threadId === id)
 
   function thread() {
@@ -167,6 +169,17 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     for (const id of edits.keys()) save(id)
     if (!pending.size && !queue.length) return Promise.resolve(!edits.size)
     return new Promise(resolve => waiters.add(resolve))
+  }
+
+  // Persist the current draft without starting a turn. Navigation while saving
+  // cancels the dependent action, even if the same draft is selected again.
+  async function persistSelectedDraft(id) {
+    const selected = selection
+    if (!edits.has(id)) editDraft(textOf(thread()))
+    await flush()
+    if (!ready || selected !== selection || threadId !== id || !stored(id)) {
+      throw new Error('会话已变更或草稿未保存，请核对后重试。')
+    }
   }
 
   function activate(nextProject, nextThread) {
@@ -800,32 +813,35 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
       return reply.data
     },
     async setThreadMemoryMode(id, mode) {
-      if (!ready || !stored(id) || !['enabled', 'disabled'].includes(mode)) throw new Error('当前会话已不可用。')
-      const requestId = prefix + '-' + ++serial
-      const reply = await new Promise(resolve => {
-        reads.set(requestId, { resolve })
-        try { post({ type: 'setThreadMemoryMode', threadId: id, mode, requestId }) }
-        catch { reads.delete(requestId); resolve(null) }
-      })
-      if (!reply?.ok) throw new Error(reply?.error || '工作台连接已断开。')
-      if (validState(reply.state)) {
-        apply(reply.state)
+      const current = thread()
+      if (!ready || !current || current.id !== id || !['enabled', 'disabled'].includes(mode)) throw new Error('当前会话已不可用。')
+      // The first send must wait until the host has applied the draft's setting.
+      if (current.isDraft) {
+        changingDraftMemory.add(id)
+        changed('status')
+      }
+      try {
+        if (local.has(id)) await persistSelectedDraft(id)
+        const requestId = prefix + '-' + ++serial
+        const reply = await new Promise(resolve => {
+          reads.set(requestId, { resolve })
+          try { post({ type: 'setThreadMemoryMode', threadId: id, mode, requestId }) }
+          catch { reads.delete(requestId); resolve(null) }
+        })
+        if (!reply?.ok) throw new Error(reply?.error || '工作台连接已断开。')
+        if (validState(reply.state)) apply(reply.state)
+        return reply.data
+      } finally {
+        changingDraftMemory.delete(id)
         changed()
       }
-      return reply.data
     },
     async issues(input, sourceId) {
       if (!ready || !state.issues) throw new Error('议题插件不可用。')
       if (sourceId) {
-        const selected = selection
         if (threadId !== sourceId) throw new Error('当前会话已变更。')
-        // An empty draft has a client UUID only. Persist it before linking,
-        // without starting a turn, and never retarget after navigation.
-        if (local.has(sourceId)) {
-          if (!edits.has(sourceId)) editDraft(textOf(thread()))
-          await flush()
-        }
-        if (!ready || !state.issues || selected !== selection || !stored(sourceId)) {
+        if (local.has(sourceId)) await persistSelectedDraft(sourceId)
+        if (!state.issues || !stored(sourceId)) {
           throw new Error('会话已变更或草稿未保存，请核对后重试。')
         }
       }

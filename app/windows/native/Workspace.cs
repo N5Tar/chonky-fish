@@ -255,43 +255,16 @@ internal sealed partial class Workspace : Grid, IDisposable
             Browser.PostWebMessageAsJson(JsonSerializer.Serialize(message));
     }
 
-    private static bool ValidMemoryFile(JsonElement value, int maxPathChars)
-    {
-        if (value.ValueKind != JsonValueKind.String) return false;
-        string? path = value.GetString();
-        if (path is null || path.Length > maxPathChars || !path.EndsWith(".md", StringComparison.Ordinal)) return false;
-        string stem = path[..^3];
-        if (stem.Length == 0 || stem.StartsWith("/", StringComparison.Ordinal) ||
-            stem.EndsWith("/", StringComparison.Ordinal) || stem.Contains("//", StringComparison.Ordinal)) return false;
-        foreach (char character in stem)
-        {
-            if (!(character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-' or '/')) return false;
-        }
-        return true;
-    }
-
-    private static bool ValidMemoriesRequest(JsonElement message, int maxPathChars)
+    private static bool ValidMemoriesRequest(JsonElement message)
     {
         if (message.ValueKind != JsonValueKind.Object || message.EnumerateObject().Count() != 3 ||
             !message.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Object ||
             !input.TryGetProperty("action", out var actionValue) || actionValue.ValueKind != JsonValueKind.String)
             return false;
         string? action = actionValue.GetString();
-        if (action is "status" or "runNow" or "reset") return input.EnumerateObject().Count() == 1;
-        if (action == "readFile") return input.EnumerateObject().Count() == 2 &&
-            input.TryGetProperty("path", out var path) && ValidMemoryFile(path, maxPathChars);
-        if (action != "setSettings") return false;
-        int count = input.EnumerateObject().Count();
-        if (count is < 2 or > 3) return false;
-        bool hasSetting = false;
-        foreach (var property in input.EnumerateObject())
-        {
-            if (property.Name == "action") continue;
-            if (property.Name is not ("useMemories" or "generateMemories") ||
-                property.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return false;
-            hasSetting = true;
-        }
-        return hasSetting;
+        if (action is "status" or "reset" or "importHistory") return input.EnumerateObject().Count() == 1;
+        return action == "setSettings" && input.EnumerateObject().Count() == 2 &&
+            input.TryGetProperty("useMemories", out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False;
     }
 
     private static bool ValidAgentRolesRequest(JsonElement message)
@@ -370,8 +343,8 @@ internal sealed partial class Workspace : Grid, IDisposable
         try
         {
             bool confirmed = !smoke && MessageBox.Show(Window.GetWindow(this),
-                L("这会清空工作台记忆提炼记录与 MEMORY.md，将子智能体分工恢复为预置默认。原始会话记录会保留。",
-                  "This clears workbench memory extractions and MEMORY.md and restores preset subagent roles. Original conversation history is preserved."),
+                L("这会永久清空所有项目的工作台长期记忆。原始会话、角色设置和桌宠记忆会保留。",
+                  "This permanently clears Workbench memories for all projects. Conversations, role settings and companion memories are kept."),
                 L("重置全部工作台记忆？", "Reset all Workbench memories?"),
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
             bool current = confirmed && memoryResetRequest == requestId && child == worker && CanPrompt &&
@@ -422,7 +395,7 @@ internal sealed partial class Workspace : Grid, IDisposable
             var requestId = msg.GetProperty("requestId").GetString();
             if (string.IsNullOrEmpty(requestId) || requestId.Length > limits.GetProperty("maxRequestIdChars").GetInt32()
                 || requestId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or ':' or '.'))) return;
-            if ((type == "memories" && !ValidMemoriesRequest(msg, limits.GetProperty("maxPathChars").GetInt32())) ||
+            if ((type == "memories" && !ValidMemoriesRequest(msg)) ||
                 (type == "agentRoles" && !ValidAgentRolesRequest(msg)) ||
                 (type == "setThreadMemoryMode" && !ValidThreadMemoryMode(msg)))
             {
@@ -673,6 +646,8 @@ internal sealed partial class Workspace : Grid, IDisposable
         await VerifyAsync("document.querySelector('#projects').textContent.includes('整理项目中的待办事项')");
         await Browser.ExecuteScriptAsync("document.querySelector('#settings').click();document.querySelector('[data-setting=providers]').click()");
         await VerifyAsync("!!document.querySelector('.pr-refresh:enabled') && !document.querySelector('.pr-account .pr-actions button:disabled')");
+        await VerifyAsync("document.querySelector('.tg [role=combobox][aria-label=记忆整理模型]')?.textContent.includes('自动 · 本机默认模型') && !document.querySelector('.tg [aria-label=测试记忆整理]')");
+        Console.WriteLine("Memory generator uses the local CLI default when unconfigured OK");
         await Browser.ExecuteScriptAsync("document.querySelector('.pr-new').click()");
         await VerifyAsync("document.querySelectorAll('.pr-add button[aria-pressed]').length === 5 && !!document.querySelector('.pr-add input[name=name]:enabled') && !!document.querySelector('.pr-add input[name=path]')");
         await VerifyAsync("!!window.webkit?.messageHandlers?.fishAppearance && !!window.webkit.messageHandlers.workDictation && !document.querySelector('#dictate').hidden");
@@ -697,6 +672,13 @@ internal sealed partial class Workspace : Grid, IDisposable
         await Browser.ExecuteScriptAsync("document.querySelector('[data-setting=mcp]').click()");
         await VerifyAsync("document.querySelector('[data-panel=mcp] .mc-meta')?.textContent.includes('仅对工作台会话生效')");
         Console.WriteLine("MCP settings and work scope OK");
+        await Browser.ExecuteScriptAsync("document.querySelector('[data-setting=memories]').click()");
+        await VerifyAsync("!!document.querySelector('.memory-toggle input:enabled:checked') && !!document.querySelector('.memory-plugin-state[data-enabled=true]')");
+        await Browser.ExecuteScriptAsync("document.querySelector('.memory-toggle input').click()");
+        await VerifyAsync("!!document.querySelector('.memory-toggle input:enabled:not(:checked)') && !!document.querySelector('.memory-plugin-state[data-enabled=false]')");
+        await Browser.ExecuteScriptAsync("document.querySelector('.memory-toggle input').click()");
+        await VerifyAsync("!!document.querySelector('.memory-toggle input:enabled:checked') && !!document.querySelector('.memory-plugin-state[data-enabled=true]') && !document.querySelector('.memory-error')");
+        Console.WriteLine("Workbench memory default, pause and resume OK");
         await Browser.ExecuteScriptAsync("document.querySelector('#workSettings').close()");
         await Browser.ExecuteScriptAsync("document.dispatchEvent(new KeyboardEvent('keydown',{key:'n',code:'KeyN',ctrlKey:true,bubbles:true,cancelable:true}))");
         await VerifyAsync("document.querySelector('#newThreadPicker').open");

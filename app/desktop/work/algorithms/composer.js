@@ -2,6 +2,9 @@
 // travels on the work pipe. Text typed or pasted into the editor cannot
 // manufacture a file reference.
 import { citationMark, validCitations, plainDraftText, expandCitations } from './citations.js'
+// Only standalone protocol actions bypass ordinary prompt construction.
+export const isCompactCommand = text => text.trim() === '/compact'
+export const isNativeCommand = text => isCompactCommand(text) || text.trim() === '/help'
 const separator = '\x1efish-files:'
 // Workbench metadata uses native local paths in both the renderer and worker.
 export const drivePath = path => (globalThis.process?.platform === 'win32' || globalThis.navigator?.platform === 'Win32') &&
@@ -83,9 +86,8 @@ export function rebindDraft(draft, threadId, { hasReply, hasCitation }, maxChars
       if (hasCitation(entry.citation.messageId)) {
         kept.push({ offset: pos, citation: { ...entry.citation, threadId } })
       } else {
-        const fallback = entry.citation.comment
-          ? entry.citation.text + '\n批注：' + entry.citation.comment
-          : entry.citation.text
+        // Only the comment belongs to the user when the fork loses the assistant source.
+        const fallback = entry.citation.comment || ''
         text = text.slice(0, pos) + fallback + text.slice(pos + 1)
         shift += fallback.length - 1
       }

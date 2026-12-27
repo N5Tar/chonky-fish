@@ -22,13 +22,15 @@ const { windowsPlugins } = await use('app/windows/host/plugins.js')
 const { createPluginHost, createPluginGrantReader } = await use('app/desktop/plugin-host.js')
 const { windowsWorkPlugins } = await use('app/windows/work/session.js')
 const { encodeDraft } = await use('app/desktop/work/algorithms/composer.js')
+const { companionWorkSearch } = await use('app/desktop/work/memories/companion-read.js')
 const { requireWindowsPrivateDirectory } = await use('app/shared/platform/windows-work-security.js')
 const temp = mkdtempSync(join(tmpdir(), 'cf-work-smoke-'))
 const text = '这是一条本地模拟回复。'
-const prompt = '本地工作台测试 ' + randomUUID()
+const fact = { topic: 'badge', action: 'color', body: 'The badge should be violet.' }
+const prompt = '本地工作台测试 ' + randomUUID() + ' 请记住 ' + fact.body
 let invoked = false, received = false, writeRequested = false
 let matched = false, quoted = false, replies = 0
-let rejectModel = false, lastModel, browserContext, resumedTool
+let rejectModel = false, lastModel, browserContext, memoryContext, resumedTool
 const server = createServer(async (req, res) => {
   if (req.method !== 'POST' || req.url !== '/v1/responses') {
     res.writeHead(404).end()
@@ -53,6 +55,7 @@ const server = createServer(async (req, res) => {
   if (!invoked && body.includes(prompt)) {
     matched = true
     browserContext = JSON.stringify(request.input).includes('use ' + DESKTOP.files.workBrowser)
+    memoryContext = ['CHONKYFISH_MEMORY', 'memory_search', 'memory_write', 'memory_forget'].every(key => body.includes(key))
   }
   if (body.includes('恢复原会话')) resumedTool ??= !!request.tools?.some(t => t.name === DESKTOP.files.workBrowser)
   if (body.includes('shared notes') && body.includes('CHONKYFISH_ISSUE') &&
@@ -65,7 +68,8 @@ const server = createServer(async (req, res) => {
     if (!tools.some(t => t.name === name)) return res.writeHead(400).end('Missing tool ' + name)
     const call = invoked ? 'write' : 'browser'
     const args = invoked ? { [shell === 'exec_command' ? 'cmd' : 'command']:
-      "Set-Content -LiteralPath './write-check.txt' -Value 'verified-write' -Encoding ascii" }
+      "Set-Content -LiteralPath './write-check.txt' -Value 'verified-write' -Encoding ascii\n" +
+      `'${JSON.stringify(fact)}' | & $env:CHONKYFISH_NODE $env:CHONKYFISH_MEMORY memory_write -` }
       : { operation: 'status' }
     writeRequested = invoked
     invoked = true
@@ -140,6 +144,7 @@ try {
   assert(parent.catalog.active.includes('work.details'))
   assert(parent.catalog.active.includes('work.browser.automation'))
   assert(parent.catalog.active.includes('work.mcp'))
+  assert(parent.catalog.active.includes('work.memories'))
   parent.setEnabled({ id: 'work.details', enabled: true, revision: parent.catalog.revision })
   await parent.close()
   parent = createPluginHost({ directory, definitions })
@@ -226,6 +231,7 @@ try {
   assert.equal(readFileSync(managed, 'utf8'), 'ready')
   console.log('Both CLI-native and workbench-managed MCP servers started and completed a local work turn')
   assert(browserContext, 'Missing embedded browser instructions')
+  assert(memoryContext, 'Missing project memory tools on the first signed CLI request')
   assert(writeRequested)
   assert.equal(readFileSync(join(path, 'write-check.txt'), 'utf8').trim(), 'verified-write')
   console.log('Signed Codex dynamic browser tool, turn routing and project file write OK')
@@ -245,6 +251,11 @@ try {
   // Resume the same thread after a cold restart, then reuse its parked CLI.
   child.stdin.end()
   await exited
+  const search = companionWorkSearch(directory, { enabled: () => true })()
+  const hits = await search('badge')
+  assert.deepEqual(hits.map(hit => hit.excerpt), [fact.body])
+  assert.equal(hits[0].id, undefined)
+  console.log('Signed Codex FishMemory write and cold companion readback OK')
   rmSync(marker)
   launchHost()
   state = (await request('snapshot')).state

@@ -41,21 +41,11 @@ try {
     VALUES('migration-task','migration-project','github','github.com','acme/repo','1','Legacy task','inbox','migration-thread',?)`).run(Date.now())
   migratedDb.prepare(`INSERT INTO workTask(id,projectId,adapter,remoteHost,remoteRef,externalId,title,status,threadId,updatedAt)
     VALUES('migration-task-duplicate','migration-project','github','github.com','acme/repo','2','Duplicate owner','inbox','migration-thread',?)`).run(Date.now()+1)
-  migratedDb.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt,memoryEligible) VALUES('migration-turn','migration-thread','input-legacy','codex','completed',?,?,1)")
-    .run(new Date().toISOString(),new Date().toISOString())
-  migratedDb.prepare("INSERT INTO memoryStage1(threadId,status,sourceTurnId,sourceUpdatedAt,rawMemory) VALUES('migration-thread','succeeded','migration-turn',?,'legacy memory')")
-    .run(new Date().toISOString())
   migratedDb.exec('PRAGMA user_version=37')
   opened.close(); opened = undefined
   opened = openDatabase(directory)
-  assert.equal(opened.db.prepare('SELECT memoryMode FROM thread WHERE id=?').get('migration-thread').memoryMode,'disabled',
-    'v39 migration disables memory for existing task-bound sessions')
-  assert.equal(opened.db.prepare('SELECT memoryEligible FROM turn WHERE id=?').get('migration-turn').memoryEligible,0,
-    'old completed task turns stay ineligible after a session opt-in')
-  assert.equal(opened.db.prepare('SELECT count(*) count FROM memoryStage1 WHERE threadId=?').get('migration-thread').count,0,
-    'historical task-session memory staging is removed')
-  opened.db.prepare("UPDATE thread SET memoryMode='enabled' WHERE id='migration-thread'").run()
-  assert.equal(opened.db.prepare('SELECT memoryEligible FROM turn WHERE id=?').get('migration-turn').memoryEligible,0)
+  assert.equal(opened.db.prepare('SELECT memoryMode FROM thread WHERE id=?').get('migration-thread').memoryMode,'enabled',
+    'deduplicating task bindings preserves the thread memory setting')
   assert.equal(opened.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
   assert.equal(opened.db.prepare("SELECT count(*) count FROM sqlite_schema WHERE name='work_task_unique_thread'").get().count,1)
   assert.equal(opened.db.prepare("SELECT threadId FROM workTask WHERE id='migration-task'").get().threadId,null,

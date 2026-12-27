@@ -58,6 +58,7 @@ export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
       __USAGE_LIMITS_REFRESH_MS__: String(DESKTOP.work.usage.limitsRefreshMs),
       __WORK_COMPOSER__: JSON.stringify(DESKTOP.work.composer),
       __WORK_TITLE_CHARS__: String(DESKTOP.work.maxTitleChars),
+      __MEMORY_IDLE_MINUTES__: String(DESKTOP.work.memories.idleDelayMs / 60_000),
       __PROVIDER_ID_LENGTH__: String(DESKTOP.work.providerSettings.name),
       __PROVIDER_COLOR__: JSON.stringify(DESKTOP.work.providerSettings.accent),
       __PROVIDER_REFRESH_MS__: String(DESKTOP.work.providerSettings.refreshMs),

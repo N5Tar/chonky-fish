@@ -4,7 +4,8 @@
  *
  * 全权限执行：按启动用户权限直接运行，没有沙箱或交互确认，仅保留超时、输出截断与取消保护。
  */
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { DESKTOP } from '../../../core/contracts/spec.js'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, resolve } from 'node:path'
@@ -310,11 +311,11 @@ function createBashTool({ workspace, defaultTimeoutMs, maxTimeoutMs }) {
       const shell = process.platform === 'win32'
         ? (process.env.COMSPEC || 'cmd.exe')
         : (existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh')
-      const shellArgs = process.platform === 'win32' ? ['/d', '/s', '/c', command] : ['-c', command]
-
       return new Promise(resolveRun => {
-        const child = spawn(shell, shellArgs, {
-          cwd,
+        // Let Node quote the whole /s /c command. Quoting each argument
+        // separately sends literal backslashes before embedded quotes to cmd.
+        const child = spawn(command, {
+          cwd, shell, windowsHide: true,
           detached: process.platform !== 'win32',
           stdio: ['ignore', 'pipe', 'pipe'],
         })
@@ -328,7 +329,18 @@ function createBashTool({ workspace, defaultTimeoutMs, maxTimeoutMs }) {
         let settled = false
         let killGrace = null
 
+        let stopping = false
         const terminateTree = () => {
+          if (stopping || settled) return
+          stopping = true
+          if (process.platform === 'win32' && child.pid && process.env.SystemRoot) {
+            if (child.exitCode !== null || child.signalCode !== null) return
+            execFile(resolve(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'],
+              { windowsHide: true, timeout: DESKTOP.work.terminateMs }, error => {
+                if (error && !settled) child.kill()
+              })
+            return
+          }
           if (process.platform !== 'win32' && child.pid) {
             try { process.kill(-child.pid, 'SIGTERM') } catch { /* ignore */ }
           }

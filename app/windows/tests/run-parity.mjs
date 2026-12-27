@@ -5,7 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Script } from 'node:vm'
-import { DESKTOP } from '../../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../../core/contracts/spec.js'
+import { episodeTools, workEpisodeTools } from '../../../core/modules/memory/episode-tools.js'
 import { workPlugins, windowsWorkPlugins } from '../../desktop/work/manifest.js'
 import { windowsPlugins } from '../host/plugins.js'
 import { buildWorkPage } from '../../desktop/ui/work/build.mjs'
@@ -114,6 +115,36 @@ try {
   const winHost = readFileSync(new URL('../work/host.js', import.meta.url), 'utf8')
   assert.match(winHost, /includes\('work\.details'\)[\s\S]*CHONKYFISH_WORK_PANEL = panel/)
   console.log('PASS FishPanel 工具构建、命令帮助与双端插件授权')
+
+  const memoryPath = join(taskDir, EPISODES.cli)
+  if (process.platform !== 'win32') assert.ok(statSync(memoryPath).mode & 0o111)
+  const help = name => execFileSync(process.execPath, [memoryPath, 'guide', ...(name ? [name] : [])], { encoding: 'utf8' })
+  const memoryGuide = help()
+  // The optional speaker selector only applies to workbench quotations.
+  const contract = tools => JSON.parse(JSON.stringify(tools, (key, value) => key === 'description' ? undefined : value))
+  const common = contract(workEpisodeTools)
+  for (const { function: fn } of common) {
+    if (!['memory_write', 'memory_update', 'memory_skip'].includes(fn.name)) continue
+    assert.deepEqual(fn.parameters.properties.sourceRole.enum, ['user', 'assistant'])
+    assert(!fn.parameters.required.includes('sourceRole'))
+    delete fn.parameters.properties.sourceRole
+  }
+  assert.deepEqual(common, contract(episodeTools))
+  for (const { function: tool } of workEpisodeTools) {
+    assert.ok(memoryGuide.includes(tool.name + ' ' + tool.description))
+    for (const field of Object.values(tool.parameters.properties)) {
+      if (field.description) assert.ok(memoryGuide.includes(field.description))
+    }
+  }
+  assert.match(help('memory_write'), /上一条答复.*最终答复/)
+  assert.doesNotMatch(memoryGuide, /只写用户提供的信息/)
+  assert.ok(!help(EPISODES.searchTool).includes('memory_forget'))
+  assert.match(macHost, /CHONKYFISH_PLUGIN_WORK_MEMORIES[\s\S]*CHONKYFISH_WORK_MEMORY_TOOL/)
+  assert.match(macNative, /CHONKYFISH_PLUGIN_WORK_MEMORIES/)
+  assert.match(winHost, /includes\('work\.memories'\)[\s\S]*CHONKYFISH_WORK_MEMORY = tool/)
+  assert.match(winNative, /"memories" => [^\n]+grants\.Contains\("work\.memories"\)/)
+  assert.equal(workPlugins.find(item => item.id === 'work.memories').defaultEnabled, true)
+  console.log('PASS FishMemory 共享工具契约、默认启用与双端授权')
 
   const welcomeDir = join(root, 'welcome')
   const winWelcomeBridge = readFileSync(new URL('../ui/welcome.js', import.meta.url), 'utf8')

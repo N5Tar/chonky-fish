@@ -3,14 +3,16 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
 import { openWorkspace } from '../store.js'
 import { contextMeter } from '../../ui/work/algorithms/context.js'
 import { textReply } from '../agy-text-generation.js'
 import { ProtocolError } from '../protocol/rpc.js'
 import { generatorApi } from '../text-api.js'
+import { textGeneration } from '../text-generation.js'
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'fish-text-tests-')))
@@ -71,6 +73,7 @@ test('title runs once, compaction remains one item, window follows the thread an
   await f.send('描述任务')
   assert.equal(f.thread().title,'测试标题')
   assert.equal(f.generated[0].provider,'codex')
+  assert.equal('memory' in f.generated[0], false)
   assert.deepEqual(f.thread().contextUsage,{used:1234,size:16000})
   const steps = f.thread().messages.filter(item=>item.kind==='compaction')
   assert.equal(steps.length,1)
@@ -106,6 +109,153 @@ test('辅助生成器可以保存和测试未出现在缓存中的 CLI 模型', 
   await f.generator('select', { name: 'title', ...chosen, model: '' }, false)
 })
 
+function memoryGenerator(t, options) {
+  const db = new DatabaseSync(':memory:')
+  db.exec(`CREATE TABLE textGenerator(id TEXT PRIMARY KEY, name TEXT, kind TEXT, endpoint TEXT, secret BLOB, models TEXT);
+    CREATE TABLE textTask(task TEXT PRIMARY KEY, provider TEXT, model TEXT)`)
+  const generator = textGeneration({ db, transaction: fn => fn(), push() {}, ...options })
+  t.after(() => { generator.close(); db.close() })
+  return generator
+}
+
+test('记忆整理按全局配置选择专用模型或文本生成模型，失败不改用会话模型', async t => {
+  const generated = [], calls = []
+  let available = true
+  const generator = memoryGenerator(t, {
+    inspect: () => ({ enabled: true, available }),
+    runner: { generateText(input) { generated.push([input.provider, input.model]); return 'CLI' } },
+  })
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/models')) return Response.json({ data: [{ id: 'tiny' }] })
+    calls.push(JSON.parse(options.body))
+    if (!available) return new Response(null, { status: 503 })
+    return Response.json({ choices: [{ message: { content: 'API' } }] })
+  })
+  const select = (name, provider, model) => generator.handle({ op: 'select', name, provider, model })
+  const run = (provider, model) => generator.runPrompt('memory', '用户原话', { provider, model, projectId: 'p' })
+  const { connected } = await generator.handle({ op: 'connect', kind: 'compatible', name: 'test',
+    endpoint: 'https://example.test/v1', key: '' })
+  // A connected API is not selected until the user assigns a purpose.
+  assert.equal(await run('agy', 'session'), 'CLI')
+  assert.deepEqual(generated, [['codex', '']])
+  const initial = await select('title', connected, 'tiny')
+  assert.equal(initial.selections.memory, null)
+  assert.equal(await run('codex.lab', 'one'), 'API')
+  assert.equal(await run('grok', 'unsupported'), 'API')
+  assert.deepEqual(calls[0], { model: 'tiny', messages: [{ role: 'user', content: '用户原话' }] })
+  assert.deepEqual(calls[1], calls[0])
+  available = false
+  await assert.rejects(run('codex', 'one'), /503/)
+  assert.equal(generated.length, 1)
+  available = true
+  await select('memory', 'agy', 'selected')
+  assert.equal(await run('codex', 'one'), 'CLI')
+  assert.deepEqual(generated.at(-1), ['agy', 'selected'])
+  available = false
+  assert.equal(await run('codex', 'one'), undefined)
+  assert.equal(generated.length, 2)
+  assert.equal(calls.length, 3)
+  available = true
+  await select('title', 'codex.lab', 'title')
+  await select('memory', connected, 'tiny')
+  assert.equal(await run('grok', 'unsupported'), 'API')
+  available = false
+  await assert.rejects(run('codex', 'one'), /503/)
+  assert.equal(generated.length, 2)
+  available = true
+  await select('memory', null)
+  assert.equal(await run('codex', 'three'), 'CLI')
+  assert.deepEqual(generated.at(-1), ['codex.lab', 'title'])
+  await select('title', null)
+  assert.equal(await run('agy', 'three'), 'CLI')
+  assert.deepEqual(generated.at(-1), ['codex', ''])
+  await assert.rejects(select('memory', 'grok', 'unsupported'), /不支持独立文本生成/)
+})
+
+test('未配置时按登记顺序选择已启用的内置文本 CLI，项目仅校验可用性', async t => {
+  const generated = []
+  let codex = { enabled: true, checking: true }, agy = { enabled: true, available: true }
+  const generator = memoryGenerator(t, {
+    inspect(id, project) {
+      const info = id === 'codex' ? codex : agy
+      return project === 'blocked' && id === 'codex' ? { ...info, available: false } : info
+    },
+    runner: {
+      async readyForText(id) { assert.equal(id, 'codex'); return false },
+      generateText({ provider, model }) { generated.push([provider, model]); return 'ok' },
+    },
+  })
+  const run = projectId => generator.runPrompt('memory', '原话', { projectId })
+  assert.equal(await run('a'), 'ok')
+  codex = { enabled: false, available: true }
+  assert.equal(await run('b'), 'ok')
+  agy = { enabled: true, available: false }
+  assert.equal(await run('a'), undefined)
+  codex = agy = { enabled: true, available: true }
+  assert.equal(await run('blocked'), undefined)
+  assert.equal(await run('b'), 'ok')
+  assert.deepEqual(generated, [['agy', ''], ['agy', ''], ['codex', '']])
+})
+
+test('冷启动记忆整理等待 CLI 签名并复检项目可用性', async t => {
+  const provider = 'codex.lab', projectId = 'project'
+  for (const scenario of ['ready', 'invalid', 'disabled', 'cancelled']) {
+    const gate = Promise.withResolvers(), controller = new AbortController()
+    const checked = [], waiting = [], generated = []
+    let info = { enabled: true, available: false, checking: true }
+    const generator = memoryGenerator(t, {
+      inspect(id, project) { checked.push([id, project]); return info },
+      runner: {
+        readyForText(id) { waiting.push(id); return gate.promise },
+        generateText(input) { generated.push(input); return '整理结果' },
+      },
+    })
+    await generator.handle({ op: 'select', name: 'memory', provider, model: 'one' })
+    checked.length = 0
+    const result = generator.runPrompt('memory', '待整理', { projectId, signal: controller.signal })
+    assert.deepEqual(waiting, [provider])
+    assert.equal(generated.length, 0)
+    info = { available: scenario !== 'disabled' }
+    if (scenario === 'cancelled') {
+      controller.abort()
+      await assert.rejects(result, { name: 'AbortError' })
+      gate.resolve(true)
+    } else {
+      gate.resolve(scenario !== 'invalid')
+      assert.equal(await result, scenario === 'ready' ? '整理结果' : undefined, scenario)
+    }
+    assert.equal(generated.length, scenario === 'ready' ? 1 : 0, scenario)
+    if (scenario === 'ready') {
+      assert.deepEqual(checked, [[provider, projectId], [provider, projectId]])
+      assert.equal(generated[0].provider, provider)
+      assert.equal(generated[0].model, 'one')
+      assert.equal(generated[0].memory, true)
+    }
+  }
+})
+
+test('记忆整理测试和运行使用相同参数，普通辅助文本无需等待签名', async t => {
+  const runner = { generateText: t.mock.fn(() => '结果'), readyForText: t.mock.fn(async () => false) }
+  let checking = false
+  const generator = memoryGenerator(t, {
+    runner, inspect: () => ({ enabled: true, available: !checking, checking }),
+  })
+  assert.equal(await generator.runPrompt('memory', '新数据'), '结果')
+  assert.equal(runner.generateText.mock.calls[0].arguments[0].model, '')
+  await generator.handle({ op: 'test', name: 'memory', provider: 'codex', model: 'one' })
+  for (const call of runner.generateText.mock.calls) {
+    const [input] = call.arguments
+    assert.equal(input.memory, true)
+    assert.equal(input.timeoutMs, EPISODES.extractionTimeoutMs)
+    assert.equal(input.maxTokens, DESKTOP.work.memories.maxTokens)
+    assert.equal(input.maxOutputChars, EPISODES.maxBytes)
+  }
+  checking = true
+  await assert.rejects(generator.handle({ op: 'test', provider: 'codex', model: 'one' }), /模型未能返回文本/)
+  assert.equal(runner.readyForText.mock.callCount(), 0)
+  assert.equal(runner.generateText.mock.callCount(), 2)
+})
+
 test('API model discovery and test, encrypted credentials, per-purpose routing, opt-in dictation and safe fallback',async t=>{
   const f = fixture(t)
   const key = randomUUID(), calls = []
@@ -125,9 +275,11 @@ test('API model discovery and test, encrypted credentials, per-purpose routing, 
   assert.equal(calls[0].headers.Authorization,'Bearer '+key)
   await f.generator('select',{name:'title',...choice})
   await f.generator('select',{name:'git',provider:'agy',model:'one'})
+  await f.generator('select',{name:'memory',...choice})
   await f.restart()
   assert.equal(readFileSync(join(f.directory,DESKTOP.files.workDirectory,DESKTOP.files.workStore)).includes(key),false)
   assert.equal((await f.generator('read')).selections.git.provider,'agy')
+  assert.deepEqual({ ...(await f.generator('read')).selections.memory }, choice)
   assert.equal(calls.length,1)
   await f.generator('test',choice)
   assert.equal(calls.at(-1).headers.Authorization,'Bearer '+key)
@@ -146,6 +298,7 @@ test('API model discovery and test, encrypted credentials, per-purpose routing, 
   assert.equal(calls.at(-1).headers.Authorization,undefined)
   const removed = await f.generator('remove',{id:first.connected})
   assert.equal(removed.selections.title,null)
+  assert.equal(removed.selections.memory,null)
   assert.equal(removed.selections.speech.provider,other.connected)
   await f.generator('select',{name:'speech',provider:null})
   f.runner.generateText = async()=>{ throw new Error() }
@@ -155,6 +308,7 @@ test('API model discovery and test, encrypted credentials, per-purpose routing, 
 test('agy helper uses default mode, forwards maxTokens and preserves protocol failures',async t=>{
   const cwd = realpathSync(mkdtempSync(join(tmpdir(),'fish-helper-')))
   t.after(()=>rmSync(cwd,{force:true,recursive:true}))
+  for (const name of DESKTOP.files.agyTextDirectories) mkdirSync(join(cwd, name), { recursive: true })
   const messages = []
   const rpc = {
     options:{cwd,prompt:'生成文字',textOnly:true,maxTokens:8192},
@@ -176,6 +330,8 @@ test('agy helper uses default mode, forwards maxTokens and preserves protocol fa
   assert.equal((await textReply(rpc)).text,'标题')
   messages.push(notify({sessionUpdate:'tool_call'}))
   await assert.rejects(()=>textReply(rpc), ProtocolError)
+  mkdirSync(join(cwd, '.agents', 'unexpected'))
+  await assert.rejects(() => textReply({ ...rpc, start: () => assert.fail('unexpected prompt') }), { name: 'Error' })
 })
 
 test('API text generation keeps the ordinary 4096 token cap and accepts the memory-specific cap', async t => {

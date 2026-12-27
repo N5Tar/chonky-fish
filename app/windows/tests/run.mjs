@@ -3,6 +3,8 @@ import { fileURLToPath } from 'node:url'
 
 if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('需要在 Windows x64 执行')
 const options = { cwd: fileURLToPath(new URL('../../../', import.meta.url)), stdio: 'inherit', windowsHide: true }
+const pipeline = 'app/desktop/work/tests/run-memory-pipeline.mjs'
+const search = 'app/desktop/tests/episode-search.test.mjs'
 for (const test of [
   'app/windows/tests/run-parity.mjs',
   'app/desktop/ui/appearance/tests/run-theme.mjs',
@@ -25,7 +27,11 @@ for (const test of [
   'app/desktop/work/protocol/tests/run-codex-approval.mjs',
   'app/desktop/work/tests/run-background.mjs',
   'app/desktop/work/tests/run-memories.mjs',
-  'app/desktop/work/tests/run-memory-pipeline.mjs',
+  pipeline,
+  search,
+  'app/desktop/tests/episode-policy.test.mjs',
+  'app/desktop/tests/episode-runtime.test.mjs',
+  'app/desktop/tests/episode-desktop.test.mjs',
   'app/desktop/work/tests/run-agent-routing.mjs',
   'app/desktop/work/tests/run-cross-agents.mjs',
   'app/desktop/storage/tests/run-storage.mjs',
@@ -45,7 +51,9 @@ for (const test of [
   console.log('\n' + test)
   const preload = ['app/desktop/work/tests/run-git-worktrees.mjs', 'app/desktop/work/tests/run-details.mjs'].includes(test)
     ? ['--import=' + new URL('../work/preload-git.js', import.meta.url).href] : []
-  execFileSync(process.execPath, [...preload, test], { ...options, timeout: 120_000 })
+  // These suites exercise the Windows ACL checks against real temporary stores.
+  const timeout = test === pipeline || test === search ? 360_000 : 120_000
+  execFileSync(process.execPath, [...preload, test], { ...options, timeout })
 }
 if (process.argv.includes('--smoke')) {
   const flags = process.argv.slice(2).filter(s => ['--installer', '--codex'].includes(s))

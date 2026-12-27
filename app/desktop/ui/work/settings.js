@@ -50,7 +50,7 @@ export function createWorkSettings(workspace, beforeOpen) {
   const quick = quickBridge && mountQuickDecision(quickPane, input => quickBridge.postMessage(input))
   if (!quickBridge) quickPane.remove()
   let shell
-  const memorySettings = mountMemorySettings(get('memorySettings'), workspace, () => shell?.open('providers'))
+  const memorySettings = mountMemorySettings(get('memorySettings'), workspace)
   const storageSettings = mountStorageSettings(
     get('storageSettings'),
     workspace,
@@ -62,7 +62,7 @@ export function createWorkSettings(workspace, beforeOpen) {
     extraSections: [
       ['agentRoles', 'settings.section.agentRoles', '子智能体 分工 agent roles coding ui review provider model effort 自动 跟随 记忆 固定'],
       ['monitor', 'settings.section.monitor', '监控 工具 技能 调用 次数 耗时 tools skills duration calls'],
-      ['memories', 'settings.section.memories', '记忆 memories 工作台 会话 偏好 memory summaries 记忆提炼 引用'],
+      ['memories', 'settings.section.memories', '记忆 memories 工作台 会话 偏好 memory 长期记忆'],
     ],
     onSelect(id) {
       providers.show(id === 'providers')
@@ -81,12 +81,6 @@ export function createWorkSettings(workspace, beforeOpen) {
       const target = entry.offsetWidth && !entry.disabled ? entry : get('menu').offsetWidth ? get('menu') : get('new')
       target.focus({ preventScroll: true })
     },
-  })
-  window.addEventListener('fish-memory-citation', event => {
-    const entry = event.detail
-    if (!entry || typeof entry.path !== 'string') return
-    shell.open('memories')
-    memorySettings.openFile(entry.path, entry.startLine, entry.endLine)
   })
   const language = get('settingsLanguage')
   language?.addEventListener('change', () => workspace.action('setLocale', language.value))

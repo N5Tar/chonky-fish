@@ -5,11 +5,12 @@ import { DESKTOP } from '../../../core/contracts/spec.js'
 
 // Pipe names are enumerable on Windows. A separate random capability is
 // inherited only by this turn's CLI and is never sent in a model prompt.
-export function toolChannel(options, accept) {
+export function toolChannel(options, accept, capture = () => undefined) {
   const windows = process.platform === 'win32'
   const secret = windows ? randomUUID() : null
   const server = createServer(options, socket => {
-    if (!secret) return accept(socket)
+    const context = capture()
+    if (!secret) return accept(socket, context)
     const drop = () => socket.destroy()
     socket.on('error', drop)
     const timer = setTimeout(drop, DESKTOP.work.setupTimeoutMs)
@@ -22,7 +23,7 @@ export function toolChannel(options, accept) {
       clearTimeout(timer)
       socket.off('readable', authenticate)
       socket.off('error', drop)
-      accept(socket)
+      accept(socket, context)
       socket.resume()
     }
   })

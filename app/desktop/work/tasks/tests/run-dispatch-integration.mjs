@@ -66,7 +66,7 @@ const adapter = {
 }
 const workspace = openWorkspace({
   directory: join(workHome, DESKTOP.dataDir), protectedRoots: [], runner,
-  tasksEnabled: () => true, taskAdapters: [adapter], taskDelivery,
+  tasksEnabled: () => true, memoriesEnabled: () => true, taskAdapters: [adapter], taskDelivery,
 })
 workspace.subscribe(event => { if (event?.kind) notices.push(event.kind) })
 assert.equal(workspace.handle({ type: 'setNotice', requestId: 'enable-task-notice', level: 'attention' }).ok, true)
@@ -103,10 +103,8 @@ try {
   assert.equal(run.project.path, task.worktreePath, 'CLI runner must receive the managed checkout as its cwd project')
   assert.match(run.taskInstructions,/Bound task: #142 \(Isolated task dispatch\) \| id=/)
   assert.match(run.taskInstructions,/dispatchLocked=true/)
-  assert.equal(workspace.handle({type:'snapshot',requestId:'snapshot-task-memory'}).state.threads.find(item=>item.id===task.threadId).memoryMode,'disabled')
-  const inspectDb = new DatabaseSync(join(workHome,DESKTOP.dataDir,DESKTOP.files.workDirectory,DESKTOP.files.workStore),{readOnly:true})
-  assert.equal(inspectDb.prepare('SELECT memoryEligible FROM turn WHERE id=?').get(task.activeTurnId)?.memoryEligible,0)
-  inspectDb.close()
+  assert.equal(workspace.handle({type:'snapshot',requestId:'snapshot-task-memory'}).state.threads.find(item=>item.id===task.threadId).memoryMode,'enabled')
+  assert.equal(typeof run.memoryCommand, 'function')
   assert.ok(runs.length >= 1)
   assert.ok(deliveryCalls.some(item => item.mode === 'preflight'))
   assert.ok(deliveryCalls.some(item => item.mode === 'capture' && item.path === task.worktreePath))
@@ -132,6 +130,11 @@ try {
     if (i === 299) assert.fail('task settlement did not finish')
     await new Promise(resolve=>setTimeout(resolve,10))
   }
+  const inspectDb = new DatabaseSync(join(workHome,DESKTOP.dataDir,DESKTOP.files.workDirectory,DESKTOP.files.workStore),{readOnly:true})
+  try {
+    assert.equal(inspectDb.prepare(`SELECT count(*) n FROM episodeInput i JOIN episodeStream s ON s.id=i.stream
+      WHERE s.threadId=?`).get(task.threadId).n,1,'the completed dispatch joins the ordinary memory queue')
+  } finally { inspectDb.close() }
   console.log('PASS default Git task dispatch creates a managed isolated branch and starts the runner in its checkout')
 
   const plainPath = join(root,'plain-project')
@@ -144,21 +147,27 @@ try {
   assert.equal(plainTask.ok,true,plainTask.error)
   const plainThread = workspace.handle({type:'createThread',requestId:'create-plain-thread',projectId:plain.projectId,provider:'codex'})
   assert.equal(plainThread.ok,true,plainThread.error)
-  const savedDraft = workspace.handle({type:'saveDraft',requestId:'save-plain-draft',threadId:plainThread.threadId,draft:'Bind and report this task.'})
+  const draft = '请记住徽标采用墨绿，然后绑定并汇报这个任务。'
+  const savedDraft = workspace.handle({type:'saveDraft',requestId:'save-plain-draft',threadId:plainThread.threadId,draft})
   assert.equal(savedDraft.ok,true,savedDraft.error)
-  const startedPlain = workspace.handle({type:'startTurn',requestId:'start-plain-turn',threadId:plainThread.threadId,inputId:'plain-input',draft:'Bind and report this task.'})
+  const startedPlain = workspace.handle({type:'startTurn',requestId:'start-plain-turn',threadId:plainThread.threadId,inputId:'plain-input',draft})
   assert.equal(startedPlain.ok,true,startedPlain.error)
   for (let i=0;i<200 && runs.length<2;i++) await new Promise(resolve=>setTimeout(resolve,5))
   const plainRun = runs.at(-1)
   assert.equal(plainRun.threadId,plainThread.threadId)
   const turnContext = {...plainRun.taskContext,threadId:plainRun.threadId,turnId:plainRun.turnId,projectId:plain.projectId,signal:plainRun.signal}
+  const saved = await plainRun.memoryCommand('memory_write',{topic:'徽标',action:'选色',body:'徽标采用墨绿'})
+  assert.ok(saved.ok)
   assert.equal((await plainRun.taskCommand('bind',{id:plainTask.data.task.id},turnContext)).bound,true)
   assert.ok(turnContext.dispatchLocked && turnContext.taskId===plainTask.data.task.id)
+  const findMemory = () => plainRun.memoryCommand('memory_search',{subject:'徽标'})
+  assert.equal((await findMemory())[0]?.id,saved.id,'binding preserves access to the same memory')
   await plainRun.taskCommand('comment',{body:'Same-turn comment after bind.'},turnContext)
   assert.equal((await plainRun.taskCommand('current',{},turnContext)).bound,true,
     'timeline wrapper shares the tightened bind context across calls')
   await plainRun.taskCommand('report',{status:'in_review',summary:'Same-turn report after bind.'},turnContext)
   await plainRun.taskCommand('unbind',{},turnContext)
+  assert.equal((await findMemory())[0]?.id,saved.id,'unbinding preserves access to the same memory')
   assert.deepEqual({taskId:turnContext.taskId,dispatchLocked:turnContext.dispatchLocked,unboundInTurn:turnContext.unboundInTurn},
     {taskId:null,dispatchLocked:true,unboundInTurn:true})
   assert.equal((await plainRun.taskCommand('current',{},turnContext)).bound,false)

@@ -4,9 +4,9 @@ import { registerSkillsRoute } from './http.js'
 import { createSkillTools } from '../../../../core/modules/skills/tools.js'
 
 /** Knowledge library with lifecycle checks, without caller permission gates. */
-export function installSkills(ports, { resources, ready = Promise.resolve() }) {
+export function installSkills(ports, { resources, isVisible, ready = Promise.resolve() }) {
   let closed = false
-  const service = createSkillService({ storage: createSkillFileStorage({ directory: resources.paths.skills, maxFileBytes: SKILL_LIMITS.maxFileBytes, isMigrationBusy: resources.isMigrationBusy || (() => false), withMigrationWrite: resources.withMigrationWrite || (operation => operation()), withMigrationRead: resources.withMigrationRead || (operation => operation()) }) })
+  const service = createSkillService({ isVisible, storage: createSkillFileStorage({ directory: resources.paths.skills, maxFileBytes: SKILL_LIMITS.maxFileBytes, isMigrationBusy: resources.isMigrationBusy || (() => false), withMigrationWrite: resources.withMigrationWrite || (operation => operation()), withMigrationRead: resources.withMigrationRead || (operation => operation()) }) })
   const isAvailable = () => !closed && !(resources.isMigrationBusy?.()) && resources.getConfig().skills.enabled
   const tools = createSkillTools(service, { isAvailable, ready })
   const disposers = []

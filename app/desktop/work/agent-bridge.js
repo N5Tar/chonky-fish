@@ -6,7 +6,7 @@ import { DESKTOP } from '../../../core/contracts/spec.js'
 import { shellInstructions, toolChannel } from './tool-socket.js'
 import { driverOf } from './algorithms/provider-settings.js'
 import { stepContent } from './algorithms/step.js'
-import { redactSecrets } from './memories/algorithms/redact.js'
+import { redactSecrets } from '../../shared/adapters/memory/algorithms/redact.js'
 import { isEffort } from './models.js'
 
 const limits = DESKTOP.work.crossAgents
@@ -16,27 +16,32 @@ const clean = value => redactSecrets(String(value ?? '')).slice(0, limits.maxRea
 // remain stable across wakes; bind changes only the live turn capability.
 export function createAgentBridge({ agentPath, db, runner, inspect, providerRoster, backgroundGroups, agentRoles, memories, projectId, threadId, cwd, execute }) {
   const sockets = new Set()
-  const channel = toolChannel({ allowHalfOpen:true }, socket => {
-    let data = '', done = false
-    const acceptedTurn = turn
+  const channel = toolChannel({ allowHalfOpen:true }, (socket, acceptedTurn) => {
+    let data = '', done = false, dispatched = false
     sockets.add(socket)
     socket.on('error', () => {})
     socket.once('close', () => { done=true; sockets.delete(socket) })
     socket.setEncoding('utf8')
     socket.on('data', chunk => {
-      if (done) return
+      if (done || dispatched) return
       data += chunk
       if (Buffer.byteLength(data) > limits.maxFrameBytes) return replyError(socket, 'Agent request is too large')
+      const end = data.indexOf('\n')
+      if (end < 0) return
+      if (end !== data.length - 1) return replyError(socket, 'Invalid agent request')
+      dispatch()
     })
-    socket.once('end', () => {
-      if (done) return
+    socket.once('end', dispatch)
+    function dispatch() {
+      if (done || dispatched) return
+      dispatched = true
       try {
         const frame = JSON.parse(data)
         if (!frame || typeof frame !== 'object' || typeof frame.command !== 'string' ||
             !frame.payload || typeof frame.payload !== 'object' || Array.isArray(frame.payload)) throw new Error('Invalid agent request')
         Promise.resolve(command(frame.command, frame.payload, acceptedTurn)).then(result => reply(socket, { result }), error => replyError(socket, error.message))
       } catch (error) { replyError(socket, error.message) }
-    })
+    }
     function reply(socket, value) {
       if (done) return
       done = true
@@ -49,7 +54,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       done = true
       if (!socket.destroyed && socket.writable) socket.end(JSON.stringify({ error: clean(message).slice(0, 1000) }))
     }
-  })
+  }, () => turn)
   channel.server.on('error', () => {})
   const directory = process.platform === 'win32' ? undefined : mkdtempSync(join(realpathSync(tmpdir()), DESKTOP.files.agentTempPrefix))
   const endpoint = channel.listen(directory, DESKTOP.files.agentSocket)

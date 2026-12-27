@@ -1,856 +1,998 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { setImmediate, setTimeout as delay } from 'node:timers/promises'
+import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
 import { openDatabase } from '../database.js'
-import { createMemories } from '../memories/index.js'
-import { memoryWorkspace } from '../memories/workspace.js'
-import { runStage1 } from '../memories/phase1.js'
-import { runStage2 } from '../memories/phase2.js'
-import { memoryFingerprint, rolloutFiles } from '../memories/algorithms/workspace.js'
 import { openWorkspace } from '../store.js'
+import { createMemories } from '../memories/index.js'
+import { companionWorkSearch, searchWorkEpisodes } from '../memories/companion-read.js'
+import { episodePaths } from '../../../shared/resources/episodes.js'
+import { encodeDraft, isNativeCommand } from '../algorithms/composer.js'
+import { defaults } from '../algorithms/provider-settings.js'
 
-const files = DESKTOP.files.workMemoryFiles
-const threadId = '7daaf45f-5a12-468e-a214-2020d8809920'
+const fact = (place = '墨绿') => ({ topic: '徽标', action: '选色', person: '', place: '', date: '', body: '徽标采用' + place })
+const query = { subject: '徽标' }
 
-function fixture(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-memory-pipeline-')))
+function temp() {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-episode-work-')))
+  const remove = () => rmSync(root, { recursive: true, force: true, maxRetries: 5 })
   const directory = join(root, 'desktop')
   mkdirSync(directory, { mode: 0o700 })
-  const database = openDatabase(directory)
-  let transactionCount = 0
-  const transaction = callback => { transactionCount++; return database.transaction(callback) }
-  t.after(() => {
-    database.close()
-    rmSync(root, { recursive: true, force: true, maxRetries: 4 })
-  })
-  const now = new Date().toISOString()
-  database.transaction(() => {
-    database.db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)')
-      .run('memory-project', 'Memory fixture', root, 'memory-device', 'memory-inode')
-    database.db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,turnId,memoryMode)
-      VALUES(?,?,?,?,?,?,'enabled')`).run(threadId, 'memory-project', 'codex', '', now, 'memory-turn')
-    database.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt)
-      VALUES(?,?,?,'completed','',?,?)`).run('memory-turn', threadId, 'memory-input', now, now)
-    database.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
-      VALUES(?,?,?,'user','','API_KEY=phase-one-secret use --password cli-only-secret Cookie: session=first-cookie-secret; cf_clearance=second-cookie-secret','completed')`)
-      .run('memory-user', threadId, 'memory-turn')
-  })
-  return { directory, ...database, transaction, get transactionCount() { return transactionCount } }
+  return { root, directory, remove }
 }
 
-const stage1 = JSON.stringify({
-  rollout_summary: 'Confirmed a durable workbench preference.',
-  rollout_slug: 'durable-preference',
-  raw_memory: 'Keep the verified preference for future work.',
-})
-const stage2 = JSON.stringify({
-  noOp: false,
-  memoryMd: '# Confirmed preference\nKeep the verified preference for future work.',
-  memorySummaryMd: 'Use the verified workbench preference.',
-})
-
-test('background pipeline redacts input, writes memory, injects only into fresh sessions and clears revoked sources', async t => {
-  const f = fixture(t)
-  const prompts = []
-  let pushes = 0, memoryConfigured = true
-  const textGeneration = {
-    configured: task => task === 'memory' && memoryConfigured,
-    async runPrompt(task, prompt) {
-      assert.equal(task, 'memory')
-      prompts.push(prompt)
-      if (prompts.length === 1) {
-        assert.doesNotMatch(prompt, /phase-one-secret/)
-        assert.doesNotMatch(prompt, /cli-only-secret|first-cookie-secret|second-cookie-secret/)
-        assert.match(prompt, /REDACTED_SECRET/)
-        return stage1
-      }
-      return stage2
+function fixture(t, generate, push) {
+  const { directory, remove } = temp()
+  const database = openDatabase(directory)
+  const { db } = database
+  const home = join(directory, DESKTOP.files.workDirectory)
+  const textGeneration = { runPrompt: generate || (() => assert.fail('unexpected automatic extraction')) }
+  let enabled = true
+  const build = () => createMemories({ ...database, directory, textGeneration, enabled: () => enabled, push })
+  let service = build()
+  t.after(async () => { await service.close(); database.close(); remove() })
+  for (const id of ['one', 'two']) {
+    db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)').run(id, 'Project ' + id, join(directory, id), id, id)
+  }
+  for (const [id, project] of [['a', 'one'], ['b', 'one'], ['c', 'two']]) {
+    db.prepare('INSERT INTO thread(id,projectId,provider,draft,updatedAt) VALUES(?,?,?,?,?)').run(id, project, 'codex', '', new Date().toISOString())
+  }
+  const open = []
+  function settle() { for (const finish of open.splice(0)) finish(true) }
+  const turn = (threadId, text, options = {}) => {
+    const turnId = randomUUID(), id = randomUUID(), now = new Date().toISOString()
+    db.prepare("INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt,provider,instanceId,selectedModel) VALUES(?,?,?,?,'',?,?,?,?,?)")
+      .run(turnId, threadId, randomUUID(), options.status ?? 'completed', now, now,
+        options.provider ?? 'codex', options.instanceId ?? null, 'selected-model')
+    if (!options.wake) db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,'user','',?,'completed')")
+      .run(id, threadId, turnId, text)
+    if (options.historical) return
+    db.prepare('UPDATE thread SET provider=?,instanceId=?,model=? WHERE id=?')
+      .run(options.provider ?? 'codex', options.instanceId ?? null, options.model ?? 'selected-model', threadId)
+    service.onTurnStart(threadId)
+    if (isNativeCommand(text)) return
+    const session = service.beginTurn({ threadId, turnId, signal: options.signal ?? new AbortController().signal })
+    if (!session) return
+    function steer(text) {
+      const row = { id: randomUUID(), text }
+      db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status,steeredAt) VALUES(?,?,?,'user','',?,'completed',?)")
+        .run(row.id, threadId, turnId, row.text, now)
+      session.input(row)
+    }
+    if (options.steer) steer(options.steer)
+    const replyIds = []
+    function reply(part) {
+      const replyId = randomUUID()
+      db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status,phase) VALUES(?,?,?,'assistant','',?,?,?)")
+        .run(replyId, threadId, turnId, part, replyIds.length ? 'continuation' : 'start', replyIds.length ? null : 'final_answer')
+      replyIds.push(replyId)
+    }
+    for (const part of options.reply ?? []) reply(part)
+    if (options.live) Object.assign(options.live, { steer, reply })
+    const finish = completed => {
+      session.end(completed, replyIds)
+      service.onTurnSettled(threadId)
+    }
+    if (options.status === 'failed') finish(false)
+    else open.push(finish)
+    return session.command
+  }
+  const compact = (threadId = 'a') => {
+    settle()
+    service.onCompaction({ threadId })
+  }
+  return {
+    db, transaction: database.transaction, directory, turn, compact, settle, get service() { return service },
+    async restart() { settle(); await service.close(); service = build() },
+    paths(threadId) {
+      const { id } = db.prepare('SELECT id FROM episodeStream WHERE threadId=?').get(threadId)
+      return episodePaths({ paths: { home }, work: true }, id)
     },
+    companion: companionWorkSearch(directory, { enabled: () => enabled })(),
+    setEnabled(value) { enabled = value },
+    mode(threadId, mode) { return database.transaction(() => service.setThreadMode(threadId, mode))?.afterCommit?.() },
   }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true, push: () => pushes++ })
-  t.after(() => service.close())
+}
 
-  const result = await service.handle({ action: 'runNow' })
-  assert.equal(result.phase2.status, 'succeeded')
-  assert.equal(result.stage1Count, 1)
-  assert.equal(result.selectedCount, 1)
-  assert.equal(result.files.hasMemoryMd, true)
-  assert.equal(result.files.hasSummaryMd, true)
-  assert.equal(prompts.length, 2)
-  assert.match(memoryWorkspace(f.directory).readFile(files.summary), /verified workbench preference/)
-  assert.deepEqual(service.readForTurn({ threadId, newSession: false, wake: false, text: '继续' }), undefined)
-  assert.equal(service.readForTurn({ threadId, newSession: true, wake: false, text: '/compact' }), undefined)
-  const injected = service.readForTurn({ threadId, newSession: true, wake: false, text: '继续工作' })
-  assert.match(injected.instructions, /verified workbench preference/)
-  assert.deepEqual(injected.threadIds, [threadId])
-  assert.deepEqual(service.readForTurn.citableIds(threadId), [threadId])
-  assert.ok(pushes > 0)
-  const transactionCount = f.transactionCount ?? 0
-  const successAt = result.phase2.lastSuccessAt
-  const pushCount = pushes
-  const repeat = await service.handle({ action: 'runNow' })
-  assert.equal(repeat.phase2.lastSuccessAt, successAt, 'unchanged inputs must not refresh lastSuccessAt')
-  assert.equal(pushes, pushCount, 'unchanged inputs must not push refreshed state')
-  if (f.transactionCount !== undefined) assert.equal(f.transactionCount, transactionCount, 'unchanged inputs must not open a transaction')
-
-  assert.deepEqual(service.setThreadMode(threadId, 'enabled'), {})
-  memoryConfigured = false
-  const changed = service.setThreadMode(threadId, 'disabled')
-  assert.equal(typeof changed.afterCommit, 'function')
-  changed.afterCommit()
-  await service.schedule({ immediate: true })
-  assert.equal(service.status().selectedCount, 0)
-  assert.equal(service.status().files.hasMemoryMd, false)
-  assert.equal(prompts.length, 2)
-  assert.equal(service.readForTurn({ threadId, newSession: true, wake: false, text: '继续工作' }), undefined)
-  assert.equal(f.db.prepare('SELECT count(*) count FROM memoryStage1').get().count, 0)
-})
-
-test('manual Stage1 provider failure stays visible through Phase2 no-op and clears after a successful no-output retry', async t => {
+test('工作库在检索期间持续提交，工作台和桌宠仍能读取同一条授权记忆', async t => {
   const f = fixture(t)
-  let stage1Calls = 0
-  const noEvidence = JSON.stringify({ rollout_summary: '', rollout_slug: '', raw_memory: '' })
-  const textGeneration = {
-    configured: () => true,
-    async runPrompt(_task, prompt) {
-      assert.match(prompt, /^Extract durable workbench memory/)
-      stage1Calls++
-      if (stage1Calls === 1) throw new Error('synthetic provider outage')
-      return noEvidence
-    },
-  }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  t.after(() => service.close())
-
-  const failed = await service.handle({ action: 'runNow' })
-  assert.equal(failed.phase2.status, 'succeeded')
-  assert.equal(failed.phase1.failedCount, 1)
-  assert.match(failed.phase1.sampleError, /synthetic provider outage/)
-  assert.equal(failed.stage1Count, 0)
-  assert.equal(failed.files.hasMemoryMd, false)
-
-  const backedOff = await service.handle({ action: 'runNow' })
-  assert.equal(backedOff.phase2.status, 'succeeded')
-  assert.equal(backedOff.phase1.failedCount, 1)
-  assert.equal(stage1Calls, 1)
-
-  f.db.prepare('UPDATE memoryStage1 SET retryAfter=? WHERE threadId=?')
-    .run(new Date(Date.now() - 1_000).toISOString(), threadId)
-  const retried = await service.handle({ action: 'runNow' })
-  assert.equal(retried.phase2.status, 'succeeded')
-  assert.equal(retried.phase1.failedCount, 0)
-  assert.equal(retried.phase1.sampleError, '')
-  assert.equal(retried.stage1Count, 1)
-  assert.equal(retried.selectedCount, 0)
-  assert.equal(retried.files.hasMemoryMd, false)
-  assert.equal(stage1Calls, 2)
-
-  const sourceUpdatedAt = f.db.prepare('SELECT updatedAt FROM turn WHERE id=?').get('memory-turn').updatedAt
-  f.db.prepare(`UPDATE memoryStage1 SET attemptStatus='failed',attemptSourceTurnId='stale-turn',
-    attemptSourceUpdatedAt=?,lastError='stale fenced result' WHERE threadId=?`).run(sourceUpdatedAt, threadId)
-  assert.equal(service.status().phase1.failedCount, 0)
-  f.db.prepare(`UPDATE memoryStage1 SET attemptSourceTurnId='memory-turn',
-    lastError='记忆提炼已中断，等待重新整理。' WHERE threadId=?`).run(threadId)
-  assert.equal(service.status().phase1.failedCount, 0)
+  assert.ok((await f.turn('a', '徽标采用墨绿')('memory_write', fact())).ok)
+  f.settle()
+  let commits = 0
+  const timer = setInterval(() => {
+    f.transaction(() => { commits++ })
+  }, 40)
+  try {
+    const [hit] = await searchWorkEpisodes(f.directory, query, 'one')
+    assert.equal(hit.body, fact().body)
+    assert.equal((await f.companion('徽标'))[0].excerpt, fact().body)
+    assert.ok(commits > 0)
+  } finally { clearInterval(timer) }
 })
 
-test('a failed Stage1 refresh preserves accepted evidence until a validated retry replaces it', async t => {
+test('检索不能读取有额外硬链接的工作库', async t => {
   const f = fixture(t)
-  const prompts = []
-  let stage1Calls = 0, stage2Calls = 0
-  const refreshedStage1 = JSON.stringify({
-    rollout_summary: 'Confirmed the updated durable preference.',
-    rollout_slug: 'updated-preference',
-    raw_memory: 'Keep the new verified preference for future work.',
-  })
-  const refreshedStage2 = JSON.stringify({
-    noOp: false,
-    memoryMd: '# Updated preference\nKeep the new verified preference for future work.',
-    memorySummaryMd: 'Use the newly verified workbench preference.',
-  })
-  const textGeneration = {
-    configured: () => true,
-    async runPrompt(_task, prompt) {
-      prompts.push(prompt)
-      if (prompt.startsWith('Extract durable')) {
-        stage1Calls++
-        if (stage1Calls === 2) throw new Error('synthetic refresh failure')
-        return stage1Calls === 1 ? stage1 : refreshedStage1
-      }
-      stage2Calls++
-      return stage2Calls === 1 ? stage2 : refreshedStage2
-    },
-  }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  t.after(() => service.close())
-
-  await service.handle({ action: 'runNow' })
-  const acceptedBefore = f.db.prepare(`SELECT status,sourceTurnId,sourceUpdatedAt,rolloutSummary,rawMemory
-    FROM memoryStage1 WHERE threadId=?`).get(threadId)
-  assert.equal(acceptedBefore.status, 'succeeded')
-  assert.equal(acceptedBefore.sourceTurnId, 'memory-turn')
-
-  const updatedAt = new Date(Date.now() - 1_000).toISOString()
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt)
-      VALUES('memory-turn-refresh',?,?,'completed','',?,?)`).run(threadId, 'memory-input-refresh', updatedAt, updatedAt)
-    f.db.prepare('UPDATE thread SET turnId=?,updatedAt=? WHERE id=?').run('memory-turn-refresh', updatedAt, threadId)
-    f.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
-      VALUES('memory-user-refresh',?,?,'user','','A newer turn updates the verified preference.','completed')`)
-      .run(threadId, 'memory-turn-refresh')
-  })
-
-  const failed = await service.handle({ action: 'runNow' })
-  assert.equal(failed.phase2.status, 'succeeded')
-  assert.equal(failed.phase1.failedCount, 1)
-  assert.match(failed.phase1.sampleError, /synthetic refresh failure/)
-  const afterFailure = f.db.prepare(`SELECT status,sourceTurnId,sourceUpdatedAt,rolloutSummary,rawMemory,
-    attemptStatus,attemptSourceTurnId,attemptSourceUpdatedAt,retryAfter,lastError
-    FROM memoryStage1 WHERE threadId=?`).get(threadId)
-  assert.equal(afterFailure.status, 'succeeded')
-  assert.equal(afterFailure.sourceTurnId, 'memory-turn')
-  assert.equal(afterFailure.sourceUpdatedAt, acceptedBefore.sourceUpdatedAt)
-  assert.equal(afterFailure.rolloutSummary, acceptedBefore.rolloutSummary)
-  assert.equal(afterFailure.rawMemory, acceptedBefore.rawMemory)
-  assert.equal(afterFailure.attemptStatus, 'failed')
-  assert.equal(afterFailure.attemptSourceTurnId, 'memory-turn-refresh')
-  assert.equal(afterFailure.attemptSourceUpdatedAt, updatedAt)
-  assert.ok(afterFailure.retryAfter)
-  assert.match(afterFailure.lastError, /synthetic refresh failure/)
-  assert.equal(service.status().selectedCount, 1)
-  assert.match(memoryWorkspace(f.directory).readFile(files.index), /verified preference/)
-
-  const stillBackedOff = await service.handle({ action: 'runNow' })
-  assert.equal(stillBackedOff.phase2.status, 'succeeded')
-  assert.equal(stillBackedOff.phase1.failedCount, 1)
-  assert.equal(stage1Calls, 2)
-  assert.equal(prompts.length, 3)
-
-  const laterAt = new Date().toISOString()
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt)
-      VALUES('memory-turn-later',?,?,'completed','',?,?)`).run(threadId, 'memory-input-later', laterAt, laterAt)
-    f.db.prepare('UPDATE thread SET turnId=?,updatedAt=? WHERE id=?').run('memory-turn-later', laterAt, threadId)
-    f.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
-      VALUES('memory-user-later',?,?,'user','','A still newer turn is eligible after the stale failure.','completed')`)
-      .run(threadId, 'memory-turn-later')
-  })
-  const retried = await service.handle({ action: 'runNow' })
-  assert.equal(retried.phase2.status, 'succeeded')
-  assert.equal(retried.phase1.failedCount, 0)
-  assert.equal(stage1Calls, 3)
-  assert.equal(stage2Calls, 2)
-  const replaced = f.db.prepare(`SELECT status,sourceTurnId,rolloutSummary,rawMemory,attemptStatus,
-    attemptSourceTurnId,lastError FROM memoryStage1 WHERE threadId=?`).get(threadId)
-  assert.equal(replaced.status, 'succeeded')
-  assert.equal(replaced.sourceTurnId, 'memory-turn-later')
-  assert.match(replaced.rolloutSummary, /updated durable preference/)
-  assert.match(replaced.rawMemory, /new verified preference/)
-  assert.equal(replaced.attemptStatus, null)
-  assert.equal(replaced.attemptSourceTurnId, null)
-  assert.equal(replaced.lastError, '')
-  assert.match(memoryWorkspace(f.directory).readFile(files.summary), /newly verified workbench preference/)
+  const file = join(f.directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore)
+  linkSync(file, join(f.directory, 'linked-db'))
+  await assert.rejects(searchWorkEpisodes(f.directory, query, 'one'))
 })
 
-test('reset fences an in-flight extraction and close drains the model callback before SQLite closes', async t => {
+test('项目内跨会话读改，桌宠跨项目只读，重启、关闭、清空都不混淆来源', async t => {
   const f = fixture(t)
-  let started
-  const didStart = new Promise(resolve => { started = resolve })
-  let finish
-  const modelResult = new Promise(resolve => { finish = resolve })
-  const textGeneration = {
-    configured: () => true,
-    runPrompt: async () => { started(); return modelResult },
-  }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  const running = service.handle({ action: 'runNow' })
-  await didStart
-  const resetting = service.handle({ action: 'reset' })
-  finish(stage1)
-  await running
-  await resetting
-  await service.close()
-  assert.equal(f.db.prepare('SELECT count(*) count FROM memoryStage1').get().count, 0)
-  assert.equal(memoryWorkspace(f.directory).status().hasMemoryMd, false)
-  await setImmediate()
+  assert.equal(f.service.status().useMemories, true)
+  const write = f.turn('a', '以后请参考这条偏好，徽标采用墨绿')
+  assert.equal((await write('memory_write', fact())).ok, true)
+  assert.equal(f.service.status().count, 1)
+  assert.equal(f.db.prepare('SELECT count(*) n FROM episodeInput').get().n, 0)
+  const paths = f.paths('a')
+  assert.match(readdirSync(paths.records)[0], /选色-徽标-/)
+  assert.equal(existsSync(join(f.directory, DESKTOP.files.workDirectory, DESKTOP.files.workMemories)), false)
+  await f.restart()
+  const other = f.turn('c', '看看徽标怎么设计')
+  assert.deepEqual(await other('memory_search', query), [])
+  const shared = f.turn('b', '修正一下，徽标采用深紫')
+  const [record] = await shared('memory_search', query)
+  assert.equal(record.body, fact().body)
+  assert.equal(record.project, 'Project one')
+  assert.equal(record.ownerId, undefined)
+  assert.equal(record.generation, undefined)
+  assert.equal((await other('memory_forget', { id: record.id, revision: 1, quote: '徽标' })).ok, false)
+  assert.equal((await shared('memory_update', { id: record.id, revision: 1, ...fact('深紫') })).ok, true)
+  const [hit] = await f.companion('徽标')
+  assert.equal(hit.source, 'workbench')
+  assert.equal(hit.excerpt, '徽标采用深紫')
+  assert.equal(hit.id, undefined)
+  assert.equal(hit.revision, undefined)
+  assert.equal(hit.ownerId, undefined)
+  assert.equal(f.service.handle({ action: 'setSettings', useMemories: false }).useMemories, false)
+  assert.equal(f.turn('b', '看看徽标'), undefined)
+  assert.deepEqual(await f.companion('徽标'), [])
+  f.service.handle({ action: 'setSettings', useMemories: true })
+  assert.equal((await shared('memory_search', query)).error, 'EPISODE_DISABLED')
+  const later = f.turn('b', '清理徽标')
+  const [next] = await later('memory_search', query)
+  await f.mode('a', 'disabled')
+  assert.equal((await later('memory_forget', { id: next.id, revision: next.revision, quote: '清理徽标' })).error, 'EPISODE_DISABLED')
+  assert.deepEqual(await f.companion('徽标'), [])
+  assert.deepEqual(readdirSync(paths.records), [])
+  await f.mode('a', 'enabled')
+  assert.deepEqual(await f.turn('b', '查一下')('memory_search', query), [])
+  assert.equal((await f.turn('c', '徽标采用金色')('memory_write', fact('金色'))).ok, true)
+  const second = f.paths('c')
+  assert.notEqual(second.root, paths.root)
+  const before = f.db.prepare('SELECT count(*) n FROM message').get().n
+  const status = await f.service.handle({ action: 'reset' })
+  assert.equal(status.count, 0)
+  assert.equal(status.hasPending, false)
+  assert.equal(f.db.prepare('SELECT count(*) n FROM message').get().n, before)
+  assert.deepEqual(readdirSync(second.records), [])
+  assert.equal((await shared('memory_search', query)).ok, false)
 })
 
-test('turning off automatic generation fences and releases an in-flight extraction lease', async t => {
+test('重置时一个会话的状态文件无法解析，其他会话仍清理，修复后可重试', async t => {
   const f = fixture(t)
-  let started
-  const didStart = new Promise(resolve => { started = resolve })
-  let finish
-  const modelResult = new Promise(resolve => { finish = resolve })
-  const textGeneration = {
-    configured: () => true,
-    runPrompt: async () => { started(); return modelResult },
-  }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  t.after(() => service.close())
-  const running = service.handle({ action: 'runNow' })
-  await didStart
-  const paused = service.handle({ action: 'setSettings', generateMemories: false })
-  assert.equal(paused.generateMemories, false)
-  finish(stage1)
-  await running
-  const item = f.db.prepare('SELECT status,attemptStatus,rawMemory FROM memoryStage1 WHERE threadId=?').get(threadId)
-  assert.equal(item.status, 'failed')
-  assert.equal(item.attemptStatus, 'failed')
-  assert.equal(item.rawMemory, '')
-  assert.equal(service.status().stage1Count, 0)
+  for (const thread of ['a', 'b']) assert.ok((await f.turn(thread, fact().body)('memory_write', fact())).ok)
+  f.settle()
+  const a = f.paths('a'), b = f.paths('b')
+  const original = readFileSync(a.control)
+  writeFileSync(a.control, 'invalid')
+  const status = await f.service.handle({ action: 'reset' })
+  assert.equal(status.lastError, 'cleanup')
+  assert.equal(status.useMemories, true)
+  assert.equal(status.count, 0)
+  assert.deepEqual(readdirSync(b.records), [])
+  assert.equal(f.db.prepare('SELECT count(*) n FROM episodeStream').get().n, 1)
+  writeFileSync(a.control, original)
+  assert.equal((await f.service.handle({ action: 'reset' })).lastError, '')
+  assert.deepEqual(readdirSync(a.records), [])
 })
 
-test('reset cutoff excludes old completed history after edits and extracts only a later round in the same thread', async t => {
+test('停用会话后推送异步清理失败，重试成功后清除提示并保持全局暂停', async t => {
+  const updates = []
+  const f = fixture(t, undefined, () => updates.push(f.service.status().lastError))
+  assert.ok((await f.turn('a', fact().body)('memory_write', fact())).ok)
+  f.settle()
+  const { control } = f.paths('a')
+  const original = readFileSync(control)
+  writeFileSync(control, 'invalid')
+  updates.length = 0
+  await f.mode('a', 'disabled')
+  assert.deepEqual(updates, ['cleanup'])
+  f.service.handle({ action: 'setSettings', useMemories: false })
+  writeFileSync(control, original)
+  const status = await f.service.handle({ action: 'reset' })
+  assert.equal(status.useMemories, false)
+  assert.equal(status.lastError, '')
+  assert.deepEqual(updates, ['cleanup', ''])
+})
+
+test('自动续跑没有用户输入时可查不可写，收到插话后可以跳过或保存原话', async t => {
   const f = fixture(t)
-  const prompts = []
-  const textGeneration = {
-    configured: () => true,
-    async runPrompt(_task, prompt) {
-      prompts.push(prompt)
-      return prompts.length % 2 ? stage1 : stage2
-    },
-  }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  t.after(() => service.close())
-  await service.handle({ action: 'reset' })
-  assert.equal(f.db.prepare("SELECT generation FROM memoryJob WHERE id='phase2'").get().generation, 1)
-
-  f.transaction(() => f.db.prepare("UPDATE thread SET title='renamed after reset',draft='edited only' WHERE id=?").run(threadId))
-  await service.handle({ action: 'runNow' })
-  assert.equal(prompts.length, 0)
-
-  const now = new Date().toISOString()
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt,memoryGeneration)
-      VALUES(?,?,?,'completed','',?,?,1)`).run('memory-turn-after-reset', threadId, 'memory-input-after-reset', now, now)
-    f.db.prepare('UPDATE thread SET turnId=?,updatedAt=? WHERE id=?').run('memory-turn-after-reset', now, threadId)
-    f.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
-      VALUES(?,?,?,'user','','Post-reset task: only this new round is available.','completed')`)
-      .run('memory-user-after-reset', threadId, 'memory-turn-after-reset')
-  })
-  const result = await service.handle({ action: 'runNow' })
-  assert.equal(result.phase2.status, 'succeeded')
-  assert.match(prompts[0], /Post-reset task/)
-  assert.doesNotMatch(prompts[0], /phase-one-secret|cli-only-secret|first-cookie-secret|second-cookie-secret/)
+  const automatic = f.turn('a', '后台结果', { wake: true })
+  assert.deepEqual(await automatic('memory_search', query), [])
+  assert.equal((await automatic('memory_write', fact())).error, 'EPISODE_QUOTE')
+  f.settle()
+  assert.equal(f.db.prepare('SELECT count(*) n FROM episodeStream').get().n, 0)
+  const skip = f.turn('a', '后台结果', { wake: true, steer: '这句不保存' })
+  assert.ok((await skip('memory_skip', {})).ok)
+  f.settle()
+  const save = f.turn('a', '后台结果', { wake: true, steer: '请记住徽标采用墨绿' })
+  assert.equal((await save('memory_write', { ...fact(), body: '后台结果' })).error, 'EPISODE_QUOTE')
+  assert.ok((await save('memory_write', fact())).ok)
+  f.settle()
+  assert.equal(f.service.status().count, 1)
+  assert.equal(f.service.status().hasPending, false)
+  assert.equal((await save('memory_search', query)).error, 'EPISODE_DISABLED')
 })
 
-test('a source removed during async prepare is rechecked before any consolidation prompt is sent', async t => {
+test('仅引用时保留查询且不能把引用写成用户原话，附件后可按已送达插话保存', async t => {
   const f = fixture(t)
-  const time = new Date().toISOString()
-  f.transaction(() => f.db.prepare(`INSERT INTO memoryStage1(threadId,status,sourceTurnId,sourceUpdatedAt,rolloutSlug,
-    rolloutSummary,rawMemory,generatedAt) VALUES(?,'succeeded','memory-turn',?,'current-fact','Current fact.','Current fact.',?)`)
-    .run(threadId, time, time))
-  let prepareStarted
-  const didPrepare = new Promise(resolve => { prepareStarted = resolve })
-  let finishPrepare
-  const preparedResult = new Promise(resolve => { finishPrepare = resolve })
-  let epoch = 0, modelCalls = 0, writes = 0
-  const controller = new AbortController()
-  const workspace = {
-    recover() {},
-    prepare: async () => { prepareStarted(); return preparedResult },
-    readFile: () => '',
-    writeConsolidated: () => writes++,
-    reset: () => writes++,
-  }
-  const phase2 = runStage2({ db: f.db, transaction: f.transaction, workspace, enabled: () => true,
-    guard: token => token === epoch,
-    textGeneration: { runPrompt: async () => { modelCalls++; return stage2 } },
-  })
-  const running = phase2({ token: 0, signal: controller.signal })
-  await didPrepare
-  f.transaction(() => {
-    f.db.prepare('DELETE FROM memoryStage1 WHERE threadId=?').run(threadId)
-    f.db.prepare('DELETE FROM thread WHERE id=?').run(threadId)
-  })
-  epoch++
-  controller.abort()
-  finishPrepare({ diff: '+++ rollout.md\n+current evidence', watermark: 'prepared-old-source', commit() {} })
-  await running
-  assert.equal(modelCalls, 0)
-  assert.equal(writes, 0)
-  assert.equal(f.db.prepare("SELECT status FROM memoryJob WHERE id='phase2'").get().status, 'idle')
+  const citation = encodeDraft('\uFFFC', [], null, [{ offset: 0, citation: {
+    version: 1, messageId: 'reference', threadId: 'a', text: fact().body, prefix: '', suffix: '', start: 0, end: 6,
+  } }])
+  const only = f.turn('a', citation)
+  assert.deepEqual(await only('memory_search', query), [])
+  assert.equal((await only('memory_write', fact())).error, 'EPISODE_QUOTE')
+  f.settle()
+  assert.equal(f.service.status().hasPending, false)
+  const image = encodeDraft('', [{ kind: 'image', path: '/tmp/photo.png' }])
+  const send = f.turn('a', image, { steer: '/api 是默认前缀，请记住' })
+  assert.ok((await send('memory_write', { topic: '/api', action: '配置', body: '/api 是默认前缀' })).ok)
+  const [hit] = await send('memory_search', { subject: '/api' })
+  assert.equal(hit.sourceRole, 'user')
+  assert.equal(hit.body, '/api 是默认前缀')
+  f.settle()
+  assert.equal(f.service.status().hasPending, false)
 })
 
-test('disabling one source aborts its extraction batch and resets sibling in-flight rows', async t => {
+test('工具与输入形式无关，已处理的用户消息及回复复述不再参与自动整理', async t => {
   const f = fixture(t)
-  const secondId = '00000000-0000-4000-8000-000000000002'
-  const time = new Date().toISOString()
-  f.transaction(() => {
-    f.db.prepare('INSERT INTO thread(id,projectId,provider,draft,updatedAt,turnId,memoryMode) VALUES(?,?,?,?,?,?,?)')
-      .run(secondId, 'memory-project', 'codex', '', time, 'second-turn', 'enabled')
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt)
-      VALUES(?,?,?,'completed','',?,?)`).run('second-turn', secondId, 'second-input', time, time)
-  })
-  let epoch = 0, started = 0, notifyStarted
-  const bothStarted = new Promise(resolve => { notifyStarted = resolve })
-  const finish = []
-  const controller = new AbortController()
-  const phase1 = runStage1({ db: f.db, transaction: f.transaction, enabled: () => true,
-    guard: token => token === epoch,
-    textGeneration: {
-      configured: () => true,
-      runPrompt: () => new Promise(resolve => {
-        finish.push(resolve)
-        if (++started === 2) notifyStarted()
-      }),
-    },
-  })
-  const running = phase1({ immediate: true, token: 0, signal: controller.signal })
-  await bothStarted
-  f.transaction(() => {
-    f.db.prepare("UPDATE thread SET memoryMode='disabled' WHERE id=?").run(secondId)
-    f.db.prepare('DELETE FROM memoryStage1 WHERE threadId=?').run(secondId)
-  })
-  epoch++
-  controller.abort()
-  for (const complete of finish) complete(stage1)
-  await running
-  const remaining = f.db.prepare('SELECT status,attemptStatus FROM memoryStage1 WHERE threadId=?').get(threadId)
-  assert.equal(remaining.status, 'failed')
-  assert.equal(remaining.attemptStatus, 'failed')
-  assert.equal(f.db.prepare('SELECT count(*) count FROM memoryStage1 WHERE threadId=?').get(secondId).count, 0)
+  const image = encodeDraft('', [{ kind: 'image', path: '/tmp/photo.png' }])
+  const first = f.turn('a', image, { steer: '徽标采用墨绿', reply: ['好的，徽标采用墨绿'] })
+  assert.ok((await first('memory_skip', {})).ok)
+  f.settle()
+  const second = f.turn('a', '/api 是服务前缀', { steer: image })
+  assert.deepEqual(await second('memory_search', query), [])
+  assert.ok((await second('memory_skip', {})).ok)
+  f.settle()
+  f.turn('a', '徽标采用浅黄', { reply: ['徽标采用浅黄'] })
+  f.settle()
+  const skip = f.turn('a', '上一条不用记', { reply: ['好的。'] })
+  assert.ok((await skip('memory_skip', { quote: '徽标采用浅黄' })).ok)
+  f.settle()
+  assert.equal(f.service.status().hasPending, false)
 })
 
-test('deleted source history stays visible in a fork but never becomes evidence; a later fork turn remains eligible', async t => {
+test('同轮跳过后继续插话，后续消息保留最终答复。跳过上一条用户消息也不移除独立答复', async t => {
+  const batches = []
+  const f = fixture(t, async (_, prompt) => {
+    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    return '{"events":[]}'
+  })
+  const live = {}
+  const first = f.turn('a', '这句话跳过', { live })
+  assert.ok((await first('memory_skip', {})).ok)
+  live.steer('给我两个存储方案')
+  const reply = '方案 A 用本地，方案 B 用共享目录'
+  live.reply(reply)
+  f.settle()
+  assert.equal(f.service.status().pendingCount, 2)
+  f.turn('a', '就用方案 B')
+  f.settle()
+  f.turn('a', '再查一下进度', { reply: ['已完成存储迁移。'] })
+  f.settle()
+  const skip = f.turn('a', '上一条问题不要记')
+  assert.ok((await skip('memory_skip', { quote: '再查一下进度', sourceRole: 'user' })).ok)
+  f.compact()
+  await f.service.idle()
+  assert.deepEqual(batches, [['给我两个存储方案', reply, '就用方案 B', '已完成存储迁移。']])
+})
+
+test('同一段原话出现在多位发言者时，显式选择来源且不允许冒用助手身份', async t => {
   const f = fixture(t)
-  const forkId = '00000000-0000-4000-8000-000000000010'
-  const keeperId = '00000000-0000-4000-8000-000000000011'
-  const time = new Date().toISOString()
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,turnId,memoryMode)
-      VALUES(?,?,?,?,?,?,'enabled')`).run(forkId, 'memory-project', 'codex', '', time, 'memory-turn')
-    f.db.prepare('INSERT INTO threadFork(threadId,sourceThreadId,rootThreadId,turnId) VALUES(?,?,?,?)')
-      .run(forkId, threadId, threadId, 'memory-turn')
-    f.db.prepare('INSERT INTO forkHistory(threadId,turnId) VALUES(?,?)').run(forkId, 'memory-turn')
-    f.db.prepare("UPDATE thread SET memoryMode='disabled' WHERE id=?").run(threadId)
-    f.db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,turnId,memoryMode)
-      VALUES(?,?,?,?,?,?,'enabled')`).run(keeperId, 'memory-project', 'codex', '', time, 'keeper-turn')
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt)
-      VALUES(?,?,?,'completed','',?,?)`).run('keeper-turn', keeperId, 'keeper-input', time, time)
-    f.db.prepare(`INSERT INTO memoryStage1(threadId,status,sourceTurnId,sourceUpdatedAt,rolloutSlug,rolloutSummary,
-      rawMemory,generatedAt) VALUES(?,'succeeded','keeper-turn',?,'independent','Independent retained evidence.',
-      'Keep independent memory.',?)`).run(keeperId, time, time)
-    f.db.prepare('DELETE FROM thread WHERE id=?').run(threadId)
-  })
-
-  const inherited = f.db.prepare(`SELECT t.threadId,t.memoryEligible,m.threadId messageOwner,m.text FROM turn t
-    JOIN message m ON m.turnId=t.id WHERE t.id=?`).get('memory-turn')
-  assert.equal(inherited.threadId, forkId)
-  assert.equal(inherited.messageOwner, forkId)
-  assert.equal(inherited.memoryEligible, 0)
-  assert.match(inherited.text, /phase-one-secret/)
-  assert.equal(f.db.prepare('SELECT rawMemory FROM memoryStage1 WHERE threadId=?').get(keeperId).rawMemory,
-    'Keep independent memory.')
-
-  const prompts = []
-  const forkStage1 = JSON.stringify({
-    rollout_summary: 'New fork-owned evidence only.',
-    rollout_slug: 'fork-new-evidence',
-    raw_memory: 'Retain only the new fork-owned evidence.',
-  })
-  const textGeneration = {
-    configured: () => true,
-    async runPrompt(_task, prompt) {
-      prompts.push(prompt)
-      return prompts.length === 1 ? forkStage1 : stage2
-    },
-  }
-  const phase1 = runStage1({ db: f.db, transaction: f.transaction, textGeneration,
-    enabled: () => true, guard: () => true })
-  assert.equal(await phase1({ immediate: true, manual: true, token: 0 }), 0)
-  assert.equal(prompts.length, 0)
-
-  const laterAt = new Date(Date.now() - 20).toISOString()
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt)
-      VALUES(?,?,?,'completed','',?,?)`).run('fork-own-turn', forkId, 'fork-own-input', laterAt, laterAt)
-    f.db.prepare('UPDATE thread SET turnId=?,updatedAt=? WHERE id=?').run('fork-own-turn', laterAt, forkId)
-    f.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
-      VALUES('fork-own-message',?,?,'user','','New fork-owned evidence.', 'completed')`).run(forkId, 'fork-own-turn')
-  })
-  assert.equal(await phase1({ immediate: true, manual: true, token: 0 }), 1)
-  assert.match(prompts[0], /New fork-owned evidence/)
-  assert.doesNotMatch(prompts[0], /phase-one-secret/)
-
-  const workspace = {
-    async prepare(records) {
-      assert.deepEqual(records.map(row => row.threadId).sort(), [keeperId, forkId].sort())
-      const entries = rolloutFiles(records, files, DESKTOP.work.memories)
-      const diff = Object.entries(entries).map(([path, body]) => '+++ ' + path + '\n' +
-        body.split('\n').map(line => line ? '+' + line : '+').join('\n')).join('\n')
-      const watermark = memoryFingerprint(entries)
-      return { diff, watermark, requiresFreshMemory: true, publishedThreadIds: [], fullDiff: () => diff,
-        publish() {}, commit() {} }
-    },
-    watermark(records) { return memoryFingerprint(rolloutFiles(records, files, DESKTOP.work.memories)) },
-    isPublished: () => false,
-    readFile: () => '',
-  }
-  const phase2 = runStage2({ db: f.db, transaction: f.transaction, workspace, textGeneration,
-    enabled: () => true, guard: () => true })
-  assert.equal(await phase2({ manual: true, token: 0 }), true)
-  assert.match(prompts[1], /Independent retained evidence/)
-  assert.match(prompts[1], /New fork-owned evidence/)
-  assert.doesNotMatch(prompts[1], /phase-one-secret/)
+  f.turn('a', '徽标采用墨绿还是白色？', { reply: ['建议徽标采用墨绿'] })
+  f.settle()
+  const save = f.turn('a', '记住你建议的徽标采用墨绿')
+  assert.equal((await save('memory_write', { ...fact(), sourceRole: 'system' })).error, 'INVALID_ARGUMENTS')
+  assert.ok((await save('memory_write', { ...fact(), sourceRole: 'assistant' })).ok)
+  assert.equal((await save('memory_search', query))[0].sourceRole, 'assistant')
+  f.settle()
+  const wrong = f.turn('a', '徽标采用墨绿')
+  assert.equal((await wrong('memory_write', { ...fact(), sourceRole: 'assistant' })).error, 'EPISODE_QUOTE')
+  f.settle()
+  f.turn('b', '徽标采用浅黄还是白色？', { reply: ['建议徽标采用浅黄'] })
+  f.settle()
+  const previous = f.turn('b', '记住上一条建议')
+  assert.ok((await previous('memory_write', fact('浅黄'))).ok)
+  assert.equal((await previous('memory_search', { subject: '浅黄' }))[0].sourceRole, 'assistant')
 })
 
-test('phase2 runs incremental updates when existing rollout lines change and fresh rebuilds only when a source is removed', async t => {
+for (const trigger of ['压缩', '闲置']) test(trigger + '自动整理读取原始顺序和发言者，保存方案与确认依据，重启后可检索', async t => {
+  if (trigger === '闲置') t.mock.timers.enable({ apis: ['setTimeout'] })
+  const batches = []
+  const f = fixture(t, async (_, prompt) => {
+    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(({ role, text }) => [role, text]))
+    return JSON.stringify({ events: [{ line: 1, ...fact() }, { line: 2, topic: '日志存储', action: '选择', body: '方案 B 放在共享目录',
+      confirmationLine: 3, confirmation: '就按第二个方案执行' }] })
+  })
+  f.turn('a', '请给我两个日志存储方案', { reply: ['方案 A 放在本地，', '方案 B 放在共享目录'] })
+  f.settle()
+  f.turn('a', '就按第二个方案执行', { reply: ['已选择共享目录'] })
+  if (trigger === '压缩') f.compact()
+  else {
+    f.settle()
+    t.mock.timers.tick(idleMs)
+    t.mock.timers.reset()
+  }
+  await f.service.idle()
+  assert.deepEqual(batches, [[['user', '请给我两个日志存储方案'], ['assistant', '方案 A 放在本地，方案 B 放在共享目录'],
+    ['user', '就按第二个方案执行'], ['assistant', '已选择共享目录']]])
+  assert.equal(f.service.status().lastError, '')
+  assert.equal(f.service.status().hasPending, false)
+  await f.restart()
+  const [hit] = await f.turn('b', '日志放在哪')('memory_search', { subject: '共享目录' })
+  assert.equal(hit.sourceRole, 'assistant')
+  assert.equal(hit.confirmation, '就按第二个方案执行')
+  assert.equal(hit.body, '方案 B 放在共享目录')
+  const [excerpt] = await f.companion('共享目录')
+  assert.equal(excerpt.sourceRole, 'assistant')
+  assert.equal(excerpt.confirmed, true)
+  assert.equal(excerpt.confirmation, undefined)
+})
+
+test('明确要求可保存上一条完整答复，保留助手归属，不能跨会话或引用过程消息', async t => {
   const f = fixture(t)
-  const prompts = []
-  let stage1Calls = 0
-  const textGeneration = {
-    configured: () => true,
-    async runPrompt(_task, prompt) {
-      prompts.push(prompt)
-      if (prompt.startsWith('Extract durable')) {
-        stage1Calls++
-        return stage1Calls === 1 ? stage1 : JSON.stringify({
-          rollout_summary: 'Updated durable preference.',
-          rollout_slug: 'durable-preference',
-          raw_memory: 'Updated verified preference.',
-        })
-      }
-      return JSON.stringify({
-        noOp: false,
-        memoryMd: '# Updated\nINCREMENTAL_OK',
-        memorySummaryMd: 'INCREMENTAL_SUMMARY',
-      })
-    },
-  }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  t.after(() => service.close())
-
-  assert.equal((await service.handle({ action: 'runNow' })).phase2.status, 'succeeded')
-  const updatedAt = new Date().toISOString()
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt)
-      VALUES('turn-inc',?,?,'completed','',?,?)`).run(threadId, 'input-inc', updatedAt, updatedAt)
-    f.db.prepare('UPDATE thread SET turnId=?,updatedAt=? WHERE id=?').run('turn-inc', updatedAt, threadId)
-    f.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
-      VALUES('msg-inc',?,?,'user','','Update existing preference.','completed')`).run(threadId, 'turn-inc')
-  })
-  assert.equal((await service.handle({ action: 'runNow' })).phase2.status, 'succeeded')
-  const incrementalPayload = JSON.parse(prompts.at(-1).split('\n').at(-1))
-  assert.match(incrementalPayload.memoryMd, /INCREMENTAL_OK/, 'modified rollout must stay incremental')
-  assert.match(incrementalPayload.diff, /^-/m, 'incremental diff contains replaced lines')
-
-  // Removing a published thread must trigger a fresh rebuild with empty prior docs.
-  const threadB = '00000000-0000-4000-8000-000000000099'
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,turnId,memoryMode)
-      VALUES(?,'memory-project','codex','',?,?,'enabled')`).run(threadB, updatedAt, 'turn-b')
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt)
-      VALUES('turn-b',?,?,'completed','',?,?)`).run(threadB, 'input-b', updatedAt, updatedAt)
-    f.db.prepare(`INSERT INTO memoryStage1(threadId,status,sourceTurnId,sourceUpdatedAt,rolloutSlug,rolloutSummary,rawMemory,generatedAt)
-      VALUES(?,'succeeded','turn-b',?,'extra-b','Extra fact B.','Extra raw B.',?)`).run(threadB, updatedAt, updatedAt)
-  })
-  assert.equal((await service.handle({ action: 'runNow' })).phase2.status, 'succeeded')
-  f.transaction(() => f.db.prepare("UPDATE thread SET memoryMode='disabled' WHERE id=?").run(threadB))
-  assert.equal((await service.handle({ action: 'runNow' })).phase2.status, 'succeeded')
-  const freshPayload = JSON.parse(prompts.at(-1).split('\n').at(-1))
-  assert.equal(freshPayload.memoryMd, '', 'removed source thread must force a fresh consolidation')
-  assert.equal(freshPayload.memorySummaryMd, '')
+  f.turn('a', '建议一种配色', { reply: ['徽标采', '用墨绿'] })
+  f.settle()
+  assert.equal((await f.turn('b', '记下这个答复')('memory_write', fact())).error, 'EPISODE_QUOTE')
+  const write = f.turn('a', '记下上一条回复中的配色方案')
+  assert.ok((await write('memory_write', fact())).ok)
+  const [hit] = await write('memory_search', query)
+  assert.equal(hit.sourceRole, 'assistant')
+  assert.equal(hit.confirmation, undefined)
+  f.settle()
+  assert.equal(f.db.prepare("SELECT count(*) n FROM episodeInput i JOIN message m ON m.id=i.messageId WHERE m.role='assistant'").get().n, 0)
 })
 
-test('corrupt baseline self-heals on runNow, selectedCount drops to 0 when invalid, and unsafe memory dir refuses reset', async t => {
-  const f = fixture(t)
-  const textGeneration = {
-    configured: () => true,
-    async runPrompt(_task, prompt) { return prompt.startsWith('Extract durable') ? stage1 : stage2 },
-  }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  t.after(() => service.close())
-  const first = await service.handle({ action: 'runNow' })
-  assert.equal(first.selectedCount, 1)
-  assert.equal(first.files.hasMemoryMd, true)
-
-  const baselinePath = join(f.directory, DESKTOP.files.workDirectory, DESKTOP.files.workMemories, files.baseline)
-  writeFileSync(baselinePath, '{corrupted', { mode: 0o600 })
-  const invalid = service.handle({ action: 'status' })
-  assert.equal(invalid.files.hasMemoryMd, false)
-  assert.equal(invalid.selectedCount, 0, 'selectedCount must match the invalidated publication')
-  assert.throws(() => service.handle({ action: 'readFile', path: files.index }))
-
-  const rebuilt = await service.handle({ action: 'runNow' })
-  assert.equal(rebuilt.phase2.status, 'succeeded')
-  assert.equal(rebuilt.selectedCount, 1)
-  assert.equal(rebuilt.files.hasMemoryMd, true)
-  assert.match(service.handle({ action: 'readFile', path: files.index }).text, /Confirmed preference/)
-
-  if (process.platform !== 'win32') {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-memory-unsafe-')))
-    const desktopDir = join(root, 'desktop')
-    const outside = join(root, 'outside')
-    mkdirSync(desktopDir, { mode: 0o700 })
-    mkdirSync(join(desktopDir, DESKTOP.files.workDirectory), { mode: 0o700 })
-    mkdirSync(outside, { mode: 0o700 })
-    writeFileSync(join(outside, 'MEMORY.md'), 'leave untouched', { mode: 0o600 })
-    const db = openDatabase(desktopDir)
-    t.after(() => { db.close(); rmSync(root, { recursive: true, force: true }) })
-    symlinkSync(outside, join(desktopDir, DESKTOP.files.workDirectory, DESKTOP.files.workMemories))
-    const unsafe = createMemories({ ...db, directory: desktopDir, textGeneration, enabled: () => true })
-    t.after(() => unsafe.close())
-    assert.equal(unsafe.status().phase2.status, 'failed')
-    assert.throws(() => unsafe.handle({ action: 'reset' }), /未通过安全检查/)
-    assert.equal(readFileSync(join(outside, 'MEMORY.md'), 'utf8'), 'leave untouched')
-  }
-})
-
-test('reset commits database generation and clears citations before deleting disk artifacts', async t => {
-  const f = fixture(t)
-  const textGeneration = {
-    configured: () => true,
-    async runPrompt(_task, prompt) { return prompt.startsWith('Extract durable') ? stage1 : stage2 },
-  }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  t.after(() => service.close())
-  await service.handle({ action: 'runNow' })
-  f.db.prepare('UPDATE message SET memoryCitations=? WHERE id=?').run(
-    JSON.stringify({ entries: [{ path: files.index, startLine: 1, endLine: 1, note: 'old' }], threadIds: [threadId] }),
-    'memory-user',
-  )
-  const reset = service.handle({ action: 'reset' })
-  assert.equal(reset.phase2.status, 'idle')
-  assert.equal(reset.stage1Count, 0)
-  assert.equal(f.db.prepare("SELECT generation FROM memoryJob WHERE id='phase2'").get().generation, 1)
-  assert.equal(f.db.prepare('SELECT memoryCitations FROM message WHERE id=?').get('memory-user').memoryCitations, null)
-  assert.equal(existsSync(join(f.directory, DESKTOP.files.workDirectory, DESKTOP.files.workMemories, files.baseline)), false)
-  assert.equal(existsSync(join(f.directory, DESKTOP.files.workDirectory, DESKTOP.files.workMemories, files.index)), false)
-})
-
-test('openWorkspace stores split reply citations, strips control blocks unconditionally, and injects after initial slash command', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-memory-timeline-')))
-  const directory = join(root, 'desktop'), project = join(root, 'repo')
-  mkdirSync(directory)
-  mkdirSync(project)
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }))
-
-  const otherId = '00000000-0000-4000-8000-000000000001'
-  const prompts = []
-  let helperReply = 0
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(options.redirect, 'error')
-    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: 'memory-model' }] })
-    const body = JSON.parse(options.body)
-    prompts.push(body.messages[0].content)
-    const value = [stage1, stage2][helperReply++]
-    return Response.json({ choices: [{ message: { content: value } }] })
+test('压缩时异步提取已完成消息，重试幂等，排除历史、引用、凭据、显式跳过、失败轮次和系统通知', async t => {
+  const batches = []
+  const f = fixture(t, async (name, prompt, options) => {
+    assert.equal(name, 'memory')
+    assert.deepEqual(Object.keys(options).sort(), ['projectId', 'signal'])
+    assert.equal(options.projectId, 'one')
+    const { messages } = JSON.parse(prompt.split('\n').at(-1))
+    batches.push(messages.map(row => row.text))
+    if (batches.length === 1) throw new Error('provider offline')
+    return JSON.stringify({ events: [{ line: 1, ...fact() }] })
   })
+  f.turn('a', '升级前的聊天', { historical: true })
+  const failed = f.turn('a', '执行失败', { status: 'failed' })
+  assert.equal((await failed('memory_search', query)).error, 'EPISODE_DISABLED')
+  assert.equal(f.service.status().hasPending, false)
+  f.turn('a', '后台结果', { wake: true })
+  assert.equal(f.turn('a', '/compact'), undefined)
+  const pathInput = f.turn('a', '/var/log/app 目录的保留策略需要确认')
+  assert.equal((await pathInput('memory_skip', {})).ok, true)
+  const skip = f.turn('a', '这条就不要保存了')
+  assert.equal((await skip('memory_skip', {})).ok, true)
+  f.turn('a', 'API_KEY=fixture-secret')
+  f.turn('a', encodeDraft('徽标采用墨绿\uFFFC', [], null, [{ offset: 6, citation: {
+    version: 1, messageId: 'reference', threadId: 'a', text: '引用的模型回复', prefix: '', suffix: '', start: 0, end: 7,
+  } }]))
+  f.db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status,phase) SELECT ?,'a',id,'assistant','','中途说明','start','commentary' FROM turn LIMIT 1")
+    .run(randomUUID())
+  assert.deepEqual(batches, [])
+  assert.equal(f.compact(), undefined)
+  assert.deepEqual(batches, [])
+  await f.service.idle()
+  assert.equal(f.service.status().lastError, 'extraction')
+  assert.equal(f.service.status().failureReason, 'model')
+  await f.restart()
+  assert.equal(f.service.status().failureReason, 'model')
+  f.compact()
+  f.compact()
+  await f.service.idle()
+  assert.deepEqual(batches, [['徽标采用墨绿'], ['徽标采用墨绿']])
+  assert.equal(f.service.status().count, 1)
+  assert.equal(f.service.status().lastError, '')
+  assert.equal(f.service.status().hasPending, false)
+  const dir = f.paths('a').records
+  assert.doesNotMatch(readFileSync(join(dir, readdirSync(dir)[0]), 'utf8'), /fixture-secret|中途说明|聊天|后台结果/)
+  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name IN ('memoryStage1','memoryJob')").get().n, 0)
+})
 
-  const answers = []
+const idleMs = DESKTOP.work.memories.idleDelayMs
+
+test('跨会话串行整理，任一前台轮抢占，全部结束后恢复原请求，新消息仍等待五分钟', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls = [], entered = Promise.withResolvers(), finish = Promise.withResolvers()
+  const f = fixture(t, async (_, prompt, { signal }) => {
+    calls.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    if (calls.length === 1) { entered.resolve(signal); await finish.promise }
+    return '{"events":[]}'
+  })
+  f.turn('a', '甲原话')
+  f.turn('b', '乙原话')
+  f.settle()
+  f.compact('a')
+  f.compact('a')
+  f.compact('b')
+  const signal = await entered.promise
+  f.turn('c', '/help', { status: 'running' })
+  assert.ok(signal.aborted)
+  f.turn('a', '甲新消息', { status: 'running' })
+  finish.resolve()
+  await f.service.idle()
+  f.db.exec("UPDATE turn SET status='completed' WHERE threadId='c'")
+  f.service.onTurnSettled('c')
+  await f.service.idle()
+  assert.deepEqual(calls, [['甲原话']])
+  f.db.exec("UPDATE turn SET status='completed' WHERE threadId='a'")
+  f.settle()
+  await f.service.idle()
+  assert.deepEqual(calls, [['甲原话'], ['甲原话'], ['乙原话']])
+  t.mock.timers.tick(idleMs - 1)
+  await f.service.idle()
+  assert.equal(calls.length, 3)
+  t.mock.timers.tick(1)
+  await f.service.idle()
+  assert.deepEqual(calls.slice(3), [['甲新消息']])
+  assert.equal(f.service.status().hasPending, false)
+})
+
+test('压缩未结束时闲置到期，补处理新到期的原话且不重复提取旧批次', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const calls = [], entered = Promise.withResolvers(), finish = Promise.withResolvers()
+  const f = fixture(t, async (_, prompt) => {
+    calls.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    if (calls.length === 1) { entered.resolve(); await finish.promise }
+    return '{"events":[]}'
+  })
+  f.turn('a', '上轮消息')
+  f.settle()
+  f.turn('a', '本轮消息')
+  f.service.onCompaction({ threadId: 'a' })
+  f.settle()
+  await entered.promise
+  t.mock.timers.tick(idleMs)
+  finish.resolve()
+  await f.service.idle()
+  assert.deepEqual(calls, [['上轮消息'], ['本轮消息']])
+  assert.equal(f.service.status().hasPending, false)
+})
+
+test('压缩不越过本会话未完成的后台轮，其他会话可先整理，后台结算后按原顺序处理', async t => {
   const calls = []
+  const f = fixture(t, async (_, prompt) => {
+    calls.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    return '{"events":[]}'
+  })
+  f.turn('a', '后台原话', { status: 'background' })
+  f.turn('a', '后来原话')
+  f.turn('b', '另一会话')
+  f.compact()
+  f.compact('b')
+  await f.service.idle()
+  assert.deepEqual(calls, [['另一会话']])
+  f.db.exec("UPDATE turn SET status='completed' WHERE status='background'")
+  f.service.onTurnSettled('a')
+  await f.service.idle()
+  assert.deepEqual(calls, [['另一会话'], ['后台原话', '后来原话']])
+  assert.equal(f.service.status().hasPending, false)
+})
+
+test('闲置按会话计时，新一轮重置五分钟，压缩和闲置共享进度，跨会话能查回', async t => {
+  assert.equal(idleMs, 300_000)
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const batches = []
+  const f = fixture(t, async (_, prompt, options) => {
+    assert.deepEqual(Object.keys(options).sort(), ['projectId', 'signal'])
+    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    return JSON.stringify({ events: [{ line: 1, ...fact() }] })
+  })
+  f.turn('a', '徽标采用墨绿')
+  f.settle()
+  t.mock.timers.tick(idleMs - 1)
+  const skip = f.turn('a', '不要保存本句')
+  await skip('memory_skip', {})
+  t.mock.timers.tick(idleMs)
+  await f.service.idle()
+  assert.deepEqual(batches, [])
+  f.settle()
+  t.mock.timers.tick(idleMs - 1)
+  await f.service.idle()
+  assert.deepEqual(batches, [])
+  t.mock.timers.tick(1)
+  await f.service.idle()
+  assert.deepEqual(batches, [['徽标采用墨绿']])
+  assert.equal(f.service.status().hasPending, false)
+  f.compact()
+  await f.service.idle()
+  assert.equal(batches.length, 1)
+  const [hit] = await f.turn('b', '徽标用什么颜色')('memory_search', query)
+  assert.equal(hit.body, fact().body)
+})
+
+test('任务绑定和解绑不改变会话队列，重启后照常闲置整理和检索', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const batches = []
+  const f = fixture(t, async (_, prompt) => {
+    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    return JSON.stringify({ events: [{ line: 1, ...fact() }] })
+  })
+  f.turn('a', fact().body)
+  f.settle()
+  f.db.prepare(`INSERT INTO workTask(id,projectId,adapter,externalId,title,status,threadId,updatedAt)
+    VALUES('task','one','github','1','测试','inbox','a',?)`).run(Date.now())
+  f.turn('a', '继续讨论徽标', { reply: ['已采用墨绿'] })
+  f.settle()
+  f.db.prepare('UPDATE workTask SET threadId=NULL WHERE id=?').run('task')
+  f.turn('a', '补充尺寸')
+  await f.restart()
+  t.mock.timers.tick(idleMs)
+  await f.service.idle()
+  assert.deepEqual(batches, [[fact().body, '继续讨论徽标', '已采用墨绿', '补充尺寸']])
+  assert.equal(f.service.status().hasPending, false)
+  assert.equal((await f.companion('徽标'))[0].excerpt, fact().body)
+})
+
+test('重启和重新启用保留剩余等待时间，整理请求不携带会话的模型选择', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const calls = []
+  const f = fixture(t, async (_, prompt, options) => {
+    assert.deepEqual(Object.keys(options).sort(), ['projectId', 'signal'])
+    calls.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    return '{"events":[]}'
+  })
+  f.turn('a', '早期输入', { provider: 'grok' })
+  f.turn('a', '周报改到周四', { instanceId: 'codex.work', model: 'old-model' })
+  f.turn('a', '徽标采用墨绿', { provider: 'agy', instanceId: 'agy.team' })
+  f.settle()
+  t.mock.timers.tick(60_000)
+  await f.restart()
+  t.mock.timers.tick(idleMs - 60_001)
+  await f.service.idle()
+  assert.equal(calls.length, 0)
+  f.service.handle({ action: 'setSettings', useMemories: false })
+  t.mock.timers.tick(idleMs)
+  await f.service.idle()
+  assert.equal(calls.length, 0)
+  f.db.exec("UPDATE thread SET model='current-model' WHERE id='a'")
+  f.service.handle({ action: 'setSettings', useMemories: true })
+  t.mock.timers.tick(1)
+  await f.service.idle()
+  assert.deepEqual(calls, [['早期输入', '周报改到周四', '徽标采用墨绿']])
+  assert.equal(f.service.status().lastError, '')
+  assert.equal(f.service.status().hasPending, false)
+})
+
+test('发起会话关闭时，中止已提交给存储进程的跨会话更正', async t => {
+  const f = fixture(t)
+  const saved = await f.turn('a', '徽标采用墨绿')('memory_write', fact())
+  assert.ok(saved.ok)
+  f.settle()
+  const change = f.turn('b', '徽标采用浅黄')
+  const [hit] = await change('memory_search', query)
+  const updating = change('memory_update', { id: hit.id, revision: hit.revision, ...fact('浅黄') })
+  await f.mode('b', 'disabled')
+  assert.equal((await updating).error, 'EPISODE_DISABLED')
+  const [original] = await f.companion('徽标')
+  assert.equal(original.excerpt, fact().body)
+})
+
+test('自动压缩让当前轮先处理上一条，已跳过或保存的消息不会再送模型', async t => {
+  const calls = []
+  const f = fixture(t, async (_, prompt) => { calls.push(prompt); return '{"events":[]}' })
+  const compact = () => f.service.onCompaction({ threadId: 'a' })
+  f.turn('a', '徽标采用墨绿')
+  f.settle()
+  const skip = f.turn('a', '不要记上一条')
+  compact()
+  assert.ok((await skip('memory_skip', { quote: '徽标采用墨绿' })).ok)
+  f.settle()
+  await f.service.idle()
+  f.turn('a', '徽标采用浅黄')
+  f.settle()
+  const save = f.turn('a', '帮我保存上一条')
+  const saving = save('memory_write', fact('浅黄'))
+  compact()
+  assert.ok((await saving).ok)
+  f.settle()
+  await f.service.idle()
+  assert.equal(f.service.status().count, 1)
+  assert.deepEqual(calls, [])
+})
+
+test('未成功结束的上一轮即使仍有来源引用也不能被引用保存', async t => {
+  const f = fixture(t)
+  f.turn('a', '徽标采用墨绿', { status: 'background' })
+  f.settle()
+  const save = f.turn('a', '帮我保存上一条')
+  assert.equal((await save('memory_write', fact())).error, 'EPISODE_QUOTE')
+  assert.equal(f.service.status().count, 0)
+})
+
+test('最终答复跨存储行和整理批次，重启后只处理未完成的尾段并移除所有分片引用', async t => {
+  const batches = []
+  const f = fixture(t, async (_, prompt) => {
+    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(({ role, text }) => [role, text]))
+    if (batches.length === 2) throw new Error('offline')
+    return '{"events":[]}'
+  })
+  const first = '报告'.padEnd(EPISODES.batchChars, '甲')
+  f.turn('a', '后台命令结果', { wake: true, reply: [first.slice(0, 80), first.slice(80) + '最终结论'] })
+  f.compact()
+  await f.service.idle()
+  assert.equal(f.service.status().lastError, 'extraction')
+  assert.equal(f.db.prepare('SELECT count(*) n FROM episodeInput').get().n, 2)
+  await f.restart()
+  f.compact()
+  await f.service.idle()
+  assert.deepEqual(batches, [[['assistant', first]], [['assistant', '最终结论']], [['assistant', '最终结论']]])
+  assert.equal(f.db.prepare('SELECT count(*) n FROM episodeInput').get().n, 0)
+  assert.equal(f.service.status().lastError, '')
+})
+
+test('整理结果格式连续两次错误时跳过该批，同次压缩继续保存后续原话', async t => {
+  const first = '第一批'.padEnd(EPISODES.batchChars, '甲')
+  const batches = []
+  const f = fixture(t, async (_, prompt) => {
+    const { messages } = JSON.parse(prompt.split('\n').at(-1))
+    batches.push(messages.map(row => row.text))
+    if (messages[0].text === first) return 'bad response'
+    return JSON.stringify({ events: [{ line: 1, ...fact() }] })
+  })
+  f.turn('a', first + fact().body)
+  f.compact()
+  await f.service.idle()
+  assert.deepEqual(batches, [[first], [first], [fact().body]])
+  assert.equal(f.service.status().count, 1)
+  assert.equal(f.service.status().hasPending, false)
+  assert.equal(f.service.status().lastError, '')
+})
+
+test('整理候选均缺少原话依据时立即重试，只保存重试后有依据的记忆', async t => {
+  let calls = 0
+  const f = fixture(t, async () => {
+    const candidate = ++calls === 1 ? fact('浅黄') : fact()
+    return JSON.stringify({ events: [{ line: 1, ...candidate }] })
+  })
+  f.turn('a', fact().body)
+  f.compact()
+  await f.service.idle()
+  assert.equal(calls, 2)
+  assert.equal(f.service.status().count, 1)
+  assert.equal(f.service.status().hasPending, false)
+  assert.equal(f.service.status().failureReason, '')
+  assert.equal((await f.companion('徽标'))[0].excerpt, fact().body)
+})
+
+test('跨模型保持原话顺序，分段失败后遗忘首段，重启和切换模型只重试剩余输入', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const calls = []
+  const first = fact().body.padEnd(EPISODES.batchChars, '甲')
+  const f = fixture(t, async (_, prompt, options) => {
+    assert.deepEqual(Object.keys(options).sort(), ['projectId', 'signal'])
+    const lines = JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text)
+    calls.push(lines)
+    if (calls.length === 2) throw new Error('offline')
+    return JSON.stringify({ events: lines.includes(first) ? [{ line: 1, ...fact() }] : [] })
+  })
+  f.turn('a', first + '尾段原话', { model: 'a' })
+  f.turn('a', '后一条', { model: 'b' })
+  f.compact()
+  await f.service.idle()
+  assert.deepEqual(calls, [[first], ['尾段原话', '后一条']])
+  assert.equal(f.service.status().lastError, 'extraction')
+  assert.equal(f.service.status().count, 1)
+  const forget = f.turn('a', '忘记徽标颜色', { model: 'c' })
+  const [hit] = await forget('memory_search', query)
+  assert.ok((await forget('memory_forget', { id: hit.id, revision: hit.revision, quote: '忘记徽标颜色' })).ok)
+  assert.equal(f.service.status().count, 0)
+  await f.restart()
+  t.mock.timers.tick(idleMs)
+  await f.service.idle()
+  assert.deepEqual(calls.slice(2), [['尾段原话', '后一条']])
+  assert.equal(f.service.status().count, 0)
+  assert.equal(f.service.status().lastError, '')
+  assert.equal(f.service.status().hasPending, false)
+  assert.deepEqual(await f.companion('徽标'), [])
+})
+
+test('未完成整理按会话提示，其他会话成功不掩盖失败，显式跳过最后一条后错误消失', async t => {
+  const f = fixture(t, async (_, prompt) => {
+    if (prompt.includes('失败原话')) throw new Error('offline')
+    return '{"events":[]}'
+  })
+  f.turn('a', '失败原话')
+  f.compact()
+  await f.service.idle()
+  assert.equal(f.service.status().lastError, 'extraction')
+  f.turn('b', '另一会话')
+  f.compact('b')
+  await f.service.idle()
+  assert.equal(f.service.status().lastError, 'extraction')
+  assert.ok((await f.turn('a', '不要记上一条')('memory_skip', { quote: '失败原话' })).ok)
+  assert.equal(f.service.status().hasPending, false)
+  assert.equal(f.service.status().lastError, '')
+  f.settle()
+  f.turn('a', '新消息')
+  f.settle()
+  assert.equal(f.service.status().failureReason, '')
+})
+
+test('闲置提取时继续聊天会中止，撤权、清空与压缩抢先时没有迟到写入', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  const entered = Promise.withResolvers(), finish = Promise.withResolvers()
+  let calls = 0
+  const f = fixture(t, async (_, prompt, { signal }) => {
+    calls++
+    if (calls === 1) { entered.resolve(signal); await finish.promise }
+    return JSON.stringify({ events: [{ line: 1, ...fact() }] })
+  })
+  f.turn('a', '徽标采用墨绿')
+  f.settle()
+  t.mock.timers.tick(idleMs)
+  const signal = await entered.promise
+  const skip = f.turn('a', '上一条不要保存')
+  assert.equal(signal.aborted, true)
+  assert.ok((await skip('memory_skip', { quote: '徽标采用墨绿' })).ok)
+  finish.resolve()
+  await f.service.idle()
+  assert.equal(f.service.status().count, 0)
+  assert.equal(f.service.status().lastError, '')
+  f.settle()
+  f.turn('b', '徽标采用墨绿')
+  f.turn('c', '徽标采用墨绿')
+  f.settle()
+  await f.mode('c', 'disabled')
+  t.mock.timers.tick(idleMs)
+  f.compact('b')
+  await f.service.idle()
+  assert.equal(calls, 2)
+  assert.equal(f.service.status().count, 1)
+  f.turn('a', '徽标采用墨绿')
+  f.settle()
+  await f.service.handle({ action: 'reset' })
+  t.mock.timers.tick(idleMs)
+  await f.service.idle()
+  assert.equal(calls, 2)
+  assert.equal(f.service.status().count, 0)
+})
+
+test('Agent 可按上一条原话保存或跳过，不能跨会话、跳过来源、倒查旧对话或在压缩时重复写入', async t => {
+  const f = fixture(t)
+  f.turn('a', '徽标采用墨绿')
+  f.settle()
+  const other = f.turn('b', '把上一条存下来')
+  const missing = await other('memory_write', fact())
+  assert.equal(missing.error, 'EPISODE_QUOTE')
+  assert.equal(missing.field, 'topic')
+  assert.ok(missing.hint)
+  const save = f.turn('a', '把上一条存下来')
+  assert.equal((await save('memory_write', fact())).ok, true)
+  f.settle()
+  f.turn('a', '徽标采用浅黄')
+  f.settle()
+  const skip = f.turn('a', '刚才那条别存')
+  assert.ok((await skip('memory_skip', { quote: '徽标采用浅黄' })).ok)
+  f.settle()
+  f.compact('a')
+  await f.service.idle()
+  assert.equal(f.service.status().lastError, '')
+  assert.equal(f.service.status().count, 1)
+  assert.equal(f.db.prepare("SELECT count(*) n FROM episodeInput i JOIN episodeStream s ON s.id=i.stream WHERE s.threadId='a'").get().n, 0)
+  f.turn('a', '徽标采用浅黄', { historical: true })
+  const again = f.turn('a', '帮我保留刚才那条')
+  assert.equal((await again('memory_write', fact('浅黄'))).error, 'EPISODE_QUOTE')
+})
+
+test('压缩任务在重置、删除会话和中途撤权后不能回写，新输入继续使用新流', async t => {
+  let started, finish
+  const f = fixture(t, async (_, prompt, { signal }) => {
+    started.resolve(signal)
+    await finish.promise
+    return JSON.stringify({ events: [{ line: 1, ...fact() }] })
+  })
+  for (const mode of ['reset', 'disable', 'delete']) {
+    started = Promise.withResolvers()
+    finish = Promise.withResolvers()
+    f.turn('a', '徽标采用墨绿')
+    f.compact()
+    const signal = await started.promise
+    const dir = f.paths('a').records
+    if (mode === 'reset') f.service.handle({ action: 'reset' })
+    if (mode === 'disable') f.mode('a', 'disabled')
+    if (mode === 'delete') {
+      f.db.prepare("DELETE FROM thread WHERE id='a'").run()
+      f.service.cleanupDetached()
+    }
+    assert.equal(signal.aborted, true)
+    finish.resolve()
+    await f.service.idle()
+    assert.equal(f.service.status().count, 0)
+    assert.deepEqual(readdirSync(dir), [])
+    if (mode === 'disable') await f.mode('a', 'enabled')
+  }
+})
+
+test('工作区整理使用全局默认、标题或专用模型，切换配置保留队列，停用和重置由宿主管理', async t => {
+  const { directory, root, remove } = temp()
+  const project = join(root, 'repo')
+  mkdirSync(project)
+  const calls = [], prompts = [], routes = [], managed = []
+  const slow = Promise.withResolvers()
+  let slowSignal
+  let offline = false
   const runner = {
     configure() {},
+    reconfigure() {},
+    manageProvider(id, action) { managed.push([id, action]) },
     inspect: id => ({ available: true, enabled: true, model: 'work-model', modelsStatus: 'ready', models: [{ id: 'work-model' }] }),
     status: id => ({ id, available: true, enabled: true, modelsStatus: 'ready' }),
     notices: () => false,
-    run(options) {
+    async generateText({ prompt, provider, model, memory, signal }) {
+      if (prompt.includes('长期记忆整理器')) {
+        assert.equal(memory, true)
+        routes.push([provider, model])
+        if (model === 'slow-model') {
+          slowSignal = signal
+          await slow.promise
+          throw new Error('offline')
+        }
+        if (offline) throw new Error('offline')
+        prompts.push(prompt)
+        if (!prompt.includes('徽标采用')) return '{"events":[]}'
+        return JSON.stringify({ events: [{ line: 1, ...fact(prompt.includes('徽标采用浅黄') ? '浅黄' : '墨绿') }] })
+      }
+      return '标题'
+    },
+    async run(options) {
       calls.push(options)
-      options.onEvent({ type: 'session', sessionId: 'session-' + options.threadId, model: options.model || 'work-model' })
-      const answer = answers.shift()
-      if (answer?.citation) {
-        const boundary = answer.text.indexOf('</citation_entries>') + '</citation_entries>'.length
-        options.onEvent({ type: 'delta', id: 'answer', phase: 'final_answer', text: answer.text.slice(0, boundary) })
-        options.onEvent({ type: 'delta', id: 'commentary', phase: 'commentary', text: '过程消息保留。' })
-        options.onEvent({ type: 'delta', id: 'answer', text: answer.text.slice(boundary) })
-      } else options.onEvent({ type: 'delta', id: 'answer', phase: 'final_answer', text: answer?.text ?? '已完成。' })
-      return Promise.resolve({ status: 'completed' })
+      options.onEvent({ type: 'session', sessionId: 'session-' + options.threadId, model: options.model })
+      if (options.text === '/compact') for (const status of ['running', 'completed']) {
+        options.onEvent({ type: 'step', id: 'compact', kind: 'compaction', title: '压缩', text: '', status })
+      }
+      options.onEvent({ type: 'delta', id: 'progress', phase: 'commentary', text: '正在检查' })
+      if (options.text === '徽标采用浅黄') {
+        options.onEvent({ type: 'delta', id: 'part', phase: 'partial_answer', text: '未完成' })
+        options.onEvent({ type: 'delta', id: 'answer', text: '第一次' })
+        options.onEvent({ type: 'delta', id: 'answer', replace: true, text: '最终版本' })
+      } else options.onEvent({ type: 'delta', id: 'answer', phase: 'final_answer', text: '已完成。' })
+      options.onEvent({ type: 'delta', id: 'notice', phase: 'async', text: '后台通知' })
+      return { status: 'completed', retrySuggested: options.text === '模型不可用请重试' }
     },
   }
-  let workspace = openWorkspace({ directory, protectedRoots: [], runner, memoriesEnabled: () => true })
-  let closed = false
-  t.after(async () => { if (!closed) await workspace.close() })
+  const workspace = openWorkspace({ directory, protectedRoots: [], runner, memoriesEnabled: () => true })
+  t.after(async () => { await workspace.close(); remove() })
   const request = async (type, values = {}) => {
-    const result = await workspace.handle({ requestId: randomUUID(), type, ...values })
-    assert.equal(result.ok, true, type + ': ' + result.error)
-    return result
+    const response = await workspace.handle({ requestId: randomUUID(), type, ...values })
+    assert.ok(response.ok, type + ': ' + response.error)
+    return response
   }
-  const waitForTurn = async threadId => {
-    for (let attempt = 0; attempt < 100; attempt++) {
-      const thread = (await request('snapshot')).state.threads.find(row => row.id === threadId)
-      if (thread?.status === 'completed') return thread
-      await delay(5)
+  const projectId = (await request('openProject', { path: project })).projectId
+  const threadId = (await request('createThread', { projectId, provider: 'codex' })).threadId
+  const send = async (draft, changes = {}, id = threadId) => {
+    await request('saveDraft', { threadId: id, draft, ...changes })
+    await request('startTurn', { threadId: id, draft, inputId: randomUUID() })
+    for (let i = 0; i < 250; i++) {
+      const row = (await request('snapshot')).state.threads.find(t => t.id === id)
+      if (row?.status === 'completed') return
+      assert.ok(!['unknown', 'failed'].includes(row?.status), row?.error)
+      await delay(20)
     }
-    assert.fail('等待工作轮次完成超时')
+    assert.fail('Turn did not settle')
   }
-  let projectId
-  const createThread = async () => (await request('createThread', { projectId, provider: 'codex' })).threadId
-  const send = async (threadId, text) => {
-    await request('saveDraft', { threadId, draft: text })
-    await request('startTurn', { threadId, draft: text, inputId: randomUUID() })
-    return waitForTurn(threadId)
+  await send('徽标采用墨绿', { model: 'work-model' })
+  assert.equal(typeof calls[0].memoryCommand, 'function')
+  assert.equal((await calls[0].memoryCommand('memory_search', query)).error, 'EPISODE_DISABLED')
+  assert.equal(calls[0].memoryInstructions, undefined)
+  assert.equal(prompts.length, 0)
+  await send('/compact')
+  assert.equal(calls[1].memoryCommand, undefined)
+  const settled = async () => {
+    for (let i = 0; i < 250; i++) {
+      const status = (await request('memories', { input: { action: 'status' } })).data
+      if (!status.running && !status.hasPending) return status
+      if (status.lastError) assert.fail(status.lastError)
+      await delay(80)
+    }
+    assert.fail('Memory extraction did not settle')
   }
-
-  const projectResult = await request('openProject', { path: project })
-  projectId = projectResult.projectId
-  // The helper is an existing text generator; its response remains text only.
-  const connected = await request('providerSettings', { input: {
-    action: 'textGenerators', op: 'connect', kind: 'openai', name: 'Memory helper', key: 'test-key',
+  assert.equal((await settled()).count, 1)
+  assert.equal(prompts.length, 1)
+  assert.deepEqual(JSON.parse(prompts[0].split('\n').at(-1)).messages.map(({ role, text }) => [role, text]),
+    [['user', '徽标采用墨绿'], ['assistant', '已完成。']])
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await send('徽标采用浅黄')
+  t.mock.timers.tick(idleMs)
+  t.mock.timers.reset()
+  assert.equal((await settled()).count, 2)
+  assert.equal(prompts.length, 2)
+  assert.doesNotMatch(prompts[1], /徽标采用墨绿/)
+  assert.deepEqual(JSON.parse(prompts[1].split('\n').at(-1)).messages.map(({ role, text }) => [role, text]),
+    [['user', '徽标采用浅黄'], ['assistant', '最终版本']])
+  assert.deepEqual(routes, [['codex', ''], ['codex', '']])
+  const status = async () => (await request('snapshot')).state.memoryStatus
+  const expectExtractionFailure = async () => {
+    for (let i = 0; i < 250 && (await status()).running; i++) await delay(40)
+    const result = await status()
+    assert.equal(result.running, false)
+    assert.equal(result.lastError, 'extraction')
+    assert.equal(result.hasPending, true)
+  }
+  const select = (provider, model, name = 'memory') => request('providerSettings', { input: {
+    action: 'textGenerators', op: 'select', name, provider, model,
   } })
-  const helperId = connected.data.connected
-  await request('providerSettings', { input: { action: 'textGenerators', op: 'select', name: 'memory', provider: helperId, model: 'memory-model' } })
-
-  // Fix the fixture project ID before creating the source thread.
-  const sourceThread = (await request('createThread', { projectId, provider: 'codex' })).threadId
-  answers.push({ text: '已记录这条工作记录。' })
-  await send(sourceThread, '完成一项可验证的任务。')
-  const generated = await request('memories', { input: { action: 'runNow' } })
-  assert.equal(generated.data.phase2.status, 'succeeded')
-  assert.equal(prompts.length, 2)
-  const diagnosticsText = readFileSync(join(directory, DESKTOP.files.workDirectory, DESKTOP.files.workMemoryDiagnostics), 'utf8')
-  assert.doesNotMatch(diagnosticsText, /test-key|完成一项可验证的任务|verified workbench preference/)
-  const diagnostics = diagnosticsText.trim().split('\n').map(line => JSON.parse(line))
-  assert.deepEqual(diagnostics.map(({ event, stage, outcome }) => [event, stage, outcome]), [
-    ['generation', 'phase1', 'succeeded'], ['generation', 'phase2', 'succeeded'], ['consolidation', 'phase2', 'succeeded'],
-  ])
-
-  const consumerThread = await createThread()
-  const citation = '依据已确认的偏好继续工作。\n\n<fish-mem-citation>\n<citation_entries>\n' +
-    'MEMORY.md:1-2|note=[支持后续工作]\n</citation_entries>\n<thread_ids>\n' + sourceThread + '\n' + otherId +
-    '\n</thread_ids>\n</fish-mem-citation>'
-  answers.push({ text: citation, citation: true })
-  const consumer = await send(consumerThread, '开始一项新工作。')
-  assert.match(calls.at(-1).memoryInstructions, /verified workbench preference/)
-  const assistant = consumer.messages.filter(row => row.role === 'assistant')
-  assert.deepEqual(assistant.map(row => row.text), ['依据已确认的偏好继续工作。', '过程消息保留。'])
-  const final = assistant.find(row => row.memoryCitations)
-  assert.deepEqual(final.memoryCitations, {
-    entries: [{ path: 'MEMORY.md', startLine: 1, endLine: 2, note: '支持后续工作' }],
-    threadIds: [sourceThread],
-  })
-  assert.equal(JSON.stringify(assistant).includes('fish-mem-citation'), false)
-
-  // Invalid / empty citation blocks and mid-turn disabled mode must still strip the raw tag.
-  const slashThread = await createThread()
-  answers.push({ text: '帮助信息。' })
-  await send(slashThread, '/help')
-  assert.equal(calls.at(-1).memoryInstructions, undefined)
-  answers.push({ text: '首条普通回复。\n\n<fish-mem-citation>\n<citation_entries>\n</citation_entries>\n<thread_ids>\n</thread_ids>\n</fish-mem-citation>' })
-  const afterSlash = await send(slashThread, '开始普通对话。')
-  assert.match(calls.at(-1).memoryInstructions, /verified workbench preference/)
-  assert.equal(calls.at(-1).injectMemory, true)
-  const afterSlashAssistant = afterSlash.messages.filter(row => row.role === 'assistant')
-  assert.deepEqual(afterSlashAssistant.map(row => row.text), ['帮助信息。', '首条普通回复。'])
-  assert.equal(afterSlashAssistant.at(-1).memoryCitations, undefined)
-  answers.push({ text: '第三轮普通回复。' })
-  await send(slashThread, '继续对话。')
-  assert.equal(calls.at(-1).memoryInstructions, undefined)
-
-  await request('memories', { input: { action: 'setSettings', useMemories: false } })
-  answers.push({ text: '关闭记忆后的回复。\n\n<fish-mem-citation>\n<citation_entries>\nMEMORY.md:1-1|note=[should strip]\n</citation_entries>\n<thread_ids>\n' + sourceThread + '\n</thread_ids>\n</fish-mem-citation>' })
-  const disabledTurn = await send(slashThread, '记忆已关闭。')
-  const disabledAssistant = disabledTurn.messages.filter(row => row.role === 'assistant').at(-1)
-  assert.equal(disabledAssistant.text, '关闭记忆后的回复。')
-  assert.equal(disabledAssistant.memoryCitations, undefined)
-  assert.equal(existsSync(join(directory, DESKTOP.files.workDirectory, DESKTOP.files.workMemories, files.baseline)), true)
-
-  await workspace.close()
-  closed = true
-  const persisted = openDatabase(directory)
+  await send('模型不可用请重试')
+  assert.equal((await status()).hasPending, false)
+  await send('待整理的原话')
+  await request('providerSettings', { input: { action: 'save', id: 'codex', config: { ...defaults('codex'), homePath: '~/second' } } })
+  await request('providerSettings', { input: { action: 'login', id: 'codex' } })
+  assert.deepEqual(managed, [['codex', 'login']])
+  assert.equal((await status()).hasPending, true)
+  offline = true
+  await send('/compact')
+  await expectExtractionFailure()
+  offline = false
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await select('codex', 'title-model', 'title')
+  await select('agy', 'memory-model')
+  t.mock.timers.tick(idleMs)
+  t.mock.timers.reset()
+  for (let i = 0; i < 250 && (await status()).hasPending; i++) await delay(40)
+  assert.equal((await settled()).count, 2)
+  assert.equal((await status()).lastError, '')
+  assert.deepEqual(routes.at(-1), ['agy', 'memory-model'])
+  assert.match(prompts.at(-1), /待整理的原话/)
+  assert.doesNotMatch(prompts.at(-1), /模型不可用请重试/)
+  await select(null, '')
+  await send('恢复全局标题模型')
+  await send('/compact')
+  assert.equal((await settled()).count, 2)
+  assert.deepEqual(routes.at(-1), ['codex', 'title-model'])
+  await select('codex', 'slow-model')
+  // The idle timer is armed as the turn settles, so mock time before sending.
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
   try {
-    assert.equal(persisted.db.prepare('SELECT usageCount FROM memoryStage1 WHERE threadId=?').get(sourceThread).usageCount, 1)
-    assert.equal(persisted.db.prepare('SELECT count(*) count FROM memoryStage1 WHERE threadId=?').get(otherId).count, 0)
-  } finally { persisted.close() }
-})
-
-test('auto triggers stay quiet on settings/mode/small turn, fire on incremental threshold, and deletion prunes only source references', async t => {
-  const f = fixture(t)
-  const prompts = []
-  const textGeneration = {
-    configured: () => true,
-    async runPrompt(_task, prompt) {
-      prompts.push(prompt)
-      return prompt.startsWith('Extract durable') ? stage1 : stage2
-    },
+    await send('切换模型时保留这条待处理消息')
+    assert.equal((await status()).hasPending, true)
+    t.mock.timers.tick(idleMs)
+    for (let i = 0; i < 250 && !slowSignal; i++) await delay(40)
+    assert.ok(slowSignal)
+    await select('codex', 'other-title', 'title')
+    assert.equal(slowSignal.aborted, false)
+    await select('agy', 'replacement')
+    t.mock.timers.tick(5)
+    assert.equal(slowSignal.aborted, true)
+    assert.deepEqual(routes.at(-1), ['codex', 'slow-model'])
+  } finally {
+    slow.resolve()
+    t.mock.timers.reset()
   }
-  const service = createMemories({ ...f, textGeneration, enabled: () => true })
-  t.after(() => service.close())
-
-  // Turning off & on generateMemories, changing thread mode, and a small fresh turn do not run the model.
-  service.handle({ action: 'setSettings', generateMemories: false })
-  service.handle({ action: 'setSettings', generateMemories: true })
-  assert.equal(await service.noteActivity(), false)
-  assert.equal(prompts.length, 0)
-
-  const disabled = service.setThreadMode(threadId, 'disabled')
-  disabled.afterCommit?.()
-  const enabled = service.setThreadMode(threadId, 'enabled')
-  enabled.afterCommit?.()
-  assert.equal(prompts.length, 0)
-
-  // Manual runNow extracts & publishes consolidated memory.
-  const published = await service.handle({ action: 'runNow' })
-  assert.equal(published.phase2.status, 'succeeded')
-  assert.equal(published.files.hasMemoryMd, true)
-  assert.equal(prompts.length, 2)
-
-  // Record a citation referencing both MEMORY.md and the source thread's rollout file.
-  const prefix = threadId.replaceAll('-', '').slice(0, DESKTOP.work.memories.rolloutIdChars)
-  const rolloutRef = `${files.rollouts}/2026-12-23-${prefix}-durable-preference.md`
-  const otherThread = '00000000-0000-4000-8000-000000000077'
-  const now = new Date().toISOString()
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,turnId,memoryMode)
-      VALUES(?,'memory-project','codex','',?,?,'enabled')`).run(otherThread, now, 'other-turn')
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt,memoryEligible)
-      VALUES('other-turn',?,?,'completed','',?,?,0)`).run(otherThread, 'other-input', now, now)
-    f.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status,memoryCitations)
-      VALUES('other-msg',?,?,'assistant','','Cited reply.','completed',?)`).run(
-      otherThread, 'other-turn',
-      JSON.stringify({
-        entries: [
-          { path: files.index, startLine: 1, endLine: 2, note: 'keep doc ref' },
-          { path: rolloutRef, startLine: 1, endLine: 2, note: 'drop source ref' },
-        ],
-        threadIds: [threadId],
-      }),
-    )
-    // Delete the source thread (CASCADE removes memoryStage1 row).
-    f.db.prepare('DELETE FROM thread WHERE id=?').run(threadId)
-  })
-
-  // Pruning source references preserves MEMORY.md & memory_summary.md with zero LLM calls.
-  service.pruneSources([threadId])
-  assert.equal(prompts.length, 2, 'deleting a thread must not trigger an LLM consolidation call')
-  assert.equal(service.status().selectedCount, 0)
-  assert.equal(service.status().files.hasMemoryMd, true)
-  assert.match(service.handle({ action: 'readFile', path: files.index }).text, /verified preference/)
-  const injectedAfterDelete = service.readForTurn({ threadId: otherThread, newSession: true, wake: false, text: '继续工作' })
-  assert.match(injectedAfterDelete.instructions, /verified workbench preference/)
-  const prunedCitations = JSON.parse(f.db.prepare("SELECT memoryCitations FROM message WHERE id='other-msg'").get().memoryCitations)
-  assert.deepEqual(prunedCitations, {
-    entries: [{ path: files.index, startLine: 1, endLine: 2, note: 'keep doc ref' }],
-    threadIds: [],
-  })
-
-  // A subsequent runNow with no eligible threads keeps preserved memory intact.
-  await service.handle({ action: 'runNow' })
-  assert.equal(prompts.length, 2)
-  assert.equal(service.status().files.hasMemoryMd, true)
-
-  // A small eligible turn stays below the incremental threshold.
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt,memoryEligible)
-      VALUES('small-turn',?,?,'completed','',?,?,1)`).run(otherThread, 'small-input', now, now)
-    f.db.prepare('UPDATE thread SET turnId=?,updatedAt=? WHERE id=?').run('small-turn', now, otherThread)
-    f.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
-      VALUES('small-msg',?,?,'user','short','short turn','completed')`).run(otherThread, 'small-turn')
-  })
-  assert.equal(await service.noteActivity(), false)
-  assert.equal(prompts.length, 2)
-
-  // Crossing the incremental char threshold triggers automatic consolidation on noteActivity().
-  f.transaction(() => {
-    f.db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
-      VALUES('big-msg',?,?,'user','',?,'completed')`)
-      .run(otherThread, 'small-turn', 'A'.repeat(DESKTOP.work.memories.incrementalCharThreshold))
-  })
-  assert.equal(await service.noteActivity(), true)
-  assert.equal(prompts.length, 4)
+  assert.equal((await settled()).lastError, '')
+  assert.deepEqual(routes.slice(-2), [['codex', 'slow-model'], ['agy', 'replacement']])
+  assert.match(prompts.at(-1), /切换模型时保留这条待处理消息/)
+  assert.equal((await workspace.handle({ type: 'memories', requestId: randomUUID(), input: { action: 'reset' } })).ok, false)
+  // The settings page uses the command's snapshot, taken before asynchronous cleanup.
+  const other = (await request('createThread', { projectId, provider: 'codex' })).threadId
+  offline = true
+  for (const id of [threadId, other]) {
+    await send('停用前整理失败', { model: 'work-model' }, id)
+    await send('/compact', {}, id)
+    await expectExtractionFailure()
+  }
+  const disable = async id => (await request('setThreadMemoryMode', { threadId: id, mode: 'disabled' })).state.memoryStatus
+  const first = await disable(threadId)
+  assert.equal(first.hasPending, true)
+  assert.equal(first.lastError, 'extraction')
+  const last = await disable(other)
+  assert.equal(last.hasPending, false)
+  assert.equal(last.lastError, '')
+  await send('普通聊天')
+  assert.equal(calls.at(-1).memoryCommand, undefined)
 })

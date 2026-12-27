@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { nsisCompiler } from '../build.mjs'
@@ -25,6 +25,9 @@ Section
   IfFileExists "$EXEDIR\\lock" 0 check
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\\ChonkyFish.exe", i 0x80000000, i 1, p 0, i 3, i 0, p 0) p.r9'
   check:
+  IfFileExists "$EXEDIR\\lock-memory" 0 directory
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\\resources\\app\\desktop\\work\\memories\\phase1.js", i 0x80000000, i 1, p 0, i 3, i 0, p 0) p.r9'
+  directory:
   Call CheckInstallDirectory
   Call CheckUpdateFiles
   StrCmp $3 0 done
@@ -34,6 +37,7 @@ Section
   FileClose $0
   Abort
   done:
+  Call RemoveRetiredMemoryFiles
 SectionEnd
 ${checks}`
   writeFileSync(join(root, 'probe.nsi'), probe)
@@ -48,10 +52,25 @@ ${checks}`
   verify('old', true)
   const exe = join(root, 'old', 'ChonkyFish.exe')
   writeFileSync(exe, 'fixture')
+  const memory = join(root, 'old', 'resources/app/desktop/work/memories')
+  const algorithms = join(memory, 'algorithms')
+  mkdirSync(algorithms, { recursive: true })
+  for (const name of ['diagnostics', 'phase1', 'phase2', 'read', 'sources', 'index', 'workspace', 'extra'])
+    writeFileSync(join(memory, name + '.js'), 'fixture')
+  for (const name of ['citations', 'model-preferences', 'parse', 'prompts', 'redact', 'select', 'workspace', 'idle', 'extra'])
+    writeFileSync(join(algorithms, name + '.js'), 'fixture')
   writeFileSync(join(root, 'lock'), '')
   verify('old', false)
+  assert.equal(readFileSync(join(memory, 'phase1.js'), 'utf8'), 'fixture')
   rmSync(join(root, 'lock'))
+  writeFileSync(join(root, 'lock-memory'), '')
+  verify('old', false)
+  assert.equal(readFileSync(join(memory, 'phase1.js'), 'utf8'), 'fixture')
+  rmSync(join(root, 'lock-memory'))
   verify('old', true)
+  assert.deepEqual(readdirSync(memory).sort(), ['algorithms', 'extra.js', 'index.js', 'workspace.js'])
+  assert.deepEqual(readdirSync(algorithms).sort(), ['extra.js', 'idle.js'])
+  console.log('PASS removed only the retired workbench memory scripts')
   verify('新目录 test', true)
   assert.deepEqual(readdirSync(join(root, '新目录 test')), [])
   writeFileSync(join(root, '新目录 test', 'user.txt'), 'keep')

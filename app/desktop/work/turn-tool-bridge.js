@@ -17,8 +17,7 @@ export async function turnToolBridge(tool, { filename, prefix, socketName, varia
     try { const stat = lstatSync(directory); return stat.isDirectory() && stat.dev === owner.dev && stat.ino === owner.ino && (process.platform === 'win32' || !(stat.mode & 0o077)) }
     catch { return false }
   }
-  const { server, listen } = toolChannel({ allowHalfOpen: true }, socket => {
-    const turn = current
+  const { server, listen } = toolChannel({ allowHalfOpen: true }, (socket, turn) => {
     clients.add(socket)
     socket.once('close', () => clients.delete(socket))
     socket.on('error', () => socket.destroy())
@@ -52,7 +51,7 @@ export async function turnToolBridge(tool, { filename, prefix, socketName, varia
         })
       } catch { reply(null, true) }
     })
-  })
+  }, () => current)
   server.maxConnections = work.maxPending
   function bind(context, execute) {
     current = !closed && context && typeof context.threadId === 'string' && typeof context.projectId === 'string' &&

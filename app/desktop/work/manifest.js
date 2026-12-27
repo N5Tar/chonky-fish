@@ -10,7 +10,8 @@ function entry(id, title, native, permissions, requires = [], activation = {}) {
 }
 
 export const workWindow = entry('work.workspace', '工作台', 'work', ['work.projects', 'work.drafts'], [], { defaultEnabled: true })
-export const workMemories = entry('work.memories', '工作台记忆', 'workMemories', ['work.drafts'], [workWindow.id])
+export const workMemories = entry('work.memories', '工作台记忆', 'workMemories', ['work.drafts'], [workWindow.id],
+  { defaultEnabled: true, defaultWith: workWindow.id, introducedAfter: DESKTOP.plugins.preEpisodesSchema })
 const attached = { required: true, follows: workWindow.id, defaultEnabled: true }
 const initial = { defaultWith: workWindow.id, defaultEnabled: true }
 export const workMcp = entry('work.mcp', '工作台 MCP 接入', 'workMcp', ['mcp.use'],

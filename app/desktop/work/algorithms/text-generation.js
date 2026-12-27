@@ -1,4 +1,15 @@
 // Auxiliary requests contain data, never a work turn, attachments or CLI history.
+// A memory job may reuse one named Codex provider. Keep its original TOML
+// value and refuse any other launch options instead of changing the route.
+export function codexMemoryRoute(args = []) {
+  if (args.length === 0) return []
+  let config
+  if (args.length === 2 && ['--config', '-c'].includes(args[0])) config = args[1]
+  else if (args.length === 1 && args[0].startsWith('--config=')) config = args[0].slice('--config='.length)
+  if (!/^model_provider=(["']?)[\w.-]+\1$/.test(config)) throw new Error('Codex 启动参数无法安全用于记忆整理。')
+  return ['--config', config]
+}
+
 const instructions = {
   title: 'Write a short, specific conversation title in the user’s language. No quotes, Markdown, terminal punctuation, or answer. Use at most 10 words.',
   branch: 'Write only a short descriptive Git branch fragment in lowercase ASCII with hyphens, no namespace or prefix.',

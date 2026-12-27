@@ -59,7 +59,8 @@ function request(command, payload) {
       error ? reject(error) : resolve(result)
     }
     socket.on('error', error => finish(error))
-    socket.once('connect', () => socket.end(bytes))
+    // Windows named pipes cannot half-close the request while waiting for a reply.
+    socket.once('connect', () => socket.write(bytes))
     socket.on('data', chunk => {
       total += chunk.length
       if (total > maxFrame) return socket.destroy(new Error('Agent response is too large'))

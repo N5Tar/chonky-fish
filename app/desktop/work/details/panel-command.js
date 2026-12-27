@@ -1,5 +1,5 @@
 import { reject } from '../database.js'
-import { redactSecrets } from '../memories/algorithms/redact.js'
+import { redactSecrets } from '../../../shared/adapters/memory/algorithms/redact.js'
 
 const fields = ['name', 'command', 'icon', 'shortcut']
 const summary = ({ id, name, finished, code }) => ({ id, name, finished, code })

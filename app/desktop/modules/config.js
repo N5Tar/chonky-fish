@@ -85,6 +85,7 @@ export function install(runtime, context) {
           return null
         }
         return resources.updateConfig(patch, { expectedRevision }).then(config => {
+          if (patch.memory?.enabled === false) context.onMemoryPause?.()
           replyJson(response, 200, { ok: true, config, configRevision: resources.configRevision() })
         })
       }).catch(error => {

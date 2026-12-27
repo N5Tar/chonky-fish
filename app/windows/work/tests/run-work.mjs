@@ -152,6 +152,7 @@ test('window and persisted grants, stdio, project, draft, history, revoke and pr
     const settings = input => worker.send('providerSettings', { input })
     const { data: textSettings } = await settings({ action: 'textGenerators', op: 'read' })
     assert.deepEqual(textSettings.generators, [])
+    assert.equal(textSettings.selections.memory, null)
     assert.equal((await settings({ action: 'interval', seconds: 300 })).state.providerRefreshSeconds, 300)
     assert.equal((await settings({ action: 'interval', seconds: 0 })).state.providerRefreshSeconds, 0)
     const id = 'codex.second'

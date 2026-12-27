@@ -7,10 +7,7 @@
     revision: 1, locale: 'zh-CN', resolvedLocale: 'zh-CN', details: true, providerSettings: true, followUpMode: 'steer',
     projects: [{ id: 'p', name: '项目', path: '/tmp/memory-ui' }],
     providers: { codex: { driver: 'codex', enabled: true, available: true, name: 'Codex', models: [{ id: 'gpt-5' }] } },
-    memoryStatus: { enabled: true, useMemories: true, generateMemories: true, modelConfigured: false,
-      phase1: { failedCount: 1, sampleError: 'Model returned unusable text.' },
-      stage1Count: 12, selectedCount: 8, phase2: { status: 'succeeded', lastSuccessAt: '2026-12-21T10:30:00Z', lastError: '' },
-      files: { basePath: '/private/test/work/memories', hasMemoryMd: true, hasSummaryMd: true, bytes: 2048 } },
+    memoryStatus: { enabled: true, useMemories: true, running: false, count: 12, lastError: '', pendingCount: 7, historyCount: 3 },
     threads: [{ id: 'a', projectId: 'p', title: '记忆测试', provider: 'codex', status: 'completed', memoryMode: 'enabled', draft: '',
       messages: [
         { id: 'q', role: 'user', text: '请继续' },
@@ -19,8 +16,6 @@
       ] }],
   }
   const seen = []
-  const textSettings = { generators: [],
-    selections: { title: null, git: null, memory: null, speech: null }, cleanup: false }
   function reply(msg, extra = {}) {
     window.receiveWork({ requestId: msg.requestId, ok: true, state: structuredClone(state), ...extra })
   }
@@ -38,17 +33,7 @@
           : { jobs: [], servers: [] }
         window.receiveWork({ requestId: msg.requestId, ok: true, data })
       } else if (msg.type === 'providerSettings') {
-        let data
-        if (msg.input.op === 'test') data = { ok: true }
-        else {
-          if (msg.input.op === 'select') {
-            textSettings.selections[msg.input.name] = msg.input.provider
-              ? { provider: msg.input.provider, model: msg.input.model } : null
-            state.memoryStatus.modelConfigured = !!(textSettings.selections.memory || textSettings.selections.title)
-          }
-          data = structuredClone(textSettings)
-        }
-        window.receiveWork({ requestId: msg.requestId, ok: true, state: structuredClone(state), data })
+        reply(msg, { data: { generators: [], selections: {}, cleanup: false } })
       } else if (msg.type === 'setLocale') {
         state.locale = msg.locale
         state.resolvedLocale = msg.locale === 'en' ? 'en' : 'zh-CN'
@@ -66,16 +51,9 @@
     check(index >= 0, 'missing memories ' + action + ' request: ' + JSON.stringify(window.calls))
     const msg = window.calls.splice(index, 1)[0]
     seen.push(msg)
-    let data
-    if (action === 'readFile') data = { path: msg.input.path, text: '# Workbench memories\n\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n' }
-    else {
-      if (action === 'setSettings') {
-        if (Object.hasOwn(msg.input, 'useMemories')) state.memoryStatus.useMemories = msg.input.useMemories
-        if (Object.hasOwn(msg.input, 'generateMemories')) state.memoryStatus.generateMemories = msg.input.generateMemories
-      }
-      if (change) change(msg)
-      data = structuredClone(state.memoryStatus)
-    }
+    if (action === 'setSettings') state.memoryStatus.useMemories = msg.input.useMemories
+    if (change) change(msg)
+    const data = structuredClone(state.memoryStatus)
     state.revision++
     reply(msg, { data })
     await settle()
@@ -86,134 +64,64 @@
     node.click()
     await settle()
   }
-  async function waitFor(selector, message) {
-    for (let i = 0; i < 40; i++) {
-      answerOthers()
-      if (find(selector)) return
-      await tick()
-    }
-    check(false, message)
+  async function updateMemory(change) {
+    Object.assign(state.memoryStatus, change)
+    state.revision++
+    window.receiveWork({ type: 'update', state: structuredClone(state) })
+    await settle()
   }
-
   const initial = window.calls.shift()
   check(initial?.type === 'snapshot', 'missing initial snapshot')
   reply(initial)
   await settle()
   check(Array.isArray(window.detailCalls), 'details bridge missing')
-  check(find('.memory-citations-toggle')?.textContent === '引用了 1 条记忆', 'memory citation badge missing')
-
-  // First-ever citation click opens the settings pane and reads via the restricted memories command.
-  await click('.memory-citations-toggle')
-  await click('.memory-citation-entry')
-  check(find('#workSettings').open && !find('[data-panel=memories]').hidden, 'citation did not open Memories settings')
-  await respondMemory('status')
-  await respondMemory('readFile')
-  await waitFor('.memory-preview .preview-source [data-line="12"].is-selected', 'memory preview did not jump to cited line')
-  check(seen.some(msg => msg.type === 'memories' && msg.input.action === 'readFile' && msg.input.path === 'MEMORY.md'),
-    'citation preview bypassed memories/readFile')
-  check(find('.memory-preview')?.textContent.includes('MEMORY.md'), 'memory preview title missing')
-
-  check(find('.memory-plugin-state strong')?.textContent === '已启用' && find('.memory-status')?.textContent.includes('12'),
-    'memory settings status did not render in Chinese')
-  check(find('.memory-model-selector .cf-dropdown-trigger')?.textContent.includes('跟随文本生成'),
-    'memory model did not default to Text Generation: ' + find('.memory-model-selector')?.textContent)
-  check(find('.memory-status')?.textContent.includes('当前提炼失败') &&
-    find('.memory-status')?.textContent.includes('Model returned unusable text.'), 'phase-one failure status did not render')
-  check(find('.memory-actions .is-primary').disabled, 'manual consolidation should start disabled without a configured model')
-
-  // A live host snapshot updates the already-open pane without an extra status command.
-  // If an older status request is still pending, its reply must not replace the push.
-  find('.memory-actions button:last-child').click()
-  await settle()
-  const staleStatusIndex = window.calls.findIndex(msg => msg.type === 'memories' && msg.input.action === 'status')
-  check(staleStatusIndex >= 0, 'refresh did not start a status request for the stale-response check')
-  const staleStatusRequest = window.calls.splice(staleStatusIndex, 1)[0]
-  const staleState = structuredClone(state)
-  const staleStatus = structuredClone(state.memoryStatus)
-  seen.push(staleStatusRequest)
-  const statusReadCount = () => seen.filter(msg => msg.type === 'memories' && msg.input.action === 'status').length +
-    window.calls.filter(msg => msg.type === 'memories' && msg.input.action === 'status').length
-  const statusReadsBeforePush = statusReadCount()
-  state.memoryStatus.phase1 = { failedCount: 3, sampleError: 'Background extraction sample.' }
-  state.revision++
-  window.receiveWork({ type: 'update', state: structuredClone(state) })
-  await settle()
-  check(find('#workSettings').open && !find('[data-panel=memories]').hidden, 'background status update closed Memories settings')
-  check(find('.memory-status')?.textContent.includes('3') &&
-    find('.memory-status')?.textContent.includes('Background extraction sample.'), 'pushed phase-one failure status did not update the open pane')
-  check(statusReadCount() === statusReadsBeforePush,
-    'background status update triggered a status fetch')
-  window.receiveWork({ requestId: staleStatusRequest.requestId, ok: true, state: staleState, data: staleStatus })
-  await settle()
-  check(find('.memory-status')?.textContent.includes('3') &&
-    find('.memory-status')?.textContent.includes('Background extraction sample.'), 'an older status response replaced the newer pushed status')
-  state.memoryStatus.phase1 = { failedCount: 4, sampleError: 'Same-revision extraction sample.' }
-  window.receiveWork({ type: 'update', state: structuredClone(state) })
-  await settle()
-  check(find('.memory-status')?.textContent.includes('4') &&
-    find('.memory-status')?.textContent.includes('Same-revision extraction sample.'), 'fresh same-revision status snapshot was ignored')
-  check(statusReadCount() === statusReadsBeforePush, 'same-revision status update triggered a status fetch')
-  const generatorReadsBeforeRefresh = seen.filter(msg => msg.type === 'providerSettings' && msg.input.op === 'read').length
-  find('.memory-actions button:last-child').click()
-  await settle()
-  const sameRevisionStatusIndex = window.calls.findIndex(msg => msg.type === 'memories' && msg.input.action === 'status')
-  check(sameRevisionStatusIndex >= 0, 'refresh did not start the same-revision stale-response check')
-  const sameRevisionStatusRequest = window.calls.splice(sameRevisionStatusIndex, 1)[0]
-  seen.push(sameRevisionStatusRequest)
-  window.receiveWork({ requestId: sameRevisionStatusRequest.requestId, ok: true, state: structuredClone(state), data: staleStatus })
-  await settle()
-  check(find('.memory-status')?.textContent.includes('4') &&
-    find('.memory-status')?.textContent.includes('Same-revision extraction sample.'),
-  'same-revision older status response replaced a newer snapshot')
-  check(seen.filter(msg => msg.type === 'providerSettings' && msg.input.op === 'read').length > generatorReadsBeforeRefresh,
-    'refreshing Memories settings did not refresh generator choices')
-  check(find('.memory-actions .is-primary').disabled, 'manual consolidation should stay disabled without a configured model')
-
-  const memoryModel = find('.memory-model-selector select')
-  memoryModel.value = JSON.stringify(['codex', 'gpt-5'])
-  memoryModel.dispatchEvent(new Event('change', { bubbles: true }))
-  await settle()
-  check(seen.some(msg => msg.type === 'providerSettings' && msg.input.op === 'select' && msg.input.name === 'memory'),
-    'selecting a memory model did not reach provider settings')
-  await respondMemory('status')
-  check(!find('.memory-actions .is-primary').disabled &&
-    find('.memory-model-selector .cf-dropdown-trigger')?.textContent.includes('gpt-5'),
-    'model selection did not refresh the parent model-available status')
-  find('.memory-model-selector .pr-value > button').click()
-  await settle()
-  check(seen.some(msg => msg.type === 'providerSettings' && msg.input.op === 'test'), 'memory model test was not sent')
-  check(find('.memory-model-selector .cf-dropdown-trigger')?.textContent.includes('gpt-5'),
-    'successful model test discarded the selected memory configuration')
-  const statusReadsBeforeActions = statusReadCount()
-  const use = find('.memory-toggle input')
-  use.click()
+  check(!find('.memory-citations-toggle'), 'retired citation UI is still visible')
+  await click('#settings')
+  await click('[data-setting=memories]')
+  check(find('#workSettings').open && !find('[data-panel=memories]').hidden, 'memory settings missing')
+  check(find('.memory-plugin-state strong')?.textContent === '已启用' &&
+    find('.memory-plugin-state')?.textContent.includes('12'), 'status missing')
+  check(document.querySelectorAll('.memory-toggle').length === 1 && !find('.memory-model-selector'), 'retired settings found')
+  const history = '.memory-actions .is-secondary'
+  check(find('.memory-plugin-state').textContent.includes('7 条消息待整理') &&
+    find(history)?.textContent.includes('3'), 'missing pending or history counts')
+  await click('.memory-toggle input')
   await respondMemory('setSettings')
-  check(state.memoryStatus.useMemories === false, 'Use memories did not turn off')
-  use.click()
+  check(!state.memoryStatus.useMemories && !find('.memory-toggle input').checked && find(history).disabled, 'pause failed')
+  await click('.memory-toggle input')
   await respondMemory('setSettings')
-  check(state.memoryStatus.useMemories === true, 'Use memories did not turn back on')
-  const generate = findAll('.memory-toggle input')[1]
-  generate.click()
-  await respondMemory('setSettings')
-  check(state.memoryStatus.generateMemories === false, 'Generate memories did not turn off')
-  check(!find('.memory-actions .is-primary').disabled, 'manual consolidation should work with automatic generation off')
-  find('.memory-actions .is-primary').click()
-  await respondMemory('runNow')
-  generate.click()
-  await respondMemory('setSettings')
-  check(state.memoryStatus.generateMemories === true, 'Generate memories did not turn back on')
-  check(statusReadCount() === statusReadsBeforeActions, 'setSettings/runNow sent a redundant second status RPC')
-  check(find('.memory-preview'), 'preview should remain visible while MEMORY.md exists')
-  await click('.memory-actions button:last-child')
-  await respondMemory('status', () => { state.memoryStatus.files.hasMemoryMd = false })
-  check(!find('.memory-preview'), 'preview should clear when MEMORY.md is no longer present')
-  await click('.memory-actions button:last-child')
-  await respondMemory('status', () => { state.memoryStatus.enabled = false })
-  check(find('.memory-plugin-state strong')?.textContent === '插件未启用' && find('.memory-toggle input')?.disabled,
-    'disabled plugin status or controls missing')
-  await click('.memory-actions button:last-child')
-  await respondMemory('status', () => { state.memoryStatus.enabled = true; state.memoryStatus.files.hasMemoryMd = true })
-
+  check(state.memoryStatus.useMemories && find('.memory-toggle input').checked, 'enable failed')
+  await updateMemory({ count: 13, enabled: false })
+  check(find(history).disabled, 'history import enabled with plugin off')
+  await updateMemory({ enabled: true })
+  check(find('.memory-plugin-state').textContent.includes('13'), 'no live count update')
+  await click(history)
+  const help = find('#memoryHistoryHelp')?.textContent
+  check(['所有项目', '3', '逐个', '你的消息', '最终回复', '记忆整理模型', '暂停记忆'].every(text => help?.includes(text)),
+    'history confirmation must describe scope and risks')
+  await click('.memory-history-confirm .is-ghost')
+  check(find(history), 'history cancellation failed')
+  await click(history)
+  await updateMemory({ historyCount: 2 })
+  check(!find('#memoryHistoryHelp'), 'stale confirmation after a scope change')
+  await click(history)
+  check(!window.calls.some(m => m.type === 'memories'), 'unexpected memory IPC')
+  await click('.memory-history-confirm .is-primary')
+  await respondMemory('importHistory', msg => {
+    check(Object.keys(msg.input).length === 1, 'history request must only include the action')
+    state.memoryStatus.historyCount = 0
+  })
+  check(!find(history) && !window.calls.some(m => m.type === 'memories'), 'repeated history import')
+  for (const [failureReason, text] of [['model', '模型未能'], ['storage', '未能保存'], ['private-text', '未能完成']]) {
+    await updateMemory({ lastError: 'extraction', failureReason })
+    const error = find('.memory-error')?.textContent
+    check(error?.includes(text) && error.includes('重试') && !error.includes('private-text'), 'unsafe or missing error')
+  }
+  await updateMemory({ lastError: '', failureReason: '', pendingCount: 0 })
+  check(!find('.memory-error') && !find('.memory-plugin-state').textContent.includes('待整理'), 'stale memory status')
+  await click('.memory-actions button')
+  await respondMemory('reset', () => { state.memoryStatus.count = 0 })
+  check(find('.memory-actions button').disabled, 'reset did not disable on an empty store')
   const language = document.getElementById('settingsLanguage')
   language.value = 'en'
   language.dispatchEvent(new Event('change', { bubbles: true }))
@@ -222,13 +130,11 @@
   check(find('[data-setting="memories"]')?.textContent.trim() === 'Memories' &&
     find('.memory-settings > h2')?.textContent === 'Workbench memories' &&
     find('.memory-toggle')?.textContent.includes('Use memories') &&
-    find('.memory-model-selector .cf-dropdown-trigger')?.textContent.includes('gpt-5') &&
-    find('.memory-status')?.textContent.includes('Current extraction failures') &&
-    find('.memory-status')?.textContent.includes('An extraction failed.'), 'memory UI did not switch to English: ' +
+    find('.memory-plugin-state')?.textContent.includes('Saved memories'), 'memory UI did not switch to English: ' +
       [document.documentElement.lang, find('[data-setting="memories"]')?.textContent, find('.memory-settings > h2')?.textContent,
         find('.memory-toggle')?.textContent].join(' / '))
 
-  // The per-thread switch is independent of the two global switches.
+  // The per-thread switch is independent of the global switch.
   find('#closeSettings').click()
   await settle()
   if (!find('.dt-card')) await click('#toggleDetails')
@@ -246,5 +152,4 @@
   check(!find('.dt-memory-toggle input').checked, 'per-thread setting did not update')
   return true
 
-  function findAll(selector) { return [...document.querySelectorAll(selector)] }
 })()

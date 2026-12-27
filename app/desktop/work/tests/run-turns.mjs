@@ -20,6 +20,7 @@ import { encodeDraft, decodeDraft, draftSummary, copyableDraftText } from '../al
 import { matchesIssueSelection } from '../algorithms/issue-selection.js'
 import { promptBlocks } from '../protocol/attachments.js'
 import { defersHistory, handoffBudget, handoffText } from '../algorithms/handoff.js'
+import { requiresNewTurn } from '../algorithms/follow-up.js'
 
 function fixture(t, issuesEnabled) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-turn-')))
@@ -460,6 +461,11 @@ test('交接为本轮正文、完整回复、附件和后续工作预留窗口�
   assert(defersHistory('/compact'))
   assert(defersHistory('/review 变更'))
   assert(!defersHistory('/tmp/work/notes.md'))
+  for (const input of ['/api', '/api 检查', '/var/log/app', '/help 页面', '/compact 参数']) {
+    assert.equal(defersHistory(input), false)
+    assert.equal(requiresNewTurn(input), false)
+  }
+  assert.equal(requiresNewTurn('/compact'), true)
 })
 
 test('agy 分叉长对话只交接完整的历史条目，保留本轮输入，重命名不影响草稿、原会话和执行', async t => {
@@ -2667,6 +2673,46 @@ test('用户消息纠错：首条新建草稿，后续消息从前序已完成�
   assert.match(calls[2].handoff, /第一答内容很完整/)
   assert.doesNotMatch(calls[2].handoff, /第二答进行中/)
   calls[1].finish()
+  calls[2].finish()
+})
+
+test('纠错重发插话时只保留失效选段的用户批注，仍可见的助手选段重绑到分叉', async t => {
+  const { request, thread, calls, draft, create } = fixture(t)
+  const threadId = create()
+  request('startTurn', draft(threadId, '给个方案'))
+  await setImmediate()
+  calls[0].onEvent({ type: 'delta', text: '上轮方案' })
+  calls[0].finish()
+  await setImmediate()
+  const earlier = thread(threadId).messages.at(-1)
+  const { turnId } = request('startTurn', draft(threadId, '再给一个'))
+  await setImmediate()
+  const call = calls[1]
+  call.onEvent({ type: 'delta', text: '本轮建议' })
+  const current = thread(threadId).messages.at(-1)
+  const quote = ({ id, text }) => ({ version: 1, threadId, messageId: id, text, prefix: '', suffix: '', start: 0, end: text.length })
+  const message = encodeDraft('\uFFFC\uFFFC，请对比\uFFFC', [], undefined, [
+    { offset: 0, citation: { ...quote(current), comment: '保留日志' } },
+    { offset: 1, citation: quote(current) },
+    { offset: 6, citation: quote(earlier) },
+  ])
+  call.onSteerReady(id => call.onEvent({ type: 'steered', id }))
+  request('followUp', { ...draft(threadId, message), mode: 'steer', turnId })
+  const followUp = thread(threadId).messages.at(-1)
+  assert.equal(followUp.text, message)
+  call.finish()
+  await setImmediate()
+
+  const fork = request('correctMessage', { threadId, messageId: followUp.id }).threadId
+  const corrected = thread(fork).draft
+  assert.deepEqual(decodeDraft(corrected), {
+    text: '保留日志，请对比\uFFFC', files: [],
+    citations: [{ offset: 8, citation: { ...quote(earlier), threadId: fork } }],
+  })
+  request('startTurn', draft(fork, corrected))
+  await setImmediate()
+  assert.equal(thread(fork).messages.at(-1).text, corrected)
+  assert.doesNotMatch(calls[2].text, /本轮建议/)
   calls[2].finish()
 })
 

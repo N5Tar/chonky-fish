@@ -8,13 +8,17 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createTurnExecutor } from '../turn-executor.js'
+import { backgroundGroup } from '../background.js'
+import { workAutomation, workMemories } from '../manifest.js'
 import { encodeDraft } from '../algorithms/composer.js'
+import { buildWorkAgent } from '../tools/build-work-agent.mjs'
 import { buildWorkIssue } from '../tools/build-work-issue.mjs'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { buildWorkTask } from '../tools/build-work-task.mjs'
+import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
 
 async function peer() {
   const { createInterface } = await import('node:readline')
-  const { connect } = await import('node:net')
+  const { connectTool } = await import(process.env.TEST_TOOL_SOCKET)
   const { writeFileSync } = await import('node:fs')
   const { CHONKYFISH_BROWSER_SOCKET: path, CHONKYFISH_VISUAL_DIR: directory, provider } = process.env
   const agy = provider === 'agy'
@@ -45,17 +49,44 @@ async function peer() {
       if (!opened) process.exit(5)
       turnId = 'turn-' + id
       if (!agy) reply({ turn: { id: turnId } })
-      const socket = connect(path)
-      socket.end(JSON.stringify({ operation: 'status' }))
-      let data = ''
-      for await (const part of socket) data += part
-      const body = JSON.parse(data).turnId
+      let body
+      if (path) {
+        const socket = connectTool(path)
+        socket.write(JSON.stringify({ operation: 'status' }) + '\n')
+        let data = ''
+        for await (const part of socket) data += part
+        body = JSON.parse(data).turnId
+      } else {
+        // When browser automation is off the test peer asks its parent for the turn ID.
+        body = await new Promise(resolve => {
+          process.once('message', resolve)
+          process.send('turn')
+        })
+      }
       if (body === 'first' || body === 'second') {
         const { spawnSync } = await import('node:child_process')
         const ref = JSON.stringify(params).includes('CHONKYFISH_ISSUE')
-        const read = spawnSync(process.env.CHONKYFISH_ISSUE, ['read', '24'], { encoding: 'utf8' })
+        const read = spawnSync(process.execPath, [process.env.CHONKYFISH_ISSUE, 'read', '24'], { encoding: 'utf8' })
         if (body === 'first' ? !ref || JSON.parse(read.stdout).notes[0].text !== '本轮资料' :
           ref || read.status !== 1 || read.stdout) process.exit(12)
+      }
+      if (body.startsWith('agent-')) {
+        const { spawnSync } = await import('node:child_process')
+        const roles = spawnSync(process.execPath, [process.env.CHONKYFISH_AGENT, 'roles'], { encoding: 'utf8', timeout: 8000 })
+        if (!JSON.stringify(params).includes('CHONKYFISH_AGENT') || roles.status !== 0 ||
+          JSON.parse(roles.stdout).roles[0] !== 'review') process.exit(17)
+      }
+      if (body === 'no-grant' && (process.env.CHONKYFISH_MEMORY || process.env.CHONKYFISH_MEMORY_SOCKET ||
+          JSON.stringify(params).includes('CHONKYFISH_MEMORY'))) process.exit(18)
+      if (['first', 'second', 'third', 'wake-reuse', 'wake-paused', 'agent-off', 'agent-on', 'agent-warm'].includes(body)) {
+        const { spawnSync } = await import('node:child_process')
+        const paused = ['third', 'wake-paused', 'agent-off'].includes(body)
+        const advertised = JSON.stringify(params).includes('CHONKYFISH_MEMORY')
+        if (!process.env.CHONKYFISH_MEMORY_SOCKET || advertised === paused) process.exit(16)
+        const request = spawnSync(process.execPath, [process.env.CHONKYFISH_MEMORY, 'memory_search', '-'],
+          { encoding: 'utf8', input: '{"subject":"主题"}', timeout: 8000 })
+        if (paused ? request.status !== 1 || request.stdout :
+          request.status !== 0 || JSON.parse(request.stdout)[0].body !== body + '主题') process.exit(16)
       }
       if (params.additionalContext?.fish_computer) process.exit(11)
       if (body === 'idle' && override !== 'selected') process.exit(7)
@@ -169,14 +200,17 @@ try {
   assert.deepEqual(await exerciseRetry('lost'), ['unknown', 1, 1, []])
   for (const mode of ['invalid', 'auth']) assert.deepEqual(await exerciseRetry(mode), ['failed', 1, 0, []])
   console.log('Bounded setup retries, cancellation and single prompt delivery passed')
+  process.env.CHONKYFISH_WORK_AGENT = buildWorkAgent(root)
   process.env.CHONKYFISH_WORK_ISSUE = buildWorkIssue(root)
+  buildWorkTask(root)
+  process.env.CHONKYFISH_WORK_MEMORY = join(root, EPISODES.cli)
   for (const tool of ['visual', 'browser']) {
     const path = join(root, DESKTOP.files[tool === 'visual' ? 'workVisual' : 'workBrowser'])
     writeFileSync(path, '')
     process.env['CHONKYFISH_WORK_' + tool.toUpperCase()] = path
   }
   for (const provider of ['codex', 'agy']) {
-    const children = [], paths = [], scopes = []
+    const children = [], paths = [], scopes = [], agentSockets = []
     const cancel = new AbortController()
     const broker = { async request({ turnId }) {
       scopes.push(turnId)
@@ -186,19 +220,38 @@ try {
     const config = provider === 'codex' ? Object.freeze({
       args: Object.freeze(['-c', 'plugins.unified-computer-use@openai-bundled.enabled=false']),
     }) : undefined
-    const executor = createTurnExecutor(() => true, broker, (provider, cwd, signal, env, runtime) => {
+    let browserEnabled = true, memoryGranted = true, activeTurn
+    const enabled = plugin => plugin === workMemories ? memoryGranted : plugin !== workAutomation || browserEnabled
+    const executor = createTurnExecutor(enabled, broker, (provider, cwd, signal, env, runtime) => {
       assert.equal(runtime, config)
-      paths.push(env.CHONKYFISH_BROWSER_SOCKET, env.CHONKYFISH_VISUAL_DIR)
-      const child = spawn(process.execPath, ['-e', '(' + peer.toString() + ')()'], { cwd, env: { ...env, provider } })
+      assert.equal(!!env.CHONKYFISH_BROWSER_SOCKET, browserEnabled)
+      if (browserEnabled) paths.push(env.CHONKYFISH_BROWSER_SOCKET)
+      if (env.CHONKYFISH_AGENT_SOCKET) agentSockets.push(env.CHONKYFISH_AGENT_SOCKET)
+      paths.push(env.CHONKYFISH_VISUAL_DIR)
+      const child = spawn(process.execPath, ['-e', '(' + peer.toString() + ')()'], {
+        cwd, env: { ...env, provider, TEST_TOOL_SOCKET: new URL('../tool-socket.js', import.meta.url).href },
+        stdio: browserEnabled ? 'pipe' : ['pipe', 'pipe', 'pipe', 'ipc'],
+      })
+      if (!browserEnabled) child.on('message', async message => {
+        assert.equal(message, 'turn')
+        child.send((await broker.request({ turnId: activeTurn })).turnId)
+      })
       children.push(child)
       const exit = once(child, 'exit')
       return { child, async close() { child.kill(); await exit } }
     })
     async function turn(turnId, override) {
+      activeTurn = turnId
       let pid
       const events = []
       const result = await executor.run({
-        threadId: 'a', turnId, provider, runtime: config, project: { path: root }, sessionId: turnId === 'first' ? null : 's1',
+        threadId: 'a', turnId, provider, runtime: config, project: { id: 'project', path: root },
+        ...(['first', 'second', 'wake-reuse', 'agent-on', 'agent-warm'].includes(turnId) && { memoryCommand(name, args, turn) {
+          assert.equal(name, 'memory_search')
+          assert.equal(turn.turnId, turnId)
+          assert.equal(turn.projectId, 'project')
+          return [{ body: turnId + args.subject }]
+        } }), sessionId: turnId === 'first' ? null : 's1',
         model: '', text: 'test', onProcess: id => { pid = id },
         readIssue() { throw new Error('unreferenced') },
         signal: turnId === 'stop' ? cancel.signal : new AbortController().signal,
@@ -213,12 +266,24 @@ try {
       return pid
     }
     try {
+      // A fresh Windows browser pipe has a new capability every turn. Verify
+      // rotation first, then exercise reuse with a stable tool environment.
+      if (process.platform === 'win32') {
+        const a = await turn('browser-a')
+        assert.notEqual(await turn('browser-b'), a)
+        assert.notEqual(paths[0], paths[2])
+        await executor.release('a')
+        assert.ok(children.every(child => child.killed))
+        children.length = 0
+        browserEnabled = false
+      }
       const first = await turn('first', {
         text: encodeDraft('test', [], undefined, undefined, { id: 24, title: '资料' }),
         checkIssue(id) { assert.equal(id, 24) },
         readIssue(id) { return { id, title: '资料', notes: [{ id: 1, text: '本轮资料' }] } },
       })
       assert.equal(await turn('second'), first)
+      assert.equal(await turn('wake-reuse', { wake: true }), first)
       assert.equal(children.length, 1)
       assert.notEqual(await turn('other', { threadId: 'b', instanceId: provider + '.second', sessionId: null }), first)
       executor.releaseInstance(provider + '.second')
@@ -228,10 +293,27 @@ try {
       await once(children[0], 'exit')
       const restored = await turn('restored')
       assert.notEqual(restored, first)
+      assert.equal(await turn('wake-paused', { wake: true }), restored)
       assert.equal(await turn('stop'), restored)
       const resumed = await turn('resumed')
       assert.notEqual(resumed, restored)
       assert.notEqual(await turn('moved', { project: { path: tmpdir() } }), resumed)
+      await executor.release('a')
+      memoryGranted = false
+      await turn('no-grant', { memoryCommand: assert.fail })
+      await executor.release('a')
+      memoryGranted = true
+      // An authorized but unbound memory bridge must not disrupt the CLI or its other tools.
+      const agentContext = {
+        db: { prepare: () => ({ all: () => [] }) }, runner: { background: () => true },
+        roleSettingsAllowed: true, agentRoles: () => ({ roles: ['review'] }),
+      }
+      const agentTurn = id => turn(id, { agentContext, background: backgroundGroup(() => {}) })
+      const before = await agentTurn('agent-off')
+      const after = await agentTurn('agent-on')
+      assert.equal(after, before)
+      assert.equal(await agentTurn('agent-warm'), after)
+      assert.equal(agentSockets.length, 1)
       await executor.release('a')
       // Time travel only in this process. The child still speaks over real pipes.
       mock.timers.enable({ apis: ['setTimeout'] })

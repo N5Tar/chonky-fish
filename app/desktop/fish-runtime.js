@@ -12,7 +12,7 @@
  *   runtime.deliver(sessionId, text, opts)  旁白投递（日程 / 主动搭话 / ABS），对主人不可见
  *   runtime.subscribe(fn)                   会话变化（页面 SSE 用）
  *   runtime.on(event, fn)                   'turn/start' 'turn/end' 'tool/call' 'tool/result'
- *                                           'message' 'owner/message' 'reset'
+ *                                           'message' 'owner/message' 'context/compaction' 'reset'
  *
  * 会话落盘在桌面自己的目录（见 spec DESKTOP），刷新页面、重启桌宠都不会变成新对话。
  */
@@ -20,6 +20,9 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DESKTOP } from '../../core/contracts/spec.js'
+import { turnMemory } from './chat-memory.js'
+import { summarizeHistory } from './chat-compaction.js'
+import { contextBudget, estimateTokens, prefixLength, reachesBudget } from './algorithms/chat-context.js'
 import { runToolLoop } from '../shared/models/agent-loop.js'
 
 const VERSION = 1
@@ -108,14 +111,6 @@ function renderToolValue(def, args, value, limit) {
   }
   if (text.length > limit) text = text.slice(0, limit) + `\n…（已截断，共 ${text.length} 字）`
   return text
-}
-
-/** 从尾部截取上下文，起点落在 user 消息上，避免孤立的 tool 消息。 */
-export function contextWindow(entries, limit) {
-  let start = Math.max(0, entries.length - limit)
-  while (start > 0 && start < entries.length && entries[start].role !== 'user') start -= 1
-  while (start < entries.length && entries[start].role === 'tool') start += 1
-  return entries.slice(start)
 }
 
 /** 打断或崩溃可能留下没有结果的 tool_calls：补上占位结果，丢掉对不上的 tool 消息。 */
@@ -377,6 +372,8 @@ export function createFishRuntime({
   systemPrompt = () => '',
   desktopName = 'macOS',
   fallbackSend,
+  workMemory,
+  getEpisodes,
   sendTurn,
   logger,
   fetchImpl,
@@ -412,16 +409,16 @@ export function createFishRuntime({
 
   function persist() {
     if (readOnly) return
-    if (session.entries.length > limits.maxEntries) {
-      session.entries = contextWindow(session.entries, limits.maxEntries)
-    }
     try { writeJsonAtomic(sessionFile, session) }
     catch (error) { warn('[desktop/runtime] 会话写盘失败', error) }
   }
 
   function append(entry) {
     const full = { id: randomUUID(), at: new Date().toISOString(), ...entry }
-    session.entries.push(full)
+    // Queued sends are already visible. Keep each assistant/tool sequence contiguous on disk.
+    const pending = entry.role !== 'user' && queue.length ? session.entries.indexOf(queue[0].entry) : -1
+    if (pending < 0) session.entries.push(full)
+    else session.entries.splice(pending, 0, full)
     persist()
     emit('message', full, session)
     changed()
@@ -430,17 +427,48 @@ export function createFishRuntime({
 
   /* ------------------------------------------------------------- turns */
 
-  function modelMessages() {
-    const system = [systemPrompt(), desktopNotes()].filter(Boolean).join('\n\n')
-    return [
-      ...(system ? [{ role: 'system', content: system }] : []),
-      ...repairToolPairs(contextWindow(session.entries.filter(entry => !entry.error), limits.contextEntries).map(toModelMessage)),
-    ]
+  function modelMessages(entry, memory) {
+    const system = [systemPrompt(memory.definitions), desktopNotes(memory)].filter(Boolean).join('\n\n')
+    const end = session.entries.indexOf(entry)
+    const checkpoint = session.compaction
+    const through = checkpoint?.summary ? session.entries.findIndex(item => item.id === checkpoint.throughId) : -1
+    const compacted = through >= 0 && through < end
+    const prefix = session.entries.slice(compacted ? through + 1 : 0, end).filter(item => !item.error)
+    const history = repairToolPairs(prefix.map(toModelMessage))
+    if (compacted) history.unshift({ role: 'user', content: '【历史摘要，仅供参考】\n' + checkpoint.summary })
+    return { prefix, previous: compacted ? history[0] : null, messages: [
+      ...(system ? [{ role: 'system', content: system }] : []), ...history, toModelMessage(entry),
+    ] }
   }
 
-  function desktopNotes() {
+  function previousInput(job) {
+    if (job.epoch !== session.epoch) return
+    const end = session.entries.indexOf(job.entry)
+    const item = session.entries.findLast((it, i) => i < end && it.role === 'user' && it.visible && !it.source)
+    if (!item?.completed || item.error || item.memoryHandled || item.memoryOwner !== job.entry.memoryOwner) return
+    return { text: textOf(item.content), markHandled() { item.memoryHandled = true; persist() } }
+  }
+
+  function notifyCompaction(job, driver, reason) {
+    if (closing || session.epoch !== job.epoch || job.finishCompaction) return
+    const entries = session.entries.filter(item => item.role === 'user' && item.visible &&
+      !item.source && item.completed && !item.error && !item.memoryHandled &&
+      (!getEpisodes || (item.memoryOwner && item.memoryOwner === job.entry.memoryOwner)))
+    const messages = entries.map(item =>
+      Object.freeze({ id: item.id, at: item.at, text: textOf(item.content) }))
+    // Notify at compaction start. Only extraction waits for this turn's save/skip tools.
+    const afterTurn = Promise.withResolvers()
+    job.finishCompaction = completed => {
+      const pending = completed ? messages.filter((_, i) => !entries[i].memoryHandled) : []
+      afterTurn.resolve(Object.freeze(pending))
+    }
+    emit('context/compaction', Object.freeze({ sessionId: session.sessionId, epoch: job.epoch,
+      driver, reason, messages: Object.freeze(messages) }), afterTurn.promise)
+  }
+
+  function desktopNotes(memory) {
     const now = new Date()
-    const names = tools.available().map(def => def.name)
+    const names = [...tools.available().map(def => def.name), ...memory.definitions.map(t => t.function.name)]
     return [
       '## 桌面宿主',
       `现在是 ${now.toLocaleString('zh-CN', { hour12: false })}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）。`,
@@ -450,37 +478,79 @@ export function createFishRuntime({
     ].join('\n')
   }
 
-  async function runTurn(signal, source) {
-    if (sendTurn) {
-      const last = [...session.entries].reverse().find(entry => entry.role === 'user')
-      const result = await sendTurn(textOf(last?.content), { signal })
-      signal.throwIfAborted()
-      append({ role: 'assistant', content: String(result?.text || ''), visible: true })
-      return
-    }
-    const provider = getProvider?.()
+  async function runTurn(signal, job) {
+    const { source, entry } = job
+    const episodes = !source && getEpisodes?.()
+    const active = episodes?.enabled?.() ? episodes : null
+    if (active?.ownerId) entry.memoryOwner = active.ownerId
+    const memorySignal = active?.signal ? AbortSignal.any([signal, active.signal]) : signal
+    const execute = active?.beginTurn({ sessionId: session.sessionId, epoch: job.epoch,
+      previous: () => previousInput(job) }, entry, memorySignal)
+    const workSearch = !source && workMemory?.({ messageId: entry.id, epoch: job.epoch, text: entry.content })
+    const memory = turnMemory({ execute, workSearch, signal: memorySignal })
+    const provider = !sendTurn && getProvider?.()
     if (!provider) {
-      if (!fallbackSend) throw new Error('尚未配置模型：请先在「模型厂商」配置 API Key 与模型。')
-      const last = [...session.entries].reverse().find(entry => entry.role === 'user')
-      const result = await fallbackSend(textOf(last?.content), { signal })
+      const send = sendTurn || fallbackSend
+      if (!send) throw new Error('尚未配置模型：请先在「模型厂商」配置 API Key 与模型。')
+      const result = await send(textOf(entry.content), {
+        signal, sessionId: job.epoch, memory,
+        onCompaction: reason => {
+          if (!signal.aborted) notifyCompaction(job, 'pi', reason)
+        },
+      })
       signal.throwIfAborted()
+      entry.completed = true
       append({ role: 'assistant', content: String(result?.text || ''), visible: true })
       return
     }
+    const definitions = () => [...tools.definitions().filter(tool => !memory.owns(tool.function.name)), ...memory.definitions]
+    const context = modelMessages(entry, memory)
+    const budget = contextBudget(provider, limits.context)
+    const identity = JSON.stringify([provider.id, provider.model])
     streaming = ''
     let stepHasToolCalls = false
     await runToolLoop({
       baseUrl: provider.baseUrl,
       apiKey: provider.apiKey,
       model: provider.model,
-      messages: modelMessages(),
-      tools: tools.definitions(), refreshTools: tools.definitions,
-      executeTool: call => tools.execute(call.name, call.arguments, { callId: call.id, signal, source }),
+      messages: context.messages,
+      contextPolicy: {
+        due(messages, definitions) {
+          const sample = session.usage?.identity === identity ? session.usage : null
+          return reachesBudget(messages, definitions, budget, sample)
+        },
+        observe(messages, definitions, tokens) {
+          if (!signal.aborted) session.usage = { identity, tokens, estimate: estimateTokens({ messages, tools: definitions }) }
+        },
+        async compact(reason) {
+          const count = prefixLength(context.prefix, reason === 'threshold' ? budget.recent : 0)
+          const throughId = context.prefix[count - 1]?.id
+          if (!throughId) return null
+          signal.throwIfAborted()
+          notifyCompaction(job, 'direct', reason)
+          const history = repairToolPairs(context.prefix.slice(0, count).map(toModelMessage))
+          if (context.previous) history.unshift(context.previous)
+          const summary = await summarizeHistory(history, {
+            baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.model, fetchImpl, signal,
+          })
+          signal.throwIfAborted()
+          session.compaction = { throughId, summary }
+          delete session.usage
+          persist()
+          return modelMessages(entry, memory).messages
+        },
+      },
+      tools: definitions(), refreshTools: definitions,
+      executeTool: call => {
+        signal.throwIfAborted()
+        if (!memory.owns(call.name)) return tools.execute(call.name, call.arguments, { callId: call.id, signal, source })
+        try { return memory.execute(call.name, JSON.parse(call.arguments)) } catch { return [] }
+      },
       maxSteps: limits.maxToolSteps,
       fetchImpl,
       signal,
       onDelta: (_chunk, full) => {
-        if (stepHasToolCalls) return
+        if (signal.aborted || stepHasToolCalls) return
         const next = sanitizeAssistantText(full, { streaming: true })
         if (next === streaming) return
         streaming = next
@@ -493,11 +563,15 @@ export function createFishRuntime({
           changed()
         }
       },
-      onToolCall: call => emit('tool/call', call, session),
-      onToolResult: (call, text) => emit('tool/result', call, text, session),
+      onToolCall: call => !memory.owns(call.name) && emit('tool/call', call, session),
+      onToolResult: (call, text) => !memory.owns(call.name) && emit('tool/result', call, text, session),
       onMessage: message => {
+        if (signal.aborted) return
+        if (message.role === 'assistant' && !hasToolCalls(message)) entry.completed = true
         streaming = ''
         stepHasToolCalls = false
+        message = memory.persistent(message)
+        if (!message) return
         const cleanText = message.role === 'assistant' ? sanitizeAssistantText(textOf(message.content)) : ''
         const visible = message.role === 'assistant' && !hasToolCalls(message) && Boolean(cleanText)
         append({ ...message, visible })
@@ -512,14 +586,16 @@ export function createFishRuntime({
     running = true
     controller = new AbortController()
     status = { phase: 'ready', error: null }
-    emit('turn/start', { source: job.source || null, sessionId: session.sessionId }, session)
+    const event = { source: job.source || null, messageId: job.entry.id, epoch: job.epoch, sessionId: session.sessionId }
+    emit('turn/start', event, session)
     changed()
     let error = null
     try {
-      await runTurn(controller.signal, job.source)
+      await runTurn(controller.signal, job)
+      controller.signal.throwIfAborted()
     } catch (caught) {
       error = caught
-      if (caught?.name !== 'AbortError') {
+      if (!controller.signal.aborted && caught?.name !== 'AbortError') {
         const reason = String(caught?.message || caught)
         const cause = caught?.cause
         const detail = cause && !reason.includes(String(cause.code || cause.message || ''))
@@ -529,10 +605,13 @@ export function createFishRuntime({
         append({ role: 'assistant', content: `（没连上大脑：${detail}）`, visible: true, error: true })
       }
     } finally {
+      job.finishCompaction?.(!error && !closing && session.epoch === job.epoch)
+      // A retained Pi callback cannot outlive its owner turn.
+      controller.abort()
       running = false
       streaming = ''
       controller = null
-      emit('turn/end', { source: job.source || null, error, sessionId: session.sessionId }, session)
+      if (session.epoch === job.epoch) emit('turn/end', { ...event, error }, session)
       changed()
       job.resolve({ ok: !error, error: error ? String(error.message || error) : undefined })
       if (queue.length) await pump()
@@ -543,9 +622,9 @@ export function createFishRuntime({
     for (const job of queue.splice(0)) job.resolve({ ok: false, error })
   }
 
-  function enqueue(source) {
+  function enqueue(source, entry) {
     return new Promise(resolve => {
-      queue.push({ source, resolve })
+      queue.push({ source, resolve, entry, epoch: session.epoch })
       if (!running) activeTurn = pump()
     })
   }
@@ -566,9 +645,9 @@ export function createFishRuntime({
       if (readOnly) return { ok: false, error: 'read-only' }
       const value = String(text || '').trim()
       if (!value) return { ok: false, error: 'empty-text' }
-      append({ role: 'user', content: value, visible: true })
-      emit('owner/message', { text: value, sessionId: session.sessionId }, session)
-      return enqueue(null)
+      const entry = append({ role: 'user', content: value, visible: true })
+      emit('owner/message', { text: value, messageId: entry.id, epoch: session.epoch, sessionId: session.sessionId }, session)
+      return enqueue(null, entry)
     },
 
     /**
@@ -584,7 +663,7 @@ export function createFishRuntime({
       if (running || queue.length) return { ok: false, error: 'agent-busy' }
       const source = options && typeof options.source === 'object' && options.source ? { ...options.source } : { kind: 'internal' }
       const entry = append({ role: 'user', content: text, visible: false, source })
-      const done = enqueue(source)
+      const done = enqueue(source, entry)
       if (options.wait) await done
       return { ok: true, messageId: entry.id, sessionId: session.sessionId, done }
     },

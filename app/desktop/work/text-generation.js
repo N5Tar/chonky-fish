@@ -1,19 +1,24 @@
 import { randomUUID } from 'node:crypto'
-import { DESKTOP } from '../../../core/contracts/spec.js'
+import { aborted } from 'node:util'
+import { DESKTOP, EPISODES } from '../../../core/contracts/spec.js'
 import { cleanGeneration, generationPrompt } from './algorithms/text-generation.js'
 import { drivers } from './drivers.js'
 import { isModelId } from './models.js'
-import { providerId } from './algorithms/provider-settings.js'
+import { driverOf, providerId } from './algorithms/provider-settings.js'
 import { formatBranchName } from './algorithms/branch-name.js'
 import { generatorApi, generatorEndpoint } from './text-api.js'
 import { encrypt, decrypt } from './provider-settings.js'
 import { reject, WorkError } from './database.js'
 import { ProtocolError } from './protocol/rpc.js'
-import { logMemoryDiagnostic } from './memories/diagnostics.js'
-import { redactSecrets } from './memories/algorithms/redact.js'
 
 const { work } = DESKTOP
 const limits = work.textGeneration
+const purposes = ['title', 'git', 'speech', 'memory']
+const memoryOptions = {
+  memory: true, timeoutMs: EPISODES.extractionTimeoutMs, maxOutputChars: EPISODES.maxBytes,
+  maxTokens: work.memories.maxTokens,
+}
+const textDrivers = Object.keys(drivers).filter(id => drivers[id].text)
 const valid = (s, max) => typeof s === 'string' && s.length <= max && !/[\x00-\x1f\x7f]/.test(s)
 
 // These connections are never registered as agents, sessions or composer models.
@@ -22,7 +27,7 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
   const find = id => db.prepare('SELECT * FROM textGenerator WHERE id=?').get(id)
   const task = name => db.prepare('SELECT provider,model FROM textTask WHERE task=?').get(name)
   const selection = name => (['commit','pr','branch'].includes(name) ? task('git') :
-    name === 'speech' ? task('speech') : name === 'memory' ? task('memory') : null) || task('title')
+    name === 'speech' || name === 'memory' ? task(name) : null) || task('title')
   const voice = () => !!task('cleanup')
   const secret = row => decrypt(directory, 'generator:' + row.id, row.secret).key || ''
   const signalFor = (signal, timeoutMs = limits.timeoutMs) =>
@@ -30,13 +35,13 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
   function read() {
     const generators = db.prepare('SELECT id,kind,name,endpoint,secret IS NOT NULL AS hasKey,models FROM textGenerator ORDER BY rowid')
       .all().map(row => ({ ...row, models: JSON.parse(row.models) }))
-    const selections = Object.fromEntries(['title','git','speech','memory'].map(name => [name, task(name) || null]))
+    const selections = Object.fromEntries(purposes.map(name => [name, task(name) || null]))
     return { generators, selections, cleanup: voice() }
   }
   function validate({ provider, model }) {
     if (!valid(provider, work.providerSettings.name) || !valid(model, limits.modelChars)) reject('请选择模型。')
     if (providerId(provider)) {
-      if (!drivers[provider.split('.')[0]].text) reject('该 CLI 不支持独立文本生成。')
+      if (!drivers[driverOf(provider)].text) reject('该 CLI 不支持独立文本生成。')
       if (!isModelId(model)) reject('请选择有效模型。')
       if (!inspect(provider).enabled) reject('请先启用提供方。')
     } else {
@@ -44,11 +49,33 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
       if (!row || !JSON.parse(row.models).includes(model)) reject('模型不可用，请重新连接生成器。')
     }
   }
+  async function cliAvailable(provider, projectId, signal, waitForCheck) {
+    let info = inspect(provider, projectId)
+    if (!projectId && !info.enabled) return false
+    if (waitForCheck && info.checking && runner.readyForText) {
+      // Join the shared signature check. Cancelling a job only stops its own wait.
+      const pending = runner.readyForText(provider)
+      const ready = await Promise.race([pending, aborted(signal, pending)])
+      signal.throwIfAborted()
+      if (!ready) return false
+      info = inspect(provider, projectId)
+    }
+    return !!info.available && (!!projectId || !!info.enabled)
+  }
+  async function defaultTextModel(signal) {
+    // Registration order is shared across projects. A project can block the
+    // selected CLI below, but never changes which model receives the prompt.
+    for (const provider of textDrivers) {
+      signal.throwIfAborted()
+      if (await cliAvailable(provider, undefined, signal, true)) return { provider, model: '' }
+    }
+  }
   async function complete({ provider, model }, prompt, signal, projectId, options = {}) {
     signal.throwIfAborted()
     if (providerId(provider)) {
-      const info = inspect(provider, projectId)
-      if (!info.available || (!projectId && !info.enabled) || !runner.generateText) return
+      if (!drivers[driverOf(provider)].text || !runner.generateText ||
+          !await cliAvailable(provider, projectId, signal, options.memory)) return
+      signal.throwIfAborted()
       return runner.generateText({ provider, model, prompt, signal, ...options })
     }
     const row = find(provider)
@@ -69,44 +96,14 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
   }
   // Memory jobs submit a purpose-built prompt, never a work turn, attachments
   // or CLI history. Callers bound and redact the evidence before this point.
-  async function runPrompt(name, prompt, { provider, projectId, signal, timeoutMs = limits.timeoutMs,
-    maxOutputChars = limits.outputChars, maxTokens = limits.maxTokens, onError, memoryStage } = {}) {
-    const started = performance.now()
-    const steps = []
-    let chosen, bounded, outcome = 'unavailable', outputBytes = 0
-    try {
-      chosen = selection(name) || { provider }
-      if (typeof prompt !== 'string' || !prompt.trim() || !chosen.provider ||
-          !Number.isSafeInteger(maxOutputChars) || maxOutputChars < 1 ||
-          !Number.isSafeInteger(maxTokens) || maxTokens < 1) return undefined
-      bounded = signalFor(signal, timeoutMs)
-      const output = await complete(chosen, prompt, bounded, projectId, { timeoutMs, maxOutputChars, maxTokens,
-        ...(memoryStage && { onStep: step => steps.push(step) }) })
-      bounded.throwIfAborted()
-      if (typeof output !== 'string' || !output.trim()) {
-        try { onError?.(new Error('记忆模型提供方当前不可用或返回为空。')) } catch {}
-        return undefined
-      }
-      outputBytes = Buffer.byteLength(output)
-      const cleaned = cleanGeneration(name, output, maxOutputChars)
-      outcome = cleaned ? 'succeeded' : output.length > maxOutputChars ? 'output-limit' : 'invalid-output'
-      if (!cleaned) {
-        const reason = output.length > maxOutputChars ? '记忆模型输出超过单次长度上限。' : '记忆模型返回内容包含不支持的控制字符。'
-        try { onError?.(new Error(reason)) } catch {}
-      }
-      return cleaned
-    } catch (error) {
-      const lastStep = steps.at(-1)?.outcome
-      outcome = bounded?.aborted ? (bounded.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled')
-        : lastStep && lastStep !== 'succeeded' ? lastStep : 'failed'
-      try { onError?.(error) } catch { /* Reporting a helper failure cannot affect its caller. */ }
-      return undefined
-    } finally {
-      if (memoryStage) logMemoryDiagnostic(directory, { event: 'generation', stage: memoryStage, outcome,
-        provider: chosen?.provider && (providerId(chosen.provider) ? chosen.provider.split('.')[0] : 'api'),
-        model: redactSecrets(chosen?.model || ''), timeoutMs, elapsedMs: Math.round(performance.now() - started),
-        inputBytes: typeof prompt === 'string' ? Buffer.byteLength(prompt) : 0, outputBytes, steps })
-    }
+  async function runPrompt(name, prompt, { projectId, signal } = {}) {
+    if (name !== 'memory') return
+    const bounded = signalFor(signal, memoryOptions.timeoutMs)
+    const selected = selection(name) || await defaultTextModel(bounded)
+    if (!selected) return
+    const output = await complete(selected, prompt, bounded, projectId, memoryOptions)
+    bounded.throwIfAborted()
+    return cleanGeneration(name, output, memoryOptions.maxOutputChars)
   }
   async function connect(input) {
     const { kind, name } = input
@@ -145,7 +142,8 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
     if (op === 'test') {
       validate(input)
       let result
-      try { result = await complete(input, 'Reply with the single word OK.', signalFor()) }
+      const options = name === 'memory' ? memoryOptions : undefined
+      try { result = await complete(input, 'Reply with the single word OK.', signalFor(undefined, options?.timeoutMs), undefined, options) }
       catch (error) {
         if (error instanceof WorkError || error instanceof ProtocolError) throw error
         reject('模型未能返回文本，请检查配置。')
@@ -162,7 +160,7 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
       if (input.enabled === true) db.prepare("INSERT OR REPLACE INTO textTask VALUES('cleanup','','')").run()
       else db.prepare("DELETE FROM textTask WHERE task='cleanup'").run()
     })
-    else if (op === 'select' && ['title','git','speech','memory'].includes(name)) {
+    else if (op === 'select' && purposes.includes(name)) {
       if (provider !== null) validate(input)
       transaction(() => {
         if (provider === null) db.prepare('DELETE FROM textTask WHERE task=?').run(name)
@@ -172,19 +170,9 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
     push()
     return { ...read(), connected }
   }
-  function configured(name) {
-    const chosen = selection(name)
-    if (!chosen?.provider || !chosen.model) return false
-    if (providerId(chosen.provider)) {
-      const info = inspect(chosen.provider)
-      return !!info.available && !!info.enabled
-    }
-    const row = find(chosen.provider)
-    return !!row && JSON.parse(row.models).includes(chosen.model)
-  }
   return {
     handle, voice, generate, runPrompt,
-    configured,
+    get memoryModel() { return selection('memory') },
     close: () => shutdown.abort(),
     async branch(options) {
       if (!selection('branch')) return runner.branchName?.(options)

@@ -1,5 +1,6 @@
 // T3 Code ProviderSettingsPanel / ProviderInstanceCard, adapted to the local work plugins.
-import { TextGenerators } from './text-generators.jsx'
+import { TextGenerators, useTextGenerators } from './text-generators.jsx'
+import { t, useLocale } from '../i18n.js'
 import { Dropdown } from './dropdown.jsx'
 import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -134,7 +135,17 @@ function Usage({ entry, patch }) {
   </Row>
 }
 
-function Editor({ entry: c, health, send, scoped }) {
+function memoryAfterDeletion(id, data) {
+  if (!data) return t('providers.memoryUnknown')
+  const { memory, title } = data.selections
+  if ((memory || title)?.provider !== id) return
+  if (!title || title.provider === id) return t('providers.memoryDefault')
+  const api = data.generators.find(row => row.id === title.provider)
+  return t('providers.memoryFollow', { target: (api ? 'API · ' + api.name : title.provider) + ' · ' + title.model })
+}
+
+function Editor({ entry: c, health, send, scoped, generators }) {
+  useLocale()
   const [reveal, show] = useState(false)
   const [confirm, ask] = useState('')
   const patch = changes => send({ action: 'save', id: c.id, changes })
@@ -143,9 +154,10 @@ function Editor({ entry: c, health, send, scoped }) {
   const cloud = ['agent-platform','oauth-business'].includes(c.authMethod)
   const keyAuth = ['gemini-api-key','agent-platform'].includes(c.authMethod)
   const title = label(c)
+  const memoryWarning = confirm === 'delete' && generators && memoryAfterDeletion(c.id, generators.data)
   const prompts = {
     reset: '将此实例恢复为默认值？项目覆盖、模型偏好和保存的变量也会清除。',
-    delete: '移除此实例？历史对话仍会保留，关联会话将改用内置提供方。',
+    delete: t('providers.deletePrompt'),
     logout: '退出此 CLI 的登录？使用相同本机账号的其他应用也会受影响。',
     login: '切换本机 CLI 账号？使用相同登录的其他应用也会受影响。',
     update: '使用本机 CLI 的更新命令更新安装？其他使用该 CLI 的应用也会受影响。',
@@ -154,11 +166,14 @@ function Editor({ entry: c, health, send, scoped }) {
     <div className="pr-head"><Logo driver={c.driver} /><h2 className="pr-grow">{title}</h2>
       <code>{c.version ? 'v' + c.version : ''}</code>
       <Tool label="恢复默认设置" onClick={() => ask('reset')}><Undo2 /></Tool>
-      {c.id.includes('.') && <Tool label="删除实例" onClick={() => ask('delete')}><Trash2 /></Tool>}
+      {c.id.includes('.') && <Tool label={t('providers.delete')} onClick={() => ask('delete')}><Trash2 /></Tool>}
     </div>
     {confirm && <div className="pr-box" role="alert">
-      {prompts[confirm]}<div className="pr-actions">
-        <button onClick={() => ask('')}>取消</button><button onClick={() => { action(confirm); ask('') }}>确认</button>
+      {prompts[confirm]}
+      {memoryWarning && <div className="pr-grow">{memoryWarning}</div>}
+      <div className="pr-actions">
+        <button onClick={() => ask('')}>{t('providers.cancel')}</button>
+        <button disabled={confirm === 'delete' && generators?.busy} onClick={() => { action(confirm); ask('') }}>{t('providers.confirm')}</button>
       </div>
     </div>}
     {scoped && <small>开关仅应用于所选项目。以下实例配置在此设备的所有项目中共享。</small>}
@@ -212,6 +227,7 @@ function Editor({ entry: c, health, send, scoped }) {
 }
 
 function Panel({ state, workspace }) {
+  const generators = useTextGenerators(workspace, !!state.textGeneration)
   const [rows, setRows] = useState([])
   const [selected, select] = useState('codex')
   const [projects, scope] = useState([])
@@ -239,7 +255,10 @@ function Panel({ state, workspace }) {
       setRows(data)
       tick(Date.now())
       if (action === 'add') select(id)
-      if (action === 'delete') select('codex')
+      if (action === 'delete') {
+        select('codex')
+        if (state.textGeneration) await generators.run({ op:'read' })
+      }
       return true
     }).catch(e => { fail(e.message); return false }).finally(() => {
       if (action !== 'read') mark(n => n - 1)
@@ -297,9 +316,10 @@ function Panel({ state, workspace }) {
       })}
       <button className="pr-new" onClick={() => select('new')}><Plus />添加提供方</button></aside>
       {selected === 'new' ? <AddProvider rows={rows} send={send} cancel={() => select('codex')} /> : c &&
-        <Editor key={c.id} entry={c} send={send} scoped={scoped} health={state.providers?.[c.id]} />}
+        <Editor key={c.id} entry={c} send={send} scoped={scoped} health={state.providers?.[c.id]}
+          generators={state.textGeneration && generators} />}
     </div>
-    {state.textGeneration && <TextGenerators workspace={workspace} providers={state.providers}/>}
+    {state.textGeneration && <TextGenerators generators={generators} providers={state.providers}/>}
     <details className="pr-advanced">
       <summary>高级</summary>
       <Field title="后台检查间隔（秒）" value={String(state.providerRefreshSeconds || 0)}

@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 import { shellInstructions } from '../tool-socket.js'
 import { panelCommands, panelInstructions } from '../details/panel-tool.js'
-import { callTool } from './turn-tool-client.js'
+import { callJsonTool } from './turn-tool-client.js'
 
 function fail(error) {
   process.stderr.write(JSON.stringify({ error }) + '\n')
@@ -21,20 +21,6 @@ async function main() {
   if (!panelCommands.includes(command) || extra !== undefined) return fail('Expected FishPanel command and one JSON object.')
   const path = process.env.CHONKYFISH_PANEL_SOCKET
   if (!path || !isAbsolute(path)) return fail('FishPanel requires an authorized active turn.')
-  let input = raw
-  if (raw === '-') {
-    const chunks = []
-    let bytes = 0
-    for await (const chunk of process.stdin) {
-      bytes += chunk.length
-      if (bytes > __TASK_REQUEST_BYTES__) return fail('Request too large.')
-      chunks.push(chunk)
-    }
-    input = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
-  }
-  let args
-  try { args = JSON.parse(input) } catch { return fail('Expected JSON. Use - for UTF-8 stdin.') }
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return fail('Expected a JSON object.')
-  await callTool('FishPanel', path, command, args, fail)
+  await callJsonTool('FishPanel', path, command, raw, fail)
 }
 main().catch(() => fail('FishPanel is unavailable or the request failed.'))

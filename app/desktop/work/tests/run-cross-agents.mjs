@@ -217,8 +217,9 @@ test('FishAgent sends one bounded JSON frame over the real tool socket and close
   let frame
   const channel = toolChannel({}, socket => {
     const chunks = []
-    socket.on('data', chunk => chunks.push(chunk))
-    socket.once('end', () => {
+    socket.on('data', chunk => {
+      chunks.push(chunk)
+      if (chunk.at(-1) !== 10) return
       frame = JSON.parse(Buffer.concat(chunks).toString('utf8'))
       socket.end(JSON.stringify({ result: { agentId: 'agt_0123456789abcdef0123456789abcdef', status: 'running' } }))
     })

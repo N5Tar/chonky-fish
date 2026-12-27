@@ -5,6 +5,7 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { dirname } from 'node:path'
 import { realpathSync } from 'node:fs'
+import { isDeepStrictEqual } from 'node:util'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { isLocalePreference } from '../../shared/i18n/index.js'
 import { readResolvedLocale, writeLocalePreference } from '../../shared/i18n/storage.js'
@@ -26,7 +27,6 @@ import { providers } from './manifest.js'
 import { isEffort, isModelId } from './models.js'
 import { workIssues } from './issues.js'
 import { createMemories } from './memories/index.js'
-import { parseMemoryCitations } from './memories/algorithms/citations.js'
 import { defaultAgentRoles, normalizeAgentRole } from './algorithms/agent-routing.js'
 import { createTaskStore } from './tasks/store.js'
 import { monitorCalls } from './algorithms/call-monitor.js'
@@ -192,21 +192,16 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   const normalizeRole = role => normalizeAgentRole(role, {
     now, driverOf, resolveProvider: resolveAgentProvider, models: roleModels, isEffort,
   })
-  const agentRoleContext = () => {
-    const catalog = settings?.handle({ action: 'read' }) ?? []
-    return {
-      roles: db.prepare('SELECT id,title,providerId,model,effort,whenToUse FROM agentRole ORDER BY id').all(),
-      providers: catalog.map(item => ({ id: item.id, driver: item.driver, name: item.name, enabled: item.enabled, available: item.available,
-        models: (item.models ?? roleModels(item.id)).map(model => ({ id: model.id, name: model.name, efforts: model.efforts, defaultEffort: model.defaultEffort })) })),
-      normalize: role => {
-        if (!role?.providerId || !settings?.has(resolveAgentProvider(role.providerId))) return null
-        return normalizeRole(role)
-      },
-      maxRoles: DESKTOP.work.crossAgents.maxRoles,
-      now,
-    }
+  let turns, taskService
+  const memories = createMemories({ ...database, directory, textGeneration: generators, enabled: memoriesEnabled, push,
+    backgroundWaiting: threadId => turns.background(threadId).backgroundWaiting })
+  let memoryModel = generators?.memoryModel
+  function refreshMemoryModel() {
+    const next = generators?.memoryModel
+    if (isDeepStrictEqual(memoryModel, next)) return
+    memoryModel = next
+    memories.onModelChanged()
   }
-  const memories = createMemories({ ...database, directory, textGeneration: generators, enabled: memoriesEnabled, push, agentRoleContext })
   function agentRoles(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) reject('分工配置无效。')
     const action = input.action
@@ -259,7 +254,6 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   const taskDeliveryService = taskDelivery || createTaskDelivery()
   let taskRevision = 0
   const taskPush = () => { taskRevision++; push() }
-  let turns, taskService
   async function dispatchTask({ projectId,task,override,reason }) {
     if (taskDispatch) return taskDispatch({ projectId,task,...(override && { override }) })
     if (!tasksEnabled()) reject('任务中心未启用或未授权。')
@@ -346,7 +340,6 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         db.prepare('INSERT INTO thread(id,projectId,provider,instanceId,model,effort,draft,updatedAt) VALUES(?,?,?,?,?,?,?,?)')
           .run(threadId,projectId,driverOf(execution.provider),execution.provider.includes('.') ? execution.provider : null,
             execution.model,execution.effort,draft,now())
-        db.prepare("UPDATE thread SET memoryMode='disabled' WHERE id=?").run(threadId)
       }
       if (binding) db.prepare(`INSERT INTO checkout(threadId,id,mode,branch,isRemote,startFromOrigin,path,device,inode,cleaned)
         VALUES(?,?,'local',?,0,0,?,?,?,0) ON CONFLICT(threadId) DO UPDATE SET id=excluded.id,mode='local',branch=excluded.branch,
@@ -396,13 +389,13 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     taskInstructions: taskService.instructions })
   runner.onHealthChange?.(() => push())
   // Stream live output. Once settled, fetch longer logs only on expansion.
-  const recent = db.prepare(`SELECT m.id,m.turnId,m.role,m.title,m.status,m.steeredAt,m.phase,t.provider,t.status turnStatus,
+  const recent = db.prepare(`SELECT m.id,m.turnId,m.role,m.title,m.status,m.steeredAt,m.phase,t.provider,
     coalesce(src.instanceId,src.provider) fromProvider,src.selectedModel fromModel,
     coalesce(t.instanceId,t.provider) toProvider,t.selectedModel toModel,
     t.startedAt AS turnStart,CASE WHEN t.status='completed' THEN t.updatedAt END AS turnEnd,
     ${legacyAgent} AS agentHistory, a.revision agentRevision,a.instanceId agentInstanceId,a.model agentModel,
     CASE WHEN s.kind='agent' THEN '' WHEN m.role='step' AND s.kind!='compaction' AND m.status!='running' AND length(m.text)>${limits.inlineStepChars}
-      THEN NULL ELSE m.text END AS text, s.kind,s.summary,s.startedAt,s.exitCode,s.durationMs,s.viewedImagePath,s.appId,m.memoryCitations
+      THEN NULL ELSE m.text END AS text, s.kind,s.summary,s.startedAt,s.exitCode,s.durationMs,s.viewedImagePath,s.appId
     FROM message m JOIN turn t ON t.id=m.turnId LEFT JOIN stepInfo s ON s.messageId=m.id
     LEFT JOIN turn src ON src.id=t.forkHandoffFrom AND m.role='user' AND m.steeredAt IS NULL
     LEFT JOIN agentThread a ON a.messageId=m.id
@@ -444,10 +437,6 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     const messages = [], completedTurns = {}
     let historyTruncated = false
     for (const { turnStart, turnEnd, fromProvider, fromModel, toProvider, toModel, ...item } of recent.iterate(threadId, seq, limits.historyRows + 1)) {
-      if (item.memoryCitations) {
-        try { item.memoryCitations = JSON.parse(item.memoryCitations) }
-        catch { delete item.memoryCitations }
-      } else delete item.memoryCitations
       if (fromProvider) item.forkHandoff = {
         from: { provider: fromProvider, model: fromModel }, to: { provider: toProvider, model: toModel },
       }
@@ -462,32 +451,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       messages.push(item)
       bytes -= length
     }
-    const ordered = messages.reverse()
-    const hideCitationTag = !!memoriesEnabled()
-    for (let index = 0; index < ordered.length;) {
-      const activeTurn = ['starting', 'running', 'waiting', 'cancelling'].includes(ordered[index].turnStatus)
-      if (!hideCitationTag || !activeTurn || ordered[index].role !== 'assistant') {
-        delete ordered[index].turnStatus
-        index++
-        continue
-      }
-      let end = index + 1
-      while (end < ordered.length && ordered[end].role === 'assistant' && ordered[end].turnId === ordered[index].turnId) end++
-      const group = ordered.slice(index, end)
-      const body = group.map(item => item.text || '').join('')
-      const parsed = parseMemoryCitations(body, DESKTOP.files.workMemoryFiles, limits.memories, { streaming: true })
-      if (parsed.text !== body) {
-        let offset = 0
-        for (const item of group) {
-          const length = (item.text || '').length
-          item.text = parsed.text.slice(offset, offset + length)
-          offset += length
-        }
-      }
-      for (const item of group) delete item.turnStatus
-      index = end
-    }
-    return { messages: ordered, historyTruncated, completedTurns }
+    return { messages: messages.reverse(), historyTruncated, completedTurns }
   }
 
   const providerHistory = db.prepare(`SELECT coalesce(instanceId,provider) provider FROM visibleTurn WHERE viewId=?
@@ -714,7 +678,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         return { afterCommit: () => {
           for (const id of ids) runner.release?.(id)
           panel?.removed(ids)
-          memories.pruneSources(ids)
+          memories.cleanupDetached()
         } }
       }
       case 'setFollowUpMode':
@@ -809,7 +773,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         if (request.input.action === 'reset' && request.nativeConfirmedReset !== true) reject('重置记忆需要原生确认。')
         const data = memories.handle(request.input)
         const finish = value => ({ requestId, ok: true, data: value,
-          ...(!['status', 'readFile'].includes(request.input.action) && { state: snapshot() }) })
+          ...(request.input.action !== 'status' && { state: snapshot() }) })
         return data instanceof Promise ? data.then(finish, error => ({ requestId, ok: false,
           error: error instanceof WorkError ? error.message : '无法访问本机工作记录。' })) : finish(data)
       }
@@ -837,10 +801,14 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
           }).catch(error => ({ requestId, ok: false, error: error instanceof WorkError ? error.message : '读取用量失败，请刷新后重试。' }))
         }
         if (request.input.action === 'textGenerators' && generators) {
-          return generators.handle(request.input).then(data => ({ requestId, ok: true, data }))
+          return generators.handle(request.input).then(data => {
+            if (request.input.op === 'select' || request.input.op === 'remove') refreshMemoryModel()
+            return { requestId, ok: true, data }
+          })
             .catch(error => ({ requestId, ok: false, error: error instanceof WorkError ? error.message : '生成器连接失败，请检查网络和配置。' }))
         }
         const data = settings.handle(request.input)
+        if (request.input.action === 'delete') refreshMemoryModel()
         const update = request.input.action !== 'read'
         if (update) push()
         // A large collection of settings travels separately from the scheduled
@@ -877,7 +845,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
           .then(result => {
             if (removingThread) {
               panel?.removed([request.threadId])
-              memories.pruneSources([request.threadId])
+              memories.cleanupDetached()
             }
             return { requestId, ok: true, ...result, state: snapshot() }
           })

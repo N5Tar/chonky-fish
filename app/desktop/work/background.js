@@ -95,7 +95,7 @@ export function backgroundGroup(changed) {
 
 // Delivery is serialized with user prompts. A completion arriving while a
 // different turn is active stays here until that turn has settled.
-export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onWakeTurn }) {
+export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onDiscard, onWakeTurn }) {
   const waiting = new Map()
   const finishedTurns = new Set()
   function rememberFinished(turnId) {
@@ -118,6 +118,7 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
     transaction(() => {
       mark.run(status === 'completed' ? 'unknown' : status, turnId)
       setStatus.run(status, error, now(), turnId)
+      if (status !== 'completed') onDiscard?.(turnId)
       if (status === 'completed') db.prepare('UPDATE thread SET unread=1 WHERE id=? AND turnId=?').run(task.threadId, turnId)
     })
     if (notify && rememberFinished(turnId)) {

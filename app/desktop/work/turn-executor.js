@@ -3,13 +3,14 @@ import { channel } from 'node:diagnostics_channel'
 import { dirname } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DESKTOP } from '../../../core/contracts/spec.js'
-import { workAttachments, workCua, workDetails, workVisual, workAutomation, workIssues, workMcp, workTasks } from './manifest.js'
+import { workAttachments, workCua, workDetails, workVisual, workAutomation, workIssues, workMcp, workTasks, workMemories } from './manifest.js'
 import { launchCli, verifiedIdentity } from './cli.js'
 import { runTurn } from './protocol/index.js'
 import { SessionTransport } from './protocol/rpc.js'
 import { createAgentBridge } from './agent-bridge.js'
 import { workbenchInstructions } from './workbench-instructions.js'
 import { panelInstructions } from './details/panel-tool.js'
+import { memoryBridge, memoryInstructions } from './memories/tool.js'
 import { shellInstructions } from './tool-socket.js'
 
 // A CLI inherits the project's cwd and the thread's tool environment at spawn.
@@ -35,6 +36,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     entry.issue?.close()
     entry.task?.close()
     entry.panel?.close()
+    entry.memory?.close()
     return Promise.allSettled([entry.agent?.close(), entry.cli.close()])
   }
 
@@ -95,7 +97,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     const cwd = project.path
     const identity = [provider, verifiedIdentity(provider, options.runtime?.binaryPath), options.instanceId, options.runtime?.generation, cwd, project.device, project.inode]
     let entry = take(threadId)
-    let visual, browser, wait, issue, taskTool, panelTool, agent, reusable = false
+    let visual, browser, wait, issue, taskTool, panelTool, memoryTool, agent, reusable = false
     try {
       let mcpServers = [], runtime = options.runtime
       let codexOverrides = null
@@ -140,15 +142,13 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         const { waitBridge } = await import('./wait-bridge.js')
         wait = entry?.wait ?? await waitBridge(process.env.CHONKYFISH_WORK_WAIT).catch(() => undefined)
       }
-      agent = entry?.agent
-      if (!agent && !options.wake && options.background && !options.subagent && process.env.CHONKYFISH_WORK_AGENT && options.agentContext) {
-        agent = createAgentBridge({ ...options.agentContext, agentPath:process.env.CHONKYFISH_WORK_AGENT,
-          execute:child => run({ ...child, agyPermission:options.agyPermission, runtime:options.agentContext.runner.runtime(child.instanceId) }) })
-      }
-      agent?.bind(options, options.background)
-      const agentInstructions = agent?.instructions(provider, options.model || '')
-      const environment = { ...visual?.environment, ...browser?.environment, ...wait?.environment, ...agent?.environment,
+      const agentPath = !options.wake && options.background && !options.subagent && options.agentContext && process.env.CHONKYFISH_WORK_AGENT
+      const environment = { ...visual?.environment, ...browser?.environment, ...wait?.environment,
         ...(!options.subagent && enabled(workDetails) && { CHONKYFISH_WORK_THREAD: threadId }) }
+      // These sockets belong to the CLI. Only compare them here, never copy them to a replacement.
+      const matchesPrevious = extra => isDeepStrictEqual({
+        ...environment, ...entry?.agent?.environment, ...entry?.memory?.environment, ...extra,
+      }, previous)
       const taskBinding = !options.subagent && enabled(workTasks) && process.env.CHONKYFISH_WORK_TASK
         ? (typeof options.taskContext === 'function' ? await options.taskContext() : options.taskContext) : null
       const taskContext = taskBinding ? { ...taskBinding, threadId, turnId:options.turnId, projectId:project.id, cwd, signal } : null
@@ -158,23 +158,34 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       const panelPath = !options.subagent && enabled(workDetails) && options.panelCommand && process.env.CHONKYFISH_WORK_PANEL
       const keepPanel = panelPath && entry?.panel && previous?.CHONKYFISH_PANEL === panelPath && !disconnected(entry)
       if (keepPanel) Object.assign(environment, entry.panel.environment)
-      const mustReplaceEntry = (taskNeeded && !keepTask) || (panelPath && !keepPanel)
+      const memoryPath = !options.subagent && enabled(workMemories) && process.env.CHONKYFISH_WORK_MEMORY
+      // Install an authorized bridge at launch, even when this turn has memory paused.
+      // A newly granted plugin can only add its socket when the original CLI is free.
+      const keepMemory = memoryPath && previous?.CHONKYFISH_MEMORY === memoryPath
+      const addMemory = memoryPath && !keepMemory && !options.wake && !entry?.transport.background.size
+      const mustReplaceEntry = (agentPath && !entry?.agent) || (taskNeeded && !keepTask) || (panelPath && !keepPanel) || addMemory
       if (!options.subagent && typeof readIssue === 'function' && enabled(workIssues) && process.env.CHONKYFISH_WORK_ISSUE) {
         const tool = process.env.CHONKYFISH_WORK_ISSUE
         const { issueBridge } = await import('./issue-bridge.js')
         // A replacement CLI gets a new socket even when its thread is unchanged.
         issue = !mustReplaceEntry && entry?.issue && previous.CHONKYFISH_ISSUE === tool && !disconnected(entry) &&
-          isDeepStrictEqual({ ...environment, ...entry.issue.environment }, previous)
+          matchesPrevious(entry.issue.environment)
           ? entry.issue : await issueBridge(tool)
         Object.assign(environment, issue?.environment)
       }
-      if (entry && (mustReplaceEntry || disconnected(entry) || !isDeepStrictEqual(environment, previous))) {
+      if (entry && (mustReplaceEntry || disconnected(entry) || !matchesPrevious())) {
         if (wait === entry.wait) entry.wait = null
         await closeEntry(entry)
         entry = null
       }
       if (closed || signal.aborted) return { status: 'cancelled' }
       if (!entry && options.wake) return { status: 'failed', error: '后台任务已结束，原执行器连接已关闭，未自动续跑。' }
+      agent = entry?.agent
+      if (!agent && agentPath) {
+        agent = createAgentBridge({ ...options.agentContext, agentPath,
+          execute:child => run({ ...child, agyPermission:options.agyPermission, runtime:options.agentContext.runner.runtime(child.instanceId) }) })
+        Object.assign(environment, agent.environment)
+      }
       if (taskNeeded) {
         taskTool = entry?.task || await (await import('./tasks/task-bridge.js')).taskBridge(process.env.CHONKYFISH_WORK_TASK)
         Object.assign(environment, taskTool?.environment)
@@ -183,10 +194,14 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         panelTool = entry?.panel || await (await import('./details/panel-bridge.js')).panelBridge(panelPath)
         Object.assign(environment, panelTool?.environment)
       }
+      if (memoryPath && !entry) {
+        memoryTool = await memoryBridge(memoryPath)
+        Object.assign(environment, memoryTool?.environment)
+      } else if (keepMemory) memoryTool = entry.memory
       const reused = Boolean(entry)
       if (!entry) {
         const cli = launch(provider, cwd, signal, environment, runtime)
-        entry = { ...entry, agent, cli, identity, instanceId: options.instanceId ?? provider, environment, wait, issue, task:taskTool, panel:panelTool,
+        entry = { ...entry, agent, cli, identity, instanceId: options.instanceId ?? provider, environment, wait, issue, task:taskTool, panel:panelTool, memory:memoryTool,
           transport: new SessionTransport(cli.child, provider) }
       }
       const { cli, transport } = entry
@@ -194,13 +209,18 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       onProcess(cli.child.pid)
       channel('chonkyfish.work.cli').publish({ provider, pid: cli.child.pid, action: reused ? 'reuse' : 'launch' })
       const emit = visual?.onEvent ?? options.onEvent
+      agent?.bind(options, options.background)
+      const agentInstructions = agent?.instructions(provider, options.model || '')
       issue?.bind({ readIssue, signal })
       taskTool?.bind(taskContext, options.taskCommand)
       panelTool?.bind({ threadId, projectId: options.agentContext?.projectId ?? project.id, turnId: options.turnId, signal }, options.panelCommand)
+      const allowMemory = memoryTool && typeof options.memoryCommand === 'function'
+      if (allowMemory) memoryTool.bind({ threadId, projectId: options.agentContext?.projectId ?? project.id, turnId: options.turnId, signal }, options.memoryCommand)
       const result = await runTurn({ ...turn, mcpServers, child: cli.child, transport, cwd, issueTool: !!issue, waitInstructions: wait?.instructions,
         attachments: !options.subagent && enabled(workAttachments), visualInstructions: visual?.instructions,
         ...(!options.subagent && { workbenchInstructions: workbenchInstructions({ cwd }) }),
         ...(agentInstructions && { agentInstructions }),
+        ...(allowMemory && { memoryInstructions: shellInstructions(memoryInstructions), injectMemory: true }),
         ...(panelTool && { panelInstructions: shellInstructions(panelInstructions) }),
         ...(taskTool && options.taskInstructions && { taskInstructions: shellInstructions(options.taskInstructions +
           (taskTool.environment.CHONKYFISH_ENV ? '\nFishEnv: "$CHONKYFISH_ENV" check for Git and GitHub CLI status. "$CHONKYFISH_ENV" install gh only on request, with owner confirmation.' : '')) }),
@@ -229,10 +249,12 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     } finally {
       issue?.bind(null)
       panelTool?.bind(null)
+      memoryTool?.bind(null)
       taskTool?.bind(null, options.taskCommand)
       agent?.bind(null)
       if (agent && entry?.agent !== agent) await agent.close()
       if (issue && entry?.issue !== issue) issue.close()
+      if (memoryTool && entry?.memory !== memoryTool) memoryTool.close()
       if (panelTool && entry?.panel !== panelTool) panelTool.close()
       if (taskTool && entry?.task !== taskTool) taskTool.close()
       wait?.bind(null)

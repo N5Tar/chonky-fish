@@ -28,21 +28,3 @@ export function normalizeAgentRole(role, { now, driverOf, resolveProvider, model
   const effort = driver === 'codex' && model && typeof role.effort === 'string' && isEffort(role.effort) ? role.effort : ''
   return { id, title: role.title.trim(), providerId, model, effort, whenToUse: role.whenToUse.trim(), updatedAt: now() }
 }
-
-export function mergeModelPreferences(existing, preferences, { normalize, maxRoles, now }) {
-  const rows = new Map(existing.map(row => [row.id, row]))
-  const updates = new Map()
-  for (const preference of preferences) {
-    const requestedId = String(preference.id ?? preference.role ?? '').toLowerCase()
-    const existingRole = rows.get(requestedId)
-    if (!existingRole) continue
-    const role = normalize({ ...existingRole, ...preference, id: existingRole.id })
-    if (!role) continue
-    updates.set(role.id, role)
-  }
-  for (const [id, role] of updates) {
-    const row = rows.get(id)
-    rows.set(id, { ...row, providerId: role.providerId, model: role.model, effort: role.effort, updatedAt: now() })
-  }
-  return [...rows.values()]
-}

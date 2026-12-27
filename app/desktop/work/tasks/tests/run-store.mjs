@@ -339,7 +339,7 @@ try {
   assert.equal(bound.bound,true)
   assert.equal(ctx.taskId,task.id)
   assert.equal(ctx.dispatchLocked,true,'bind tightens the same turn context')
-  assert.equal(nonGitDb.db.prepare('SELECT memoryMode FROM thread WHERE id=?').get(agentThread).memoryMode,'disabled')
+  assert.equal(nonGitDb.db.prepare('SELECT memoryMode FROM thread WHERE id=?').get(agentThread).memoryMode,'enabled')
   assert.equal(nonGitDb.db.prepare('SELECT lastHandledCommentId FROM workTask WHERE id=?').get(task.id).lastHandledCommentId,'pre-bind-history',
     'bind advances the comment cursor past historical comments')
   const current = await nonGitService.handleAgent({command:'current',args:{}},ctx)
@@ -355,6 +355,7 @@ try {
   assert.doesNotMatch(reportComment.body,/sk-test-placeholder|example-secret-value/)
   assert.ok(nonGitPostedBodies.some(body=>/\[REDACTED_SECRET\]/.test(body)),'hand-chat report is redacted before signing and remote send')
   await nonGitService.handleAgent({command:'unbind',args:{}},ctx)
+  assert.equal(nonGitDb.db.prepare('SELECT memoryMode FROM thread WHERE id=?').get(agentThread).memoryMode,'enabled')
   assert.deepEqual({taskId:ctx.taskId,dispatchLocked:ctx.dispatchLocked,unboundInTurn:ctx.unboundInTurn},{taskId:null,dispatchLocked:true,unboundInTurn:true})
   assert.equal((await nonGitService.handleAgent({command:'list',args:{}},ctx)).tasks.length >= 1,true)
   await assert.rejects(()=>nonGitService.handleAgent({command:'report',args:{status:'in_review',summary:'late'}},ctx),/本轮解绑后仅允许只读任务命令/)
@@ -424,7 +425,7 @@ try {
   const first = (await gitService.handle({action:'create',projectId:gitProjectId,title:'Bind to task branch',body:''})).task
   thread(gitDb.db,gitProjectId,'git-bind-thread')
   gitDb.db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt) VALUES('git-bind-turn','git-bind-thread','git-bind-input','codex','running',?,?)").run(Date.now(),Date.now())
-  gitDb.db.prepare("UPDATE thread SET turnId='git-bind-turn' WHERE id='git-bind-thread'").run()
+  gitDb.db.prepare("UPDATE thread SET turnId='git-bind-turn',memoryMode='disabled' WHERE id='git-bind-thread'").run()
   gitDb.db.prepare("INSERT INTO checkout(threadId,id,mode,branch,isRemote,startFromOrigin,path,device,inode,cleaned) VALUES('git-bind-thread','checkout-one','local','feature/task-7',0,1,?,?,'',0)")
     .run(gitWorktree,'0')
   const gitContext = {threadId:'git-bind-thread',turnId:'git-bind-turn',projectId:gitProjectId,taskId:null,dispatchLocked:false,signal:new AbortController().signal}

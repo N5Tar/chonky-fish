@@ -111,6 +111,42 @@ Function CheckInstallDirectory
     Abort
 FunctionEnd
 
+; Overlay upgrades otherwise retain the retired workbench summarizer. Never
+; recurse here: only remove filenames owned by the original installation.
+!macro RemoveRetiredScript name
+  Push "$0\${name}"
+  Call RemoveRetiredScript
+!macroend
+
+Function RemoveRetiredScript
+  Pop $1
+  retry:
+  IfFileExists "$1" 0 done
+  Delete "$1"
+  IfFileExists "$1" 0 done
+  MessageBox MB_RETRYCANCEL|MB_ICONSTOP "无法移除旧版记忆脚本 $1。请关闭占用程序并检查文件权限后重试。" /SD IDCANCEL IDRETRY retry
+  Abort
+  done:
+FunctionEnd
+
+Function RemoveRetiredMemoryFiles
+  StrCmp $PreviousDir $INSTDIR 0 done
+  StrCpy $0 "$INSTDIR\resources\app\desktop\work\memories"
+  !insertmacro RemoveRetiredScript "diagnostics.js"
+  !insertmacro RemoveRetiredScript "phase1.js"
+  !insertmacro RemoveRetiredScript "phase2.js"
+  !insertmacro RemoveRetiredScript "read.js"
+  !insertmacro RemoveRetiredScript "sources.js"
+  !insertmacro RemoveRetiredScript "algorithms\citations.js"
+  !insertmacro RemoveRetiredScript "algorithms\model-preferences.js"
+  !insertmacro RemoveRetiredScript "algorithms\parse.js"
+  !insertmacro RemoveRetiredScript "algorithms\prompts.js"
+  !insertmacro RemoveRetiredScript "algorithms\redact.js"
+  !insertmacro RemoveRetiredScript "algorithms\select.js"
+  !insertmacro RemoveRetiredScript "algorithms\workspace.js"
+  done:
+FunctionEnd
+
 !include "wait-files.nsh"
 
 Section "大肥鱼"
@@ -148,6 +184,7 @@ Section "大肥鱼"
   ${If} $Portable == "yes"
     Return
   ${EndIf}
+  Call RemoveRetiredMemoryFiles
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\大肥鱼.lnk" "$INSTDIR\ChonkyFish.exe" "" "$INSTDIR\ChonkyFish.ico"
   ReadRegStr $0 HKCU "${UNKEY}" "DesktopShortcut"

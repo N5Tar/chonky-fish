@@ -127,7 +127,7 @@ function createTransport(registry, hostMode, localeFile, onLocaleChange) {
 }
 
 export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning, logger = console, onPreferenceChange,
-  onLocaleChange, definitions = desktopPlugins, shell } = {}) {
+  onLocaleChange, definitions = desktopPlugins, shell, episodeMemory, workMemory } = {}) {
   const hostMode = detectSharedHostMode({ homeRoot, dshRunning })
   if (shell) Object.defineProperty(hostMode, 'shell', { value: shell })
   const { readOnly } = hostMode
@@ -182,7 +182,7 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning
     }
     await plugins.start({
       resources, desktopResources: withDesktopPaths(resources, desktopDir), desktopDir, registry, hostMode,
-      logger, onPreferenceChange, installationExisting, ready, pluginVersion, sendTurn,
+      logger, onPreferenceChange, installationExisting, ready, pluginVersion, sendTurn, episodeMemory, workMemory,
     })
     resume()
     await plugins.settle()

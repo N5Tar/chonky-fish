@@ -34,7 +34,7 @@ const layout = {
   'companion.diary': 'diary',
   'companion.persona': 'personalProfile',
   'companion.voice': 'voice',
-  'companion.memory': 'memory',
+  'companion.memory': 'personalProfile',
 }
 
 const tools = {

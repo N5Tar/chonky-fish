@@ -10,6 +10,7 @@
     name: '', color: '', version: '1.2.3', plugin: true, checkedAt: 0, overrides: {},
     environment: [], hidden: [], modelOrder: [], favorites: [], customModels: [], binaryPath: '', homePath: '', launchArgs: '', authMethod: 'oauth-personal',
   }))
+  rows.push({ ...rows[0], id: 'codex.extra', name: '备用实例' })
   const state = { revision: 0, noticeEnabled: true, noticeLevel: 'off', followUpMode: 'steer', providerSettings: true, textGeneration:{cleanup:false}, deviceName: '我的 Mac',
     projects: [{ id: 'p', name: '项目', path: '/tmp/p' }],
     threads: [{ id: 't', projectId: 'p', provider: 'codex', draft: '', title: '测试', status: 'idle', messages: [] }] }
@@ -68,7 +69,7 @@
   check(state.followUpMode === 'queue' && mode.textContent === '排到下一轮', 'keyboard mode change lost')
   find('[data-setting=providers]').click()
   await respond('read')
-  const data = {generators:[],selections:{title:null,git:null,speech:null},cleanup:false}
+  const data = {generators:[],selections:{title:null,git:null,speech:null,memory:null},cleanup:false}
   async function generators(op,change) {
     await flush()
     const item = window.calls.shift()
@@ -78,6 +79,10 @@
     await flush()
   }
   await generators('read')
+  const memoryPicker = dropdown('记忆整理模型')
+  const testMemory = () => find('[aria-label="测试记忆整理"]')
+  check(memoryPicker.textContent.includes('自动 · 本机默认模型') && !testMemory(),
+    'unconfigured memory should use the local CLI default')
   find('.tg .pr-head button').click()
   await flush()
   const apiKey = find('.tg-form input[type=password]')
@@ -101,6 +106,50 @@
     data.selections.title={provider:'g',model:'mini'}
   })
   check(generatorPicker.textContent.includes('mini'),'model choice lost')
+  check(memoryPicker.textContent.includes('跟随文本生成') && testMemory(), 'memory did not follow Text Generation')
+  testMemory().click()
+  await generators('test', input => {
+    check(input.name === 'memory' && input.provider === 'g' && input.model === 'mini', 'wrong inherited memory test target')
+  })
+  memoryPicker.click()
+  const memoryOptions = [...popup(memoryPicker).querySelectorAll('[role=option]')]
+  check(memoryOptions.some(row => row.textContent.includes('Codex')) &&
+    memoryOptions.every(row => !row.textContent.includes('Grok')), 'wrong CLI choices for memory')
+  memoryOptions.find(row => row.textContent.includes('Codex') && row.textContent.includes('basic')).click()
+  await generators('select', input => {
+    check(input.name === 'memory' && input.provider === 'codex' && input.model === 'basic', 'wrong memory model')
+    data.selections.memory = { provider: 'codex', model: 'basic' }
+  })
+  check(memoryPicker.textContent.includes('basic') && testMemory(), 'missing memory model test')
+  testMemory().click()
+  await generators('test', input => {
+    check(input.name === 'memory' && input.provider === 'codex' && input.model === 'basic', 'wrong memory test target')
+  })
+  memoryPicker.click()
+  popup(memoryPicker).querySelector('[role=option]').click()
+  await generators('select', input => {
+    check(input.name === 'memory' && input.provider === null, 'memory selection was not reset')
+    data.selections.memory = null
+  })
+  check(memoryPicker.textContent.includes('跟随文本生成') && generatorPicker.textContent.includes('mini') && testMemory(),
+    'resetting memory did not restore the configured text generator')
+  generatorPicker.click()
+  popup(generatorPicker).querySelector('[role=option]').click()
+  await generators('select', input => {
+    check(input.name === 'title' && input.provider === null, 'text generator was not reset')
+    data.selections.title = null
+  })
+  check(memoryPicker.textContent.includes('自动 · 本机默认模型') && !testMemory(),
+    'clearing Text Generation did not restore the local CLI default')
+  memoryPicker.click()
+  const memoryApi = [...popup(memoryPicker).querySelectorAll('[role=option]')].find(row => row.textContent.includes('mini'))
+  check(memoryApi, 'missing memory API choice')
+  memoryApi.click()
+  await generators('select', input => {
+    check(input.name === 'memory' && input.provider === 'g' && input.model === 'mini', 'wrong explicit memory API')
+    data.selections.memory = { provider: 'g', model: 'mini' }
+  })
+  check(memoryPicker.textContent.includes('mini') && testMemory(), 'dedicated memory API selection lost')
   find('.tg [role=switch]').click()
   await generators('cleanup',input=>{data.cleanup=input.enabled})
   check(data.cleanup,'dictation not enabled')
@@ -179,6 +228,50 @@
     rows.push({ ...rows[0], ...config })
   })
   check(find('.pr-detail h2').textContent === '实验室', 'did not select new instance')
+  const extra = [...document.querySelectorAll('.pr-select')].find(row => row.textContent.includes('备用实例'))
+  extra.click()
+  await flush()
+  const deleteInstance = () => find('[aria-label="删除实例"]').click()
+  const prompt = () => find('.pr-detail [role=alert]')
+  deleteInstance()
+  await flush()
+  check(!prompt().textContent.includes('记忆整理'), 'unrelated deletion warned about memory')
+  prompt().querySelector('button').click()
+  await flush()
+  function choose(picker, name) {
+    picker.click()
+    const item = [...popup(picker).querySelectorAll('[role=option]')].find(row => row.textContent.includes(name))
+    check(item, 'missing model option ' + name)
+    item.click()
+  }
+  choose(memoryPicker, '备用实例')
+  await generators('select', input => {
+    check(input.provider === 'codex.extra' && input.name === 'memory', 'missing dedicated CLI selection')
+    data.selections.memory = { provider: input.provider, model: input.model }
+  })
+  deleteInstance()
+  await flush()
+  check(prompt().textContent.includes('本机 CLI 默认模型'), 'missing local default warning')
+  prompt().querySelector('button').click()
+  await flush()
+  choose(generatorPicker, 'mini')
+  await generators('select', input => {
+    check(input.provider === 'g' && input.name === 'title', 'missing text API selection')
+    data.selections.title = { provider: input.provider, model: input.model }
+  })
+  deleteInstance()
+  await flush()
+  check(prompt().textContent.includes('用户消息和智能体最终回复') && prompt().textContent.includes('API · OpenAI · mini'),
+    'missing API fallback data sharing warning')
+  prompt().querySelector('button:last-child').click()
+  await respond('delete', ({ id }) => {
+    check(id === 'codex.extra', 'wrong CLI deletion')
+    rows.splice(rows.findIndex(row => row.id === id), 1)
+    data.selections.memory = null
+  })
+  await generators('read')
+  check(dropdown('记忆整理模型').textContent.includes('跟随文本生成') && dropdown('文本生成模型').textContent.includes('mini'),
+    'stale text selections after deleting a bound CLI')
   find('#closeSettings').click()
   await flush()
   find('#modelPicker').click()
