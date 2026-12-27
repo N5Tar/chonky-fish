@@ -53,6 +53,7 @@ export const EPISODES = Object.freeze({
   history: 2, maxBytes: 32_768, maxField: 64, maxBody: 600, shortId: 12, busyMs: 3000,
   maxQuery: 120, maxResults: 3,
   workTool: 'work_memory_search', searchTool: 'memory_search',
+  workExtractionSkill: 'core/modules/memory/extract-work-memory/SKILL.md',
   workRoot: 'work-episodes', cli: 'FishMemory', socket: 'episode.sock', tempPrefix: 'cf-episode-',
   maxTerms: 5, maxConditions: 4, batchChars: 6000, maxQuote: 600, maxPerMessage: 8,
   extractionTimeoutMs: 90000, titleChars: 30, aclBatchChars: 24000,
@@ -327,6 +328,7 @@ export const DESKTOP = Object.freeze({
     }),
     memories: Object.freeze({
       idleDelayMs: 5 * 60_000,
+      listPageSize: 20,
       responseRetries: 1,
       roleHandbooksDirectory: 'role-handbooks',
       maxRoleHandbookBytes: 32_000,

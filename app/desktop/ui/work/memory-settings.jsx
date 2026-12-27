@@ -1,6 +1,8 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ChevronRight } from 'lucide-react'
 import { t, useLocale } from '../i18n.js'
+import { MemoryList } from './memory-list.jsx'
 
 function failureMessage({ lastError, failureReason }) {
   if (lastError === 'cleanup') return t('memories.cleanupFailed')
@@ -14,7 +16,15 @@ function MemorySettings({ status, workspace }) {
   const [busy, setBusy] = useState(false)
   const [requestFailed, setRequestFailed] = useState(false)
   const [confirmCount, setConfirmCount] = useState(0)
-  const canImport = status?.enabled && status.useMemories && status.historyCount > 0
+  const [viewing, setViewing] = useState(false)
+  const active = status?.enabled && status.useMemories
+  const lastCount = useRef(status?.count)
+  useEffect(() => {
+    // Drop the snapshot when access ends or records are removed. Additions can wait for refresh.
+    if (!active || status.count < lastCount.current) setViewing(false)
+    lastCount.current = status?.count
+  }, [active, status?.count])
+  const canImport = active && status.historyCount > 0
   const error = requestFailed ? t('memories.requestFailed') : status?.lastError && failureMessage(status)
   async function request(input) {
     setConfirmCount(0)
@@ -24,6 +34,7 @@ function MemorySettings({ status, workspace }) {
     catch { setRequestFailed(true) }
     finally { setBusy(false) }
   }
+  if (viewing && active) return <MemoryList workspace={workspace} count={status.count} back={() => setViewing(false)} />
   return <div className="prefs-group memory-settings">
     <h2>{t('memories.title')}</h2>
     <p className="memory-intro">{t('memories.description')}</p>
@@ -33,12 +44,16 @@ function MemorySettings({ status, workspace }) {
         <input type="checkbox" role="switch" checked={!!status?.useMemories} disabled={busy || !status?.enabled}
           onChange={event => request({ action: 'setSettings', useMemories: event.target.checked })} />
       </label>
-      <div className="memory-plugin-state" role="status" data-enabled={String(!!status?.useMemories)}>
-        <span>{t('memories.saved', { count: status?.count ?? 0 })}
+      <div className="memory-plugin-state" data-enabled={String(!!status?.useMemories)}>
+        <span role="status">{t('memories.saved', { count: status?.count ?? 0 })}
           {status?.pendingCount > 0 && <> · {t('memories.pending', { count: status.pendingCount })}</>}
         </span>
         <strong>{t(!status?.enabled ? 'memories.pluginOff' : !status.useMemories ? 'memories.paused' :
           status.running ? 'memories.running' : 'memories.enabled')}</strong>
+        <button type="button" className="cf-btn is-secondary is-sm memory-view" disabled={!active || busy}
+          onClick={() => { setConfirmCount(0); setViewing(true) }}>
+          {t('memories.view')}<ChevronRight aria-hidden="true" />
+        </button>
       </div>
     </div>
     {error && <p className="memory-error" role="alert">{error}</p>}
@@ -66,7 +81,8 @@ export function mountMemorySettings(node, workspace) {
   const root = createRoot(node)
   let shown = false, status, revision = -1
   const render = () => {
-    if (shown) root.render(<MemorySettings status={status ?? workspace.view()?.state?.memoryStatus} workspace={workspace} />)
+    const value = status ?? workspace.view()?.state?.memoryStatus
+    root.render(shown ? <MemorySettings status={value} workspace={workspace} /> : null)
   }
   return {
     show(value) { shown = value; render() },
@@ -74,7 +90,7 @@ export function mountMemorySettings(node, workspace) {
       if (Number.isSafeInteger(next) && next < revision) return
       if (Number.isSafeInteger(next)) revision = next
       status = value
-      render()
+      if (shown) render()
     },
     dispose() { root.unmount() },
   }

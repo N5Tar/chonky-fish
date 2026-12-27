@@ -10,6 +10,7 @@ import { openDatabase } from '../database.js'
 import { openWorkspace } from '../store.js'
 import { createMemories } from '../memories/index.js'
 import { companionWorkSearch, searchWorkEpisodes } from '../memories/companion-read.js'
+import { memoryPage } from '../memories/algorithms/memory-page.js'
 import { episodePaths } from '../../../shared/resources/episodes.js'
 import { encodeDraft, isNativeCommand } from '../algorithms/composer.js'
 import { defaults } from '../algorithms/provider-settings.js'
@@ -97,6 +98,59 @@ function fixture(t, generate, push) {
     mode(threadId, mode) { return database.transaction(() => service.setThreadMode(threadId, mode))?.afterCommit?.() },
   }
 }
+
+test('查看记忆按 IPC 字节续读，常规库一次读完，跨批记录顺序稳定', () => {
+  const source = { projectId: 'one', project: '图标', threadId: 'a', thread: '初稿', index: 0 }
+  const rows = Array.from({ length: 202 }, (_, i) => ({
+    ownerId: 'a'.repeat(32), source,
+    record: { ...fact('金'.repeat(500)), id: i.toString(16).padStart(32, '0'), date: null,
+      sourceRole: 'assistant', kind: 'result', confirmation: '就按这个方案' },
+  }))
+  const all = memoryPage(rows, 0, DESKTOP.work.maxResponseBytes - DESKTOP.work.maxRequestBytes)
+  assert.equal(all.items.length, rows.length)
+  assert.equal(all.items[0].confirmation, '就按这个方案')
+  assert.equal(all.nextOffset, null)
+  const budget = 2048
+  const first = memoryPage(rows.toReversed(), 0, budget)
+  assert.equal(first.nextOffset, 1)
+  assert.ok(Buffer.byteLength(JSON.stringify(first)) <= budget)
+  const second = memoryPage(rows, first.nextOffset, DESKTOP.work.maxResponseBytes - DESKTOP.work.maxRequestBytes)
+  assert.deepEqual([...first.items, ...second.items], all.items)
+  assert.equal(second.nextOffset, null)
+})
+
+test('查看记忆只投影各项目已保存记录，停用、删除、暂停和撤权后不可读', async t => {
+  const f = fixture(t)
+  for (const [thread, color] of [['a', '蓝'], ['b', '紫'], ['c', '黄']]) {
+    assert.ok((await f.turn(thread, '对话原文，' + fact(color).body)('memory_write', fact(color))).ok)
+    f.settle()
+  }
+  f.db.exec(`UPDATE thread SET title='方案', updatedAt='now', draft='未发送草稿'`)
+  const list = options => f.service.handle({ action: 'list', ...options })
+  for (const offset of [-1, 1.5, '1', null, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => list({ offset }))
+  assert.throws(() => list({ projectId: 'one' }))
+  const { items, nextOffset } = await list()
+  assert.equal(nextOffset, null)
+  assert.deepEqual(items.map(row => row.threadId), ['a', 'b', 'c'])
+  assert.deepEqual(items[2], {
+    ...fact('黄'), id: items[2].id, date: null, sourceRole: 'user', projectId: 'two', project: 'Project two',
+    threadId: 'c', thread: '方案',
+  })
+  assert.deepEqual(await list({ offset: 2 }), { items: items.slice(2), nextOffset: null })
+  // The files still exist before cleanup. Only currently authorized streams may be returned.
+  f.db.exec(`UPDATE thread SET memoryMode='disabled' WHERE id='a'; DELETE FROM thread WHERE id='b'`)
+  assert.deepEqual(await list(), { items: items.slice(2), nextOffset: null })
+  const pending = list()
+  f.setEnabled(false)
+  await assert.rejects(pending)
+  assert.throws(() => list())
+  f.setEnabled(true)
+  f.service.handle({ action: 'setSettings', useMemories: false })
+  assert.throws(() => list())
+  f.service.handle({ action: 'setSettings', useMemories: true })
+  await f.service.handle({ action: 'reset' })
+  assert.deepEqual(await list(), { items: [], nextOffset: null })
+})
 
 test('工作库在检索期间持续提交，工作台和桌宠仍能读取同一条授权记忆', async t => {
   const f = fixture(t)
@@ -904,6 +958,11 @@ test('工作区整理使用全局默认、标题或专用模型，切换配置�
     assert.fail('Memory extraction did not settle')
   }
   assert.equal((await settled()).count, 1)
+  const listing = await request('memories', { input: { action: 'list' } })
+  assert.equal(listing.state, undefined)
+  assert.equal(listing.data.items[0].body, fact().body)
+  assert.equal(listing.data.items[0].threadId, threadId)
+  assert.equal((await request('snapshot')).state.memoryStatus.items, undefined)
   assert.equal(prompts.length, 1)
   assert.deepEqual(JSON.parse(prompts[0].split('\n').at(-1)).messages.map(({ role, text }) => [role, text]),
     [['user', '徽标采用墨绿'], ['assistant', '已完成。']])

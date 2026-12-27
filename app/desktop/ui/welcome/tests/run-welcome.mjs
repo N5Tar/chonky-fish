@@ -14,7 +14,10 @@ import {
   resolveWelcomePlan,
   stepPondState,
   welcomeCopy,
+  workLaunchState,
 } from '../algorithms/choreography.js'
+import { cloudDrift, cloudOverlap, footSpray, horizon, sunGlints, surfFrame, surfStage, wakeFoam, waveBands } from '../algorithms/surf.js'
+import { createWorkspace } from '../../work/workspace.js'
 import { buildWelcome } from '../build.mjs'
 
 const spec = DESKTOP.welcome
@@ -64,17 +67,112 @@ const enLoading = welcomeCopy('en-US', 'loading', 'work', true)
 assert.match(enLoading.title, /Preparing Workbench/)
 
 // 4. Host page readiness checks
-const mockWorkLoading = {
-  body: { children: [{}] },
-  getElementById: () => ({ hidden: true }),
+// Visible messages, the Add Project control and even a composer cannot
+// stand in for the first successful workspace render.
+const work = {
+  body: { children: [{}] }, documentElement: { dataset: {} },
+  getElementById: () => ({ hidden: false }),
 }
-assert.equal(isHostPageReady(mockWorkLoading, 'work'), false)
+const dataset = work.documentElement.dataset
+assert.equal(isHostPageReady(work, 'work'), false)
+const sent = []
+const model = createWorkspace({
+  prefix: 'launch', maxDraftChars: 1024, maxTitleChars: 80,
+  initialSelection: { projectId: 'p', threadId: 't' },
+  post: msg => sent.push(msg),
+  changed: () => { dataset.workLaunch = workLaunchState(model.view()) },
+})
+model.action('snapshot')
+assert.equal(dataset.workLaunch, 'loading')
+model.retryInitialSnapshot()
+assert.deepEqual(sent.map(msg => msg.type), ['snapshot', 'snapshot'])
+const empty = { projects: [], threads: [] }
+model.receive({ requestId: sent[0].requestId, ok: true, state: empty })
+assert.equal(isHostPageReady(work, 'work'), false, 'superseded startup reply')
+model.receive({ requestId: sent[1].requestId, ok: false, error: 'Unavailable' })
+assert.equal(dataset.workLaunch, 'error')
+assert.equal(isHostPageReady(work, 'work'), false)
+model.action('snapshot')
+model.receive({ requestId: sent[2].requestId, ok: true, state: {
+  projects: [{ id: 'p' }], threads: [{ id: 't', projectId: 'p', status: 'idle', messages: [] }],
+} })
+assert.equal(model.view().thread.id, 't')
+assert.equal(isHostPageReady(work, 'work'), true)
+model.retryInitialSnapshot()
+assert.equal(sent.length, 3)
+model.receive({ type: 'disconnected' })
+assert.equal(dataset.workLaunch, 'error')
+model.action('snapshot')
+model.receive({ requestId: sent[3].requestId, ok: true, state: empty })
+assert.equal(model.view().project, undefined)
+assert.equal(isHostPageReady(work, 'work'), true, 'empty project list is also a valid first render')
 
-const mockWorkReady = {
-  body: { children: [{}] },
-  getElementById: id => ({ hidden: id !== 'composer' }),
+const loading = resolveWelcomePlan({ active: true, surface: 'work', mode: 'loading' }, spec)
+for (const plan of [loading, handoffPlan, reducedPlan]) {
+  const frame = (time, readyAt) => surfFrame(time, readyAt, plan.timings, plan.reducedMotion)
+  const slow = spec.maxLoadingMs * 5
+  assert.equal(frame(slow, null).finished, false)
+  assert.equal(frame(slow, null).fade, 0)
+  assert.equal(frame(0, 0).finished, false)
+  assert.equal(frame(slow, slow).finished, false)
+  assert.equal(frame(slow + 1000, slow).finished, true)
+  assert.equal(frame(slow + 1000, null).finished, false)
+  assert.equal(frame(slow, null).closeUp, plan.reducedMotion)
 }
-assert.equal(isHostPageReady(mockWorkReady, 'work'), true)
+// The runner approaches for 1.3 seconds, then waits in the foreground
+// until the workspace is ready. Each pair of steps uses eight drawings.
+const waiting = t => surfFrame(t, null, loading.timings, false)
+assert.equal(waiting(0).x, 0.3)
+assert.equal(waiting(0).size, 165)
+assert.equal(waiting(0).foot, 597)
+assert.ok(waiting(650).size > waiting(0).size && waiting(650).size < waiting(1300).size)
+assert.deepEqual(Array.from({ length: 9 }, (_, i) => waiting(i * 68).frame), [0, 1, 2, 3, 4, 5, 6, 7, 0])
+assert.ok(footSpray(waiting(0))[0].x > 0 && footSpray(waiting(272))[0].x < 0)
+for (const t of [1300, 6250, 78120, 3600000]) {
+  const pose = waiting(t)
+  assert.equal(pose.size, 485)
+  assert.equal(pose.foot, 742)
+  assert.equal(pose.closeUp, false)
+  assert.ok(wakeFoam(pose).every(p => Number.isFinite(p.x + p.y) && p.radius >= 0 && p.opacity <= 1))
+  assert.ok(sunGlints(1600, t).every(([x, y, r]) => x >= 0 && x <= 1600 && y > 0 && r > 0))
+}
+const readyAt = 5200
+const leap = offset => surfFrame(readyAt + offset, readyAt, loading.timings, false)
+assert.deepEqual(leap(0), waiting(readyAt))
+assert.ok(leap(150).size > leap(0).size && !leap(150).closeUp)
+assert.ok(leap(265).closeUp && leap(265).spray > 0.99)
+// Track one cloud across multiple wraps. Each tile moves left at the same
+// speed and its feathered edge always has a full tile underneath.
+const period = 1600 - cloudOverlap
+const travel = cloudDrift(0)[0] - cloudDrift(100)[0]
+assert.ok(travel > 0)
+for (let t = 0; t <= 70000; t += 100) {
+  const tiles = cloudDrift(t)
+  assert.ok(tiles[0] <= -cloudOverlap && tiles.at(-1) >= 0)
+  for (const [i, x] of tiles.entries()) {
+    if (i) assert.ok(Math.abs(x - tiles[i - 1] - period) < 1e-6)
+    const cycles = (x + travel * t / 100) / period
+    assert.ok(Math.abs(cycles - Math.round(cycles)) < 1e-6)
+  }
+}
+assert.notEqual(waveBands(1000).at(-1).y, waveBands(0).at(-1).y)
+for (const t of [0, 600, 1300, 4100, 12250, 3600000]) {
+  const waves = waveBands(t)
+  assert.equal(waves[0].y, 0)
+  let bottom = 0
+  for (const wave of waves) {
+    assert.ok(wave.x <= 0 && wave.x + wave.width >= 1600)
+    assert.ok(wave.y <= bottom && wave.height > 0)
+    bottom = wave.y + wave.height
+  }
+  assert.ok(horizon.y + bottom >= 900)
+}
+
+for (const [width, height] of [[480, 980], [1366, 768], [3440, 1440]]) {
+  const { span, art: [x, y, w, h] } = surfStage(width, height, 2)
+  assert.ok(x <= 0 && x + w >= span && y <= 0 && y + h >= 900)
+  assert.ok(x + w * 0.665 > 0 && x + w * 0.665 < span)
+}
 
 const mockCompHelloLoading = {
   readyState: 'complete',

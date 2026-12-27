@@ -720,6 +720,17 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
 
   return {
     select, action, editDraft, save, flush, receive, loadRefs, data: readData,
+    retryInitialSnapshot() {
+      if (ready || disconnected) return
+      // A user-requested retry supersedes only the unanswered startup read.
+      // A late response must not overwrite the new selection.
+      for (const [id, task] of pending) {
+        if (task.type !== 'snapshot') continue
+        pending.delete(id)
+        action('snapshot')
+        return
+      }
+    },
     markRead() {
       const item = stored(threadId)
       if (!ready || !item?.unread || item.status !== 'completed' || item.backgroundWaiting || !item.turnId) return

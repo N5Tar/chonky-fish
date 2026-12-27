@@ -1,4 +1,5 @@
 import css from './welcome.css'
+import { mountSurf } from './surf.js'
 import {
   createBubbleBatch,
   createRipple,
@@ -35,23 +36,33 @@ function syncThemeAttribute(host) {
 
 function mountCurtain(plan) {
   if (document.getElementById('cf-launch-curtain')) return
-  Object.values(FRAMES).flat().forEach(src => {
-    const img = new Image()
-    img.src = src
-  })
-
   const copy = welcomeCopy(plan.locale, plan.mode, plan.surface, plan.workAvailable)
   const host = document.createElement('div')
   host.id = 'cf-launch-curtain'
   host.setAttribute('role', 'region')
   host.setAttribute('aria-label', copy.title)
-  syncThemeAttribute(host)
-
-  const onAppearanceChange = () => syncThemeAttribute(host)
-  document.addEventListener('fish-appearance-change', onAppearanceChange)
-
   const shadow = host.attachShadow({ mode: 'open' })
   shadow.adoptedStyleSheets = [createSheet(css)]
+
+  if (plan.surface === 'work' && plan.mode !== 'first') {
+    if (!document.getElementById('work-surf') || !document.querySelector('.workspace')) return
+    document.body.append(host)
+    mountSurf(shadow, plan, () => {
+      host.remove()
+      request('dismiss', { surface: plan.surface })
+      const editor = document.getElementById('draft')
+      if (editor && !editor.disabled && editor.offsetParent !== null) editor.focus()
+    })
+    return
+  }
+
+  syncThemeAttribute(host)
+  const onAppearanceChange = () => syncThemeAttribute(host)
+  document.addEventListener('fish-appearance-change', onAppearanceChange)
+  Object.values(FRAMES).flat().forEach(src => {
+    const img = new Image()
+    img.src = src
+  })
 
   const curtain = document.createElement('div')
   curtain.className = 'curtain' + (plan.reducedMotion ? ' is-reduced' : '')

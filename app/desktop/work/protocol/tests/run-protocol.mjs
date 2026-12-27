@@ -1072,7 +1072,12 @@ test('Codex model rejection offers a manual model change without leaking or repl
   }))
   const resumed = await openCodex(t, { sessionId })
   resumed.send({ id: resumed.prompt.id, error: { code: -32603, data: { code: 'model_not_found', message: 'secret' } } })
-  for (const f of [first, resumed]) {
+  const typed = await openCodex(t)
+  typed.reply(typed.prompt, { turn: { id: turnId } })
+  typed.send(codexEvent('turn/completed', {
+    turn: { id: turnId, status: 'failed', error: { codexErrorInfo: 'modelNotFound', message: 'secret' } },
+  }))
+  for (const f of [first, resumed, typed]) {
     const result = await f.done
     assert.equal(result.status, 'failed')
     assert.match(result.error, /模型.*重试/)

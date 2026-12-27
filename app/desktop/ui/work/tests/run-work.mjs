@@ -9,9 +9,11 @@ import { DESKTOP } from '../../../../../core/contracts/spec.js'
 import { homePageHtml } from '../../../home-page.js'
 import { workWindow } from '../../../work/manifest.js'
 import { monitorView, formatDuration } from '../algorithms/monitor.js'
+import { memoryView } from '../algorithms/memory-list.js'
 import { projectIdentity, sidebarSections, sidebarTime } from '../algorithms/sidebar.js'
 import { buildWorkPage } from '../build.mjs'
 import { createWorkspace } from '../workspace.js'
+import { createIntake } from '../composer-files.js'
 import { localImagePath } from '../../../work/algorithms/image-path.js'
 import { viewedImages } from '../algorithms/viewed-images.js'
 import { activityRows, liveStepLabel, workingTime } from '../algorithms/activity.js'
@@ -21,6 +23,63 @@ import { isWebTab, nextTerminalNumber, tabRange, moveTabs, groupSorting, afterCl
 import { inspectorFocusWidth, resolveWorkZone, stepInspectorSpring } from '../algorithms/inspector.js'
 import { extractIssueHeadings, summarizeIssueNote } from '../algorithms/issue-digest.js'
 import { foldTurns } from '../algorithms/turn-fold.js'
+
+test('记忆列表按项目、会话、来源和证据筛选，分页保留编号，未标注记录不猜发言者', () => {
+  const user = { projectId: 'p', project: 'Fish', threadId: 't', thread: '设置', topic: '颜色',
+    id: 'first', sourceRole: 'user', body: '主题用海蓝' }
+  const reply = { ...user, sourceRole: 'assistant', body: '用天蓝', id: 'second' }
+  const rows = [user, { ...reply, confirmation: '这样可以' }, { ...reply, id: 'third', kind: 'result', threadId: 'b' },
+    { ...reply, projectId: 'q', threadId: 'x', id: 'fourth' }, { ...user, sourceRole: undefined, id: 'fifth' }]
+  const view = (filter = {}, page = 0) => memoryView(rows, { source: 'all', query: '', ...filter }, page, 2)
+  assert.deepEqual(view().totals, { all: 5, user: 1, confirmed: 1, result: 1, assistant: 1, unknown: 1 })
+  assert.deepEqual(view({}, 2).rows.map(row => row.number), [5])
+  assert.deepEqual(view({ project: 'p', thread: 'b' }).rows.map(row => row.number), [3])
+  assert.deepEqual([...view({ project: 'q' }).threads.keys()], ['x'])
+  assert.deepEqual(view({ query: 'fish 这样可以' }).rows.map(row => row.number), [2])
+  assert.deepEqual(view({ query: '#003' }).rows.map(row => row.number), [3])
+  assert.equal(view({ source: 'user', query: '天蓝' }).total, 0)
+  assert.equal(view({ source: 'result', query: 'third' }).rows[0].number, 3)
+})
+
+test('附件批量拖入、连续追加、失败隔离与切换会话', async t => {
+  globalThis.__WORK_COMPOSER__ = DESKTOP.work.composer
+  globalThis.FileReader = class {
+    readAsDataURL(file) {
+      this.result = 'data:,YQ=='
+      queueMicrotask(() => this.onload())
+    }
+  }
+  t.after(() => { delete globalThis.FileReader; delete globalThis.__WORK_COMPOSER__ })
+  const box = new EventTarget(), pick = {}, files = []
+  box.querySelector = () => new EventTarget()
+  box.classList = { toggle() {}, remove() {} }
+  let message, intake
+  intake = createIntake({ async postMessage({ name }) {
+    if (name === 'bad.txt') throw new Error('导入失败')
+    return { path: '/tmp/' + name, kind: 'file' }
+  } }, {
+    box, pick, current: () => files, refresh() { pick.disabled = intake.busy },
+    notice(text) { message = text }, add(batch) { files.push(...batch); return true },
+  })
+  function drop(...names) {
+    const event = new Event('drop', { cancelable: true })
+    event.dataTransfer = { types: ['Files'], items: [], files: names.map(name => new File(['a'], name)) }
+    box.dispatchEvent(event)
+    assert.ok(event.defaultPrevented)
+  }
+  drop('a.txt', 'bad.txt', 'b.txt')
+  drop('c.txt')
+  assert.ok(intake.busy)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(files.map(f => f.path), ['/tmp/a.txt', '/tmp/b.txt', '/tmp/c.txt'])
+  assert.match(message, /bad\.txt/)
+  assert.equal(intake.busy, false)
+  drop('d.txt')
+  drop('e.txt')
+  intake.reset()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(files.length, 3)
+})
 
 test('读取图片按组去重，失败不展示，运行中不加载，摘要仅兼容读取步骤', () => {
   const read = { kind: 'read', status: 'completed' }

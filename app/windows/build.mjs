@@ -199,10 +199,10 @@ async function publish() {
     catch (error) { if (existsSync(old)) renameSync(old, target); throw error }
     await rm(old, { recursive: true, force: true, maxRetries: 6 })
   } finally { await rm(stage, { recursive: true, force: true, maxRetries: 6 }) }
-  console.log('主程序（供本地调试）  ' + join(target, 'ChonkyFish.exe'))
 }
 
 function installer() {
+  console.log('[2/3] 主程序已生成，正在校验依赖并压缩安装包。这一步可能较久，请勿关闭窗口。')
   const nsis = nsisCompiler()
   const bootstrap = process.env.WEBVIEW2_BOOTSTRAPPER || join(cache, 'MicrosoftEdgeWebview2Setup.exe')
   if (!bootstrap || !existsSync(bootstrap)) throw new Error('WEBVIEW2_BOOTSTRAPPER 需指向 Microsoft 官方 Evergreen 引导程序')
@@ -226,17 +226,24 @@ function installer() {
   execFileSync(nsis, ['/V2', '/INPUTCHARSET', 'UTF8', '/DVERSION=' + pkg.version, '/DBOOTSTRAP=' + resolve(bootstrap),
     '/DSETUP_OUT=' + installerPath,
     join(here, 'setup.nsi')], { cwd: here, stdio: 'inherit' })
-  console.log('安装包（双击安装或升级）  ' + installerPath)
+  console.log('[3/3] 安装包已生成，正在生成卸载助手…')
   execFileSync(nsis, ['/V2', '/INPUTCHARSET', 'UTF8', '/DVERSION=' + pkg.version, '/DUNINSTALL_OUT=' + uninstallPath,
     join(here, 'uninstall.nsi')], { cwd: here, stdio: 'inherit' })
-  console.log('卸载助手（仅卸载时使用）  ' + uninstallPath)
-  console.log('打包完成，文件夹  ' + dirname(installerPath))
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const reveal = process.argv.includes('--show-installers')
   const packaging = process.argv.includes('--package')
-  if (packaging || !reveal) await publish()
-  if (packaging) installer()
+  if (packaging) console.log('[1/3] 正在构建 Windows 主程序…')
+  if (packaging || !reveal) {
+    await publish()
+    if (packaging) {
+      installer()
+      console.log('安装包（双击安装或升级）  ' + installerPath)
+      console.log('卸载助手（仅卸载时使用）  ' + uninstallPath)
+    }
+    console.log('主程序（供本地调试）  ' + join(target, 'ChonkyFish.exe'))
+  }
   if (reveal) showInstallers()
+  if (packaging) console.log('Windows 打包完成。')
 }

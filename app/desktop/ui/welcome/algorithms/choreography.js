@@ -107,18 +107,15 @@ export function welcomeCopy(locale, mode, surface, workAvailable = true) {
   }
 }
 
+export function workLaunchState({ ready, disconnected, error }) {
+  if (disconnected) return 'error'
+  if (ready) return 'ready'
+  return error ? 'error' : 'loading'
+}
+
 export function isHostPageReady(doc, surface) {
   if (!doc || !doc.body) return false
-  if (surface === 'work') {
-    const ids = ['composer', 'start', 'feedback', 'tasksPage', 'issuePage', 'review']
-    for (const id of ids) {
-      const el = doc.getElementById(id)
-      if (el && el.hidden === false) return true
-    }
-    const messages = doc.getElementById('messages')
-    if (messages && messages.hidden === false) return true
-    return false
-  }
+  if (surface === 'work') return doc.documentElement?.dataset.workLaunch === 'ready'
   if (doc.readyState !== 'complete') return false
   if (doc.getElementById('chat-input') || doc.querySelector('.home-card, .plugin-row, .cf-hello, .cf-page, .doors')) {
     return true

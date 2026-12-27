@@ -1,6 +1,6 @@
 import { EPISODES } from '../../../core/contracts/spec.js'
 import { existsSync } from 'node:fs'
-import { episodePaths } from '../../shared/resources/episodes.js'
+import { episodePaths, workExtractionSkill } from '../../shared/resources/episodes.js'
 import { requireEpisode } from '../../../core/modules/memory/episodes.js'
 import { episodeTools, workEpisodeTools, extractionPrompt, workExtractionPrompt, parseExtraction, isInvalidExtraction, quotedFact, searchEpisodes } from '../../../core/modules/memory/episode-tools.js'
 import { sourceKey } from '../../shared/adapters/memory/episode-events.js'
@@ -13,8 +13,11 @@ const localDate = at => new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' })
 export async function extractEpisodes(messages, { signal, responseRetries }, complete) {
   const safe = messages.filter(({ text }) => safeEpisodeText(text))
   if (!safe.length) return []
-  const input = JSON.stringify({ messages: safe.map(({ text, at, role }, i) => ({ line: i + 1, role, date: localDate(at), text })) })
-  const prompt = safe.some(message => message.role) ? workExtractionPrompt : extractionPrompt
+  const work = safe.some(message => message.role)
+  const prompt = work ? workExtractionPrompt(workExtractionSkill()) : extractionPrompt
+  const input = JSON.stringify({ messages: safe.map(({ text, at, role }, i) => work
+    ? { line: i + 1, role, sentOn: localDate(at), text }
+    : { line: i + 1, date: localDate(at), text }) })
   for (let attempt = 0; ; attempt++) {
     const hint = attempt ? '\n上次结果格式或引文有误。请只输出包含 events 数组的 JSON，逐字核对原文，省略依据不足的条目。' : ''
     const raw = await complete(prompt + hint, input, signal)

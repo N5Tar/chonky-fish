@@ -47,7 +47,7 @@ export function attachmentStrip(strip, files, remove) {
 function base64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.onerror = () => reject(new Error('无法读取 ' + file.name))
+    reader.onerror = reader.onabort = () => reject(new Error('无法读取附件。'))
     reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1))
     reader.readAsDataURL(file)
   })
@@ -57,28 +57,44 @@ export function createIntake(port, { box, pick, notice, refresh, add, current, d
   let job
   pick.hidden = !port
   if (!port) return {}
-  async function intake(files, folded) {
-    if (pick.disabled || job) return
-    const token = job = {}
+  async function intake(files, folded, dropped = false) {
+    const { maxFiles, maxImportBytes } = __WORK_COMPOSER__
+    if (job) {
+      if (!files || !job.queue || folded) return
+      if (current().length + job.queue.length + files.length > maxFiles) {
+        job.errors.push('每条消息最多添加 ' + maxFiles + ' 个附件。')
+        return
+      }
+      job.queue.push(...files.map(file => ({ file, dropped })))
+      return
+    }
+    if (pick.disabled) return
+    const token = job = { queue: files?.map(file => ({ file, dropped })), errors: [] }
     refresh()
     notice('正在添加附件…')
     try {
       let selected = []
       if (!files) selected = await port.postMessage({ action: 'pick' })
       else {
-        const { maxFiles, maxImportBytes } = __WORK_COMPOSER__
         if (files.length + current().length > maxFiles) throw new Error('每条消息最多添加 ' + maxFiles + ' 个附件。')
-        for (const file of files) {
+        // More drops can arrive while the native bridge saves the current file.
+        for (const { file, dropped } of token.queue) {
           if (job !== token) return
-          if (file.size > maxImportBytes) throw new Error(file.name + ' 太大，请使用回形针选择本机文件。')
-          const data = await base64(file)
-          if (job !== token) return
-          selected.push(await port.postMessage({ action: 'import', name: file.name, data }))
+          try {
+            if (file.size > maxImportBytes) throw new Error('文件太大，请使用回形针选择本机文件。')
+            const data = await base64(file)
+            if (job !== token) return
+            selected.push(await port.postMessage({ action: 'import', name: file.name, data, dropped }))
+          } catch (error) {
+            token.errors.push(file.name + '：' + (error.message || '无法读取附件。'))
+          }
         }
       }
       if (job !== token) return
       notice('')
-      if (selected.length && add(selected) && folded) notice('长文本已附为 ' + folded + '。按 ' + shortcutLabel('⌘⇧V') + ' 可粘贴为正文。')
+      if (selected.length && !add(selected)) return
+      if (token.errors.length) notice(token.errors.join('；'), true)
+      else if (selected.length && folded) notice('长文本已附为 ' + folded + '。按 ' + shortcutLabel('⌘⇧V') + ' 可粘贴为正文。')
     } catch (error) {
       if (job === token) notice(error.message || '无法读取附件。', true)
     } finally {
@@ -97,7 +113,7 @@ export function createIntake(port, { box, pick, notice, refresh, add, current, d
   box.addEventListener('paste', event => {
     const data = event.clipboardData
     if (!data || inline) return
-    if (pick.disabled) {
+    if (pick.disabled && !(job?.queue && data.files?.length)) {
       if (data.files?.length) event.preventDefault()
       return
     }
@@ -124,7 +140,7 @@ export function createIntake(port, { box, pick, notice, refresh, add, current, d
       if ([...data.items].some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
         return notice('请使用回形针选择文件夹。', true)
       }
-      intake([...data.files])
+      intake([...data.files], undefined, event.isTrusted)
     }
   })
   return { reset() { job = null; box.classList.remove('dragging') }, get busy() { return !!job } }

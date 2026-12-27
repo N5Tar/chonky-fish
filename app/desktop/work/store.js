@@ -773,7 +773,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         if (request.input.action === 'reset' && request.nativeConfirmedReset !== true) reject('重置记忆需要原生确认。')
         const data = memories.handle(request.input)
         const finish = value => ({ requestId, ok: true, data: value,
-          ...(request.input.action !== 'status' && { state: snapshot() }) })
+          ...(!['status', 'list'].includes(request.input.action) && { state: snapshot() }) })
         return data instanceof Promise ? data.then(finish, error => ({ requestId, ok: false,
           error: error instanceof WorkError ? error.message : '无法访问本机工作记录。' })) : finish(data)
       }

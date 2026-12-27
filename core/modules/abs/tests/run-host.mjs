@@ -361,7 +361,8 @@ await test('shellWords accepts one plain command and rejects operators, substitu
 
 await test('browsing counts only a successful cdp eval with non-empty output, read through the command rather than meta', async () => {
   const f = fixture()
-  const cdp = join(f.directory, 'profile', 'tools', 'cdp.py')
+  // bash treats unquoted Windows backslashes as escapes. Quote the actual fixture path.
+  const cdp = "'" + join(f.directory, 'profile', 'tools', 'cdp.py').replaceAll("'", "'\\''") + "'"
   const ws = 'ws://127.0.0.1:9333/devtools/page/abc'
   let turnNo = 50
   function bash(command, output, { isError = false, meta = null } = {}) {

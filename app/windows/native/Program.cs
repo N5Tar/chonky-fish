@@ -138,6 +138,7 @@ internal sealed partial class Program : Application
             workspace = CreateWorkspace();
             panel.ShowWorkspace(workspace);
             await workspace.SmokeAsync(panel).WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));
+            await workspace.SmokeReconnectAndBrowserAsync().WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));
             Console.WriteLine("Workspace OK");
             await Quit();
         }

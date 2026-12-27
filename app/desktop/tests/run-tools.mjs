@@ -93,7 +93,7 @@ await test('内置工具：write / read / edit / bash / read_image 在临时工�
     assert.match(editOut, /替换 1 处/)
     assert.equal(readFileSync(join(resources.paths.workspace, 'notes/hello.txt'), 'utf8'), '第一行\n新内容\n第三行')
 
-    const bashOut = await runtime.tools.execute('bash', { command: 'pwd && cat notes/hello.txt' })
+    const bashOut = await runtime.tools.execute('bash', { command: '"' + process.execPath + '" -e "console.log(process.cwd(),require(\'node:fs\').readFileSync(\'notes/hello.txt\',\'utf8\'))"' })
     assert.equal(bashOut.includes('新内容'), true)
     assert.equal(bashOut.includes('小鱼塘'), true)
 
@@ -121,16 +121,16 @@ await test('内置工具：bash 超时、AbortSignal 打断与输出截断；只
     const mod = installBuiltinTools(runtime, { resources })
 
     const start = Date.now()
-    const timedOut = await runtime.tools.execute('bash', { command: 'sleep 5', timeout: 0.1 })
+    const timedOut = await runtime.tools.execute('bash', { command: '"' + process.execPath + '" -e "setTimeout(()=>{},5000)"', timeout: 0.1 })
     assert.equal(Date.now() - start < 3000, true)
     assert.match(timedOut, /超时/)
 
     const controller = new AbortController()
     setTimeout(() => controller.abort(), 80)
-    const aborted = await runtime.tools.execute('bash', { command: 'sleep 5', timeout: 10 }, { signal: controller.signal })
+    const aborted = await runtime.tools.execute('bash', { command: '"' + process.execPath + '" -e "setTimeout(()=>{},5000)"', timeout: 10 }, { signal: controller.signal })
     assert.match(aborted, /取消/)
 
-    const huge = await runtime.tools.execute('bash', { command: `${process.execPath} -e "process.stdout.write('x'.repeat(20000))"` })
+    const huge = await runtime.tools.execute('bash', { command: `"${process.execPath}" -e "process.stdout.write('x'.repeat(20000))"` })
     assert.match(huge, /已截断/)
     mod.close()
 

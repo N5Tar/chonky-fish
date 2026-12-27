@@ -78,10 +78,12 @@ try {
     { cwd: res, windowsHide: true, env, encoding: 'utf8' })
   assert.match(guide, /memory_search[\s\S]*memory_write[\s\S]*memory_update[\s\S]*memory_forget/)
   assert.match(guide, /上一条答复.*最终答复/)
+  assert.deepEqual(readFileSync(join(res, EPISODES.workExtractionSkill)),
+    readFileSync(new URL('../../../' + EPISODES.workExtractionSkill, import.meta.url)))
   for (const file of ['app/desktop/pi-memory-extension.js', 'app/desktop/work/memories/companion-worker.js',
     'app/desktop/work/memories/idle-extraction.js', 'app/desktop/work/memories/algorithms/idle.js',
     'app/desktop/work/memories/extraction.js', 'app/desktop/work/memories/pending-inputs.js', 'app/desktop/work/memories/turn-access.js',
-    'app/desktop/work/memories/history.js',
+    'app/desktop/work/memories/history.js', 'app/desktop/work/memories/algorithms/memory-page.js',
     'app/shared/storage/memory/episode-worker.js']) assert.ok(existsSync(join(res, file)), file)
   for (const file of ['phase1.js', 'phase2.js', 'read.js', 'sources.js', 'diagnostics.js', 'algorithms/select.js'])
     assert(!existsSync(join(res, 'app/desktop/work/memories', file)), file)
@@ -110,7 +112,9 @@ try {
   console.log(log)
   assert.match(log, /Windows smoke test OK/)
   assert.match(log, /Memory generator uses the local CLI default when unconfigured OK/)
+  assert.match(log, /Workbench saved memory list and return OK/)
   assert.match(log, /Workbench memory default, pause and resume OK/)
+  assert.doesNotMatch(log, /System\.Collections\.Generic\.KeyNotFoundException/)
   if (process.argv.includes('--codex')) {
     execFileSync(process.execPath, [fileURLToPath(new URL('../work/tests/run-installed-codex.mjs', import.meta.url)), app],
       { stdio: 'inherit', cwd: tmp, timeout: 90_000, windowsHide: true })

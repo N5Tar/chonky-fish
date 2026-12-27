@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
+import { inspectPrivateFile } from '../../../shared/platform/private-fs.js'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
@@ -63,15 +64,15 @@ test('实例存储、工作区覆盖、密钥保护与同一 CLI 不同实例的
   settings('add', { id: 'claude', config }, false)
   settings('add', { config: { ...config, binaryPath: 'relative/binary' } }, false)
   settings('add', { config: { ...config, environment: [{ name: 'HOME', value: '/tmp' }] } }, false)
-  const added = settings('add', { config: { ...config, binaryPath: '/opt/custom/my-launcher' } })
-  assert.equal(runner.runtime(id).binaryPath, '/opt/custom/my-launcher')
+  const added = settings('add', { config: { ...config, binaryPath: join(root, 'custom', 'my-launcher') } })
+  assert.equal(runner.runtime(id).binaryPath, join(root, 'custom', 'my-launcher'))
   assert.equal(added.state.providers[id].models[0].custom, true)
   const entry = added.data.find(c => c.id === id)
   assert.deepEqual(entry.environment, [{ name: 'API_KEY', sensitive: true }])
   settings('save', { config: { ...entry, name: '研发' } })
   assert.equal(runner.runtime(id).env.API_KEY, secret)
   assert.deepEqual(runner.runtime(id).args, ['--config', 'example=hello world'])
-  assert.match(runner.runtime(id).homePath, /^\/.*\/codex-lab$/)
+  assert.equal(runner.runtime(id).homePath, join(homedir(), 'codex-lab'))
   settings('login', {}, false)
   const { projectId } = request('openProject', { path })
   const { threadId } = request('createThread', { projectId, provider: id })
@@ -90,10 +91,12 @@ test('实例存储、工作区覆盖、密钥保护与同一 CLI 不同实例的
   settings('scope', { projects: [projectId], enabled: true })
   start()
   const managed = []
-  runner.manageProvider = (key, action) => managed.push([key, action])
+  runner.manageProvider = (...args) => managed.push(args)
   settings('login', {}, false)
+  settings('logout', {}, false)
   settings('login', { id: 'codex' })
-  assert.deepEqual(managed, [['codex', 'login']])
+  settings('logout', { id: 'codex' })
+  assert.deepEqual(managed, [['codex', 'login'], ['codex', 'logout']])
   await setImmediate()
   assert.equal(calls[0].provider, 'codex')
   assert.equal(calls[0].instanceId, id)
@@ -104,7 +107,7 @@ test('实例存储、工作区覆盖、密钥保护与同一 CLI 不同实例的
   assert.equal(calls[1].sessionId, null)
   await ws.close()
   const data = join(directory, DESKTOP.files.workDirectory)
-  assert.equal(statSync(join(data, DESKTOP.files.workProviderKey)).mode & 0o777, 0o600)
+  inspectPrivateFile(join(data, DESKTOP.files.workProviderKey))
   assert.equal(readFileSync(join(data, DESKTOP.files.workStore)).includes(secret), false)
   open()
   assert.equal(request('snapshot').state.providerRefreshSeconds, 300)

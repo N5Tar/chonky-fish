@@ -85,9 +85,33 @@
   const history = '.memory-actions .is-secondary'
   check(find('.memory-plugin-state').textContent.includes('7 条消息待整理') &&
     find(history)?.textContent.includes('3'), 'missing pending or history counts')
+  check(!window.calls.some(m => m.type === 'memories'), 'settings must not preload memory text')
+  await click('.memory-view')
+  async function listChunk(offset, items, nextOffset) {
+    const i = window.calls.findIndex(m => m.type === 'memories' && m.input.action === 'list')
+    check(i >= 0, 'missing list request')
+    const [msg] = window.calls.splice(i, 1)
+    check(msg.input.offset === offset, 'wrong list offset')
+    window.receiveWork({ requestId: msg.requestId, ok: true, data: { items, nextOffset } })
+    await settle()
+  }
+  const user = { projectId: 'p', project: '项目', threadId: 'a', thread: '设置', topic: '偏好',
+    sourceRole: 'user', body: '保留 <b>原文</b>', action: '指定' }
+  await listChunk(undefined, [{ ...user, id: 'one' }], 1)
+  await listChunk(1, [{ ...user, id: 'two', sourceRole: 'assistant', body: '采用蓝色', confirmation: '可以' },
+    ...Array.from({ length: 10 }, (_, i) => ({ ...user, id: String(i), sourceRole: 'assistant', kind: 'result' }))], null)
+  check(document.querySelectorAll('.memory-entry').length === 12 && find('.memory-entry p').textContent === user.body,
+    'expected both chunks with literal text')
+  await click('.memory-sources [data-source=confirmed]')
+  check(document.querySelectorAll('.memory-entry').length === 1 && find('.memory-entry blockquote')?.textContent.includes('可以'),
+    'user confirmation missing from filtered results')
+  check(!window.calls.some(m => m.type === 'memories'), 'filtering reloaded from disk')
+  await click('.memory-toolbar .tool-icon')
+  check(!find('.memory-entry'), 'retained records on return')
   await click('.memory-toggle input')
   await respondMemory('setSettings')
-  check(!state.memoryStatus.useMemories && !find('.memory-toggle input').checked && find(history).disabled, 'pause failed')
+  check(!state.memoryStatus.useMemories && !find('.memory-toggle input').checked && find(history).disabled &&
+    find('.memory-view').disabled, 'pause failed')
   await click('.memory-toggle input')
   await respondMemory('setSettings')
   check(state.memoryStatus.useMemories && find('.memory-toggle input').checked, 'enable failed')

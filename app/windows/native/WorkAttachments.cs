@@ -63,8 +63,16 @@ internal sealed partial class Workspace
     {
         try
         {
-            if (!CanPrompt || (!smoke && !IsActive)) throw new InvalidOperationException();
             var op = input.GetProperty("action");
+            // Explorer can retain foreground focus across a drop. Only accept
+            // supplied bytes in that case, never a picker or a local path.
+            bool dropped = op.ValueEquals("import") && input.TryGetProperty("dropped", out var flag) &&
+                flag.ValueKind == JsonValueKind.True;
+            if (!CanPrompt || (!smoke && !IsActive && !dropped))
+            {
+                Reply(new { requestId, ok = false, error = "请切回工作台后重新添加附件。" });
+                return;
+            }
             object data;
             if (op.ValueEquals("import"))
             {
@@ -96,9 +104,16 @@ internal sealed partial class Workspace
             }
             Reply(new { requestId, ok = true, data });
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            Reply(new { requestId, ok = false, error = "无法添加附件。请检查文件名、位置、大小和数量。" });
+            var reason = error switch
+            {
+                InvalidDataException => "附件名称、路径或大小不符合要求。",
+                UnauthorizedAccessException => "没有权限访问附件或写入附件目录。",
+                IOException => "无法读写附件，请检查文件占用和磁盘空间。",
+                _ => "无法添加附件。请检查文件名、位置、大小和数量。"
+            };
+            Reply(new { requestId, ok = false, error = reason });
         }
     }
 
@@ -108,9 +123,14 @@ internal sealed partial class Workspace
         await Browser.ExecuteScriptAsync("""
             const dropped = new DataTransfer()
             dropped.items.add(new File(['本机附件测试'], '样本.txt', { type: 'text/plain' }))
+            dropped.items.add(new File(['第二个'], '第二个.txt'))
             document.querySelector('#draftBox').dispatchEvent(new DragEvent('drop', {dataTransfer:dropped, bubbles:true}))
+            const more = new DataTransfer()
+            more.items.add(new File(['追加'], '追加.txt'))
+            document.querySelector('#draftBox').dispatchEvent(new DragEvent('drop', {dataTransfer:more, bubbles:true}))
             """);
         await VerifyAsync("!!document.querySelector('[aria-label=\"移除 样本.txt\"]') && document.querySelector('#saveStatus').textContent === '草稿已保存'");
+        await VerifyAsync("document.querySelectorAll('#attachedFiles .attached').length === 3");
         var copied = Directory.GetFiles(Path.Join(home, limits.GetProperty("attachments").GetString()!), "样本.txt", SearchOption.AllDirectories);
         if (copied.Length != 1 || File.ReadAllText(copied[0]) != "本机附件测试") throw new IOException("附件导入失败");
         await Browser.ExecuteScriptAsync("""
@@ -119,6 +139,8 @@ internal sealed partial class Workspace
         await VerifyAsync("document.querySelector('#inspectorBody .preview-body')?.textContent.includes('本机附件测试')");
         await Browser.ExecuteScriptAsync("""
             document.querySelector('[aria-label="移除 样本.txt"]').click()
+            document.querySelector('[aria-label="移除 第二个.txt"]').click()
+            document.querySelector('[aria-label="移除 追加.txt"]').click()
             const attachments = window.webkit.messageHandlers.workAttachments
             attachments.postMessage({ action: 'import', name: '../越界.txt', data: 'YQ==' }).catch(() => window.invalidAttachment = true)
             attachments.postMessage({ action: 'suggest', root: document.querySelector('#directory').title, trigger: '@', query: '示例' })

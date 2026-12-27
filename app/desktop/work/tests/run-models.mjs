@@ -1,6 +1,7 @@
 // No local login, project or real CLI is needed for these tests.
 import assert from 'node:assert/strict'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { inspectPrivateDirectory, inspectPrivateFile } from '../../../shared/platform/private-fs.js'
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -160,7 +161,7 @@ function diskFixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'cf-model-cache-'))
   t.after(() => rmSync(directory, { force: true, recursive: true }))
   const work = join(directory, DESKTOP.files.workDirectory)
-  mkdirSync(work, { mode: 0o700 })
+  inspectPrivateDirectory(work, { create: true })
   const file = id => join(work, id + DESKTOP.files.workModelCacheSuffix)
   return { directory, work, file }
 }
@@ -183,7 +184,7 @@ test('reopening reuses cached effort choices, fills only missing groups and resp
   assert.deepEqual(calls, ['codex'])
   assert.deepEqual(first.inspect('codex').models, [codex])
   assert.deepEqual(readdirSync(work), ['codex-models.json'])
-  assert.equal(lstatSync(file('codex')).mode & 0o777, 0o600)
+  inspectPrivateFile(file('codex'))
   assert.deepEqual(JSON.parse(readFileSync(file('codex'), 'utf8')), { provider: 'codex', models: [codex] })
   await first.close()
 

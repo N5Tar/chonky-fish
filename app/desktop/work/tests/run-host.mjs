@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
+import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -15,10 +16,10 @@ const home = realpathSync(mkdtempSync(join(tmpdir(), 'cf-private-work-')))
 const data = join(home, 'independent'), dsh = join(home, 'shared')
 const directory = join(data, DESKTOP.dataDir)
 const privateData = join(directory, DESKTOP.files.workDirectory)
-const folder = join(home, '客户 <访谈> & 报告')
+const folder = join(home, '客户 《访谈》 & 报告')
 const personal = join(data, HOME_DIR)
 const worker = fileURLToPath(new URL('../host.js', import.meta.url))
-const env = { CHONKYFISH_WORK_PLUGINS: 'work.workspace,work.visual,work.inspector', HOME: home, TMPDIR: home, DSH_HOME: dsh, CHONKYFISH_DESKTOP_HOME: data, PATH: home }
+const env = { SystemRoot: process.env.SystemRoot, USERPROFILE: home, TEMP: home, TMP: home, CHONKYFISH_WORK_PLUGINS: 'work.workspace,work.visual,work.inspector', HOME: home, TMPDIR: home, DSH_HOME: dsh, CHONKYFISH_DESKTOP_HOME: data, PATH: home }
 const draft = '仅工作窗口可见\n整理访谈提纲 🐳 <img onerror="alert(1)">'
 const snapshot = { type: 'snapshot', requestId: 'S' }
 const quiet = { warn() {}, info() {} }
@@ -27,13 +28,13 @@ function control(s, id, enabled) {
   s.setEnabled({ id, enabled, revision: s.catalog.revision })
 }
 function denied() {
-  const r = spawnSync(process.execPath, [worker], { input: JSON.stringify(snapshot) + '\n', encoding: 'utf8', env, timeout: 5000 })
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', worker], { input: JSON.stringify(snapshot) + '\n', encoding: 'utf8', env, timeout: 5000 })
   assert.equal(r.status, 1)
   assert.equal(r.stdout, '')
   assert.equal(r.stderr, 'WORK_HOST_UNAVAILABLE\n')
 }
 function launch(plugins = env.CHONKYFISH_WORK_PLUGINS) {
-  const processHandle = spawn(process.execPath, [worker], {
+  const processHandle = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', worker], {
     env: { ...env, CHONKYFISH_WORK_PLUGINS: plugins }, stdio: ['pipe', 'pipe', 'pipe'],
   })
   const exited = once(processHandle, 'exit')
@@ -103,13 +104,13 @@ try {
     }
     assert.equal(refreshed.revision, empty.revision)
     denied() // SQLite 单写
-    assert.equal(lstatSync(privateData).mode & 0o077, 0)
+    inspectPrivateDirectory(privateData)
     for (const path of [home, directory, personal, privateData, '.', notes]) {
       const refused = await request('openProject', { path }, false)
       assert.ok(!refused.error.includes(home))
     }
     const alias = join(home, 'alias')
-    symlinkSync(folder, alias)
+    symlinkSync(folder, alias, 'dir')
     const opened = await request('openProject', { path: alias })
     assert.equal(opened.state.projects[0].path, folder)
     projectId = opened.projectId
@@ -214,7 +215,7 @@ try {
     const scratch = await request('openScratch')
     const scratchRoot = join(data, DESKTOP.files.workScratch)
     assert.equal(scratch.state.projects[0].path, scratchRoot)
-    assert.equal(lstatSync(scratchRoot).mode & 0o077, 0)
+    inspectPrivateDirectory(scratchRoot)
     const normal = await request('openProject', { path: folder })
     const saved = { projectId: normal.projectId, threadId: randomUUID(), draft, provider: 'codex' }
     await request('saveSessionDraft', saved)
@@ -233,7 +234,7 @@ try {
   const dir = join(home, 'control')
   mkdirSync(dir)
   const link = join(dir, DESKTOP.files.workDirectory)
-  symlinkSync(folder, link)
+  symlinkSync(folder, link, 'dir')
   assert.throws(() => openWorkspace({ directory: dir, protectedRoots: [] }))
   assert.ok(!existsSync(join(folder, DESKTOP.files.workStore)))
 } finally { rmSync(home, { recursive: true, force: true }) }

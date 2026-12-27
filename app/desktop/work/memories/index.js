@@ -9,6 +9,7 @@ import { extraction } from './extraction.js'
 import { importHistory } from './history.js'
 import { pendingInputs } from './pending-inputs.js'
 import { turnAccess } from './turn-access.js'
+import { listWorkEpisodes, workSources } from './companion-read.js'
 
 export function createMemories({ db, transaction, directory, textGeneration, enabled, push, backgroundWaiting }) {
   const paths = { home: join(directory, DESKTOP.files.workDirectory) }
@@ -99,6 +100,20 @@ export function createMemories({ db, transaction, directory, textGeneration, ena
   function handle(input) {
     if (input.action === 'status' && Object.keys(input).length === 1) return status()
     if (closed || !enabled()) reject('工作台记忆未启用。')
+    if (input.action === 'list') {
+      const offset = Object.hasOwn(input, 'offset') ? input.offset : 0
+      if (!Number.isSafeInteger(offset) || offset < 0 || Object.keys(input).some(key => key !== 'action' && key !== 'offset')) {
+        reject('记忆设置无效。')
+      }
+      if (!active()) reject('工作台记忆已暂停。')
+      return listWorkEpisodes(directory, offset).then(({ items, nextOffset, owners }) => {
+        // Permission or stream ownership can change while the worker is reading files.
+        if (!active()) reject('工作台记忆已暂停。')
+        const current = new Set(workSources(db).map(row => row.id))
+        for (const id of owners) if (!current.has(id)) reject('记忆已变更，请重新查看。')
+        return { items, nextOffset }
+      })
+    }
     if (input.action === 'importHistory' && Object.keys(input).length === 1) {
       if (!active() || !textGeneration?.runPrompt) reject('请先启用工作台记忆和文本生成。')
       const requests = transaction(() => importHistory(db, inputs))

@@ -131,5 +131,5 @@ export function parseSkillDocument(text) {
   const name = match[1].trim()
   const description = match[2].trim()
   if (!name || !description) return null
-  return { name, description, content: text }
+  return { name, description, content: text, body: text.slice(match[0].length).trim() }
 }

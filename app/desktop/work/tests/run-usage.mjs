@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -21,9 +22,10 @@ import { openDatabase } from '../database.js'
 import { cursorModels, grokModels } from '../models.js'
 import { dshModels } from '../protocol/agy.js'
 
-function temp(t) {
+function temp(t, close) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(),'fish-usage-')))
-  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  if (close) t.after(close)
+  t.after(()=>rmSync(dir,{recursive:true,force:true,maxRetries:4}))
   return dir
 }
 
@@ -107,7 +109,7 @@ test('DSH and Grok models are bound to their own ACP session ids and provider co
 })
 
 for (const version of [17,18,22]) test('new driver identities and cascading deletes survive an upgrade from v'+version, t=>{
-  const dir = temp(t)
+  const dir = temp(t, () => work.close())
   let work = openDatabase(dir)
   work.db.exec("INSERT INTO project(id,name,path,device,inode) VALUES('p','project','/tmp','1','1')")
   const insert = (name)=>work.db.prepare("INSERT INTO thread(id,projectId,provider,updatedAt) VALUES(?,'p',?,'today')").run(name,name)
@@ -130,7 +132,6 @@ for (const version of [17,18,22]) test('new driver identities and cascading dele
   work.db.exec('PRAGMA user_version='+version)
   work.close()
   work = openDatabase(dir)
-  t.after(()=>work.close())
   insert('dsh')
   insert('grok')
   insert('cursor')
@@ -146,7 +147,9 @@ for (const version of [17,18,22]) test('new driver identities and cascading dele
 })
 
 test('cache survives work host restarts without original paths, message bodies, session or request IDs', t=>{
-  const path=join(temp(t),'stats.sqlite')
+  const dir=join(temp(t),DESKTOP.files.workDirectory)
+  inspectPrivateDirectory(dir,{create:true})
+  const path=join(dir,'stats.sqlite')
   const marker=randomUUID()
   let cache=usageCache(path)
   const saved=cache.put(marker,'one',[{ timestampMs:10,model:'test',sessionId:marker,dedupeKey:marker,totals:{input:5},message:marker }])
@@ -161,7 +164,7 @@ test('cache survives work host restarts without original paths, message bodies, 
 })
 
 test('usage bridge works without a thread and restores period, metric, filters and custom prices', async t=>{
-  const directory = temp(t)
+  const directory = temp(t, () => ws.close())
   const open = () => openWorkspace({directory,protectedRoots:[],runner:workRunner(directory,p=>p.id==='work.usage',true)})
   let ws=open()
   const command = args=>ws.handle({type:'providerSettings',requestId:randomUUID(),input:{action:'usage',...args}})
@@ -175,7 +178,6 @@ test('usage bridge works without a thread and restores period, metric, filters a
   assert.ok(result.data.providers.every(row=>!row.plugin && !row.access))
   await ws.close()
   ws=open()
-  t.after(()=>ws.close())
   assert.deepEqual((await command({mode:'preferences'})).data,value)
   assert.deepEqual((await command({mode:'history',days:30})).data.rows,[])
 })
@@ -218,8 +220,8 @@ test('limits share requests for five minutes after completion, keep good results
 })
 
 test('period summaries are shared for a minute, survive restart provisionally and respect provider scope', async t=>{
-  const dir=temp(t)
-  mkdirSync(join(dir,DESKTOP.files.workDirectory))
+  const dir=temp(t, () => service.close())
+  inspectPrivateDirectory(join(dir,DESKTOP.files.workDirectory),{create:true})
   let now=Date.now()
   const providers=[{id:'codex',driver:'codex',plugin:true,usageAccess:true,generation:'one'}]
   let service=usageService(dir,{clock:()=>now})
@@ -234,7 +236,6 @@ test('period summaries are shared for a minute, survive restart provisionally an
   assert.equal(second.now,now)
   await service.close()
   service=usageService(dir,{clock:()=>now})
-  t.after(()=>service.close())
   const saved=await query(7,true)
   assert.equal(saved.refreshing,true)
   assert.equal(saved.now,second.now)

@@ -64,6 +64,11 @@ static BOOL ValidMemoriesInput(NSDictionary *input) {
     NSString *action = input[@"action"];
     if (![action isKindOfClass:NSString.class]) return NO;
     if ([@[@"status", @"reset", @"importHistory"] containsObject:action]) return input.count == 1;
+    if ([action isEqual:@"list"]) {
+        NSNumber *offset = input[@"offset"];
+        return input.count == 1 || (input.count == 2 && [offset isKindOfClass:NSNumber.class] &&
+            !ValidWorkFlag(offset) && offset.intValue >= 0 && offset.doubleValue == offset.intValue);
+    }
     return [action isEqual:@"setSettings"] && input.count == 2 && ValidWorkFlag(input[@"useMemories"]);
 }
 

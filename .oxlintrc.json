@@ -1,0 +1,75 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "categories": { "correctness": "off" },
+  "env": { "builtin": true, "node": true, "browser": true, "worker": true },
+  "jsPlugins": ["./scripts/quality/architecture.mjs"],
+  "ignorePatterns": ["/client.js", "**/vendor/**", "**/*.min.js", "**/.build/**", "**/.build-cache/**"],
+  "rules": {
+    "fish/layers": "error",
+    "fish/review": "warn",
+    "no-undef": "error",
+    "no-unreachable": "error",
+    "no-dupe-keys": "error",
+    "no-dupe-class-members": "error",
+    "no-dupe-else-if": "error",
+    "no-duplicate-case": "error",
+    "no-const-assign": "error",
+    "no-import-assign": "error",
+    "no-func-assign": "error",
+    "no-async-promise-executor": "error",
+    "no-fallthrough": "error",
+    "no-self-assign": "error",
+    "no-unexpected-multiline": "error",
+    "valid-typeof": "error"
+  },
+  "overrides": [
+    {
+      "files": ["app/dsh/ui/**/*.js", "app/dsh/client/voice/bootstrap.js"],
+      "globals": {
+        "React": "readonly", "h": "readonly", "en": "readonly", "zh": "readonly",
+        "RESOURCES": "readonly", "AVATAR_ASSET": "readonly", "ChonkyFishAvatar": "readonly",
+        "ChonkyFishVoiceBundle": "readonly", "ICON_SKILLS": "readonly", "ICON_SENSE": "readonly",
+        "MODULE_SURFACE": "readonly", "AbsEventsPanel": "readonly", "AbsOwnerStatePanel": "readonly",
+        "AbsActivityPanel": "readonly", "createMigrationSettings": "readonly", "fishChat": "readonly"
+      }
+    },
+    {
+      "files": ["app/desktop/ui/work/**"],
+      "globals": {
+        "__DETAILS__": "readonly", "__IMAGE_SCHEME__": "readonly", "__MARKDOWN_CACHE_CHARS__": "readonly",
+        "__MARKDOWN_ENTRY_OVERHEAD__": "readonly", "__MEMORY_IDLE_MINUTES__": "readonly", "__MEMORY_PAGE_SIZE__": "readonly",
+        "__MINIMAP_PREVIEW_CHARS__": "readonly", "__PROVIDER_COLOR__": "readonly",
+        "__PROVIDER_ID_LENGTH__": "readonly", "__PROVIDER_REFRESH_MS__": "readonly",
+        "__TABLE_IMAGE_LIMIT__": "readonly", "__THOUGHT_PREVIEW_CHARS__": "readonly",
+        "__USAGE_LIMITS_REFRESH_MS__": "readonly", "__USAGE_PERIODS__": "readonly",
+        "__VISUAL_LAYOUT__": "readonly", "__VISUAL_PREVIEW__": "readonly", "__VISUAL_SCHEME__": "readonly",
+        "__WORK_APP_ICONS__": "readonly", "__WORK_BROWSER_TABS__": "readonly", "__WORK_BROWSER_URL__": "readonly",
+        "__WORK_COMPOSER__": "readonly", "__WORK_PATH_LIMIT__": "readonly", "__WORK_PREVIEW_LIMITS__": "readonly",
+        "__WORK_TERMINAL_SCROLLBACK__": "readonly", "__WORK_TITLE_CHARS__": "readonly"
+      }
+    },
+    {
+      "files": ["app/desktop/work/tools/**"],
+      "globals": {
+        "__BROWSER_LIMIT__": "readonly", "__BROWSER_TIMEOUT__": "readonly", "__AGENT_GUIDE__": "readonly",
+        "__AGENT_TIMEOUT__": "readonly", "__AGENT_MAX_FRAME__": "readonly", "__HEARTBEAT_MS__": "readonly",
+        "__WAIT_TIMEOUT__": "readonly", "__CHUNK__": "readonly", "__POST_EXIT_DRAIN_MS__": "readonly",
+        "__TERMINATE_MS__": "readonly", "__TASK_RESPONSE_BYTES__": "readonly", "__TASK_TIMEOUT__": "readonly",
+        "__TASK_REQUEST_BYTES__": "readonly", "__ISSUE_REQUEST_BYTES__": "readonly",
+        "__ISSUE_TIMEOUT__": "readonly", "__ISSUE_RESPONSE_BYTES__": "readonly"
+      }
+    },
+    {
+      "files": ["app/desktop/ui/welcome/client.js", "app/desktop/ui/appearance/client.js"],
+      "globals": { "__WELCOME_FRAMES__": "readonly", "__WELCOME__": "readonly", "__APPEARANCE__": "readonly" }
+    },
+    {
+      "files": ["app/shared/audio/web/capture.worklet.js"],
+      "globals": { "AudioWorkletProcessor": "readonly", "registerProcessor": "readonly" }
+    },
+    {
+      "files": ["app/macos/work/tests/*.js"],
+      "globals": { "calls": "readonly", "imported": "readonly", "voice": "readonly" }
+    }
+  ]
+}

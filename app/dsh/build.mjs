@@ -10,6 +10,7 @@
  * so the client bundle needs no extra network fetches.
  *
  *   node app/dsh/build.mjs    # writes ./client.js
+ *   node app/dsh/build.mjs --check    # compare in memory, without writing
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -1325,5 +1326,18 @@ const marker = '    /*__CHONKYFISH_VOICE_BUNDLE__*/'
 if (!moduleSource.includes(marker)) throw new Error('voice bundle injection marker is missing')
 const bundledModuleSource = moduleSource.replace(marker, voiceBundle)
 
-writeFileSync(join(root, 'client.js'), bundledModuleSource)
-console.log(`client.js written (${(bundledModuleSource.length / 1024).toFixed(1)} KiB) from ${sourcePath}`)
+const output = join(root, 'client.js')
+if (process.argv.includes('--check')) {
+  // Git can convert physical newlines, and the HTML/CSS sources also carry
+  // checkout-specific newlines through JSON.stringify. Preserve JS escapes.
+  const normalize = text => text.replaceAll('\r\n', '\n').replace(
+    /^ *var (?:CSS|PAGE_HTML|MODULE_SURFACE) = .*$/gm, line => line.replaceAll('\\r\\n', '\\n'),
+  )
+  if (normalize(readFileSync(output, 'utf8')) !== normalize(bundledModuleSource)) {
+    throw new Error('client.js 与 DSH Client 源码不一致，请执行 npm run build 并提交生成物。')
+  }
+  console.log('client.js 与 DSH Client 源码一致')
+} else {
+  writeFileSync(output, bundledModuleSource)
+  console.log(`client.js written (${(bundledModuleSource.length / 1024).toFixed(1)} KiB) from ${sourcePath}`)
+}

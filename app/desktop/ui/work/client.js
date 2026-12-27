@@ -15,6 +15,7 @@ import { createUsage } from './usage.jsx'
 import { createWorkSettings } from './settings.js'
 import { createFollowUpControls } from './follow-ups.js'
 import { createWorkspace } from './workspace.js'
+import { workLaunchState } from '../welcome/algorithms/choreography.js'
 import { createTasks } from './project/tasks.js'
 import { createInspector } from './inspector.jsx'
 import { installLinkTooltip } from './link-tooltip.js'
@@ -385,6 +386,11 @@ function render(reason) {
   const inIssue = !get('issuePage').hidden
   details.sync(inIssue ? { ...view, ready: false } : view)
   if (!inIssue && reason === 'focus' && thread && !get('conversation').hidden && !composing) composer.focus()
+  // The welcome script runs in an isolated world on macOS. Publish only the
+  // render result, after restoring the selection, sidebar, timeline and editor.
+  const root = document.documentElement
+  const launch = workLaunchState(view)
+  if (root.dataset.workLaunch !== launch) root.dataset.workLaunch = launch
 }
 
 get('menu').addEventListener('click', () => drawer(!document.body.classList.contains('show-nav')))
@@ -468,4 +474,5 @@ window.addEventListener('pagehide', event => {
 })
 window.receiveWork = reply => workspace.receive(reply)
 window.flushWorkDrafts = composer.flush
+get('work-surf').addEventListener('retry', workspace.retryInitialSnapshot)
 workspace.action('snapshot')

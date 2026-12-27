@@ -7,7 +7,7 @@ import { DESKTOP } from '../../../core/contracts/spec.js'
 import { argumentsOf, authMethods, defaults, driverOf, providerId, runtimeEnvironment } from './algorithms/provider-settings.js'
 import { isModelId, isEffort } from './models.js'
 import { providers } from './manifest.js'
-import { reject } from './database.js'
+import { locked, reject } from './database.js'
 
 const { work, files } = DESKTOP
 const limits = work.providerSettings
@@ -207,7 +207,7 @@ export function providerSettings({ db, transaction, directory }, runner, drivers
       return read()
     }
     const active = () => db.prepare(`SELECT 1 FROM turn WHERE coalesce(instanceId,provider)=?
-      AND status IN ('starting','running','waiting','cancelling','background')`).get(id)
+      AND status IN ${locked}`).get(id)
     if (['login','logout','update','cancel'].includes(action)) {
       if (action !== 'cancel' && active()) reject('请等待此 CLI 的任务结束。')
       if (action !== 'cancel') runner.releaseInstance?.(id)
@@ -219,7 +219,7 @@ export function providerSettings({ db, transaction, directory }, runner, drivers
     const reset = action === 'reset' || action === 'delete'
     const { config, secrets, changed } = normalize(id, reset ? defaults(id) : input.config, current ?? defaults(id),
       reset ? {} : readSecrets(id))
-    if (action === 'add') config.generation = randomUUID()
+    if (action === 'add' || reset) config.generation = randomUUID()
     const restart = changed || reset
     const operation = current && runner.status(id).operation
     if (restart && (active() || (operation && operation !== 'check'))) reject('请等待此 CLI 的任务或账号操作结束。')

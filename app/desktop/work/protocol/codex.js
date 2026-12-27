@@ -48,7 +48,7 @@ function failedTurn(error) {
   const unauthorized = info === 'unauthorized' ||
     (isRecord(info) && Object.values(info).some(value => value?.httpStatusCode === 401))
   if (unauthorized) return { status: 'failed', error: authError }
-  if (unavailableModel(error?.data) || unavailableModel(error)) {
+  if (info === 'modelNotFound' || unavailableModel(error?.data) || unavailableModel(error)) {
     return { status: 'failed', error: '当前账号无法使用该模型。请在输入框右下角选择模型列表中标记为「默认」的模型，再点击「重试」。' }
   }
   return { status: 'failed', error: 'Codex 执行失败，请检查连接和登录状态。' }

@@ -8,6 +8,7 @@ import { personaPrompt } from '../pi-host.js'
 import { EPISODES } from '../../../core/contracts/spec.js'
 import { consumeEpisodeEvent, sourceKey } from '../../shared/adapters/memory/episode-events.js'
 import { redactSecrets } from '../../shared/adapters/memory/algorithms/redact.js'
+import { workExtractionSkill } from '../../shared/resources/episodes.js'
 
 const purchase = createEpisode('a'.repeat(32), { sourceId: 'b'.repeat(32), topic: '自行车', action: '购买',
   date: '2026-11-01', place: '北街', body: '今天我在北街买了蓝色自行车' })
@@ -17,6 +18,28 @@ const linked = reviseEpisode(repair, { type: 'confirm', prior: purchase.id, basi
 const data = [episodeEvidence(purchase), episodeEvidence(linked, purchase)]
 const query = { subject: '单车', terms: ['自行车'], action: '修', time: ['2026-12-24'], modifiers: ['北街'], place: '南街', field: '人物' }
 const ask = q => searchEpisodes(data, q)
+
+test('工作台在重试时保留提取技能，发言日期与事件日期分开，桌宠维持自己的输入', async () => {
+  const skill = workExtractionSkill()
+  const record = { text: '旧仓库昨天停用', at: new Date(2026, 11, 27, 12).getTime(), sourceId: purchase.sourceId }
+  const options = { signal: new AbortController().signal, responseRetries: 1 }
+  const requests = []
+  const result = await extractEpisodes([{ ...record, role: 'user' }], options, (prompt, input) => {
+    requests.push(prompt)
+    assert.equal(prompt.split(skill).length, 2)
+    assert.deepEqual(JSON.parse(input).messages, [{ line: 1, role: 'user', sentOn: '2026-12-27', text: record.text }])
+    if (requests.length === 1) return 'invalid'
+    return JSON.stringify({ events: [{ line: 1, topic: '旧仓库', action: '停用', body: record.text, date: '2026-12-26' }] })
+  })
+  assert.equal(requests.length, 2)
+  assert.equal(result[0].date, '2026-12-26')
+  assert.equal(result[0].sourceId, record.sourceId)
+  await extractEpisodes([record], options, (prompt, input) => {
+    assert.ok(!prompt.includes(skill))
+    assert.deepEqual(JSON.parse(input).messages, [{ line: 1, date: '2026-12-27', text: record.text }])
+    return '{"events":[]}'
+  })
+})
 
 test('工作台根据消息核对发言者和确认原话，单独建议不能成为用户偏好', async () => {
   const rows = [['user', '请列出方案'], ['assistant', '建议使用共享目录'], ['user', '就按这个方案执行'],

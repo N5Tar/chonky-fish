@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout } from 'node:timers/promises'
@@ -15,8 +16,8 @@ async function fixture(t, protectTrees = false) {
   const directory = join(root, 'store'), repo = join(root, '主仓库'), trees = join(root, DESKTOP.files.worktrees)
   mkdirSync(directory)
   mkdirSync(repo)
-  const git = (...args) => execFileSync('/usr/bin/git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test',
-    '-c', 'user.email=test@example.invalid', ...args], { cwd: repo, encoding: 'utf8', env: { HOME: root, PATH: '/usr/bin:/bin' } }).trim()
+  const git = (...args) => execFileSync(process.platform === 'win32' ? join(process.env.ProgramFiles, ...DESKTOP.windows.gitBinary) : '/usr/bin/git', ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Test',
+    '-c', 'user.email=test@example.invalid', ...args], { cwd: repo, encoding: 'utf8', windowsHide: true, env: { HOME: root, GIT_CONFIG_NOSYSTEM: '1', SystemRoot: process.env.SystemRoot, PATH: process.env.PATH } }).trim()
   git('init','-qb','main')
   writeFileSync(join(repo, 'file'), 'committed')
   git('add','file')
@@ -37,7 +38,7 @@ async function fixture(t, protectTrees = false) {
   }
   const open = () => openWorkspace({ directory, runner, protectedRoots: protectTrees ? [trees] : [] })
   let workspace = open()
-  t.after(async () => { await workspace.close(); rmSync(root, { recursive: true, force: true }) })
+  t.after(async () => { await workspace.close(); await rm(root, { recursive: true, force: true, maxRetries: 4 }) })
   const request = async (type, body = {}, ok = true) => {
     const reply = await workspace.handle({ requestId: randomUUID(), type, ...body })
     assert.equal(reply.ok, ok, type + ' ' + (reply.error || ''))
@@ -294,7 +295,7 @@ test('清理单个空闲工作树保留分支、会话与历史，重启后在�
     const f = await fixture(t)
     const thread = await createLinked(f, provider)
     const { worktreePath, branch } = thread
-    assert.match(worktreePath, /\/fish-[^/]+$/)
+    assert.match(worktreePath, /[\\/]fish-[^\\/]+$/)
     writeFileSync(join(worktreePath, 'file'), 'worktree commit')
     f.git('-C', worktreePath, 'commit', '-qam', 'change')
     const [entry] = await listTrees(f)
@@ -443,13 +444,20 @@ test('目录缺失、损坏或锁定的托管工作树均允许在管理页直�
   const missingThread = await createLinked(f)
   const brokenThread = await createLinked(f, 'agy')
   const lockedThread = await createLinked(f)
+  for (const thread of [missingThread, brokenThread, lockedThread]) {
+    assert.equal(dirname(dirname(realpathSync.native(thread.worktreePath))), f.trees)
+  }
   // 1) Directory deleted on disk (Git prunable)
-  rmSync(missingThread.worktreePath, { recursive: true, force: true })
+  await rm(missingThread.worktreePath, { recursive: true, maxRetries: 4 })
   // 2) Directory exists on disk but .git file deleted (broken checkout)
-  rmSync(join(brokenThread.worktreePath, '.git'), { force: true })
+  await rm(join(brokenThread.worktreePath, '.git'))
   // 3) Missing directory on a locked worktree is also cleanable
-  rmSync(lockedThread.worktreePath, { recursive: true, force: true })
+  await rm(lockedThread.worktreePath, { recursive: true, maxRetries: 4 })
   f.git('worktree', 'lock', lockedThread.worktreePath)
+  assert.equal(new Set([missingThread, brokenThread, lockedThread].map(t => t.worktreePath)).size, 3)
+  assert(!existsSync(missingThread.worktreePath))
+  assert(!existsSync(join(brokenThread.worktreePath, '.git')))
+  assert(!existsSync(lockedThread.worktreePath))
 
   const rows = await listTrees(f)
   const missingRow = rows.find(r => r.path === missingThread.worktreePath)

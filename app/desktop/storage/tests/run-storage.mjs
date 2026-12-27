@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -36,8 +37,8 @@ test('storage pure algorithms format sizes, build non-overlapping plans, filter 
     cacheDirs: ['/tmp/app/Caches', '/tmp/app/WebKit'],
   })
   const other = plan.categories.find(c => c.id === 'other')
-  assert.ok(other.excludeRoots.some(p => p.endsWith('/desktop/work')))
-  assert.ok(other.excludeRoots.some(p => p.endsWith('/desktop/' + DESKTOP.work.jevModel.directory)))
+  assert.ok(other.excludeRoots.some(p => p.endsWith(join('desktop', DESKTOP.files.workDirectory))))
+  assert.ok(other.excludeRoots.some(p => p.endsWith(join('desktop', DESKTOP.work.jevModel.directory))))
   const companion = plan.categories.find(c => c.id === 'companion')
   assert.equal(companion.sharedWithDsh, true)
 
@@ -84,8 +85,10 @@ test('storage worker scans accurately without double-counting, ignores symlinks,
     const cacheDir = join(root, 'Caches')
     const outsideDir = join(root, 'outside-user-repo')
 
+    mkdirSync(desktopDir, { recursive: true })
+    inspectPrivateDirectory(workDir, { create: true })
     for (const d of [
-      workDir, memoriesDir, join(worktreesDir, 'proj-a'), join(worktreesDir, 'proj-b'),
+      memoriesDir, join(worktreesDir, 'proj-a'), join(worktreesDir, 'proj-b'),
       join(scratchDir, 's1'), jevDir, appearanceDir, join(companionDir, '日记'),
       attachmentsDir, cacheDir, outsideDir,
     ]) {
@@ -94,7 +97,7 @@ test('storage worker scans accurately without double-counting, ignores symlinks,
 
     // Outside user repo (50 KB) linked into worktrees via symlink: MUST NEVER be counted or touched.
     writeSized(join(outsideDir, 'huge.bin'), 50_000)
-    symlinkSync(outsideDir, join(worktreesDir, 'symlink-escape'))
+    symlinkSync(outsideDir, join(worktreesDir, 'symlink-escape'), 'dir')
 
     // Real ChonkyFish data.
     const wtFile = join(worktreesDir, 'proj-a', 'a.bin')

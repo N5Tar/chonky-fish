@@ -12,7 +12,6 @@ test('agent role defaults seed once; deleting the full roster persists until exp
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-agent-role-lifecycle-')))
   const directory = join(root, 'work')
   mkdirSync(directory)
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }))
 
   const runtime = providerRuntime(directory, () => false)
   const runner = {
@@ -23,6 +22,7 @@ test('agent role defaults seed once; deleting the full roster persists until exp
   }
   let workspace = openWorkspace({ runner, directory, protectedRoots: [] })
   t.after(async () => { await workspace?.close(); runtime.close?.() })
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }))
 
   const roles = (action, body = {}) => {
     const result = workspace.handle({ requestId: randomUUID(), type: 'agentRoles', input: { action, ...body } })

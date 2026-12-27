@@ -248,7 +248,7 @@ test('agy extracts camelCase conversationId from invoke_subagent content, emits 
   assert.equal(messages[0].text, 'Implement storage layer')
   assert.equal(messages[1].role, 'step')
   assert.equal(messages[1].kind, 'read')
-  assert.equal(messages[1].summary, 'src/lib.rs')
+  assert.equal(messages[1].summary, join('src', 'lib.rs'))
   assert(!JSON.stringify(events).includes('logAbsoluteUri'))
 })
 

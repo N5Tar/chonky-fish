@@ -262,8 +262,11 @@ internal sealed partial class Workspace : Grid, IDisposable
             !input.TryGetProperty("action", out var actionValue) || actionValue.ValueKind != JsonValueKind.String)
             return false;
         string? action = actionValue.GetString();
-        if (action is "status" or "reset" or "importHistory") return input.EnumerateObject().Count() == 1;
-        return action == "setSettings" && input.EnumerateObject().Count() == 2 &&
+        int count = input.EnumerateObject().Count();
+        if (action is "status" or "reset" or "importHistory") return count == 1;
+        if (action == "list") return count == 1 || (count == 2 && input.TryGetProperty("offset", out var offset) &&
+            offset.ValueKind == JsonValueKind.Number && offset.TryGetInt32(out int start) && start >= 0);
+        return action == "setSettings" && count == 2 &&
             input.TryGetProperty("useMemories", out var value) && value.ValueKind is JsonValueKind.True or JsonValueKind.False;
     }
 
@@ -374,7 +377,8 @@ internal sealed partial class Workspace : Grid, IDisposable
             if (json.Contains('\n') || json.Contains('\r')) return;
             var msg = JsonSerializer.Deserialize<JsonElement>(json);
             var type = msg.GetProperty("type").GetString();
-            if (type == "appearance") return;
+            // These channels have their own WebMessageReceived handlers and IDs.
+            if (type is "appearance" or "welcome") return;
             if (type == "browserTarget")
             {
                 if (msg.TryGetProperty("id", out var id) && id.GetString() is string key &&
@@ -674,8 +678,13 @@ internal sealed partial class Workspace : Grid, IDisposable
         Console.WriteLine("MCP settings and work scope OK");
         await Browser.ExecuteScriptAsync("document.querySelector('[data-setting=memories]').click()");
         await VerifyAsync("!!document.querySelector('.memory-toggle input:enabled:checked') && !!document.querySelector('.memory-plugin-state[data-enabled=true]')");
+        await Browser.ExecuteScriptAsync("document.querySelector('.memory-view').click()");
+        await VerifyAsync("document.querySelector('.memory-list-message')?.textContent === '还没有保存的记忆'");
+        await Browser.ExecuteScriptAsync("document.querySelector('.memory-toolbar .tool-icon').click()");
+        await VerifyAsync("!!document.querySelector('.memory-toggle input:enabled:checked') && !document.querySelector('.memory-list')");
+        Console.WriteLine("Workbench saved memory list and return OK");
         await Browser.ExecuteScriptAsync("document.querySelector('.memory-toggle input').click()");
-        await VerifyAsync("!!document.querySelector('.memory-toggle input:enabled:not(:checked)') && !!document.querySelector('.memory-plugin-state[data-enabled=false]')");
+        await VerifyAsync("!!document.querySelector('.memory-toggle input:enabled:not(:checked)') && !!document.querySelector('.memory-view:disabled') && !!document.querySelector('.memory-plugin-state[data-enabled=false]')");
         await Browser.ExecuteScriptAsync("document.querySelector('.memory-toggle input').click()");
         await VerifyAsync("!!document.querySelector('.memory-toggle input:enabled:checked') && !!document.querySelector('.memory-plugin-state[data-enabled=true]') && !document.querySelector('.memory-error')");
         Console.WriteLine("Workbench memory default, pause and resume OK");
@@ -693,6 +702,10 @@ internal sealed partial class Workspace : Grid, IDisposable
         await SmokeDocuments();
         await SmokeVisuals();
         await SmokeTerminal();
+    }
+
+    public async Task SmokeReconnectAndBrowserAsync()
+    {
         if (browser != null)
         {
             await Browser.ExecuteScriptAsync("document.querySelector('#showBrowser').click()");

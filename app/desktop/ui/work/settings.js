@@ -62,7 +62,7 @@ export function createWorkSettings(workspace, beforeOpen) {
     extraSections: [
       ['agentRoles', 'settings.section.agentRoles', '子智能体 分工 agent roles coding ui review provider model effort 自动 跟随 记忆 固定'],
       ['monitor', 'settings.section.monitor', '监控 工具 技能 调用 次数 耗时 tools skills duration calls'],
-      ['memories', 'settings.section.memories', '记忆 memories 工作台 会话 偏好 memory 长期记忆'],
+      ['memories', 'settings.section.memories', '记忆 memories 工作台 会话 偏好 memory 长期记忆 查看记忆 记忆列表 saved memories'],
     ],
     onSelect(id) {
       providers.show(id === 'providers')
@@ -75,6 +75,7 @@ export function createWorkSettings(workspace, beforeOpen) {
     },
     afterClose() {
       providers.show(false)
+      memorySettings.show(false)
       quick?.show(false)
       monitor.show(false)
       storageSettings.show(false)

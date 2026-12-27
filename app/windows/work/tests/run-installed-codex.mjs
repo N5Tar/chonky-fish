@@ -118,10 +118,15 @@ try {
       const { id, method, params } = JSON.parse(line)
       if (method === 'notifications/initialized') writeFileSync(process.argv[2], 'ready')
       if (id == null) continue
+      // Decline unsupported discovery so clients can use the standard initialize handshake.
+      if (!['initialize', 'tools/list', 'tools/call', 'ping'].includes(method)) {
+        console.log(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } }))
+        continue
+      }
       const result = method === 'initialize'
         ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1.0.0' } }
         : method === 'tools/list' ? { tools: [{ name: 'ping', description: 'Offline ping', inputSchema: { type: 'object', properties: {} } }] }
-        : { content: [{ type: 'text', text: 'pong' }] }
+        : method === 'ping' ? {} : { content: [{ type: 'text', text: 'pong' }] }
       console.log(JSON.stringify({ jsonrpc: '2.0', id, result }))
     }
   `)

@@ -17,6 +17,39 @@
 
 ## 二、快速回归矩阵（按改动范围选跑）
 
+### 本地检查
+
+在仓库根目录安装开发依赖后运行。新检出可用 `npm ci --include=dev`。检查不会自动安装 Git 钩子、提交、推送或创建 PR。
+
+| 命令 | 范围 |
+| --- | --- |
+| `npm run lint` | Oxlint 扫描 Git 管理的源码和未忽略的新文件，包含 JS、JSX、TS、TSX、MJS、CJS 及架构规则 |
+| `npm run lint:arch` | 单独检查分层依赖。平台判断和路由字面量仅提示审查，用 `-- --verbose` 展开 |
+| `npm run check:staged` | 执行与 pre-commit 相同的暂存检查，可在提交前手动试跑 |
+| `npm run check:changed` | 比较 HEAD 与工作区，包含暂存、未暂存和未跟踪文件。先检查差异与 lint，再按路径选测 |
+| `npm run check:pr` | 在干净工作区检查本地 `origin/main` 与 HEAD 的共同祖先到 HEAD 的提交差异。结束时复核工作区、基准和 HEAD |
+
+```sh
+npm run check:changed -- --plan
+npm run check:changed -- core/modules/diary app/shared/storage/diary.js
+npm run check:pr -- --base origin/main --plan
+npm run check:pr -- --base origin/main
+```
+
+- `--plan` 仅预览选测。PR 预览只取已提交的差异。实际 PR 检查要求存在提交差异，不允许指定部分文件。请先确认本地基准引用已更新，命令不会联网刷新 Git。
+- 新增测试入口（`tests/**/run-*.mjs`、`run.mjs`、`*.test.mjs` 等）需在 npm 脚本或 Windows 套件中显式列出路径。检查也会拦截常见本机凭证文件名、冲突标记和 Git 报告的空白错误。文件名检查无法识别源码中的所有密钥。
+- 修改 DSH 客户端输入时会运行 `node app/dsh/build.mjs --check`，只读比对构建结果。发生漂移时运行 `npm run build` 并复核 `client.js`。
+- [选测规则](../scripts/quality/algorithms/select-tests.mjs) 会去重组合套件。普通文档免业务测试。修改质量工具或配置会复查全仓源码。命令遇到阻断项返回非零，原生窗口、真实宿主和外部服务仍需单独验收。
+- [历史未定义引用](../scripts/quality/known-undefined.json) 按文件、变量和原语句逐条匹配，保留提示。用 `npm run lint -- --strict` 将它们也视为失败。修复后同步移除对应记录。用 `npm run test:quality` 验证规则和命令行为。
+
+### 可选的 pre-commit
+
+- 在当前克隆运行一次 `npm run hooks:install` 即可启用，使用 `npm run hooks:uninstall` 停用。安装器仅管理自己的 `.git/hooks/pre-commit`，遇到自定义 `core.hooksPath` 或已有其他同名钩子会停止。新克隆需单独启用。
+- 提交时检查常见凭证路径、`git diff --cached --check` 与本次提交中新增或修改的 JS / TS 源码（含 JSX、TSX）。按 Git 索引读取内容，支持部分暂存和工作台的 `git commit --only`。检查器与规则取自当前检出目录。提交环境需要能找到 Node 和项目开发依赖。
+- 同一克隆的关联工作树共用钩子。旧分支缺少检查入口时提示跳过。钩子不会自动修复、暂存、构建、运行行为测试或联网，不安装 pre-push。选测和 PR 检查仍需单独运行。
+
+### 按模块手动补测
+
 | 改动区域 | 必跑命令 | 说明 |
 | --- | --- | --- |
 | 桌面端全部模块（对话 / 工具 / ABS / 主动 / 日程 / 页面） | `npm run test:desktop` | 覆盖 `run-pi-host`、`run-runtime`、`run-tools`、`run-abs-proactive`、`run-memory-events`、`run-settings-voice-tasks`、`run-pages`、`run-page`（含前端挂载检查） |
