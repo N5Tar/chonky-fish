@@ -156,6 +156,8 @@ try {
   assert.deepEqual(starts.map(row => row.expectedProvider), ['codex', 'codex', 'agy', 'codex'])
   assert.deepEqual(starts.map(row => row.expectedEffort), ['high', '', '', ''])
   assert.deepEqual(starts.map(row => row.expectedModel), ['vendor/model_v1.0:small', 'vendor/model_v1.0:large', 'agy-model', ''])
+  assert.equal(starts[3].expectedDraft, '')
+  assert.deepEqual(commands.filter(row => row.type === 'followUp').map(row => row.expectedDraft), [undefined, '', 'old draft'])
   for (const row of starts) assert.equal(row.expectedProjectId, '8eee1187-9118-4823-a28c-50361661cd9e')
   assert.equal(commands.filter(row => row.type === 'answer').length, 1)
   assert.deepEqual(commands.filter(row => row.type === 'answerQuestions').map(row => row.answers), [[[1], '其他', null]])

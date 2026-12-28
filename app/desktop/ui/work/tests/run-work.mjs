@@ -17,8 +17,10 @@ import { createIntake } from '../composer-files.js'
 import { localImagePath } from '../../../work/algorithms/image-path.js'
 import { viewedImages } from '../algorithms/viewed-images.js'
 import { activityRows, liveStepLabel, workingTime } from '../algorithms/activity.js'
-import { resolveTimelineMinimapCurrentIndex, isTimelineMinimapTurnVisible,
-  resolveTimelineMinimapIndexFromPointer, resolveTimelineMinimapHitStrip } from '../algorithms/timeline-minimap.ts'
+import { resolveTimelineMinimapAvailableGutter, resolveTimelineMinimapCurrentIndex,
+  isTimelineMinimapTurnVisible, resolveTimelineMinimapHasPersistentGutter,
+  resolveTimelineMinimapIndexFromPointer, resolveTimelineMinimapHitStrip,
+  resolveTimelineMinimapNavigationInteractive } from '../algorithms/timeline-minimap.ts'
 import { isWebTab, nextTerminalNumber, tabRange, moveTabs, groupSorting, afterClosing, scrollStep, wheelDistance } from '../algorithms/inspector-tabs.js'
 import { inspectorFocusWidth, resolveWorkZone, stepInspectorSpring } from '../algorithms/inspector.js'
 import { extractIssueHeadings, summarizeIssueNote } from '../algorithms/issue-digest.js'
@@ -27,7 +29,7 @@ import { isValidSettledRetentionDays } from '../../../work/algorithms/settled-re
 import { normalizeSettledRetentionDays, parseSettledRetentionDaysInput } from '../algorithms/settled-retention.js'
 import { mountSettledRetentionSettings } from '../settled-retention-settings.js'
 import { AGENT_AVATAR_IDS, resolveAgentGroupRoster, resolveAgentPersona, resolveThreadAvatar } from '../algorithms/agent-persona.js'
-import { messageSpeaker, messageSpeakerSignature } from '../algorithms/message-speaker.js'
+import { messageSpeaker, messageSpeakerSignature, resolveMessageAvatarLayout, resolveMessageSpeakers } from '../algorithms/message-speaker.js'
 import { syncLocale } from '../../i18n.js'
 
 test('记忆列表按项目、会话、来源和证据筛选，分页保留编号，未标注记录不猜发言者', () => {
@@ -116,7 +118,8 @@ const fixture = (state = { projects: [project], threads: [thread('a'), thread('b
   const sent = []
   const model = createWorkspace({
     post: command => sent.push(command), prefix: 'page', changed() {}, initialSelection,
-    maxDraftChars: DESKTOP.work.maxDraftChars, settledRetention: DESKTOP.work.settledRetention,
+    maxDraftChars: DESKTOP.work.maxDraftChars, maxRequestBytes: DESKTOP.work.maxRequestBytes,
+    maxRequestIdChars: DESKTOP.work.maxRequestIdChars, settledRetention: DESKTOP.work.settledRetention,
   })
   const reply = (command, fields) => model.receive({ requestId: command.requestId, ok: true, state: structuredClone(state), ...fields })
   model.action('snapshot')
@@ -199,13 +202,26 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     }
     assert.match(html, /\.message\.user\s*>\s*\.body,\s*\.message\.user\s*>\s*\.msg-main\s*>\s*\.body/)
     assert.match(html, /\.msg-avatar\.is-owner/)
+    assert.match(html, /\.msg-avatar\.is-owner\s+img\s*\{[^}]*object-fit:\s*cover/)
     assert.match(html, /\.msg-avatar\.is-main/)
     assert.match(html, /\.msg-avatar\.is-agent/)
+    assert.match(html, /--column-limit,\s*744px/)
+    assert.match(html, /--msg-avatar-size:\s*39px/)
+    assert.match(html, /--msg-avatar-gutter:\s*51px/)
+    assert.match(html, /--msg-avatar-size:\s*36px/)
+    assert.match(html, /--msg-avatar-size:\s*33px/)
+    assert.match(html, /#messages\[data-avatar-layout="outside"\]/)
+    assert.match(html, /#messages:not\(\[data-avatar-layout="outside"\]\)/)
+    assert.doesNotMatch(html, /#agentFeed\[data-avatar-layout/)
+    assert.match(html, /\.message\.turn-fold\.has-avatar/)
+    assert.match(html, /\.turn-fold-main/)
     assert.match(html, /@media\s*\(max-width:\s*1040px\)\s*\{\s*#agentPane\s*\{[^}]*z-index:\s*5;/)
     const personaSource = readFileSync(new URL('../algorithms/agent-persona.js', import.meta.url), 'utf8')
     const threadFnBody = personaSource.slice(personaSource.indexOf('export function resolveThreadAvatar'))
     assert.doesNotMatch(threadFnBody, /AGENT_AVATAR_IDS/)
-    assert.doesNotMatch(readFileSync(new URL('../timeline.js', import.meta.url), 'utf8'), /Math\.random/)
+    const timelineSource = readFileSync(new URL('../timeline.js', import.meta.url), 'utf8')
+    assert.doesNotMatch(timelineSource, /Math\.random/)
+    assert.match(timelineSource, /get\('companion'\)\?\.querySelector\('img'\)\?\.getAttribute\('src'\)/)
     assert.match(html, /保留天数/)
     assert.match(html, /默认开启，开启或缩短保留天数后，已有且到期的收尾会话也会被永久删除/)
     assert.match(html, /保留项目文件及 Git 工作树/)
@@ -818,14 +834,16 @@ test('发送使用固定的已存草稿与唯一输入标识，推送不能清�
 test('未确认的保存阻止执行，用户取消发送及启动失败时保留原稿', () => {
   const { model, current, reply, sent } = execution()
   model.editDraft('保存失败')
+  model.save()
   model.action('startTurn')
   reply(sent.shift(), { ok: false, error: '已满' })
   assert.equal(sent.length, 0)
   assert.equal(model.view().saveError, '已满')
-  model.action('startTurn')
+  model.save()
   const save = sent.shift()
   current.draft = save.draft
   reply(save)
+  model.action('startTurn')
   const start = sent.shift()
   reply(start, { ok: false, cancelled: true })
   assert.equal(model.view().error, '')
@@ -1079,6 +1097,41 @@ test('索引按可见轮次高亮，长回答沿用提问位置，窄边栏不�
     [false, true, true, false])
   assert.deepEqual(resolveTimelineMinimapHitStrip(23), { left: 0, width: 8 })
   assert.deepEqual(resolveTimelineMinimapHitStrip(70), { left: 32, width: 38 })
+  // 外置头像（51px）与左侧索引避让边界：60/85/100px 保留外置并退回 compact 非常显索引；>=107px（1280px）恢复常显。
+  for (const gap of [60, 85, 100]) {
+    assert.equal(resolveMessageAvatarLayout(gap, gap, 51), 'outside')
+    const available = resolveTimelineMinimapAvailableGutter(gap, 51)
+    assert.equal(available, 8)
+    assert.equal(resolveTimelineMinimapHasPersistentGutter(available), false)
+    const strip = resolveTimelineMinimapHitStrip(available)
+    assert.deepEqual(strip, { left: 0, width: 8 })
+    assert.equal(resolveTimelineMinimapNavigationInteractive(strip.width), false)
+  }
+  assert.equal(resolveMessageAvatarLayout(51, 51, 51), 'outside')
+  assert.deepEqual(resolveTimelineMinimapHitStrip(resolveTimelineMinimapAvailableGutter(51, 51)), { left: 0, width: 0 })
+  assert.equal(resolveMessageAvatarLayout(50.9, 60, 51), 'header')
+  assert.equal(resolveMessageAvatarLayout(60, 50.9, 51), 'header')
+  assert.equal(resolveMessageAvatarLayout(16, 16, 51), 'header')
+  assert.equal(resolveMessageAvatarLayout(85, 85, 0), 'header')
+  assert.equal(resolveMessageAvatarLayout(NaN, 85, 51), 'header')
+  // 107px（剩余 56px = 32 起点 + 24 悬停条）及 1280px（125px / 滚动条后右侧 108px）保留常显交互索引。
+  const boundary = resolveTimelineMinimapAvailableGutter(107, 51)
+  assert.equal(boundary, 56)
+  assert.equal(resolveTimelineMinimapHasPersistentGutter(boundary), true)
+  assert.deepEqual(resolveTimelineMinimapHitStrip(boundary), { left: 32, width: 24 })
+  assert.equal(resolveTimelineMinimapNavigationInteractive(24), true)
+  assert.equal(resolveMessageAvatarLayout(125, 108, 51), 'outside')
+  const desktop = resolveTimelineMinimapAvailableGutter(125, 51)
+  assert.equal(desktop, 74)
+  assert.equal(resolveTimelineMinimapHasPersistentGutter(desktop), true)
+  assert.deepEqual(resolveTimelineMinimapHitStrip(desktop), { left: 32, width: 40 })
+  assert.equal(resolveTimelineMinimapNavigationInteractive(40), true)
+  // 非外置状态保持原索引边距算法不变。
+  assert.equal(resolveTimelineMinimapAvailableGutter(50, 0), 50)
+  assert.equal(resolveTimelineMinimapHasPersistentGutter(50), true)
+  assert.deepEqual(resolveTimelineMinimapHitStrip(50), { left: 32, width: 18 })
+  assert.equal(resolveTimelineMinimapAvailableGutter(16, 0), 16)
+  assert.equal(resolveTimelineMinimapAvailableGutter(NaN, 51), 0)
   const index = pointerY => resolveTimelineMinimapIndexFromPointer({ pointerY, railTop: 120, railHeight: 56, itemCount: 8 })
   assert.deepEqual([115, 126, 161, 180].map(index), [0, 1, 5, 7])
 })
@@ -2070,7 +2123,7 @@ test('子智能体形象算法优先按真实角色选独立形象，无已知�
 })
 
 test('对话消息头像按真实协议区分主人、会话绑定主智能体与子智能体，连续同发言人合并且复用既有角色解析', () => {
-  const speakersOf = (rows, context) => rows.map((item, i) => messageSpeaker(item, i > 0 ? rows[i - 1] : null, context))
+  const speakersOf = (rows, context) => resolveMessageSpeakers(rows, context)
 
   // 会话 UUID 稳定映射到原有 6 款头像（不受头像池顺序变更或扩充影响），大小写归一且覆盖全部 6 款。
   const golden = [
@@ -2117,10 +2170,99 @@ test('对话消息头像按真实协议区分主人、会话绑定主智能体�
     null,
     ['main', threadAvatar, true, false],
     ['main', threadAvatar, true, false],
-    null,
     ['main', threadAvatar, true, false],
+    ['main', threadAvatar, false, true],
     null,
     ['owner', '', true, false],
+  ])
+
+  // turn-fold 收起/展开（前面有若干步骤或过程行）、继续工作、跨 user/turn-fold/轮次、流式切换与孤立行。
+  const collapsedTurn = speakersOf([
+    { id: 'turn-fold/t1', role: 'turn-fold', expanded: false, text: '工作了 28 秒' },
+    { id: 'tf-r1', turnId: 't1', role: 'assistant', provider: 'agy', text: '最终回复' },
+    { id: 'tf-r2', turnId: 't1', role: 'assistant', provider: 'agy', text: '紧跟连续回复' },
+  ], { threadAvatar })
+  assert.deepEqual(collapsedTurn.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
+    ['main', threadAvatar, true, false],
+    ['main', threadAvatar, false, true],
+    ['main', threadAvatar, false, true],
+  ])
+  const expandedActivityFirst = speakersOf([
+    { id: 'turn-fold/t1', role: 'turn-fold', expanded: true, text: '工作了 28 秒' },
+    { id: 'tf-act1', turnId: 't1', role: 'activity', steps: [] },
+    { id: 'tf-diff', turnId: 't1', role: 'diff', text: '' },
+    { id: 'tf-r1', turnId: 't1', role: 'assistant', provider: 'agy', text: '最终回复' },
+    { id: 'tf-r2', turnId: 't1', role: 'assistant', provider: 'agy', text: '紧跟连续回复' },
+  ], { threadAvatar })
+  assert.deepEqual(expandedActivityFirst.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
+    ['main', threadAvatar, true, false],
+    null,
+    null,
+    ['main', threadAvatar, false, true],
+    ['main', threadAvatar, false, true],
+  ])
+  assert.equal(messageSpeakerSignature(collapsedTurn[0]), messageSpeakerSignature(expandedActivityFirst[0]))
+  assert.equal(messageSpeakerSignature(collapsedTurn[1]), messageSpeakerSignature(expandedActivityFirst[3]))
+
+  const expandedReplyFirst = speakersOf([
+    { id: 'turn-fold/t2/u2', role: 'turn-fold', expanded: true, text: '继续工作了 12 秒' },
+    { id: 'tf-eact0', turnId: 't2', role: 'activity', steps: [] },
+    { id: 'tf-e1', turnId: 't2', role: 'assistant', provider: 'agy', text: '中间回复' },
+    { id: 'tf-e1b', turnId: 't2', role: 'assistant', provider: 'agy', text: '中间连续回复' },
+    { id: 'tf-eact', turnId: 't2', role: 'activity', steps: [] },
+    { id: 'tf-e2', turnId: 't2', role: 'assistant', provider: 'agy', text: '最终回复' },
+  ], { threadAvatar })
+  assert.deepEqual(expandedReplyFirst.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
+    ['main', threadAvatar, true, false],
+    null,
+    ['main', threadAvatar, false, true],
+    ['main', threadAvatar, false, true],
+    null,
+    ['main', threadAvatar, true, false],
+  ])
+
+  // 跨 user、下一段 turn-fold、不同 turnId 均断开归属，孤立时长不显示头像。
+  const crossBoundaries = speakersOf([
+    { id: 'turn-fold/t1', role: 'turn-fold', text: '工作了 5 秒' },
+    { id: 'cb-act1', turnId: 't1', role: 'activity', steps: [] },
+    { id: 'cb-u', turnId: 't2', role: 'user', text: '下一问' },
+    { id: 'turn-fold/t2', role: 'turn-fold', text: '工作了 6 秒' },
+    { id: 'cb-act2', turnId: 't2', role: 'activity', steps: [] },
+    { id: 'turn-fold/t2/u2', role: 'turn-fold', text: '继续工作了 3 秒' },
+    { id: 'cb-act3', turnId: 't2', role: 'activity', steps: [] },
+    { id: 'cb-a3', turnId: 't3', role: 'assistant', provider: 'agy', text: '跨轮回复' },
+    { id: 'cb-a4', turnId: 't4', role: 'assistant', provider: 'agy', text: '不同轮次连续回复' },
+  ], { threadAvatar })
+  assert.deepEqual(crossBoundaries.map(s => s ? [s.kind, s.showAvatar, s.continued] : null), [
+    null,
+    null,
+    ['owner', true, false],
+    null,
+    null,
+    null,
+    null,
+    ['main', true, false],
+    ['main', true, false],
+  ])
+
+  assert.deepEqual(speakersOf([
+    { id: 'iso-1', role: 'turn-fold', text: '工作过程' },
+  ], { threadAvatar }), [null])
+  assert.deepEqual(speakersOf([
+    { id: 'iso-2', role: 'turn-fold', text: '继续工作' },
+    { id: 'iso-u', role: 'user', text: '下一条' },
+  ], { threadAvatar }).map(s => s ? [s.kind, s.showAvatar] : null), [
+    null,
+    ['owner', true],
+  ])
+  assert.deepEqual(speakersOf([
+    { id: 'st-u', role: 'user', text: '提问' },
+    { id: 'st-w', role: 'working', text: '已工作 2 秒' },
+    { id: 'st-a', role: 'assistant', provider: 'agy', text: '流式回复' },
+  ], { threadAvatar }).map(s => s ? [s.kind, s.character, s.showAvatar] : null), [
+    ['owner', '', true],
+    null,
+    ['main', threadAvatar, true],
   ])
 
   // 切换到另一会话时主智能体头像随会话 UUID 改变，切回原会话恢复同一款。
@@ -2169,6 +2311,13 @@ test('对话消息头像按真实协议区分主人、会话绑定主智能体�
       null,
       ['agent', expectedChar, expectedChar, true, false],
     ])
+    assert.deepEqual(speakersOf([
+      { id: 'sub-tf', role: 'turn-fold', text: '工作了 3 秒' },
+      { id: 'sub-r', role: 'assistant', text: '回复' },
+    ], { persona, threadAvatar }).map(s => s ? [s.kind, s.showAvatar] : null), [
+      null,
+      ['agent', true],
+    ])
   }
 
   // 历史子智能体通过既有 resolveAgentPersona 解析 /root/review，传入后与侧栏头部头像及签名更新保持一致。
@@ -2186,4 +2335,442 @@ test('对话消息头像按真实协议区分主人、会话绑定主智能体�
   assert.equal(afterResolve.character, 'shark')
   assert.equal(afterResolve.persona.role, 'review')
   assert.notEqual(messageSpeakerSignature(beforeResolve), messageSpeakerSignature(afterResolve))
+})
+
+test('已有线程仅改正文时单请求直发 startTurn 与 followUp，空串原稿有效，定时器、flush 和 changed 契约保持一致', async () => {
+  const sent = [], events = []
+  const current = { ...thread('a'), status: 'idle', draft: '' }
+  const state = { projects: [project], threads: [current], providers, followUpMode: 'steer', revision: 1 }
+  const model = createWorkspace({
+    post: command => sent.push(command), prefix: 'fast', changed: kind => events.push(kind),
+    maxDraftChars: DESKTOP.work.maxDraftChars, maxRequestBytes: DESKTOP.work.maxRequestBytes,
+    maxRequestIdChars: DESKTOP.work.maxRequestIdChars, settledRetention: DESKTOP.work.settledRetention,
+  })
+  const reply = (command, fields) => model.receive({ requestId: command.requestId, ok: true, state: structuredClone(state), ...fields })
+  model.action('snapshot')
+  reply(sent.shift())
+
+  // 空串原稿 -> 单次 startTurn 请求，不发 saveDraft，flush 不重复保存，重复 Enter 被拦截。
+  events.length = 0
+  model.editDraft('立即发送')
+  assert.deepEqual(events, ['status'])
+  model.action('startTurn')
+  model.action('startTurn')
+  assert.equal(sent.length, 1)
+  assert.deepEqual(events, ['status', undefined])
+  const first = sent.shift()
+  assert.equal(first.type, 'startTurn')
+  assert.equal(first.draft, '立即发送')
+  assert.equal(first.expectedDraft, '')
+  assert.match(first.inputId, /^[a-f0-9]{8}-[a-f0-9-]{27}$/)
+  assert.equal(model.view().saving, false)
+  assert.equal(model.view().sending, true)
+  const flushing = model.flush()
+  await new Promise(resolve => setTimeout(resolve, 350))
+  assert.equal(sent.length, 0)
+  Object.assign(current, { draft: '', status: 'running', turnId: 't-1' })
+  state.revision++
+  events.length = 0
+  reply(first)
+  assert.equal(await flushing, true)
+  assert.deepEqual(events, ['focus'])
+  assert.equal(model.view().draft, '')
+  assert.equal(model.view().dirty, false)
+
+  // 运行中仅改正文 -> 单次 followUp (steer) 请求，空串原稿有效。
+  model.editDraft('补充一条')
+  model.action('followUp', 'steer')
+  model.action('followUp', 'steer')
+  assert.equal(sent.length, 1)
+  const steer = sent.shift()
+  assert.equal(steer.type, 'followUp')
+  assert.equal(steer.turnId, 't-1')
+  assert.equal(steer.mode, 'steer')
+  assert.equal(steer.draft, '补充一条')
+  assert.equal(steer.expectedDraft, '')
+  Object.assign(current, { draft: '', followUps: [{ id: steer.inputId, text: steer.draft, state: 'steering' }] })
+  state.revision++
+  reply(steer)
+  assert.equal(model.view().draft, '')
+  assert.equal(model.view().dirty, false)
+
+  // 非空原稿 -> 单次 followUp (queue) 请求携带快照中的原正文。
+  current.draft = '旧追问'
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+  model.editDraft('新追问')
+  model.action('followUp', 'queue')
+  assert.equal(sent.length, 1)
+  const queued = sent.shift()
+  assert.equal(queued.type, 'followUp')
+  assert.equal(queued.mode, 'queue')
+  assert.equal(queued.draft, '新追问')
+  assert.equal(queued.expectedDraft, '旧追问')
+  Object.assign(current, { draft: '', followUps: [...current.followUps, { id: queued.inputId, text: queued.draft, state: 'queued' }] })
+  state.revision++
+  reply(queued)
+  assert.equal(model.view().draft, '')
+  assert.equal(model.view().dirty, false)
+})
+
+test('直发快路径在未建档、改模型或权限、已有在途请求、编辑待发及超请求大小风险时回退原保存流程', () => {
+  // 1. 本地未落库草稿 -> saveSessionDraft + startTurn
+  {
+    const { model, sent, state, reply } = fixture({ projects: [project], threads: [], providers })
+    model.editDraft('首发')
+    model.action('startTurn')
+    const save = sent.shift()
+    assert.equal(save.type, 'saveSessionDraft')
+    assert.equal('expectedDraft' in save, false)
+    state.threads.push(savedDraft(save))
+    reply(save)
+    const start = sent.shift()
+    assert.equal(start.type, 'startTurn')
+    assert.equal('expectedDraft' in start, false)
+  }
+  // 2. 已落库但仍为 isDraft 的会话 -> saveSessionDraft + startTurn
+  {
+    const draftRow = { ...thread('d'), isDraft: true, status: 'idle', draft: '旧' }
+    const { model, sent, state, reply } = fixture({ projects: [project], threads: [draftRow], providers })
+    model.editDraft('改后首发')
+    model.action('startTurn')
+    const save = sent.shift()
+    assert.equal(save.type, 'saveSessionDraft')
+    state.threads[0].draft = save.draft
+    reply(save)
+    const start = sent.shift()
+    assert.equal(start.type, 'startTurn')
+    assert.equal('expectedDraft' in start, false)
+  }
+  // 3. 同会话已有在途 renameThread -> saveDraft + startTurn
+  {
+    const { model, sent, current, reply } = execution()
+    model.action('renameThread', { threadId: 'a', title: '新标题' })
+    const rename = sent.shift()
+    model.editDraft('并行发送')
+    model.action('startTurn')
+    assert.equal(sent.length, 0)
+    reply(rename)
+    const save = sent.shift()
+    assert.equal(save.type, 'saveDraft')
+    current.draft = save.draft
+    reply(save)
+    const start = sent.shift()
+    assert.equal(start.type, 'startTurn')
+    assert.equal('expectedDraft' in start, false)
+  }
+  // 4. 变更 AGY 权限 -> saveDraft + startTurn
+  {
+    const item = { ...thread('a', 'agy'), status: 'idle', agyPermission: 'full' }
+    const { model, sent, reply } = fixture({ projects: [project], threads: [item], providers })
+    model.action('setAgyPermission', 'ask')
+    model.editDraft('需确认')
+    model.action('startTurn')
+    const save = sent.shift()
+    assert.equal(save.type, 'saveDraft')
+    assert.equal(save.agyPermission, 'ask')
+    Object.assign(item, { draft: save.draft, agyPermission: 'ask' })
+    reply(save)
+    const start = sent.shift()
+    assert.equal(start.type, 'startTurn')
+    assert.equal('expectedDraft' in start, false)
+  }
+  // 5. 运行中变更模型 -> saveDraft + followUp
+  {
+    const row = { ...thread('a'), status: 'running', turnId: 't-1', model: 'm1', draft: '' }
+    const { model, sent, state, reply } = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
+    model.action('setModel', { provider: 'codex', model: 'm2' })
+    model.editDraft('下轮用新模型')
+    model.action('followUp', 'queue')
+    const save = sent.shift()
+    assert.equal(save.type, 'saveDraft')
+    assert.equal(save.model, 'm2')
+    Object.assign(row, { draft: save.draft, model: 'm2' })
+    state.threads[0] = row
+    reply(save)
+    const follow = sent.shift()
+    assert.equal(follow.type, 'followUp')
+    assert.equal('expectedDraft' in follow, false)
+  }
+  // 6. 正在编辑排队待发消息 -> 不走快路径，回退 saveDraft + followUp（由后端拒绝或走编辑流）。
+  {
+    const row = { ...thread('a'), status: 'running', turnId: 't-1', draft: '',
+      followUps: [{ id: 'f-1', text: '旧排队', state: 'queued', savedDraft: '' }] }
+    const { model, sent } = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
+    model.editDraft('编辑中')
+    model.action('followUp', 'steer')
+    const save = sent.shift()
+    assert.equal(save.type, 'saveDraft')
+    assert.equal('expectedDraft' in save, false)
+  }
+  // 7. 超请求大小风险（两侧都含大量需 JSON 转义的控制字符，但单字段仍在 maxDraftChars 内）-> saveDraft + startTurn
+  {
+    const hugeOld = '\x1e'.repeat(25000)
+    const hugeNew = '\x1e'.repeat(24000)
+    const { model, sent, push, state, reply } = execution()
+    push({ draft: hugeOld })
+    model.editDraft(hugeNew)
+    model.action('startTurn')
+    const save = sent.shift()
+    assert.equal(save.type, 'saveDraft')
+    assert.equal(save.draft, hugeNew)
+    state.threads[0].draft = hugeNew
+    state.revision++
+    reply(save)
+    const start = sent.shift()
+    assert.equal(start.type, 'startTurn')
+    assert.equal(start.draft, hugeNew)
+    assert.equal('expectedDraft' in start, false)
+  }
+})
+
+test('直发快路径失败、取消、断线、过期草稿拒绝与在途继续输入保护草稿且不盲写', async () => {
+  // 1. 服务端拒绝过期草稿 -> 标为冲突、保留草稿、不自动补发 saveDraft 且不盲重试；普通取消可带原 expectedDraft 和新 inputId 重试。
+  {
+    const { model, current, sent, reply } = execution()
+    model.editDraft('新正文')
+    model.action('startTurn')
+    const first = sent.shift()
+    assert.equal(first.type, 'startTurn')
+    assert.equal(first.expectedDraft, '')
+    reply(first, { ok: false, error: '草稿已变化，请核对后重新发送。', code: 'STALE_DRAFT' })
+    await new Promise(resolve => setTimeout(resolve, 350))
+    assert.equal(sent.length, 0)
+    assert.equal(await model.flush(), false)
+    assert.equal(sent.length, 0)
+    model.action('startTurn')
+    assert.equal(sent.length, 0)
+    assert.equal(model.view().conflict, true)
+    assert.equal(model.view().draft, '新正文')
+    assert.match(model.view().error, /重试保存/)
+    assert.match(model.view().saveError, /重试保存/)
+
+    model.editDraft('')
+    assert.equal(model.view().conflict, false)
+    assert.equal(model.view().saveError, '')
+    model.editDraft('重新发送')
+    model.action('startTurn')
+    const second = sent.shift()
+    assert.equal(second.type, 'startTurn')
+    assert.notEqual(second.inputId, first.inputId)
+    assert.equal(second.expectedDraft, '')
+    reply(second, { ok: false, cancelled: true })
+    assert.equal(sent.length, 0)
+    assert.equal(model.view().draft, '重新发送')
+    assert.equal(model.view().error, '')
+    assert.equal(model.view().saveError, '')
+    assert.equal(current.draft, '')
+    model.action('startTurn')
+    const third = sent.shift()
+    assert.equal(third.type, 'startTurn')
+    assert.notEqual(third.inputId, second.inputId)
+    assert.equal(third.expectedDraft, '')
+  }
+  // 2. 外部推送改变原草稿后按 Enter / 等 350ms / flush / 切线程 / 普通 save -> 均不盲写远端新稿，保留本地编辑；清空或显式 force save 可恢复。
+  {
+    const { model, current, sent, push } = execution()
+    model.editDraft('本地未确认')
+    push({ draft: '远端新稿' })
+    await new Promise(resolve => setTimeout(resolve, 350))
+    assert.equal(sent.length, 0)
+    assert.equal(await model.flush(), false)
+    assert.equal(sent.length, 0)
+    model.action('startTurn')
+    assert.equal(sent.length, 0)
+    assert.equal(model.view().draft, '本地未确认')
+    assert.equal(current.draft, '远端新稿')
+    assert.match(model.view().error, /草稿已变化/)
+    assert.match(model.view().saveError, /草稿已变化/)
+    model.editDraft('本地再改')
+    await new Promise(resolve => setTimeout(resolve, 350))
+    assert.equal(sent.length, 0)
+    model.save()
+    assert.equal(sent.length, 0)
+    model.select('p', 'b')
+    assert.equal(sent.length, 0)
+    model.select('p', 'a')
+    assert.equal(model.view().draft, '本地再改')
+    assert.match(model.view().saveError, /草稿已变化/)
+    // 恢复方式 A：清空本地冲突稿载入最新远端草稿，不盲写。
+    model.editDraft('')
+    assert.equal(sent.length, 0)
+    assert.equal(model.view().draft, '远端新稿')
+    assert.equal(model.view().saveError, '')
+    assert.equal(model.view().dirty, false)
+    // 恢复方式 B：显式强制保存可覆盖远端并恢复正常发送。
+    model.editDraft('重新拟稿')
+    push({ draft: '又一次远端更新' })
+    assert.equal(await model.flush(), false)
+    assert.equal(sent.length, 0)
+    model.save('a', true)
+    const forced = sent.shift()
+    assert.equal(forced.type, 'saveDraft')
+    assert.equal(forced.draft, '重新拟稿')
+    current.draft = '重新拟稿'
+    model.receive({ requestId: forced.requestId, ok: true, state: { projects: [project], threads: [structuredClone(current)], providers, revision: 9 } })
+    assert.equal(model.view().conflict, false)
+    assert.equal(model.view().saveError, '')
+    assert.equal(model.view().error, '')
+    assert.equal(model.view().dirty, false)
+  }
+  // 2b. 断线时若有在途发送，重连后未核对前不自动写覆盖（即使原草稿仍为空串），清空可恢复。
+  {
+    const { model, sent, state } = execution()
+    model.editDraft('断线待核对')
+    model.action('startTurn')
+    const inflight = sent.shift()
+    assert.equal(inflight.type, 'startTurn')
+    model.receive({ type: 'disconnected' })
+    model.action('snapshot')
+    const snap = sent.shift()
+    state.threads[0].status = 'unknown'
+    model.receive({ requestId: snap.requestId, ok: true, state: structuredClone(state) })
+    await new Promise(resolve => setTimeout(resolve, 350))
+    assert.equal(sent.length, 0)
+    assert.equal(await model.flush(), false)
+    assert.equal(sent.length, 0)
+    model.action('startTurn')
+    assert.equal(sent.length, 0)
+    assert.match(model.view().saveError, /连接中断/)
+    assert.equal(model.view().draft, '断线待核对')
+    model.editDraft('')
+    assert.equal(sent.length, 0)
+    assert.equal(model.view().saveError, '')
+    assert.equal(model.view().draft, '')
+  }
+  // 2c. 普通失败或取消后，当前编辑仍可通过 flush / save 保存。
+  {
+    const { model, current, sent, reply } = execution()
+    model.editDraft('普通失败保留')
+    model.action('startTurn')
+    reply(sent.shift(), { ok: false, error: '登录已过期' })
+    assert.equal(model.view().draft, '普通失败保留')
+    assert.equal(model.view().saveError, '')
+    const flushing = model.flush()
+    const savedReq = sent.shift()
+    assert.equal(savedReq.type, 'saveDraft')
+    assert.equal(savedReq.draft, '普通失败保留')
+    current.draft = '普通失败保留'
+    reply(savedReq)
+    assert.equal(await flushing, true)
+    assert.equal(model.view().dirty, false)
+  }
+  // 2d. 发送在途继续输入第二条，第一条普通失败或取消时保留第二条且提示中保留第一条供恢复。
+  {
+    const { model, current, sent, reply } = execution()
+    model.editDraft('第一条正文')
+    model.action('startTurn')
+    const first = sent.shift()
+    model.editDraft('第二条正文')
+    reply(first, { ok: false, error: '登录已过期' })
+    assert.equal(model.view().draft, '第二条正文')
+    assert.match(model.view().error, /登录已过期/)
+    assert.match(model.view().error, /第一条正文/)
+    const flushing = model.flush()
+    const saveSecond = sent.shift()
+    assert.equal(saveSecond.type, 'saveDraft')
+    assert.equal(saveSecond.draft, '第二条正文')
+    current.draft = '第二条正文'
+    reply(saveSecond)
+    assert.equal(await flushing, true)
+  }
+  // 3. 在途继续输入：直发 startTurn 成功后保留新稿并推进 baseDraft，下次 Enter 仍走快路径。
+  {
+    const { model, current, sent, reply, state } = execution()
+    model.editDraft('第一条')
+    model.action('startTurn')
+    const first = sent.shift()
+    assert.equal(first.type, 'startTurn')
+    model.editDraft('第二条')
+    Object.assign(current, { draft: '', status: 'completed', turnId: 't-1' })
+    state.revision++
+    reply(first)
+    assert.equal(sent.length, 0)
+    assert.equal(model.view().draft, '第二条')
+    model.action('startTurn')
+    const second = sent.shift()
+    assert.equal(second.type, 'startTurn')
+    assert.equal(second.draft, '第二条')
+    assert.equal(second.expectedDraft, '')
+  }
+  // 4. 在途继续输入 + flush 排队 saveDraft：直发 startTurn 失败时取消排队 saveDraft、保留新稿且 flush 返回 false。
+  {
+    const { model, sent, reply } = execution()
+    model.editDraft('第一条')
+    model.action('startTurn')
+    const first = sent.shift()
+    model.editDraft('第二条')
+    const closing = model.flush()
+    assert.equal(sent.length, 0)
+    reply(first, { ok: false, error: '草稿已变化，请核对后重新发送。', code: 'STALE_DRAFT' })
+    assert.equal(await closing, false)
+    assert.equal(sent.length, 0)
+    assert.equal(model.view().conflict, true)
+    assert.equal(model.view().draft, '第二条')
+    assert.match(model.view().error, /重试保存/)
+    assert.match(model.view().error, /第一条/)
+    assert.match(model.view().saveError, /重试保存/)
+  }
+  // 4b. 文案含“已变化”但无 STALE_DRAFT（如模型已变化）不误判为草稿冲突，仍可保存与重试。
+  {
+    const { model, current, sent, reply } = execution()
+    model.editDraft('待重发')
+    model.action('startTurn')
+    reply(sent.shift(), { ok: false, error: '模型已变化，请核对后重新发送。' })
+    assert.equal(model.view().conflict, false)
+    assert.equal(model.view().saveError, '')
+    assert.match(model.view().error, /模型已变化/)
+    const flushing = model.flush()
+    const saveReq = sent.shift()
+    assert.equal(saveReq.type, 'saveDraft')
+    current.draft = '待重发'
+    reply(saveReq)
+    assert.equal(await flushing, true)
+  }
+  // 5. 旧 saveDraft 确认期间继续输入，随后立即 Enter 推进 baseDraft 并走快路径。
+  {
+    const { model, current, sent, reply } = execution()
+    model.editDraft('v1')
+    model.save()
+    const save = sent.shift()
+    model.editDraft('v2')
+    current.draft = 'v1'
+    reply(save)
+    model.action('startTurn')
+    const fast = sent.shift()
+    assert.equal(fast.type, 'startTurn')
+    assert.equal(fast.draft, 'v2')
+    assert.equal(fast.expectedDraft, 'v1')
+  }
+  // 6. 缺省未注入限额参数时保守回退原保存流程（避免 UI 自定义限额）。
+  {
+    const sent = []
+    const row = { ...thread('a'), status: 'idle', draft: '' }
+    const state = { projects: [project], threads: [row], providers, revision: 1 }
+    const model = createWorkspace({
+      post: command => sent.push(command), prefix: 'no-limit', changed() {},
+      maxDraftChars: DESKTOP.work.maxDraftChars, settledRetention: DESKTOP.work.settledRetention,
+    })
+    model.action('snapshot')
+    model.receive({ requestId: sent.shift().requestId, ok: true, state: structuredClone(state) })
+    model.editDraft('保守回退')
+    model.action('startTurn')
+    const save = sent.shift()
+    assert.equal(save.type, 'saveDraft')
+    assert.equal('expectedDraft' in save, false)
+  }
+  // 7. 直发 followUp 失败时保留草稿且不自动 saveDraft。
+  {
+    const row = { ...thread('a'), status: 'running', turnId: 't-1', draft: '' }
+    const { model, sent, reply } = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
+    model.editDraft('追加失败')
+    model.action('followUp', 'steer')
+    const follow = sent.shift()
+    assert.equal(follow.type, 'followUp')
+    assert.equal(follow.expectedDraft, '')
+    reply(follow, { ok: false, error: '本轮或待发消息已变化，请核对后再操作。' })
+    assert.equal(sent.length, 0)
+    assert.equal(model.view().draft, '追加失败')
+    assert.match(model.view().error, /已变化/)
+  }
 })

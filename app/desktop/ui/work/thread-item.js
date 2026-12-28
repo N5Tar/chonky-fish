@@ -1,6 +1,7 @@
 import { t } from '../i18n.js'
 import { element, get, providerLabel, statusLabel } from './timeline.js'
 import { projectIdentity, sidebarTime } from './algorithms/sidebar.js'
+import { resolveThreadAvatar } from './algorithms/agent-persona.js'
 
 const clone = id => get(id).content.cloneNode(true)
 export function projectMark(project) {
@@ -12,19 +13,12 @@ export function projectMark(project) {
   return badge
 }
 
-function providerStack(item, state) {
-  const stack = element('span', '', 'thread-providers')
-  const providers = new Set([...(item.usedProviders || []), item.lastProvider])
-  providers.delete(item.provider)
-  providers.add(item.provider)
-  for (const id of providers) {
-    const driver = state.providers?.[id]?.driver || id
-    if (!Object.hasOwn(providerLabel, driver)) continue
-    const icon = clone('sidebar-' + driver)
-    icon.firstElementChild.title = state.providers?.[id]?.name || providerLabel[id] || id
-    stack.append(icon)
-  }
-  return stack
+function threadAvatar(threadId) {
+  const slot = element('span', '', 'thread-avatar')
+  slot.dataset.character = resolveThreadAvatar(threadId)
+  slot.setAttribute('aria-hidden', 'true')
+  slot.append(element('span', '', 'agent-avatar-art'))
+  return slot
 }
 
 export function updateClock(node, now) {
@@ -79,7 +73,6 @@ export function threadItem(entry, view, open, settle, issue) {
   if (pending) row.classList.add('has-draft')
   if (selected) button.setAttribute('aria-current', 'page')
   const title = item.title || t('header.newSession')
-  const device = view.state.deviceName || t('details.localDevice')
   button.title = [title, project.path, item.branch, item.worktreePath, view.state.providers?.[item.provider]?.name || providerLabel[item.provider] || item.provider, statusLabel[item.status]].filter(Boolean).join(' · ')
   const top = element('span', '', 'thread-meta')
   if (pending) {
@@ -97,22 +90,8 @@ export function threadItem(entry, view, open, settle, issue) {
     top.append(mark)
   }
   top.append(timestamp(entry, view.failed.includes(item.id)))
-  button.append(top)
+  button.append(threadAvatar(item.id), top)
   if (!settled) button.append(name)
-  if (!draft && !settled) {
-    const bottom = element('span', '', 'thread-environment')
-    bottom.append(clone('sidebar-laptop'), element('span', device, 'truncate'))
-    if (item.worktreePath && !project.scratch) {
-      const tree = element('span', '', 'worktree-indicator')
-      tree.title = [item.worktreeCleaned && t('sidebar.worktreeCleaned'), item.branch, item.worktreePath].filter(Boolean).join(' · ')
-      tree.classList.toggle('cleaned', !!item.worktreeCleaned)
-      tree.setAttribute('aria-label', t('sidebar.worktreeLabel', { detail: tree.title }))
-      tree.append(clone('worktree-icon'))
-      bottom.append(tree)
-    }
-    bottom.append(providerStack(item, view.state))
-    button.append(bottom)
-  }
   button.addEventListener('click', () => open(project.id, item.id))
   row.append(button)
   if (view.state.supportsSettlement && !item.background && !draft && ['completed','failed','cancelled','unknown'].includes(item.status)) {

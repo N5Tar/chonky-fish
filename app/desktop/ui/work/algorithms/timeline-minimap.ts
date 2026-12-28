@@ -74,6 +74,22 @@ export function resolveTimelineMinimapHasPersistentGutter(sideGutter: number): b
 const TIMELINE_MINIMAP_HIT_STRIP_LEFT = 32;
 const TIMELINE_MINIMAP_HIT_STRIP_MAX_WIDTH = 40;
 const TIMELINE_MINIMAP_NAVIGATION_REACH = 14;
+const TIMELINE_MINIMAP_EXPANDED_STRIP_WIDTH = 24;
+const TIMELINE_MINIMAP_COMPACT_GUTTER = 8;
+
+export function resolveTimelineMinimapAvailableGutter(
+  columnLeftGap: number,
+  outsideAvatarGutter = 0,
+): number {
+  const gap = Number.isFinite(columnLeftGap) ? Math.max(0, columnLeftGap) : 0;
+  const reserved = Number.isFinite(outsideAvatarGutter) ? Math.max(0, outsideAvatarGutter) : 0;
+  const available = Math.max(0, gap - reserved);
+  // Keep compact non-persistent edge mode until the expanded hover strip clears the outside avatar.
+  if (reserved > 0 && available < TIMELINE_MINIMAP_HIT_STRIP_LEFT + TIMELINE_MINIMAP_EXPANDED_STRIP_WIDTH) {
+    return Math.min(available, TIMELINE_MINIMAP_COMPACT_GUTTER);
+  }
+  return available;
+}
 
 export function resolveTimelineMinimapHitStrip(measuredSideGutter: number) {
   const sideGutter = Number.isFinite(measuredSideGutter)

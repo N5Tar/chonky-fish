@@ -2957,3 +2957,90 @@ test('子智能体持久化 roleId 经 store 投影为 agentRole，空角色不�
   assert.deepEqual(projected.map(m => resolveAgentPersona(m).character), ['starfish', 'headphones', 'shark', 'starfish'])
   assert.equal(resolveAgentPersona(projected[3]).role, null)
 })
+
+test('startTurn 与 followUp 支持可选 expectedDraft：严格校验、原子比较、兼容旧路径与幂等重放', async t => {
+  const { request, thread, create, calls } = fixture(t)
+  const threadId = create()
+
+  // 旧请求未带 expectedDraft 时仍须严格匹配已保存正文，禁止放宽旧接口。
+  request('startTurn', { threadId, inputId: randomUUID(), draft: '未保存直发' }, false)
+  assert.equal(thread(threadId).draft, '')
+  assert.equal(calls.length, 0)
+
+  // expectedDraft 严格校验类型、长度、NUL、孤立代理及不允许的命令。
+  const invalidValues = [null, 123, true, {}, [], 'x'.repeat(DESKTOP.work.maxDraftChars + 1), 'a\0b', '\ud800']
+  for (const expectedDraft of invalidValues) {
+    request('startTurn', { threadId, inputId: randomUUID(), draft: '合法正文', expectedDraft }, false)
+  }
+  request('startTurn', { threadId, inputId: randomUUID(), draft: '合法正文', expectedDraft: '', extra: 'no' }, false)
+  assert.equal(calls.length, 0)
+
+  // expectedDraft 空串有效：单次请求接受新正文并清空原草稿。
+  const firstInputId = randomUUID()
+  const first = request('startTurn', { threadId, inputId: firstInputId, draft: '首条快发', expectedDraft: '' })
+  assert.equal(thread(threadId).draft, '')
+  assert.equal(thread(threadId).messages.at(-1).text, '首条快发')
+  // 幂等重放同 inputId + 同 draft 成功，不重复启动；不同 draft 拒绝；新 inputId + 旧 expectedDraft 拒绝。
+  assert.equal(request('startTurn', { threadId, inputId: firstInputId, draft: '首条快发', expectedDraft: '' }).turnId, first.turnId)
+  request('startTurn', { threadId, inputId: firstInputId, draft: '改了正文', expectedDraft: '' }, false)
+  await setImmediate()
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].text, '首条快发')
+
+  // 运行中 followUp 支持 expectedDraft（空串 + 非空原稿 + 旧路径拒绝 + 严格校验 + 幂等）。
+  const turnId = first.turnId
+  request('followUp', { threadId, turnId, inputId: randomUUID(), draft: '旧追问未存', mode: 'steer' }, false)
+  for (const expectedDraft of invalidValues) {
+    request('followUp', { threadId, turnId, inputId: randomUUID(), draft: '合法追问', mode: 'steer', expectedDraft }, false)
+  }
+  const steerCalls = []
+  calls[0].onSteerReady((...args) => steerCalls.push(args))
+  const followId1 = randomUUID()
+  request('followUp', { threadId, turnId, inputId: followId1, draft: '快发插话', mode: 'steer', expectedDraft: '' })
+  assert.equal(thread(threadId).draft, '')
+  assert.equal(steerCalls.length, 1)
+  assert.deepEqual(steerCalls[0], [followId1, '快发插话'])
+  // 幂等重放（steering 仍在 followUp 表）。
+  request('followUp', { threadId, turnId, inputId: followId1, draft: '快发插话', mode: 'steer', expectedDraft: '' })
+  request('followUp', { threadId, turnId, inputId: followId1, draft: '不同插话', mode: 'steer', expectedDraft: '' }, false)
+  calls[0].onEvent({ type: 'steered', id: followId1 })
+  // 幂等重放（已写入 message 表）。
+  request('followUp', { threadId, turnId, inputId: followId1, draft: '快发插话', mode: 'steer', expectedDraft: '' })
+  assert.equal(thread(threadId).messages.filter(m => m.id === followId1).length, 1)
+
+  // 非空原稿：过期 expectedDraft 拒绝且带 STALE_DRAFT、原稿与 followUp 不变；匹配后受理并清草稿；无效引用原子回滚。
+  request('saveDraft', { threadId, draft: '已保存原稿' })
+  const staleFollow = request('followUp', { threadId, turnId, inputId: randomUUID(), draft: '新排队', mode: 'queue', expectedDraft: '过期原稿' }, false)
+  assert.equal(staleFollow.code, 'STALE_DRAFT')
+  assert.equal(thread(threadId).draft, '已保存原稿')
+  assert.equal(thread(threadId).followUps.length, 0)
+  const badReply = encodeDraft('带坏引用', [], { messageId: randomUUID(), text: '不存在', agents: [] })
+  const badFollow = request('followUp', { threadId, turnId, inputId: randomUUID(), draft: badReply, mode: 'queue', expectedDraft: '已保存原稿' }, false)
+  assert.equal('code' in badFollow, false)
+  assert.equal(thread(threadId).draft, '已保存原稿')
+  const followId2 = randomUUID()
+  request('followUp', { threadId, turnId, inputId: followId2, draft: '新排队', mode: 'queue', expectedDraft: '已保存原稿' })
+  assert.equal(thread(threadId).draft, '')
+  assert.deepEqual(thread(threadId).followUps.map(item => [item.id, item.text, item.state]), [[followId2, '新排队', 'queued']])
+  request('manageFollowUp', { threadId, turnId, inputId: followId2, action: 'remove' })
+
+  calls[0].finish()
+  await setImmediate()
+  // retryTurn 不接受 expectedDraft；失败/完成后非空原稿 startTurn 拒绝过期值并返回 STALE_DRAFT，旧请求与模型不符不返回 code。
+  request('retryTurn', { threadId, turnId, expectedDraft: '' }, false)
+  request('saveDraft', { threadId, draft: '第二轮原稿' })
+  const staleStart = request('startTurn', { threadId, inputId: randomUUID(), draft: '第二轮新稿', expectedDraft: '' }, false)
+  assert.equal(staleStart.code, 'STALE_DRAFT')
+  const oldStart = request('startTurn', { threadId, inputId: randomUUID(), draft: '第二轮新稿' }, false)
+  assert.equal('code' in oldStart, false)
+  const modelMismatch = request('startTurn', { threadId, inputId: randomUUID(), draft: '第二轮新稿', expectedDraft: '第二轮原稿', expectedModel: 'other' }, false)
+  assert.equal('code' in modelMismatch, false)
+  assert.equal(thread(threadId).draft, '第二轮原稿')
+  request('startTurn', { threadId, inputId: randomUUID(), draft: '第二轮新稿', expectedDraft: '第二轮原稿' })
+  assert.equal(thread(threadId).draft, '')
+  await setImmediate()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].text, '第二轮新稿')
+  calls[1].finish()
+  await setImmediate()
+})

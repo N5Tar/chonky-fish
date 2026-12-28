@@ -16,6 +16,7 @@ import { createUsage } from './usage.jsx'
 import { createWorkSettings } from './settings.js'
 import { createFollowUpControls } from './follow-ups.js'
 import { createWorkspace } from './workspace.js'
+import { isSendStartLayoutOnly } from './algorithms/send-start-render.js'
 import { workLaunchState } from '../welcome/algorithms/choreography.js'
 import { createInspector } from './inspector.jsx'
 import { installLinkTooltip } from './link-tooltip.js'
@@ -30,7 +31,7 @@ document.addEventListener('keydown', event => {
 const inspector = createInspector()
 const tones = { starting: 'is-accent', running: 'is-accent', waiting: 'is-warn', completed: 'is-ok', failed: 'is-danger', unknown: 'is-warn' }
 let lastSelection = window.initialWorkSelection
-let lastThread = null, lastApprovals = '', composing = false
+let lastThread = null, lastApprovals = '', lastTimeline = null, composing = false
 const settledRetention = globalThis.__SETTLED_RETENTION__
 const workspace = createWorkspace({
   post: message => bridge.postMessage(message),
@@ -39,7 +40,7 @@ const workspace = createWorkspace({
   maxDraftChars: get('draft').maxLength,
   maxTitleChars: __WORK_TITLE_CHARS__,
   settledRetention,
-  changed: render,
+  changed: reason => render(reason, true),
 })
 const timeline = createTimeline(render, workspace.readStep, workspace.readAgent, inspector.close, workspace.history, {
   fork: id => workspace.action('forkThread', id),
@@ -296,7 +297,7 @@ function renderControls(view) {
   get('cancel').onclick = () => workspace.action('cancel', { threadId: thread?.id, turnId: thread?.turnId })
 }
 
-function render(reason) {
+function render(reason, fromWorkspace = false) {
   const view = workspace.view()
   syncLocale(view.state)
   const { ready, busy, project, thread, draft, disconnected } = view
@@ -370,7 +371,27 @@ function render(reason) {
   // Restore the thread's panel width before measuring wrapped messages.
   inspector.sync(view, cwd, issues.pageId)
   background.sync(view)
-  timeline.show(thread, view.state, cwd, view.forking, view.canRetry)
+  const nextTimeline = {
+    fromWorkspace,
+    reason,
+    ready,
+    disconnected,
+    sending: view.sending,
+    thread,
+    threads: view.state.threads,
+    messages: thread?.messages,
+    status: thread?.status,
+    turnId: thread?.turnId,
+    issues: view.state.issues,
+    providers: view.state.providers,
+    cwd,
+    locale: currentLocale(),
+    forking: view.forking,
+    canRetry: view.canRetry,
+  }
+  const layoutOnly = isSendStartLayoutOnly(lastTimeline, nextTimeline)
+  timeline.show(thread, view.state, cwd, view.forking, view.canRetry, layoutOnly)
+  lastTimeline = nextTimeline
   if (thread?.unread) markVisibleRead()
   const inIssue = !get('issuePage').hidden
   details.sync(inIssue ? { ...view, ready: false } : view)
@@ -455,7 +476,7 @@ get('draft').addEventListener('keydown', event => {
     if (!event.repeat) composer.submit(event.metaKey)
   }
 })
-get('save').addEventListener('click', () => workspace.save())
+get('save').addEventListener('click', () => workspace.save(undefined, workspace.view().conflict))
 get('send').addEventListener('click', event => composer.submit(event.metaKey))
 window.addEventListener('pagehide', event => {
   composer.flush()

@@ -12,7 +12,7 @@ import { minimapViewport } from './algorithms/timeline-minimap.ts'
 import { foldTurns } from './algorithms/turn-fold.js'
 import { forkRows } from './algorithms/fork-rows.js'
 import { resolveThreadAvatar } from './algorithms/agent-persona.js'
-import { messageSpeaker, messageSpeakerSignature } from './algorithms/message-speaker.js'
+import { messageSpeakerSignature, resolveMessageAvatarLayout, resolveMessageSpeakers } from './algorithms/message-speaker.js'
 import { forkDivider } from './fork-divider.jsx'
 import { createActivity, compactionRow, diffHeading, turnFoldRow, workingRow, thinkingRow } from './activity.js'
 export { element, patch } from './elements.js'
@@ -31,6 +31,15 @@ export const statusLabel = new Proxy({}, {
 })
 
 function ownerAvatarIcon() {
+  const source = get('companion')?.querySelector('img')?.getAttribute('src')
+  if (source) {
+    const img = document.createElement('img')
+    img.src = source
+    img.alt = ''
+    img.setAttribute('aria-hidden', 'true')
+    img.draggable = false
+    return img
+  }
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   const path = document.createElementNS(svg.namespaceURI, 'path')
   svg.setAttribute('viewBox', '0 0 24 24')
@@ -41,14 +50,22 @@ function ownerAvatarIcon() {
 }
 
 function applyMessageAvatar(row, slot, speaker) {
+  for (const attr of ['data-character', 'data-role', 'data-variant']) {
+    slot.removeAttribute(attr)
+  }
+  if (!speaker) {
+    row.classList.remove('has-avatar', 'is-continued')
+    row.removeAttribute('data-speaker')
+    slot.className = 'msg-avatar'
+    slot.setAttribute('aria-hidden', 'true')
+    slot.replaceChildren()
+    return
+  }
   row.classList.add('has-avatar')
   row.classList.toggle('is-continued', Boolean(speaker.continued))
   row.dataset.speaker = speaker.kind
   slot.className = 'msg-avatar is-' + speaker.kind
   slot.setAttribute('aria-hidden', 'true')
-  for (const attr of ['data-character', 'data-role', 'data-variant']) {
-    slot.removeAttribute(attr)
-  }
   if (speaker.character) slot.dataset.character = speaker.character
   if (speaker.kind === 'agent' && speaker.persona) {
     slot.dataset.variant = String(speaker.persona.variant)
@@ -64,7 +81,16 @@ function applyMessageAvatar(row, slot, speaker) {
 
 function createRow(message, position, review, speaker) {
   if (message.role === 'fork' || message.role === 'fork-handoff') return forkDivider(position.responses.openThread)
-  if (message.role === 'turn-fold') return turnFoldRow(message.id, position.toggleFold)
+  if (message.role === 'turn-fold') {
+    const fold = turnFoldRow(message.id, position.toggleFold)
+    applyMessageAvatar(fold.row, fold.avatarSlot, speaker)
+    return {
+      row: fold.row,
+      hasAvatar: true,
+      updateAvatar: next => applyMessageAvatar(fold.row, fold.avatarSlot, next),
+      update: fold.update,
+    }
+  }
   if (message.role === 'agents') return position.agentCard(position)
   if (message.role === 'activity') return createActivity(position)
   if (message.role === 'compaction') return compactionRow()
@@ -139,14 +165,15 @@ function reconcile(container, entries, thread, messages, position, review, cwd, 
   const live = ['starting', 'running', 'cancelling'].includes(thread?.status)
   const threadAvatar = threadId ? resolveThreadAvatar(threadId) : ''
   const speakerContext = position?.persona ? { persona: position.persona, threadAvatar } : { threadAvatar }
+  const speakers = resolveMessageSpeakers(messages, speakerContext)
   for (let index = 0; index < messages.length; index++) {
     const item = messages[index]
-    const speaker = messageSpeaker(item, index > 0 ? messages[index - 1] : null, speakerContext)
+    const speaker = speakers[index]
     const speakerSignature = messageSpeakerSignature(speaker)
     let entry = entries.get(item.id)
     const last = entry?.message
     const streaming = live && item.role === 'assistant' && index === messages.length - 1
-    if (!last || item.role !== last.role || Boolean(entry.hasAvatar) !== Boolean(speaker)) {
+    if (!last || item.role !== last.role || Boolean(entry.hasAvatar) !== (item.role === 'turn-fold' || Boolean(speaker))) {
       if (entry?.row === node) node = node.nextSibling
       entry?.dispose?.()
       entry?.row.remove()
@@ -204,6 +231,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
   const latest = get('latest')
   const bottom = () => feed.scrollHeight - feed.clientHeight - feed.scrollTop < 20
   let current, position, cwd, visible = [], restored = false
+  let lastLayout = 'inline', lastFull = false, lastNarrow = false
 
   const agents = createAgentView(readAgent, (feed, view, items) => {
     reconcile(feed, view.entries, view.item, activityRows(items), view, false, cwd, current)
@@ -336,7 +364,34 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     frame = requestAnimationFrame(pulse)
   }
 
-  function show(thread, state, directory, forking, canRetry) {
+  function syncAvatarLayout() {
+    if (messages.hidden || !feed.clientWidth) return false
+    const feedRect = feed.getBoundingClientRect()
+    const colRect = messages.getBoundingClientRect()
+    const leftGap = colRect.left - feedRect.left
+    const rightGap = feedRect.left + feed.clientWidth - colRect.right
+    const gutter = parseFloat(getComputedStyle(messages).getPropertyValue('--msg-avatar-gutter')) || 0
+    // 头像外侧仍要留出紧凑索引的 8px 热区，右侧也与滚动条留出间距。
+    const edge = 8
+    const nextLayout = resolveMessageAvatarLayout(leftGap - edge, rightGap - edge, gutter)
+    if (messages.dataset.avatarLayout === nextLayout) return false
+    messages.dataset.avatarLayout = nextLayout
+    return true
+  }
+
+  function show(thread, state, directory, forking, canRetry, layoutOnly = false) {
+    if (layoutOnly && position && thread?.id === current && narrow.matches === lastNarrow) {
+      conversation = thread
+      cwd = directory
+      agents.sync(thread)
+      restored = false
+      if (!thread?.isDraft && !lastFull) {
+        if (syncAvatarLayout()) minimap.refresh()
+        restore()
+      }
+      if (lastLayout !== 'inline') changes.scrollTop = position.reviewTop
+      return
+    }
     const { threads } = state
     conversation = thread
     restored = false
@@ -372,12 +427,16 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
         })
       }
     }
+    const isNarrow = narrow.matches
     const layout = diffs.length ? position.layout : 'inline'
-    const full = layout === 'full' || (layout === 'split' && narrow.matches)
+    const full = layout === 'full' || (layout === 'split' && isNarrow)
+    lastLayout = layout
+    lastFull = full
+    lastNarrow = isNarrow
     get('layouts').hidden = !diffs.length
     for (const button of buttons) {
       const active = button.dataset.layout === (full ? 'full' : layout)
-      button.hidden = narrow.matches && button.dataset.layout === 'split'
+      button.hidden = isNarrow && button.dataset.layout === 'split'
       button.classList.toggle('is-active', active)
       button.setAttribute('aria-pressed', String(active))
     }
@@ -398,8 +457,10 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
         ? { ...item, issue } : item)
       reconcile(messages, rows, thread, visible, position, false, cwd)
       toolbar.syncPublication()
+      const layoutChanged = syncAvatarLayout()
       restore()
       minimap.update(visible, thread)
+      if (layoutChanged) minimap.refresh()
     }
     if (layout !== 'inline') {
       reconcile(changes, reviewRows, thread, diffs, position, true)
@@ -416,8 +477,10 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
   latest.addEventListener('click', toEnd)
   feed.addEventListener('scroll', trackScroll)
   function followLayout() {
+    const layoutChanged = syncAvatarLayout()
     trackScroll()
     restore()
+    if (layoutChanged) minimap.refresh()
   }
   const resize = new ResizeObserver(followLayout)
   resize.observe(feed)

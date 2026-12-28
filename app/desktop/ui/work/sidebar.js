@@ -31,6 +31,7 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
   const restore = get('restoreIssueFilters')
   let priorFilters
   let limit = Number(list.dataset.page), last = '', selected, timer
+  let listDisabled = null, menuDisabled = null, optionButtons = []
 
   function close() {
     menu.hidden = true
@@ -159,6 +160,7 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
       current?.scrollIntoView({ block: 'nearest' })
     }
     selected = view.thread?.id
+    listDisabled = !view.ready || view.busy
     tick()
   }
 
@@ -186,10 +188,18 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
     return button
   }
 
+  function syncOptionDisabled(disabled) {
+    for (const entry of optionButtons) entry.button.disabled = disabled || entry.locked
+    get('addProject').disabled = disabled
+    menuDisabled = disabled
+  }
+
   function renderOptions(view) {
     const match = sidebarFilter(filter.value)
     const options = get('scopeOptions')
     const rows = document.createDocumentFragment()
+    const disabled = !view.ready || view.busy
+    const buttons = []
     if (!filter.value.trim()) rows.append(projectOption(null, !scope.size))
     for (const project of view.state.projects) {
       if (!match([project.name, project.path])) continue
@@ -197,22 +207,27 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
       const row = element('div', '', 'scope-row')
       const locked = view.state.threads.some(t => t.projectId === id &&
         (!!t.background || ['starting', 'running', 'waiting', 'cancelling'].includes(t.status)))
-      const disabled = !view.ready || view.busy
-      row.append(projectOption(project, scope.has(id)),
-        projectAction('project-new', t('sidebar.newThreadInProject', { name }), 'new', disabled || !!project.unavailable, () => {
-          if (scope.size && !scope.has(id)) scope.clear()
-          newSession(id)
-        }))
-      if (!project.scratch) row.append(
-        projectAction('project-remove', t('sidebar.removeNamedProject', { name }), 'remove', disabled || locked, () => {
+      const create = projectAction('project-new', t('sidebar.newThreadInProject', { name }), 'new', disabled || !!project.unavailable, () => {
+        if (scope.size && !scope.has(id)) scope.clear()
+        newSession(id)
+      })
+      buttons.push({ button: create, locked: !!project.unavailable })
+      row.append(projectOption(project, scope.has(id)), create)
+      if (!project.scratch) {
+        const remove = projectAction('project-remove', t('sidebar.removeNamedProject', { name }), 'remove', disabled || locked, () => {
           close()
           workspace.action('removeProject', id)
-        }))
+        })
+        buttons.push({ button: remove, locked })
+        row.append(remove)
+      }
       rows.append(row)
     }
     if (!rows.childElementCount) rows.append(element('p', t('sidebar.projectNotFound')))
     options.replaceChildren(rows)
-    get('addProject').disabled = !view.ready || view.busy
+    optionButtons = buttons
+    get('addProject').disabled = disabled
+    menuDisabled = disabled
   }
 
   function sync(view) {
@@ -220,17 +235,26 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
     if (!state.issues) restore.hidden = true
     for (const id of scope) if (!state.projects.some(p => p.id === id)) scope.delete(id)
     if (selected !== thread?.id && scope.size && !scope.has(view.project?.id)) scope.clear()
+    const disabled = !ready || busy
     get('choose').classList.toggle('filtered', !!scope.size)
-    get('choose').disabled = !ready || busy
+    get('choose').disabled = disabled
     get('new').disabled = !ready
     // Streaming output changes messages constantly, but rarely changes a row.
-    const key = JSON.stringify([currentLocale(), ready, busy, thread?.id, view.failed, view.drafts, state.deviceName, get('issuePage').hidden,
+    // Busy only toggles action disabled states; patch them in place instead of rebuilding rows.
+    const key = JSON.stringify([currentLocale(), ready, thread?.id, view.failed, view.drafts, state.deviceName, get('issuePage').hidden,
       state.supportsSettlement, state.issues, state.projects, state.threads.filter(t => !t.isDraft).map(t => [
         t.id, t.projectId, t.title, t.provider, t.lastProvider, t.usedProviders, t.status, t.unread, t.approvals?.length,
         !!t.background, t.backgroundWaiting, t.backgroundHolding, t.backgroundStopping,
         t.worktreePath, t.branch, t.preparingWorktree, t.worktreeCleaned, t.updatedAt, t.startedAt, t.settledAt, !!t.draft?.trim(),
       ])])
-    if (last === key) return
+    if (last === key) {
+      if (listDisabled !== disabled) {
+        listDisabled = disabled
+        for (const button of rows.querySelectorAll('.settle-thread')) button.disabled = disabled
+      }
+      if (!menu.hidden && menuDisabled !== disabled) syncOptionDisabled(disabled)
+      return
+    }
     last = key
     if (!menu.hidden) renderOptions(view)
     renderList(view)

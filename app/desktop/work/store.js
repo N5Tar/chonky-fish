@@ -77,7 +77,7 @@ function validField(key, value, request) {
   if (key === 'branch') return value.length <= limits.maxPathChars && value.isWellFormed() &&
     !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)
   if (key === 'previousThreadId' && !value) return true
-  if (key === 'draft' || key === 'path') return true
+  if (key === 'draft' || key === 'expectedDraft' || key === 'path') return true
   if (key === 'model' || key === 'expectedModel') return value === '' || isModelId(value)
   if (key === 'effort' || key === 'expectedEffort') return value === '' || isEffort(value)
   return identifier(value)
@@ -88,6 +88,9 @@ function validate(request) {
   if (request.type === 'startTurn' || request.type === 'retryTurn') {
     keys = keys.concat(['expectedProvider', 'expectedProjectId', 'expectedModel', 'expectedEffort', 'expectedWorkspaceId']
       .filter(key => Object.hasOwn(request, key)))
+  }
+  if ((request.type === 'startTurn' || request.type === 'followUp') && Object.hasOwn(request, 'expectedDraft')) {
+    keys = keys.concat('expectedDraft')
   } else if (request.type === 'issues' && Object.hasOwn(request, 'threadId')) {
     keys = keys.concat('threadId')
   } else if (request.type === 'deleteThread' && request.deleteWorktree === true) {
@@ -105,8 +108,10 @@ function validate(request) {
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(request.threadId)) {
     reject('草稿标识无效。')
   }
-  if ('draft' in request && (request.draft.length > limits.maxDraftChars || request.draft.includes('\0') || !request.draft.isWellFormed())) {
-    reject('草稿过长或包含无效字符。')
+  for (const field of ['draft', 'expectedDraft']) {
+    if (field in request && (request[field].length > limits.maxDraftChars || request[field].includes('\0') || !request[field].isWellFormed())) {
+      reject('草稿过长或包含无效字符。')
+    }
   }
 }
 
@@ -750,7 +755,11 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       after?.()
       return result
     } catch (error) {
-      return { requestId, ok: false, error: error instanceof WorkError ? error.message : '无法访问本机工作记录。' }
+      return {
+        requestId, ok: false,
+        error: error instanceof WorkError ? error.message : '无法访问本机工作记录。',
+        ...(error instanceof WorkError && error.code === 'STALE_DRAFT' && { code: 'STALE_DRAFT' }),
+      }
     }
   }
   const retention = startSettledRetention({

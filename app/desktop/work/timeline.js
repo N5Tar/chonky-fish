@@ -84,7 +84,7 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     return start({ ...request, inputId: randomUUID(), draft: historyBody.get(input.seq).text }, true)
   }
 
-  function start({ threadId, inputId, draft, expectedProvider, expectedProjectId, expectedModel, expectedEffort, expectedWorkspaceId }, preserveDraft = false, wake, source = 'workbench') {
+  function start({ threadId, inputId, draft, expectedDraft, expectedProvider, expectedProjectId, expectedModel, expectedEffort, expectedWorkspaceId }, preserveDraft = false, wake, source = 'workbench') {
     const acceptedSource = normalizeTurnSource(source)
     // The draft may change between the native snapshot and acceptance.
     const thread = db.prepare('SELECT * FROM thread WHERE id=?').get(threadId)
@@ -101,7 +101,13 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     if (db.prepare('SELECT 1 FROM followUp WHERE id=? UNION ALL SELECT 1 FROM message WHERE id=?').get(inputId, inputId)) {
       reject('此发送标识已用于其他输入。')
     }
-    if (!draft.trim() || (!preserveDraft && (thread.draft !== draft || follow.editing(threadId)))) reject('草稿已变化，请核对后重新发送。')
+    const expected = expectedDraft === undefined ? draft : expectedDraft
+    if (!draft.trim() || (!preserveDraft && (thread.draft !== expected || follow.editing(threadId)))) {
+      if (expectedDraft !== undefined && thread.draft !== expectedDraft) {
+        reject('草稿已变化，请核对后重新发送。', 'STALE_DRAFT')
+      }
+      reject('草稿已变化，请核对后重新发送。')
+    }
     // A background completion belongs to its original CLI. A new picker
     // selection applies to the next user message, including queued input.
     const { provider, model, effort, agyPermission } = wake ?? thread

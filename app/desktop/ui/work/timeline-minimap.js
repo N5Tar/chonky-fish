@@ -5,6 +5,7 @@ import { minimapItems, minimapPreview } from './algorithms/minimap-items.ts'
 import { forwardWheelToTimeline, stopGlide } from './algorithms/timeline-minimap-wheel.ts'
 import {
   TIMELINE_MINIMAP_MIN_ITEMS, isTimelineMinimapTurnVisible, minimapViewport, minimapTarget,
+  resolveTimelineMinimapAvailableGutter,
   resolveTimelineMinimapCurrentIndex, resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapHeightStyle, resolveTimelineMinimapHitStrip, resolveTimelineMinimapIndexFromPointer,
   resolveTimelineMinimapNavigationInteractive, resolveTimelineMinimapTopPercent,
@@ -51,12 +52,16 @@ export function createTimelineMinimap(root, feed, messages, history) {
     const viewport = feed.getBoundingClientRect()
     const column = messages.hidden ? document.getElementById('composer') : messages
     const gap = column.getBoundingClientRect().left - viewport.left
+    const outsideAvatarGutter = !messages.hidden && messages.dataset.avatarLayout === 'outside'
+      ? (parseFloat(getComputedStyle(messages).getPropertyValue('--msg-avatar-gutter')) || 0)
+      : 0
+    const sideGutter = resolveTimelineMinimapAvailableGutter(gap, outsideAvatarGutter)
     const range = minimapViewport(messages.childElementCount, i => messages.children[i].getBoundingClientRect(), viewport)
     current = resolveTimelineMinimapCurrentIndex({ visibleStart: range.current, visibleEnd: range.end, rowIndices: indices })
     const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 1
-    const { left, width } = resolveTimelineMinimapHitStrip(gap)
+    const { left, width } = resolveTimelineMinimapHitStrip(sideGutter)
     root.style.height = viewport.height + 'px'
-    root.dataset.persistentGutter = resolveTimelineMinimapHasPersistentGutter(gap)
+    root.dataset.persistentGutter = resolveTimelineMinimapHasPersistentGutter(sideGutter)
     rail.style.left = left + 'px'
     rail.style.width = width + 'px'
     rail.classList.toggle('compact', !resolveTimelineMinimapNavigationInteractive(width))
@@ -227,5 +232,5 @@ export function createTimelineMinimap(root, feed, messages, history) {
   const observer = new ResizeObserver(schedule)
   observer.observe(feed)
   observer.observe(messages)
-  return { update, revealRow, navigating: () => navigating }
+  return { update, refresh, revealRow, navigating: () => navigating }
 }

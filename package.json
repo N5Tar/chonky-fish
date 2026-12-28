@@ -35,7 +35,7 @@
     "check:changed": "node scripts/quality/check.mjs changed",
     "check:pr": "node scripts/quality/check.mjs pr",
     "test:quality": "node --test scripts/quality/tests/select-tests.test.mjs scripts/quality/tests/lint.test.mjs scripts/quality/tests/check.test.mjs scripts/quality/tests/pre-commit.test.mjs",
-    "test:work-ui": "node app/desktop/ui/work/tests/run-browser-dock.mjs && node app/desktop/ui/work/tests/run-work.mjs && node app/desktop/ui/work/tests/run-visual-blocks.mjs",
+    "test:work-ui": "node app/desktop/ui/work/tests/run-browser-dock.mjs && node app/desktop/ui/work/tests/run-work.mjs && node app/desktop/ui/work/tests/run-send-start-render.mjs && node app/desktop/ui/work/tests/run-visual-blocks.mjs && node app/desktop/ui/work/tests/run-thread-avatars.mjs",
     "test:desktop:local": "node app/desktop/tests/run-pi-host.mjs && node app/desktop/tests/run-companion-prompt.mjs && node app/desktop/tests/run-runtime.mjs && node app/desktop/tests/run-tools.mjs && node app/desktop/tests/run-abs-proactive.mjs && node app/desktop/tests/run-memory-events.mjs && npm run test:memory:runtime && node app/desktop/tests/run-settings-voice-tasks.mjs && node app/desktop/tests/run-pages.mjs && node app/desktop/tests/run-page.mjs",
     "build": "node app/dsh/build.mjs",
     "build:macos": "node app/macos/build.mjs",

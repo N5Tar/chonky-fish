@@ -59,12 +59,12 @@
   key(draft, 'Enter', { metaKey: true })
   check(!window.calls.length, 'sent during IME composition')
   draft.dispatchEvent(new CompositionEvent('compositionend'))
+  const activeRow = query('#projects .thread[aria-current]')
   key(draft, 'Enter', { metaKey: true })
-  const save = next('saveDraft')
-  a.draft = save.draft
-  reply(save)
   const start = next('startTurn')
-  check(start.draft === '整理访谈' && start.threadId === a.id, 'wrong thread or draft')
+  check(activeRow && activeRow === query('#projects .thread[aria-current]'), 'sending rebuilt the sidebar')
+  check(start.draft === '整理访谈' && start.threadId === a.id && start.expectedDraft === '' && !window.calls.length,
+    'wrong thread, draft or unexpected save before fast startTurn')
   const injection = '<img src="https://example.invalid" onerror="alert(1)"><button>允许</button>'
   const user = { id: 'u', role: 'user', text: start.draft }
   const replyText = { id: 'r', role: 'assistant', text: injection }
@@ -79,16 +79,31 @@
       'steer did not replace stop')
     check(key(draft, 'Enter', { shiftKey: true }) && !window.calls.length, 'line break sent a steer')
     key(draft, 'Enter', { metaKey: mode === 'queue' })
-    const save = next('saveDraft')
-    a.draft = save.draft
-    reply(save)
     const extra = next('followUp')
-    check(extra.turnId === 't' && extra.threadId === a.id && extra.draft === a.draft && extra.mode === mode,
-      'wrong follow-up mode or target')
+    check(extra.turnId === 't' && extra.threadId === a.id && extra.draft === '补充 ' + mode &&
+      extra.mode === mode && extra.expectedDraft === '' && !window.calls.length,
+      'wrong follow-up mode, target or unexpected save before fast followUp')
+    if (mode === 'steer') {
+      draft.value = '在途继续输入'
+      draft.dispatchEvent(new Event('input'))
+    }
     a.followUps = [{ id: extra.inputId, text: extra.draft, state: mode === 'queue' ? 'queued' : 'steering' }]
     a.draft = ''
     reply(extra)
-    check(!draft.value && !get('followUps').hidden && get('followUps').textContent.includes(extra.draft), 'missing pending input')
+    if (mode === 'steer') {
+      check(draft.value === '在途继续输入' && !get('followUps').hidden && get('followUps').textContent.includes(extra.draft),
+        'continued typing lost during fast followUp')
+      key(draft, 'Enter', { metaKey: true })
+      const second = next('followUp')
+      check(second.turnId === 't' && second.draft === '在途继续输入' && second.mode === 'queue' &&
+        second.expectedDraft === '' && !window.calls.length, 'second fast followUp failed after continued typing')
+      a.followUps.push({ id: second.inputId, text: second.draft, state: 'queued' })
+      a.draft = ''
+      reply(second)
+      check(!draft.value, 'second fast followUp did not clear draft')
+    } else {
+      check(!draft.value && !get('followUps').hidden && get('followUps').textContent.includes(extra.draft), 'missing pending input')
+    }
     if (mode === 'queue') {
       key(draft, 'ArrowUp', { altKey: true })
       const edit = next('manageFollowUp')
@@ -134,7 +149,7 @@
     get('messages').textContent.includes('允许') && !get('messages').textContent.includes('onerror'), 'message injection')
   const checkMessageEdges = layout => {
     const card = query('#composer .cf-card').getBoundingClientRect()
-    const assistant = query('#messages .message:not(.user) > .body').getBoundingClientRect()
+    const assistant = query('#messages .message:not(.user) > .msg-main > .body').closest('.message').getBoundingClientRect()
     const bubble = query('#messages .message.user').getBoundingClientRect()
     check(card.width > 0 && Math.abs(assistant.left - card.left) < 1 && Math.abs(assistant.right - card.right) < 1 &&
       Math.abs(bubble.right - card.right) < 1, layout + ' messages misaligned with composer')
@@ -214,7 +229,7 @@
   check(progress.offsetHeight, 'preview not restored')
   const comment = { id: 'comment', turnId: 't', role: 'assistant', provider: 'agy', status: 'start', text: '进度报告' }
   push({ messages: [user, ...batch, thought, comment, { ...comment, id: 'final', text: '最终回复' }] })
-  check(!progress.offsetHeight && Array.from(document.querySelectorAll('#messages .message:not(.user) > .body'),
+  check(!progress.offsetHeight && Array.from(document.querySelectorAll('#messages .message:not(.user) > .msg-main > .body'),
     el => el.textContent).join('|') === '进度报告|最终回复', 'commentary merged with final answer or stale preview')
   check(!query('#messages .message > strong'), 'unexpected CLI headings on adjacent replies')
   push({ messages: [user, comment, { ...comment, id: 'final', provider: 'codex', turnId: 'next', text: '接手工作' }] })
@@ -557,7 +572,7 @@
   remembered('new-project', firstDraft.id)
   check(firstDraft.provider === 'agy' && firstDraft.model === 'agy-a' && firstDraft.draft === '交给 agy 整理', 'wrong provider or first prompt')
   const submit = next('startTurn')
-  check(submit.threadId === firstDraft.id && submit.draft === firstDraft.draft, 'first send lost draft identity')
+  check(submit.threadId === firstDraft.id && submit.draft === firstDraft.draft && !('expectedDraft' in submit), 'first send lost draft identity or used fast path')
   check(!query('.thread:not(.draft-row)'), 'unaccepted draft appears in sent history')
   window.receiveWork({ requestId: submit.requestId, ok: false, cancelled: true })
   check(draft.value === submit.draft && document.body.classList.contains('draft-mode'), 'cancelled send lost draft')
@@ -753,7 +768,8 @@
   await Promise.resolve()
   refsReply()
   check(!workspacePicker.disabled && !branchPicker.disabled && branchPicker.textContent.includes('develop'), 'wrong started checkout controls')
-  check(query('.worktree-indicator')?.title.includes('topic/review'), 'sidebar lost worktree indicator')
+  check(!query('.worktree-indicator') && query(`[data-thread-id="${firstDraft.id}"]`)?.title.includes('topic/review'),
+    'sidebar should keep worktree branch in tooltip without third-row indicator')
   key(draft, 'n', { metaKey: true })
   check(get('newThreadPicker').open && !window.calls.length, 'multi-project shortcut must await a choice')
   key(get('threadProjectSearch'), 'Enter')
@@ -951,12 +967,13 @@
   const currentRow = () => query('[data-thread-id="recent"]')
   const compact = () => document.querySelectorAll('[data-section="settled"] .thread')
   const item = currentRow()
-  check(!query('#projects .project') && item.children.length === 3 && item.offsetHeight === 78 &&
+  check(!query('#projects .project') && item.children.length === 3 && item.querySelector('.thread-avatar') &&
+    item.querySelectorAll('.thread-meta, .thread-title').length === 2 &&
+    !item.querySelector('.thread-environment, .thread-providers, .worktree-indicator') && item.offsetHeight === 60 &&
     item.querySelector('.thread-project').textContent === '另一份工作' &&
     item.querySelector('.thread-title').textContent === recent.title && !item.querySelector('.thread-title img') &&
-    item.querySelector('time').textContent === '3 分钟' && item.querySelector('.thread-environment').textContent === state.deviceName &&
-    item.querySelector('.draft-mark') && Array.from(item.querySelectorAll('img'), img => img.alt).join() === 'Codex,agy',
-    'inbox should show three real metadata lines and provider history')
+    item.querySelector('time').textContent === '3 分钟' && item.querySelector('.draft-mark') && !item.querySelector('img'),
+    'inbox should show two metadata lines without environment row')
   check(query('[data-section="running"] time').textContent === '7 分钟' &&
     !query('[data-section="running"] .settle-thread') &&
     (query('[data-section="running"]').compareDocumentPosition(item.parentElement) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -996,7 +1013,7 @@
   markSettled(true)
   check(compact()[0] === currentRow() && currentRow().offsetHeight === 36, 'manual settlement')
   markSettled(false)
-  check(currentRow().offsetHeight === 78 && draft.value === worktreeDraft.draft, 'restore changed active draft')
+  check(currentRow().offsetHeight === 60 && draft.value === worktreeDraft.draft, 'restore changed active draft')
   inboxSearch.value = '检查 代码'
   inboxSearch.dispatchEvent(new Event('input'))
   key(inboxSearch, 'ArrowDown')

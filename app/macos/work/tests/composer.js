@@ -146,12 +146,14 @@
     cleanup.input.threadId === 'a' && editor.readOnly, 'wrong post-processing request')
   window.receiveWork({requestId:cleanup.requestId,ok:true,data:{text:'完成'}})
   await pending
-  reply('saveDraft')
-  const sent = a.draft
+  const previous = a.draft
+  const pendingSend = calls[0]
+  check(pendingSend?.type === 'startTurn' && pendingSend.expectedDraft === previous && calls.length === 1, 'direct send after dictation')
+  const sent = pendingSend.draft
   check(sent.includes('完成') && sent.includes('doc.md'), 'lost dictation or files')
   a.draft = ''
   a.messages = [{ role: 'user', id: 'message', text: sent }]
-  check(reply('startTurn').draft === sent, 'wrong prompt')
+  check(reply('startTurn').draft === sent && !calls.length, 'wrong prompt')
   check(!editor.value && strip.hidden && get('messages').querySelector('.sent-files')?.textContent.includes('doc.md') &&
     !get('messages').textContent.includes('fish-files'), 'sent files or reset')
   return true

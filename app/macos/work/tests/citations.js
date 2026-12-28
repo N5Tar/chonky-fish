@@ -99,15 +99,17 @@
   button.click()
   input.value = '另一处'
   key(input, 'Enter', { metaKey: true })
-  while (window.calls[0]?.type === 'saveDraft') ack('saveDraft')
-  const saved = thread.draft
+  const previous = thread.draft
+  const pendingSend = window.calls[0]
+  check(pendingSend?.type === 'startTurn' && pendingSend.expectedDraft === previous && window.calls.length === 1, 'direct send with expectedDraft')
+  const saved = pendingSend.draft
   const refs = JSON.parse(saved.split('\x1efish-files:')[1]).citations
   check(refs.length === 2 && refs[0].citation.prefix.endsWith('后段 ') && refs[1].citation.prefix === '开头 ', 'two anchored excerpts')
   thread.messages.push({ id: 'q2', role: 'user', text: saved })
   thread.draft = ''
   thread.turnId = 'new'
   thread.status = 'running'
-  check(ack('startTurn').draft === saved, 'save and send')
+  check(ack('startTurn').draft === saved && !window.calls.length, 'save and send')
   const cards = document.querySelectorAll('.sent-citation .response-card')
   check(!get('citedDraft') && cards.length === 2 && cards[0].querySelector('mark').textContent === '相同文字' &&
     cards[1].nextElementSibling.textContent === '另一处' && !get('messages').textContent.includes('fish-files:'), 'sent quotation cards')

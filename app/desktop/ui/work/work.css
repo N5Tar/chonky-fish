@@ -75,32 +75,95 @@ h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
 .timeline-selection::selection,
 .timeline-selection :not(input, textarea, [contenteditable])::selection { background-color: transparent; }
 .timeline-selection ::highlight(work-text) { background-color: Highlight; }
-#messages { --msg-avatar-size: 26px; --msg-avatar-gap: 10px; }
-#agentFeed { --msg-avatar-size: 24px; --msg-avatar-gap: 8px; }
+#messages {
+  --msg-avatar-size: 39px; --msg-avatar-gap: 12px; --msg-avatar-gutter: 51px;
+  --msg-avatar-top: -4px; --msg-user-avatar-top: -1px;
+  --turn-fold-pad-top: 4px; --turn-fold-pad-bottom: 6px;
+}
+#agentFeed {
+  --msg-avatar-size: 36px; --msg-avatar-gap: 10px;
+  --msg-avatar-top: -4px; --msg-user-avatar-top: 0px;
+}
 .message { margin: 0 0 22px; }
 .message.user { display: flex; flex-direction: column; align-items: flex-end; width: fit-content; max-width: 90%; margin-left: auto; }
 .message.has-avatar { display: flex; align-items: flex-start; gap: var(--msg-avatar-gap); }
-.message.has-avatar.is-continued { margin-top: -4px; }
+.message.has-avatar:not(.turn-fold) + .message.has-avatar.is-continued { margin-top: -4px; }
+.message.turn-fold > .msg-avatar { display: none; }
+.message.turn-fold.has-avatar { margin: 0 0 10px; padding-bottom: 0; border-bottom: 0; }
+.message.turn-fold.has-avatar > .msg-avatar { display: grid; margin-top: 0; }
+.message.turn-fold.has-avatar > .turn-fold-main {
+  flex: 1 1 0; min-width: 0; display: flex; align-items: flex-start;
+  padding: var(--turn-fold-pad-top, 4px) 0 var(--turn-fold-pad-bottom, 6px);
+  border-bottom: 1px solid var(--cf-ring);
+}
+.turn-fold-toggle { max-width: 100%; text-align: left; }
 .message.user.has-avatar { flex-direction: row-reverse; align-items: flex-start; width: fit-content; max-width: 90%; margin-left: auto; }
 .message.has-avatar > .msg-main { flex: 1 1 0; min-width: 0; }
 .message.user.has-avatar > .msg-main { flex: 0 1 auto; display: flex; flex-direction: column; align-items: flex-end; min-width: 0; max-width: 100%; }
 .message.user > .body, .message.user > .msg-main > .body { width: fit-content; max-width: 100%; padding: 7px 14px; border-radius: 15px 15px 4px 15px; background: #deedff; color: #143660; }
 .msg-avatar {
   position: relative; flex: 0 0 var(--msg-avatar-size); width: var(--msg-avatar-size); height: var(--msg-avatar-size);
-  display: grid; place-items: center; border-radius: 50%; overflow: hidden; margin-top: var(--msg-avatar-top, -1px);
+  display: grid; place-items: center; border-radius: 50%; overflow: hidden; margin-top: var(--msg-avatar-top, -4px);
   user-select: none; -webkit-user-select: none; pointer-events: none;
 }
-.message.user.has-avatar > .msg-avatar { margin-top: var(--msg-user-avatar-top, 5px); }
+.message.user.has-avatar > .msg-avatar { margin-top: var(--msg-user-avatar-top, -1px); }
 .message.has-avatar.is-continued > .msg-avatar { height: 0; margin-top: 0; visibility: hidden; }
 .msg-avatar.is-owner {
   background: color-mix(in srgb, var(--cf-accent) 11%, var(--cf-surface-solid));
   color: color-mix(in srgb, var(--cf-accent) 82%, var(--cf-ink));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cf-accent) 22%, var(--cf-ring-strong));
 }
+.msg-avatar.is-owner::after {
+  content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cf-accent) 22%, var(--cf-ring-strong));
+}
+.msg-avatar.is-owner img {
+  width: 100%; height: 100%; display: block; object-fit: cover;
+}
 .msg-avatar.is-owner svg {
   width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 1.9;
   stroke-linecap: round; stroke-linejoin: round;
 }
+/* 主时间线宽容器且两侧留白足够（含 --details-inset、滚动条与左侧 minimap）时，头像外置以保留正文与 #composer 同宽。 */
+#messages[data-avatar-layout="outside"] > .message.has-avatar { position: relative; }
+#messages[data-avatar-layout="outside"] > .message.has-avatar:not(.user):not(.turn-fold) { display: block; }
+#messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar { display: block; }
+#messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar > .turn-fold-main { width: 100%; }
+#messages[data-avatar-layout="outside"] > .message.user.has-avatar {
+  display: flex; flex-direction: column; align-items: flex-end; width: fit-content; max-width: 90%; margin-left: auto;
+}
+#messages[data-avatar-layout="outside"] > .message.user.has-avatar > .msg-main { flex: none; width: auto; max-width: 100%; }
+#messages[data-avatar-layout="outside"] > .message.has-avatar > .msg-avatar {
+  position: absolute; inset-block-start: 0; inset-inline-end: calc(100% + var(--msg-avatar-gap));
+  margin-top: var(--msg-avatar-top, -4px);
+}
+#messages[data-avatar-layout="outside"] > .message.user.has-avatar > .msg-avatar {
+  inset-inline-end: auto; inset-inline-start: calc(100% + var(--msg-avatar-gap));
+  margin-top: var(--msg-user-avatar-top, -1px);
+}
+#messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar > .msg-avatar { margin-top: 0; }
+#messages[data-avatar-layout="outside"] > .message.has-avatar.is-continued > .msg-avatar { display: none; }
+/* 中/窄屏或留白不足时，头像置于消息头部，正文保持原宽不缩进；时长行可与头像并排。 */
+#messages:not([data-avatar-layout="outside"]) > .message.has-avatar:not(.user):not(.turn-fold) {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+}
+#messages:not([data-avatar-layout="outside"]) > .message.has-avatar:not(.user):not(.turn-fold) > .msg-main {
+  flex: none; width: 100%;
+}
+#messages:not([data-avatar-layout="outside"]) > .message.user.has-avatar {
+  display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: fit-content; max-width: 90%; margin-left: auto;
+}
+#messages:not([data-avatar-layout="outside"]) > .message.user.has-avatar > .msg-main {
+  flex: none; width: auto; max-width: 100%;
+}
+#messages:not([data-avatar-layout="outside"]) > .message.has-avatar:not(.turn-fold) > .msg-avatar { margin-top: 0; }
+#messages:not([data-avatar-layout="outside"]) > .message.turn-fold.has-avatar {
+  display: flex; flex-direction: row; align-items: flex-start; gap: var(--msg-avatar-gap);
+}
+#messages:not([data-avatar-layout="outside"]) > .message.turn-fold.has-avatar > .msg-avatar {
+  display: grid; margin-top: 0;
+}
+#messages:not([data-avatar-layout="outside"]) > .message.has-avatar.is-continued > .msg-avatar { display: none; }
 .msg-avatar.is-main,
 .msg-avatar.is-agent {
   background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--agent-accent-2, #fff) 24%, var(--cf-surface-solid)) 0%, color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 14%, var(--cf-surface-solid)) 100%);
@@ -250,7 +313,12 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
 #reason { max-height: 8vh; overflow-y: auto; }
 @container (max-width: 480px) {
   #messages, #threadNow, .composer { --gutter: 16px; }
-  #messages { --msg-avatar-size: 22px; --msg-avatar-gap: 8px; --msg-avatar-top: 0px; --msg-user-avatar-top: 7px; }
+  #messages {
+    --msg-avatar-size: 33px; --msg-avatar-gap: 10px;
+    --msg-avatar-top: -3px; --msg-user-avatar-top: 2px;
+    --turn-fold-pad-top: 1px; --turn-fold-pad-bottom: 5px;
+  }
+  #messages .message.turn-fold.has-avatar .turn-fold-toggle { padding-block: 3px; }
   #saveStatus:not(.problem) { display: none; }
   .note { font-size: 11px; }
 }
@@ -262,9 +330,14 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
   #quickNew { display: flex; }
   #menu, body.show-nav #scrim { display: flex; }
   body.show-nav #scrim { position: absolute; inset: 0; background: rgba(16, 32, 57, .28); z-index: 1; border: none; }
-  body.show-nav #sidebar { position: absolute; inset: 0 auto 0 0; display: flex; width: min(300px, 88vw); background: var(--cf-bg-canvas); }
+  body.show-nav #sidebar.cf-sidebar { position: absolute; inset: 0 auto 0 0; display: flex; width: min(300px, 88vw); background: var(--cf-bg-canvas); }
   #messages, #threadNow, .composer { --gutter: 16px; }
-  #messages, #agentFeed { --msg-avatar-size: 22px; --msg-avatar-gap: 8px; --msg-avatar-top: 0px; --msg-user-avatar-top: 7px; }
+  #messages, #agentFeed {
+    --msg-avatar-size: 33px; --msg-avatar-gap: 10px;
+    --msg-avatar-top: -3px; --msg-user-avatar-top: 2px;
+    --turn-fold-pad-top: 1px; --turn-fold-pad-bottom: 5px;
+  }
+  #messages .message.turn-fold.has-avatar .turn-fold-toggle { padding-block: 3px; }
   .composer { padding-block: 6px 12px; }
 }
 @container thread (max-width: 620px) {

@@ -40,10 +40,10 @@
   check(menu.hidden, 'Markdown heading')
   input('普通文本 #24')
   check(!menu.hidden && menu.children.length === 1 && chip.hidden, 'number lookup does not attach')
+  const beforeOrdinary = thread.draft
   key('Enter')
-  check(reply('saveDraft').draft === '普通文本 #24', 'no metadata on ordinary Enter')
-  thread.draft = ''
-  check(reply('startTurn').draft === '普通文本 #24', 'sent literal number')
+  const ordinary = reply('startTurn')
+  check(ordinary.draft === '普通文本 #24' && ordinary.expectedDraft === beforeOrdinary && !calls.length, 'sent literal number')
 
   input('方案 #搜')
   check(!menu.hidden && menu.children.length === 1 && menu.textContent.includes('#24 搜索提速'), 'title lookup')
@@ -99,8 +99,13 @@
   key('ArrowDown')
   key('Enter')
   check(!chip.hidden && chip.textContent.includes('搜索提速') && !send.disabled && !calls.length, 'replace and choose by keyboard')
+  const beforeIssue = thread.draft
   send.click()
-  const sent = reply('saveDraft').draft
+  const pending = calls[0]
+  check(pending?.type === 'startTurn' && pending.expectedDraft === beforeIssue && calls.length === 1, 'direct issue send')
+  const sent = pending.draft
+  check(sent.includes('方案 B') && sent.includes('"issue":{"id":24,"title":"搜索提速"}') &&
+    !sent.includes('只预览') && !sent.includes('性能看板'), 'metadata-only sent issue draft')
   thread.draft = ''
   thread.messages = [{ role: 'user', id: 'sent', text: sent }]
   check(reply('startTurn').draft === sent && !calls.length, 'no write to issue')

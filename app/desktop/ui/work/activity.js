@@ -46,13 +46,17 @@ function counts(el, { added, removed }) {
 
 export function turnFoldRow(id, toggleFold) {
   const row = element('div', '', 'message turn-fold')
+  const avatarSlot = element('span', '', 'msg-avatar')
+  avatarSlot.setAttribute('aria-hidden', 'true')
+  const main = element('div', '', 'turn-fold-main')
   const button = element('button', '', 'turn-fold-toggle')
   const label = element('span')
   button.type = 'button'
   button.append(label, icon('arrow'))
   button.addEventListener('click', () => toggleFold(id, button))
-  row.append(button)
-  return { row, update(item) {
+  main.append(button)
+  row.append(avatarSlot, main)
+  return { row, avatarSlot, update(item) {
     label.textContent = item.text
     button.setAttribute('aria-expanded', String(item.expanded))
   } }

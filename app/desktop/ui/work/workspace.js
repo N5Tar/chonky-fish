@@ -1,6 +1,10 @@
 import { driverOf, effective, providerId } from '../../work/algorithms/provider-settings.js'
-import { draftSummary } from '../../work/algorithms/composer.js'
+import { copyableDraftText, draftSummary } from '../../work/algorithms/composer.js'
 import { isValidSettledRetentionDays } from '../../work/algorithms/settled-retention.js'
+
+const utf8Encoder = new TextEncoder()
+const CONFLICT_ERROR = '草稿已变化。点“重试保存”将以当前草稿覆盖，或清空输入框载入最新草稿。'
+const DISCONNECT_CONFLICT_ERROR = '连接中断，请先核对是否已发送。点“重试保存”将以当前草稿覆盖，或清空输入框载入最新草稿。'
 /** 同一会话的草稿和发送按顺序处理，其他会话独立接收回执。 */
 const running = thread => ['starting', 'running', 'waiting', 'cancelling'].includes(thread?.status)
 const active = item => !!item?.turnId && running(item) && item.status !== 'cancelling'
@@ -19,7 +23,10 @@ const savingDraft = task => task?.type === 'saveDraft' || task?.type === 'saveSe
 const changingCheckout = task => task?.type === 'setWorkspace' || task?.type === 'switchBranch'
 const blocking = task => task && !savingDraft(task) && !['loadModels', 'refreshModels', 'renameThread', 'pinProject'].includes(task.type)
 
-export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitleChars, settledRetention, initialSelection }) {
+export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitleChars,
+  maxRequestBytes = globalThis.__WORK_MAX_REQUEST_BYTES__,
+  maxRequestIdChars = globalThis.__WORK_MAX_REQUEST_ID_CHARS__,
+  settledRetention, initialSelection }) {
   let state = { projects: [], threads: [] }
   let projectId = null, threadId = null, selection = 0, preferred = null
   const pending = new Map()
@@ -62,8 +69,8 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     if (type === 'stopBackground') return current?.turnId === body.turnId && !!current?.background?.length &&
       !current.backgroundStopping && !running(current)
     if (type === 'retryTurn') return available(current) && current.canRetry && current.turnId === body.turnId
-    if (type === 'startTurn') return available(current) && current.draft === body.draft
-    if (type === 'followUp') return canFollow(current) && current.turnId === body.turnId && current.draft === body.draft
+    if (type === 'startTurn') return available(current) && current.draft === (body.expectedDraft ?? body.draft)
+    if (type === 'followUp') return canFollow(current) && current.turnId === body.turnId && current.draft === (body.expectedDraft ?? body.draft)
     if (type === 'manageFollowUp') return current?.turnId === body.turnId &&
       current.followUps?.some(item => item.id === body.inputId && item.state !== 'steering') &&
       (body.action !== 'promote' || canFollow(current))
@@ -148,13 +155,19 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     settle()
   }
 
-  function save(id = threadId) {
+  function save(id = threadId, force = false) {
     const edit = edits.get(id)
     if (!edit || !ready) return
     clearTimeout(edit.timer)
+    if (edit.conflict && !force) return
+    if (force) {
+      edit.conflict = false
+      edit.baseDraft = stored(id)?.draft
+      errors.delete(id)
+    }
     edit.error = ''
     if (outstanding().some(task => task.edit === edit)) return
-    const task = { type: 'saveDraft', body: { threadId: id }, edit, selection }
+    const task = { type: 'saveDraft', body: { threadId: id }, edit, selection, forced: force }
     const slot = queue.findIndex((item, index) => savingDraft(item) && item.body.threadId === id &&
       !queue.slice(index + 1).some(later => (submitting(later) || later.type === 'manageFollowUp') && later.body.threadId === id))
     if (slot === -1) queue.push(task)
@@ -229,19 +242,48 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     changed('focus')
   }
 
+  function fitsRequest(type, body) {
+    if (!Number.isSafeInteger(maxRequestBytes) || maxRequestBytes <= 0 ||
+        !Number.isSafeInteger(maxRequestIdChars) || maxRequestIdChars <= 0) return false
+    const maxId = 'x'.repeat(maxRequestIdChars)
+    const frame = {
+      requestId: maxId,
+      type,
+      ...body,
+      ...(type === 'startTurn' && {
+        expectedProvider: maxId,
+        expectedProjectId: maxId,
+        expectedModel: maxId,
+        expectedEffort: maxId,
+        expectedWorkspaceId: maxId,
+      }),
+    }
+    return utf8Encoder.encode(JSON.stringify(frame)).length + 1 <= maxRequestBytes
+  }
+
   function editDraft(draft, choice) {
     const current = thread()
     if (!current || draft.length > maxDraftChars) return
     const id = threadId
     const previous = edits.get(id)
     clearTimeout(previous?.timer)
+    if (previous?.conflict && !draft && !choice) {
+      edits.delete(id)
+      if (!waitingSend(id)) errors.delete(id)
+      changed()
+      return
+    }
     const chooseModel = !waitingSend(id) && !!(choice || previous?.chooseModel)
     const provider = choice?.provider ?? current.provider
     const model = (current.isDraft || chooseModel) ? (choice?.model ?? current.model ?? '') : undefined
     const effort = model === undefined ? undefined : choice?.effort ?? current.effort ?? ''
     const agyPermission = choice?.agyPermission ?? previous?.agyPermission
-    edits.set(id, { draft, provider, model, effort, agyPermission, chooseModel, timer: setTimeout(() => save(id), 300), error: '' })
-    if (waiters.size) save(id)
+    const saved = stored(id)
+    const conflict = !!previous?.conflict
+    const baseDraft = previous ? previous.baseDraft : (saved && !saved.isDraft ? saved.draft : undefined)
+    edits.set(id, { draft, provider, model, effort, agyPermission, chooseModel, baseDraft, conflict,
+      timer: conflict ? null : setTimeout(() => save(id), 300), error: conflict ? previous.error : '' })
+    if (!conflict && waiters.size) save(id)
     changed('status')
   }
 
@@ -445,17 +487,53 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
       body.days = days
     } else if (!['snapshot', 'chooseProject'].includes(type)) return
     if (!['startTurn', 'followUp'].includes(type) && !validControl(type, body)) return
-    save()
+    let directEdit
+    if (type === 'startTurn' || type === 'followUp') {
+      const saved = stored(threadId)
+      const edit = edits.get(threadId)
+      if (edit?.conflict) {
+        clearTimeout(edit.timer)
+        fail(body, edit.error || CONFLICT_ERROR)
+        changed()
+        return
+      }
+      const hasTask = outstanding().some(task => task.body.threadId === threadId)
+      const bodyOnly = edit && saved && !saved.isDraft && !local.has(threadId) &&
+        !edit.chooseModel && edit.agyPermission === undefined &&
+        edit.provider === saved.provider && current.projectId === saved.projectId &&
+        (edit.model === undefined || edit.model === (saved.model || '')) &&
+        (edit.effort === undefined || edit.effort === (saved.effort || '')) &&
+        typeof saved.draft === 'string' && !saved.followUps?.some(item => item.savedDraft != null) &&
+        (type !== 'followUp' || saved.turnId === current.turnId)
+      if (bodyOnly && !hasTask) {
+        if (edit.baseDraft !== undefined && edit.baseDraft !== saved.draft) {
+          clearTimeout(edit.timer)
+          edit.conflict = true
+          edit.error = CONFLICT_ERROR
+          fail(body, edit.error)
+          changed()
+          return
+        }
+        if (edit.baseDraft === saved.draft && fitsRequest(type, { ...body, expectedDraft: saved.draft })) {
+          body.expectedDraft = saved.draft
+          clearTimeout(edit.timer)
+          edit.error = ''
+          directEdit = edit
+        }
+      }
+    }
+    if (!directEdit) save()
     if (!ready && type !== 'snapshot') return
     error = ''
     errors.delete(threadId)
     queue.push({ type, body, selection, projectId, workspaceId: current?.workspaceId, agyPermission: current?.agyPermission ?? 'full', provider: current?.provider, model: current?.model || '', effort: current?.effort || '',
+      edit: directEdit,
       moveOnChoose: type === 'chooseProject' && value === 'move' && current?.isDraft })
     pump()
     changed()
   }
 
-  function apply(next) {
+  function apply(next, settlingThreadId = null) {
     if (ready && next.revision < state.revision) return
     const known = new Map(state.threads.map(t => [t.id, t]))
     for (const id of repositories.keys()) if (!next.projects.some(p => p.id === id)) repositories.delete(id)
@@ -510,6 +588,17 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
       if (!recent && projectId) blank(projectId)
     } else if (thread()?.projectId !== projectId) projectId = thread().projectId
     for (const id of errors.keys()) if (!findThread(id)) errors.delete(id)
+    for (const [id, edit] of edits) {
+      if (id === settlingThreadId || edit.conflict || edit.baseDraft === undefined) continue
+      if (outstanding().some(task => task.body.threadId === id)) continue
+      const saved = stored(id)
+      if (!saved || saved.isDraft) continue
+      if (saved.draft !== edit.baseDraft) {
+        clearTimeout(edit.timer)
+        edit.conflict = true
+        edit.error = CONFLICT_ERROR
+      }
+    }
     if (refresh && repositories.get(projectId)?.isRepo) loadRefs(true)
   }
 
@@ -575,6 +664,15 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
       repositories.clear()
       for (const task of reads.values()) task.resolve(null)
       reads.clear()
+      for (const task of pending.values()) {
+        if (!submitting(task)) continue
+        const currentEdit = edits.get(task.body.threadId)
+        if (currentEdit) {
+          clearTimeout(currentEdit.timer)
+          currentEdit.conflict = true
+          currentEdit.error = DISCONNECT_CONFLICT_ERROR
+        }
+      }
       pending.clear()
       queue.length = 0
       error = '与工作进程的连接已断开。请重新连接并核对执行结果，未确认的操作不会重发。'
@@ -622,7 +720,7 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     let focus = false
     if (ok) {
       const initial = !ready
-      apply(reply.state)
+      apply(reply.state, (savingDraft(task) || submitting(task)) ? body.threadId : null)
       if (type === 'switchBranch' || type === 'deleteThread' || (type === 'snapshot' && !initial)) loadRefs(true)
       if (reply.warning) error = reply.warning
       if (type === 'deleteThread' || type === 'removeProject') {
@@ -660,9 +758,15 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
         (body.effort === undefined || (saved.effort || '') === body.effort) &&
         (body.model === undefined || (saved.model || '') === body.model) && (type !== 'saveSessionDraft' ||
         (saved.isDraft && saved.projectId === body.projectId))
-      if (edits.get(body.threadId) === task.edit) {
-        if (confirmed) edits.delete(body.threadId)
-        else task.edit.error = ok ? '未能确认草稿已保存。' : reason
+      const currentEdit = edits.get(body.threadId)
+      if (currentEdit === task.edit) {
+        if (confirmed) {
+          edits.delete(body.threadId)
+          if (task.forced) errors.delete(body.threadId)
+        } else task.edit.error = ok ? '未能确认草稿已保存。' : reason
+      } else if (confirmed && currentEdit && task.edit?.baseDraft !== undefined &&
+          currentEdit.baseDraft === task.edit.baseDraft && stored(body.threadId)?.draft === body.draft) {
+        currentEdit.baseDraft = body.draft
       }
       if (!confirmed) {
         const index = queue.findIndex(item => item.body.threadId === body.threadId &&
@@ -671,6 +775,37 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
           queue.splice(index, 1)
           fail(body, '草稿未保存，已取消操作。')
         }
+      }
+    } else if (submitting(task)) {
+      const currentEdit = edits.get(body.threadId)
+      if (ok) {
+        const previousBase = task.edit ? task.edit.baseDraft : body.draft
+        if (task.edit && currentEdit === task.edit) edits.delete(body.threadId)
+        else if (currentEdit && currentEdit !== task.edit && previousBase !== undefined &&
+            currentEdit.baseDraft === previousBase && stored(body.threadId)?.draft === '') {
+          currentEdit.baseDraft = ''
+        }
+      } else {
+        const staleDraft = reply.code === 'STALE_DRAFT'
+        if (task.edit && staleDraft) {
+          for (let i = queue.length - 1; i >= 0; i--) {
+            if (savingDraft(queue[i]) && queue[i].body.threadId === body.threadId) {
+              clearTimeout(queue[i].edit?.timer)
+              queue.splice(i, 1)
+            }
+          }
+          if (currentEdit) {
+            clearTimeout(currentEdit.timer)
+            currentEdit.conflict = true
+            currentEdit.error = CONFLICT_ERROR
+          }
+        }
+        const lost = task.edit && currentEdit && currentEdit !== task.edit && currentEdit.draft !== task.body.draft
+        const displayReason = task.edit && staleDraft ? CONFLICT_ERROR : reason
+        if (lost) {
+          const prefix = reply.cancelled ? '已取消发送。' : displayReason + ' '
+          fail(body, prefix + '未发出的上一条内容（当前草稿已保留）：' + copyableDraftText(task.body.draft))
+        } else if (!reply.cancelled) fail(body, displayReason)
       }
     } else if (!ok && !reply.cancelled) {
       if (type === 'renameThread') error = reason
@@ -893,7 +1028,7 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
         canRetry: ready && !busy() && !!current?.canRetry && available(current),
         canSend: ready && !busy() && Boolean((editing || available(current) || canFollow(current)) && draft.trim()),
         canRemove: ready && !busy() && (current ? !locked(current) : !state.threads.some(t => t.projectId === projectId && locked(t))),
-        saveError: edit?.error || '', failed: [...edits].filter(([, value]) => value.error).map(([key]) => key),
+        saveError: edit?.error || '', conflict: Boolean(edit?.conflict), failed: [...edits].filter(([, value]) => value.error).map(([key]) => key),
       }
     },
   }

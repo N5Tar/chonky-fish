@@ -76,9 +76,11 @@
   type('长'.repeat(900))
   type('已精简')
   check(status.hidden && !send.disabled && !get('saveCitation').disabled, 'recover after correction')
+  const previous = thread.draft
   key('Enter', { metaKey: true })
-  while (window.calls[0]?.type === 'saveDraft') ack('saveDraft')
+  const pendingSend = window.calls[0]
+  check(pendingSend?.type === 'startTurn' && pendingSend.expectedDraft === previous && window.calls.length === 1, 'direct send corrected draft')
   const sent = ack('startTurn')
-  check(sent.draft === thread.draft && sent.draft.includes('已精简') && !window.calls.length, 'send corrected draft once')
+  check(sent.draft === pendingSend.draft && sent.draft.includes('已精简') && sent.draft !== previous && !window.calls.length, 'send corrected draft once')
   return true
 })()

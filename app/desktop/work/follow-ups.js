@@ -45,7 +45,7 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
     for (const item of waiting.all(task.turnId)) deliver(task, item)
   }
 
-  function request({ type, mode, threadId, turnId, inputId, draft, action }) {
+  function request({ type, mode, threadId, turnId, inputId, draft, expectedDraft, action }) {
     const thread = db.prepare('SELECT draft,turnId,coalesce(instanceId,provider) provider,model,effort FROM thread WHERE id=?').get(threadId)
     if (!thread || thread.turnId !== turnId) stale()
     const prior = get.get(inputId)
@@ -96,7 +96,13 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
       if (duplicate.turnId !== turnId || duplicate.threadId !== threadId || duplicate.text !== draft) stale()
       return { threadId, turnId }
     }
-    if (!active || editing.get(threadId) || !draft.trim() || draft !== thread.draft || db.prepare('SELECT 1 FROM turn WHERE inputId=?').get(inputId)) stale()
+    const expected = expectedDraft === undefined ? draft : expectedDraft
+    if (!active || editing.get(threadId) || !draft.trim() || expected !== thread.draft || db.prepare('SELECT 1 FROM turn WHERE inputId=?').get(inputId)) {
+      if (active && !editing.get(threadId) && draft.trim() && expectedDraft !== undefined && thread.draft !== expectedDraft) {
+        reject('本轮或待发消息已变化，请核对后再操作。', 'STALE_DRAFT')
+      }
+      stale()
+    }
     const steer = mode === 'steer' && canSteer(thread) && !requiresNewTurn(draft)
     prepareFollowIssue(threadId, thread, draft)
     db.prepare('INSERT INTO followUp(id,threadId,turnId,text,state,source) VALUES(?,?,?,?,?,?)')

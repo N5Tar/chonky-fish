@@ -226,12 +226,22 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
             ValidProviderID(body[@"provider"]);
         return body.count == fields;
     }
-    if ([type isEqual:@"startTurn"]) return body.count == 5 && ValidDraft(body[@"draft"]) && [body[@"draft"] length] > 0 &&
-        [body[@"inputId"] isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:body[@"inputId"]];
+    if ([type isEqual:@"startTurn"]) {
+        id expected = body[@"expectedDraft"];
+        BOOL hasExpected = expected != nil;
+        if (hasExpected && !ValidDraft(expected)) return NO;
+        return body.count == (hasExpected ? 6 : 5) && ValidDraft(body[@"draft"]) && [body[@"draft"] length] > 0 &&
+            [body[@"inputId"] isKindOfClass:NSString.class] && [[NSUUID alloc] initWithUUIDString:body[@"inputId"]];
+    }
     if (!ValidIdentifier(body[@"turnId"])) return NO;
     if ([type isEqual:@"markRead"]) return body.count == 4 && ValidWorkUUID(body[@"threadId"]) && ValidWorkUUID(body[@"turnId"]);
-    if ([type isEqual:@"followUp"]) return body.count == 7 && ValidWorkUUID(body[@"inputId"]) &&
-        ValidDraft(body[@"draft"]) && [body[@"draft"] length] && [@[@"steer",@"queue"] containsObject:body[@"mode"]];
+    if ([type isEqual:@"followUp"]) {
+        id expected = body[@"expectedDraft"];
+        BOOL hasExpected = expected != nil;
+        if (hasExpected && !ValidDraft(expected)) return NO;
+        return body.count == (hasExpected ? 8 : 7) && ValidWorkUUID(body[@"inputId"]) &&
+            ValidDraft(body[@"draft"]) && [body[@"draft"] length] && [@[@"steer",@"queue"] containsObject:body[@"mode"]];
+    }
     if ([type isEqual:@"manageFollowUp"]) return body.count == 6 && ValidWorkUUID(body[@"inputId"]) &&
         [@[@"promote",@"remove",@"edit",@"update",@"discard"] containsObject:body[@"action"]];
     if ([type isEqual:@"cancel"] || [type isEqual:@"stopBackground"] || [type isEqual:@"retryTurn"]) return body.count == 4;

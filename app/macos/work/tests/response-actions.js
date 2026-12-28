@@ -47,8 +47,11 @@
   editor.dispatchEvent(new Event('input', { bubbles: true }))
   click(0, reply)
   check(!get('send').disabled, 'reply only')
+  const previous = thread.draft
   get('send').click()
-  const saved = ack('saveDraft').draft
+  const pendingSend = window.calls[0]
+  check(pendingSend?.type === 'startTurn' && pendingSend.expectedDraft === previous && window.calls.length === 1, 'direct send reply reference')
+  const saved = pendingSend.draft
   const source = JSON.parse(saved.split('\x1efish-files:')[1]).replyTo
   check(source.messageId === 'answer' && source.text.length > 290 && source.text.length <= 300 && !source.text.includes('末尾'), 'saved opening ' + source.messageId + ' ' + source.text.length)
   thread.draft = ''
@@ -56,7 +59,7 @@
   thread.turnId = 't3'
   thread.messages.push({ id: 'q3', turnId: 't3', role: 'user', text: saved },
     { id: 'progress3', turnId: 't3', role: 'assistant', text: '进行中' })
-  check(ack('startTurn').draft === saved, 'same reference delivered')
+  check(ack('startTurn').draft === saved && !window.calls.length, 'same reference delivered')
   const card = get('messages').querySelector('.response-card')
   check(card && card.querySelector('strong').textContent === '测试员' && card.querySelector('span').textContent === source.text &&
     get('replyBanner').hidden && actions().length === 2, 'sent citation and running toolbar')

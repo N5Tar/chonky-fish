@@ -12,10 +12,9 @@
 #branchToolbar button:disabled { color: var(--cf-ink-tertiary); }
 #workspacePicker { max-width: 45%; margin-left: -5px; }
 #branchPicker { margin-left: auto; }
-#branchToolbar svg, #projects .worktree-indicator svg { width: 14px; height: 14px; }
+#branchToolbar svg { width: 14px; height: 14px; }
 #branchToolbar .caret { width: 12px; height: 12px; }
-#workspaceIcon, .worktree-indicator { display: inline-flex; align-items: center; flex: none; }
-.worktree-indicator { color: var(--cf-pond); }
+#workspaceIcon { display: inline-flex; align-items: center; flex: none; }
 #workspaceMenu, #branchMenu { max-height: calc(100dvh - 16px); background: var(--cf-surface-solid); }
 #workspaceMenu { width: 220px; }
 #workspaceMenu:has([data-mode="previous"]:not([hidden])) { width: 312px; }

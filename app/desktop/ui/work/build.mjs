@@ -63,6 +63,8 @@ export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
       __USAGE_LIMITS_REFRESH_MS__: String(DESKTOP.work.usage.limitsRefreshMs),
       __WORK_COMPOSER__: JSON.stringify(DESKTOP.work.composer),
       __WORK_TITLE_CHARS__: String(DESKTOP.work.maxTitleChars),
+      'globalThis.__WORK_MAX_REQUEST_BYTES__': String(DESKTOP.work.maxRequestBytes),
+      'globalThis.__WORK_MAX_REQUEST_ID_CHARS__': String(DESKTOP.work.maxRequestIdChars),
       'globalThis.__SETTLED_RETENTION__': JSON.stringify({
         defaultDays: DESKTOP.work.settledRetention.defaultDays,
         disabledValue: DESKTOP.work.settledRetention.disabledValue,

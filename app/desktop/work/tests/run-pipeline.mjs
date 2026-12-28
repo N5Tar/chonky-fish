@@ -166,6 +166,7 @@ async function pipeline(t, run = drive, issuesEnabled) {
   })
   const ui = createWorkspace({
     prefix: 'test', maxDraftChars: DESKTOP.work.maxDraftChars, maxTitleChars: DESKTOP.work.maxTitleChars,
+    maxRequestBytes: DESKTOP.work.maxRequestBytes, maxRequestIdChars: DESKTOP.work.maxRequestIdChars,
     changed: () => changed.emit('update'),
     post: request => {
       commands.push(request)

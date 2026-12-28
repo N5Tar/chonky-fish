@@ -980,6 +980,16 @@ static int runBridge(BOOL muted) {
         forged[key] = @"forged-model";
         CHECK([request(web, forged)[@"error"] isEqual:@"工作台请求无效。"]);
     }
+    NSString *tooLongDraft = [@"x" stringByPaddingToLength:CHONKYFISH_WORK_MAX_DRAFT + 1 withString:@"x" startingAtIndex:0];
+    for (id invalidExpected in @[NSNull.null, @123, @YES, @{}, @[], tooLongDraft, @"a\0b"]) {
+        forged = [start mutableCopy];
+        forged[@"expectedDraft"] = invalidExpected;
+        CHECK([request(web, forged)[@"error"] isEqual:@"工作台请求无效。"]);
+    }
+    forged = [start mutableCopy];
+    forged[@"expectedDraft"] = @"";
+    forged[@"expectedProvider"] = @"agy";
+    CHECK([request(web, forged)[@"error"] isEqual:@"工作台请求无效。"]);
     CHECK([request(web,@{@"type":@"historyIndex", @"threadId":@"codex", @"before":input})[@"ok"] boolValue]);
     CHECK([request(web,@{@"type":@"history", @"threadId":@"codex", @"before":input})[@"ok"] boolValue]);
     CHECK([request(web,@{@"type":@"history", @"threadId":@"codex", @"before":@"latest"})[@"ok"] boolValue]);
@@ -1017,6 +1027,23 @@ static int runBridge(BOOL muted) {
     NSMutableDictionary *invalidMode = [steer mutableCopy];
     invalidMode[@"mode"] = @"other";
     CHECK([request(web,invalidMode)[@"ok"] isEqual:@NO]);
+    for (id invalidExpected in @[NSNull.null, @123, @YES, @{}, @[], tooLongDraft, @"a\0b"]) {
+        NSMutableDictionary *badFollow = [steer mutableCopy];
+        badFollow[@"expectedDraft"] = invalidExpected;
+        CHECK([request(web,badFollow)[@"error"] isEqual:@"工作台请求无效。"]);
+    }
+    NSMutableDictionary *badFollowExtra = [steer mutableCopy];
+    badFollowExtra[@"expectedDraft"] = @"";
+    badFollowExtra[@"extra"] = @"no";
+    CHECK([request(web,badFollowExtra)[@"error"] isEqual:@"工作台请求无效。"]);
+    NSMutableDictionary *fastSteerEmpty = [steer mutableCopy];
+    fastSteerEmpty[@"inputId"] = NSUUID.UUID.UUIDString.lowercaseString;
+    fastSteerEmpty[@"expectedDraft"] = @"";
+    CHECK([request(web,fastSteerEmpty)[@"ok"] boolValue] && !prompts);
+    NSMutableDictionary *fastSteerText = [steer mutableCopy];
+    fastSteerText[@"inputId"] = NSUUID.UUID.UUIDString.lowercaseString;
+    fastSteerText[@"expectedDraft"] = @"old draft";
+    CHECK([request(web,fastSteerText)[@"ok"] boolValue] && !prompts);
     CHECK([request(web,@{@"type":@"manageFollowUp", @"threadId":@"codex", @"turnId":@"turn",
         @"inputId":input.lowercaseString, @"action":@"promote"})[@"ok"] boolValue]);
     CHECK([request(web,@{@"type":@"setFollowUpMode", @"mode":@"queue"})[@"ok"] boolValue]);
@@ -1043,6 +1070,7 @@ static int runBridge(BOOL muted) {
     CHECK([request(web,@{@"type":@"cancel",@"threadId":@"codex",@"turnId":@"turn"})[@"ok"] boolValue]);
     CHECK([snapshot(web,@"failed")[@"ok"] boolValue]);
     CHECK([request(web,@{@"type":@"retryTurn", @"threadId":@"codex", @"turnId":@"turn", @"draft":@"forged"})[@"ok"] isEqual:@NO]);
+    CHECK([request(web,@{@"type":@"retryTurn", @"threadId":@"codex", @"turnId":@"turn", @"expectedDraft":@""})[@"ok"] isEqual:@NO]);
     CHECK([request(web,@{@"type":@"retryTurn", @"threadId":@"codex", @"turnId":@"turn"})[@"ok"] boolValue]);
     CHECK(!CurrentWork.hasLiveWork && [snapshot(web,@"unknown")[@"ok"] boolValue]);
     confirm = NO;
@@ -1070,6 +1098,7 @@ static int runBridge(BOOL muted) {
     CHECK(!CurrentWork.hasLiveWork);
     NSMutableDictionary *afterReconnect = [start mutableCopy];
     afterReconnect[@"inputId"] = NSUUID.UUID.UUIDString;
+    afterReconnect[@"expectedDraft"] = @"";
     CHECK([request(web,afterReconnect)[@"ok"] boolValue] && prompts == promptsBefore);
     CHECK([request(web,@{@"type":@"cancel",@"threadId":@"codex",@"turnId":@"turn"})[@"ok"] boolValue]);
 
