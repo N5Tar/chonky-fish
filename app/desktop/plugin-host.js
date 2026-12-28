@@ -91,9 +91,15 @@ function upgradeLegacySelection(selection, entries) {
     const children = entries.filter(child => child.follows === owner.id || child.defaultWith === owner.id)
     if (children.some(child => child.follows && selection[child.id])) continue
     for (const child of children) {
-      if (child.defaultEnabled && (child.follows || !Object.hasOwn(selection, child.id))) {
-        selection[child.id] = grant(child)
-      }
+      if (child.follows && child.defaultEnabled) selection[child.id] = grant(child)
+    }
+    for (const child of children) {
+      if (child.follows || !child.defaultEnabled || Object.hasOwn(selection, child.id)) continue
+      const depsOk = child.requires.every(id => {
+        const dep = entries.find(item => item.id === id)
+        return dep && granted(selection, dep, entries)
+      })
+      if (depsOk) selection[child.id] = grant(child)
     }
   }
 }
@@ -120,14 +126,18 @@ function readSelection(file, entries) {
     if ([policy.preComposerSchema, policy.preDetailsSchema, policy.preAppearanceSchema, policy.preTerminalSchema,
       policy.preUsageSchema, policy.preProvidersSchema, policy.preBackgroundSchema, policy.preCleanupSchema,
       policy.preIssuesSchema, policy.preMcpSchema, policy.preCuaSchema, policy.preTasksSchema,
-      policy.preEpisodesSchema].includes(schema) && entries.length) {
+      policy.preEpisodesSchema, policy.preWorkHandoffSchema, policy.preWorkHandoffReportSchema].includes(schema) && entries.length) {
       // Only default newly introduced contributions under an intact owner.
       // Never recreate a lost grant, replace a stale fingerprint or undo an opt-out.
       for (const entry of entries) {
         if (!(entry.introducedAfter >= schema) || !entry.defaultWith || !entry.defaultEnabled ||
             Object.hasOwn(selection, entry.id)) continue
         const owner = entries.find(item => item.id === entry.defaultWith)
-        if (owner && granted(selection, owner, entries)) selection[entry.id] = grant(entry)
+        const depsOk = entry.requires.every(id => {
+          const dep = entries.find(item => item.id === id)
+          return dep && granted(selection, dep, entries)
+        })
+        if (owner && granted(selection, owner, entries) && depsOk) selection[entry.id] = grant(entry)
       }
       return { selection, revision: randomUUID(), save: true }
     }

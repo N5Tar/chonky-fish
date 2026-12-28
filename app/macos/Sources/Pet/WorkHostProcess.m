@@ -15,6 +15,8 @@ static dispatch_group_t ClosingHosts(void) {
     dispatch_queue_t _writer;
     dispatch_semaphore_t _ended;
     NSMutableSet<NSString *> *_pending;
+    NSMutableDictionary<NSString *, NSDictionary *> *_handoffPending;
+    NSMutableDictionary<NSString *, void (^)(NSDictionary *)> *_reportPending;
     void (^_reply)(NSDictionary *);
 }
 
@@ -23,9 +25,88 @@ static dispatch_group_t ClosingHosts(void) {
     if (self) {
         _writer = dispatch_queue_create("local.chonkyfish.work.write", DISPATCH_QUEUE_SERIAL);
         _pending = [NSMutableSet set];
+        _handoffPending = [NSMutableDictionary dictionary];
+        _reportPending = [NSMutableDictionary dictionary];
         _reply = [reply copy];
     }
     return self;
+}
+
+- (void)setReplyHandler:(void (^)(NSDictionary *))reply {
+    _reply = [reply copy];
+}
+
+static BOOL IsHandoffWriteOp(NSString *op) {
+    return [op isEqual:@"session_create"] || [op isEqual:@"session_send"];
+}
+
+- (void)failAllHandoffs:(NSString *)reason {
+    NSDictionary<NSString *, NSDictionary *> *pending = [_handoffPending copy];
+    [_handoffPending removeAllObjects];
+    for (NSString *identifier in pending) {
+        NSDictionary *entry = pending[identifier];
+        void (^callback)(NSDictionary *) = entry[@"reply"];
+        if (!callback) continue;
+        BOOL write = IsHandoffWriteOp(entry[@"op"]);
+        NSMutableDictionary *result = [@{
+            @"type": @"companionHandoffResult",
+            @"requestId": identifier,
+            @"ok": @NO,
+            @"error": @{
+                @"code": write ? @"OUTCOME_UNKNOWN" : @"WORK_DISCONNECTED",
+                @"message": write ? @"工作台连接已中断，无法确认需求是否已受理。请先查询核实，不要自动重发。" : reason,
+            },
+        } mutableCopy];
+        if (write) result[@"status"] = @"unknown";
+        callback(result);
+    }
+}
+
+static BOOL ValidWorkReportToken(id value, NSString *prefix) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString *text = (NSString *)value;
+    if (text.length != prefix.length + 24 || ![text hasPrefix:prefix]) return NO;
+    static NSCharacterSet *nonHex;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        nonHex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet;
+    });
+    return [[text substringFromIndex:prefix.length] rangeOfCharacterFromSet:nonHex].location == NSNotFound;
+}
+
+static BOOL ValidWorkReportEvent(NSDictionary *event) {
+    if (![event isKindOfClass:NSDictionary.class] || event.count != 7) return NO;
+    NSSet *allowedKeys = [NSSet setWithArray:@[@"type", @"reportRef", @"sessionKey", @"turnKey", @"itemKey", @"eventKind", @"version"]];
+    for (id key in event) {
+        if (![allowedKeys containsObject:key]) return NO;
+    }
+    if (![event[@"type"] isEqual:@"companionReportEvent"]) return NO;
+    if (!ValidWorkReportToken(event[@"reportRef"], @"rr_") ||
+        !ValidWorkReportToken(event[@"sessionKey"], @"sk_") ||
+        !ValidWorkReportToken(event[@"turnKey"], @"tk_") ||
+        !ValidWorkReportToken(event[@"itemKey"], @"ik_")) return NO;
+    if (![event[@"eventKind"] isKindOfClass:NSString.class] ||
+        ![CHONKYFISH_WORK_REPORT_KINDS containsObject:event[@"eventKind"]]) return NO;
+    id version = event[@"version"];
+    if (![version isKindOfClass:NSNumber.class] || version == (__bridge id)kCFBooleanTrue || version == (__bridge id)kCFBooleanFalse ||
+        CFGetTypeID((__bridge CFTypeRef)version) != CFNumberGetTypeID() ||
+        CFNumberIsFloatType((__bridge CFNumberRef)version) || [version longLongValue] < 1) return NO;
+    return YES;
+}
+
+- (void)failAllReportReads:(NSString *)reason {
+    NSDictionary<NSString *, void (^)(NSDictionary *)> *pending = [_reportPending copy];
+    [_reportPending removeAllObjects];
+    for (NSString *identifier in pending) {
+        void (^callback)(NSDictionary *) = pending[identifier];
+        if (!callback) continue;
+        callback(@{
+            @"type": @"companionReportReadResult",
+            @"requestId": identifier,
+            @"ok": @NO,
+            @"error": @{ @"code": @"WORK_DISCONNECTED", @"message": reason },
+        });
+    }
 }
 
 - (void)fail:(NSString *)identifier reason:(NSString *)reason {
@@ -37,6 +118,8 @@ static dispatch_group_t ClosingHosts(void) {
     _task = nil;
     NSArray *pending = _pending.allObjects;
     [_pending removeAllObjects];
+    [self failAllHandoffs:@"工作台连接已中断，请重试。"];
+    [self failAllReportReads:@"工作台连接已中断，请重试。"];
     if (_reply) _reply(@{@"type":@"disconnected"});
     for (NSString *identifier in pending) [self fail:identifier reason:@"工作台连接已中断，请重试。"];
 }
@@ -88,6 +171,28 @@ static dispatch_group_t ClosingHosts(void) {
         if ([kind isEqual:@"needs_attention"]) _notice(WorkNoticeAttention);
         else if ([kind isEqual:@"completed"]) _notice(WorkNoticeCompleted);
         else if ([kind isEqual:@"failed"]) _notice(WorkNoticeFailed);
+        return;
+    }
+    if ([response[@"type"] isEqual:@"companionHandoffResult"]) {
+        NSString *identifier = response[@"requestId"];
+        NSDictionary *entry = [identifier isKindOfClass:NSString.class] ? _handoffPending[identifier] : nil;
+        if (!entry) return;
+        [_handoffPending removeObjectForKey:identifier];
+        void (^callback)(NSDictionary *) = entry[@"reply"];
+        if (callback) callback(response);
+        return;
+    }
+    if ([response[@"type"] isEqual:@"companionReportEvent"]) {
+        if (!_companionReportEvent || bytes > CHONKYFISH_WORK_REPORT_MAX_EVENT_BYTES || !ValidWorkReportEvent(response)) return;
+        _companionReportEvent(response);
+        return;
+    }
+    if ([response[@"type"] isEqual:@"companionReportReadResult"]) {
+        NSString *identifier = response[@"requestId"];
+        void (^callback)(NSDictionary *) = [identifier isKindOfClass:NSString.class] ? _reportPending[identifier] : nil;
+        if (!callback) return;
+        [_reportPending removeObjectForKey:identifier];
+        callback(response);
         return;
     }
     if ([response[@"type"] isEqual:@"update"]) {
@@ -215,6 +320,95 @@ static dispatch_group_t ClosingHosts(void) {
     return YES;
 }
 
+- (void)sendCompanionHandoff:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply {
+    NSString *identifier = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : nil;
+    NSString *op = [request[@"op"] isKindOfClass:NSString.class] ? request[@"op"] : nil;
+    NSDictionary *args = [request[@"args"] isKindOfClass:NSDictionary.class] ? request[@"args"] : nil;
+    if (!identifier.length || !op || ![CHONKYFISH_WORK_HANDOFF_OPS containsObject:op] || !args) {
+        if (reply) reply(@{
+            @"type": @"companionHandoffResult", @"requestId": identifier ?: @"", @"ok": @NO,
+            @"error": @{ @"code": @"INVALID_REQUEST", @"message": @"工作台转交请求格式无效。" },
+        });
+        return;
+    }
+    if (_handoffPending[identifier]) return;
+    NSMutableDictionary *command = [@{
+        @"type": @"companionHandoff",
+        @"requestId": identifier,
+        @"op": op,
+        @"args": args,
+    } mutableCopy];
+    if ([request[@"origin"] isKindOfClass:NSDictionary.class]) command[@"origin"] = request[@"origin"];
+    NSMutableData *frame = [[NSJSONSerialization dataWithJSONObject:command options:NSJSONWritingWithoutEscapingSlashes error:NULL] mutableCopy];
+    if (!frame || frame.length > CHONKYFISH_WORK_HANDOFF_MAX_FRAME_BYTES) {
+        if (reply) reply(@{
+            @"type": @"companionHandoffResult", @"requestId": identifier, @"ok": @NO,
+            @"error": @{ @"code": @"FRAME_TOO_LARGE", @"message": @"工作台请求过长，请缩短后重试。" },
+        });
+        return;
+    }
+    if (!_task && ![self launch]) {
+        if (reply) reply(@{
+            @"type": @"companionHandoffResult", @"requestId": identifier, @"ok": @NO,
+            @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"无法启动本地工作台，请检查应用安装。" },
+        });
+        return;
+    }
+    _handoffPending[identifier] = @{ @"op": op, @"reply": [reply copy] };
+    [frame appendBytes:"\n" length:1];
+    NSTask *task = _task;
+    dispatch_async(_writer, ^{
+        NSPipe *input = task.standardInput;
+        if (![input.fileHandleForWriting writeData:frame error:NULL]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self disconnected:task]; });
+            if (task.running) [task terminate];
+        }
+    });
+}
+
+- (void)sendCompanionReportRead:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply {
+    NSString *identifier = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : nil;
+    NSString *reportRef = [request[@"reportRef"] isKindOfClass:NSString.class] ? request[@"reportRef"] : nil;
+    if (!identifier.length || !ValidWorkReportToken(reportRef, @"rr_")) {
+        if (reply) reply(@{
+            @"type": @"companionReportReadResult", @"requestId": identifier ?: @"", @"ok": @NO,
+            @"error": @{ @"code": @"INVALID_REQUEST", @"message": @"汇报读取请求格式无效。" },
+        });
+        return;
+    }
+    if (_reportPending[identifier]) return;
+    NSDictionary *command = @{
+        @"type": @"companionReportRead",
+        @"requestId": identifier,
+        @"reportRef": reportRef,
+    };
+    NSMutableData *frame = [[NSJSONSerialization dataWithJSONObject:command options:0 error:NULL] mutableCopy];
+    if (!frame || frame.length > CHONKYFISH_WORK_REPORT_MAX_EVENT_BYTES) {
+        if (reply) reply(@{
+            @"type": @"companionReportReadResult", @"requestId": identifier, @"ok": @NO,
+            @"error": @{ @"code": @"FRAME_TOO_LARGE", @"message": @"汇报读取请求过大。" },
+        });
+        return;
+    }
+    if (!_task && ![self launch]) {
+        if (reply) reply(@{
+            @"type": @"companionReportReadResult", @"requestId": identifier, @"ok": @NO,
+            @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"无法启动本地工作台，请检查应用安装。" },
+        });
+        return;
+    }
+    _reportPending[identifier] = [reply copy];
+    [frame appendBytes:"\n" length:1];
+    NSTask *task = _task;
+    dispatch_async(_writer, ^{
+        NSPipe *input = task.standardInput;
+        if (![input.fileHandleForWriting writeData:frame error:NULL]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self disconnected:task]; });
+            if (task.running) [task terminate];
+        }
+    });
+}
+
 - (void)send:(NSDictionary *)command {
     NSString *identifier = command[@"requestId"];
     if ([_pending containsObject:identifier]) return;
@@ -242,9 +436,12 @@ static dispatch_group_t ClosingHosts(void) {
 - (void)stop {
     _reply = nil;
     _notice = nil;
+    _companionReportEvent = nil;
     _browserRequest = nil;
     _browserCancel = nil;
     [_pending removeAllObjects];
+    [self failAllHandoffs:@"工作台已关闭，未能完成请求。"];
+    [self failAllReportReads:@"工作台已关闭，未能完成请求。"];
     NSTask *task = _task;
     _task = nil;
     if (!task) return;

@@ -14,6 +14,7 @@ import { makeRecordId, messageText, toIsoTime } from '../../../core/modules/even
 import { createExtractor, resolveModelFromId } from '../../../core/modules/event-engine/extraction/extractor.js'
 import { createExtractionRunner } from '../../../core/modules/event-engine/extraction/runner.js'
 import { SOCIAL_PRESET } from '../../../core/modules/social/policy.js'
+import { DESKTOP } from '../../../core/contracts/spec.js'
 import { createTurnCollector, toEventEngineEvent } from '../../shared/adapters/event-engine/turn-collector.js'
 import { fetchWithRetry, formatHttpError, readSseRecords } from '../../shared/models/openai-stream.js'
 import { getActiveProvider, readModelsState } from '../../shared/models/store.js'
@@ -104,7 +105,8 @@ export function createDesktopTurnBridge({ runtime, engine, resources, getProvide
     }
     if (entry.role === 'assistant') {
       if (entry.error === true) return
-      if (!activeTurn) return
+      if (entry.source?.kind === DESKTOP.work.companion.reportSourceKind) return
+      if (!activeTurn || activeTurn.isWorkReport) return
       const time = entryTimeMs(entry.at)
       const seq = feedEvent('assistant/message', {
         turn: activeTurn.turn,
@@ -123,6 +125,10 @@ export function createDesktopTurnBridge({ runtime, engine, resources, getProvide
 
   disposers.push(runtime.on('turn/start', (info, session) => {
     syncEpoch(session?.epoch ?? runtime.epoch)
+    if (info?.source?.kind === DESKTOP.work.companion.reportSourceKind) {
+      activeTurn = { turn: 0, epoch: currentEpoch, isWorkReport: true }
+      return
+    }
     const turn = ++turnCounter
     activeTurn = { turn, epoch: currentEpoch }
     feedEvent('turn/start', { turn }, { time: Date.now() })
@@ -158,6 +164,10 @@ export function createDesktopTurnBridge({ runtime, engine, resources, getProvide
     if (incomingEpoch !== currentEpoch) {
       syncEpoch(incomingEpoch)
       feedEvent('turn/end', { turn: 0, reason: { kind: 'aborted' } }, { time: Date.now() })
+      return
+    }
+    if (activeTurn?.isWorkReport) {
+      activeTurn = null
       return
     }
     const turn = activeTurn ? activeTurn.turn : 0

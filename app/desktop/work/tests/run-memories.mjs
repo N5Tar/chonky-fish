@@ -386,8 +386,8 @@ test('v48 新库无 memoryMode 列；v47 旧库移除该列、不回溯禁用期
   const freshDir = tempDirectory(t, 'cf-memory-v48-fresh-')
   const fresh = openDatabase(freshDir)
   try {
-    assert.equal(DESKTOP.work.schema, 48)
-    assert.equal(fresh.db.prepare('PRAGMA user_version').get().user_version, 48)
+    assert.equal(DESKTOP.work.schema, 49)
+    assert.equal(fresh.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
     const cols = new Set(fresh.db.prepare('PRAGMA table_info(thread)').all().map(c => c.name))
     assert.equal(cols.has('memoryMode'), false)
     assert.equal(cols.has('memoryHistoryThrough'), true)
@@ -430,7 +430,7 @@ test('v48 新库无 memoryMode 列；v47 旧库移除该列、不回溯禁用期
     const opened = openDatabase(directory)
     try {
       const { db } = opened
-      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 48)
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
       assert.equal(db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode'), false)
       assert.equal(db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryHistoryThrough'), true)
       assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined)

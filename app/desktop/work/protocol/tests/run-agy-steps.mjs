@@ -543,3 +543,55 @@ test('ACP renders trimmed diff for >128KB file edits and degrades oversized diff
   assert.deepEqual(outcomes[0], { outcome: { outcome: 'cancelled' } })
   assert.equal(approved.length, 0, 'oversized diff must never prompt for incomplete approval')
 })
+
+test('agy preserves parallel invoke_subagent bindings when both transcript creation logs arrive before observe', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'cf-agy-parallel-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const parentUuid = '55555555-6666-4777-8888-999999999999'
+  const childA = '66666666-7777-4888-8999-000000000001'
+  const childB = '66666666-7777-4888-8999-000000000002'
+  const logsDir = join(dir, 'brain', parentUuid, '.system_generated', 'logs')
+  mkdirSync(logsDir, { recursive: true })
+  const transcript = join(logsDir, 'transcript.jsonl')
+  writeFileSync(transcript, '')
+
+  const events = []
+  const agents = agyAgents({
+    identity: { sessionId: parentUuid },
+    options: { provider: 'agy', cwd: '/project', runtime: { env: { ANTIGRAVITY_DATA_DIR: dir } } },
+    emit: event => events.push(event),
+  })
+  appendFileSync(transcript, [
+    {
+      type: 'PLANNER_RESPONSE',
+      tool_calls: [
+        { name: 'invoke_subagent', args: { Role: 'Reviewer A', Prompt: 'Audit A' } },
+        { name: 'invoke_subagent', args: { Role: 'Reviewer B', Prompt: 'Audit B' } },
+      ],
+    },
+    { type: 'GENERIC', content: 'Created the following subagent:\n' + JSON.stringify({ conversationId: childA }) },
+    { type: 'GENERIC', content: 'Created the following subagent:\n' + JSON.stringify({ conversationId: childB }) },
+    { type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: `[Message] timestamp=2026-12-28T09:00:00Z sender=${childA} content=A done` },
+    { type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: `[Message] timestamp=2026-12-28T09:00:00Z sender=${childB} content=B done` },
+  ].map(entry => JSON.stringify(entry)).join('\n') + '\n')
+
+  const tool = { name: 'invoke_subagent', kind: 'other', title: 'Run invoke_subagent' }
+  agents.observe({ ...tool }, {
+    sessionUpdate: 'tool_call', toolCallId: 'sub-b', name: 'invoke_subagent', kind: 'other',
+    title: 'Run invoke_subagent', status: 'completed', rawInput: { Role: 'Reviewer B', Prompt: 'Audit B' },
+  }, 'completed')
+  agents.observe({ ...tool }, {
+    sessionUpdate: 'tool_call', toolCallId: 'sub-a', name: 'invoke_subagent', kind: 'other',
+    title: 'Run invoke_subagent', status: 'completed', rawInput: { Role: 'Reviewer A', Prompt: 'Audit A' },
+  }, 'completed')
+
+  const latest = new Map()
+  for (const event of events) {
+    if (event.type === 'agent') latest.set(event.agentId, { ...latest.get(event.agentId), ...event })
+  }
+  assert.deepEqual(
+    [...latest.values()].map(c => [c.name, c.nativeSessionId, c.status]).sort(),
+    [['Reviewer A', childA, 'completed'], ['Reviewer B', childB, 'completed']],
+  )
+  agents.close('completed')
+})

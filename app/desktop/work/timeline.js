@@ -11,6 +11,7 @@ import { stepContent } from './algorithms/step.js'
 import { followUps } from './follow-ups.js'
 import { backgroundGroup, backgroundQueue } from './background.js'
 import { recordAgents } from './agent-threads.js'
+import { deriveContinuationDisposition, normalizeTurnSource } from './algorithms/companion-report.js'
 
 const limits = DESKTOP.work
 const terminal = new Set(['completed', 'cancelled', 'failed', 'unknown'])
@@ -18,8 +19,9 @@ export const titleOf = draft => Array.from(draftSummary(draft).split(/\r?\n/, 1)
 
 // Only the current, live driver can attach a callback to a persisted pending item.
 // Replies and cancellation are dispatched after COMMIT, never while rolling back.
-export function timeline({ db, transaction, available, runner, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories }) {
+export function timeline({ db, transaction, available, runner, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories, onReportEvent = () => {} }) {
   const live = new Map()
+  const turnSource = turnId => db.prepare('SELECT source FROM turn WHERE id=?').get(turnId)?.source || 'unknown'
   const follow = followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue })
   const message = db.prepare('INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,?,?,?,?)')
   const saveStep = db.prepare(`INSERT INTO stepInfo(messageId,kind,summary,startedAt,exitCode,durationMs,viewedImagePath,appId)
@@ -27,6 +29,7 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     exitCode=excluded.exitCode,durationMs=excluded.durationMs,viewedImagePath=excluded.viewedImagePath,appId=excluded.appId`)
   const setStatus = db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?')
   const background = backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus,
+    onReportEvent, turnSource,
     onDiscard: turnId => memories?.discardTurn(turnId),
     onFinish(task) {
       memories?.onTurnSettled(task.threadId)
@@ -81,7 +84,8 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     return start({ ...request, inputId: randomUUID(), draft: historyBody.get(input.seq).text }, true)
   }
 
-  function start({ threadId, inputId, draft, expectedProvider, expectedProjectId, expectedModel, expectedEffort, expectedWorkspaceId }, preserveDraft = false, wake) {
+  function start({ threadId, inputId, draft, expectedProvider, expectedProjectId, expectedModel, expectedEffort, expectedWorkspaceId }, preserveDraft = false, wake, source = 'workbench') {
+    const acceptedSource = normalizeTurnSource(source)
     // The draft may change between the native snapshot and acceptance.
     const thread = db.prepare('SELECT * FROM thread WHERE id=?').get(threadId)
     if (!thread || (expectedProvider !== undefined && (thread.instanceId || thread.provider) !== expectedProvider) ||
@@ -135,9 +139,9 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
       }
     }
     const turnId = randomUUID(), time = now()
-    db.prepare(`INSERT INTO turn(id,threadId,inputId,provider,instanceId,status,updatedAt,startedAt,selectedModel,selectedEffort)
-      VALUES(?,?,?,?,?,'starting',?,?,?,?)`)
-      .run(turnId, threadId, inputId, provider, instanceId === provider ? null : instanceId, time, time, model || null, effort || null)
+    db.prepare(`INSERT INTO turn(id,threadId,inputId,provider,instanceId,status,updatedAt,startedAt,selectedModel,selectedEffort,source)
+      VALUES(?,?,?,?,?,'starting',?,?,?,?,?)`)
+      .run(turnId, threadId, inputId, provider, instanceId === provider ? null : instanceId, time, time, model || null, effort || null, acceptedSource)
     db.prepare("UPDATE thread SET draft=?,turnId=?,updatedAt=?,settledAt=NULL,unread=0,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?")
       .run(preserveDraft ? thread.draft : '', turnId, time, titleOf(draft), threadId)
     if (!wake) message.run(randomUUID(), threadId, turnId, 'user', '', draft, '')
@@ -146,7 +150,7 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
         deferHistory: deferred, handoffError, issueIds: new Map(issueId ? [[inputId, issueId]] : []),
         forkPoint: fork && handoff ? thread.turnId : null,
         nameThread: !thread.turnId && !thread.title && !isNativeCommand(draft), projectId: thread.projectId,
-        controller: new AbortController(), questions: new Map() }
+        controller: new AbortController(), questions: new Map(), source: acceptedSource }
       if (runner.background?.()) task.background = backgroundGroup(background.schedule)
       task.wake = !!wake
       memories?.onTurnStart(threadId)
@@ -244,6 +248,12 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
             assistant = null
             message.run(item.id, threadId, turnId, 'user', '', item.text, '')
             db.prepare('UPDATE message SET steeredAt=? WHERE id=?').run(now(), item.id)
+            // Any manual Workbench steering input accepted into a live turn
+            // takes over the turn so it will not emit proactive companion reports.
+            if (item.source !== 'companion') {
+              db.prepare("UPDATE turn SET source='workbench' WHERE id=?").run(turnId)
+              task.source = 'workbench'
+            }
             memory?.input(item)
           }
         } else if (type === 'visual') {
@@ -371,6 +381,9 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
       })
       questions.set(id, { ...pending, resolve: promise.resolve })
       if (first) notice('needs_attention')
+      if (turnSource(turnId) === 'companion') {
+        onReportEvent({ eventKind: 'needs_attention', threadId, turnId, pendingId: id })
+      }
       return promise.promise
     }
     const abandon = () => {
@@ -484,12 +497,13 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     const retained = advance && background.retain(task, result)
     // Replacements and continuation rows belong to the same logical answer.
     const final = finalReply([...allReplies].filter(reply => reply.body.trim()))
-    let continued = false
+    let continued = { continued: false, source: null, held: [], heldReason: null }
+    let heldRows = []
     try {
       transaction(() => {
         memory?.end(advance && !result.retrySuggested, final?.ids)
         clearPending(turnId)
-        follow.settle(turnId, advance)
+        heldRows = follow.settle(turnId, advance)
         db.prepare(`UPDATE message SET status=? WHERE turnId=? AND status='running'
           AND id IN (SELECT messageId FROM stepInfo WHERE kind='compaction')`)
           .run(result.status === 'cancelled' ? 'cancelled' : result.status === 'completed' ? 'completed' : 'failed', turnId)
@@ -522,7 +536,40 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     background.schedule()
     const noticeKind = result.status === 'completed' || result.status === 'failed' ? result.status : ''
     const backgroundWaiting = background.snapshot(threadId).backgroundWaiting
-    if (!continued && !backgroundWaiting && noticeKind) notice(noticeKind)
+    if (!continued.continued && !backgroundWaiting && noticeKind) notice(noticeKind)
+    const committedSource = turnSource(turnId)
+    const reportKind = committedSource === 'companion'
+      ? deriveContinuationDisposition({
+          status: result.status,
+          backgroundWaiting,
+          continued: continued.continued,
+          nextSource: continued.source,
+        })
+      : null
+    if (reportKind) {
+      if (reportKind === 'completed') task.terminalReported = true
+      onReportEvent({
+        eventKind: reportKind,
+        threadId,
+        turnId,
+        ...(reportKind === 'failed' ? { reason: 'turn_failed' } : reportKind === 'unknown' ? { reason: 'turn_unknown' } : {}),
+      })
+    }
+    const baseHeldReason = result.status === 'cancelled'
+      ? 'preceding_turn_cancelled'
+      : result.status === 'unknown'
+        ? 'preceding_turn_unknown'
+        : 'preceding_turn_failed'
+    for (const row of heldRows) {
+      if (row.source === 'companion') {
+        onReportEvent({ eventKind: 'held', threadId: row.threadId, turnId: row.turnId, followUpId: row.id, reason: baseHeldReason })
+      }
+    }
+    for (const row of continued.held) {
+      if (row.source === 'companion') {
+        onReportEvent({ eventKind: 'held', threadId: row.threadId, turnId: row.turnId, followUpId: row.id, reason: continued.heldReason || 'advance_failed' })
+      }
+    }
   }
 
   async function shutdown() {
@@ -530,7 +577,7 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     for (const task of live.values()) task.controller.abort()
     await Promise.allSettled([...live.values()].map(task => task.done))
   }
-  return { start, retry, canRetry, control, background: background.snapshot, followUp: follow.request, canSteer: follow.canSteer, assertIdle, shutdown }
+  return { start, retry, canRetry, control, background: background.snapshot, followUp: follow.request, followUpExternal: follow.enqueueExternal, canSteer: follow.canSteer, assertIdle, hasLive: turnId => live.has(turnId) || background.has(turnId), shutdown }
 }
 
 function* segments(value) {

@@ -2,8 +2,10 @@
 import { join } from 'node:path'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { getActiveProvider } from '../../shared/models/store.js'
-import { createPiHost, personaPrompt } from '../pi-host.js'
+import { createPiHost } from '../pi-host.js'
+import { buildCompanionPrompt } from '../companion/prompt.js'
 import { createFishRuntime } from '../fish-runtime.js'
+import { turnWorkHandoff } from '../chat-work.js'
 import { companionWorkSearch } from '../work/memories/companion-read.js'
 import { registerChatRoutes } from '../chat-http.js'
 import { workPlugins } from '../work/manifest.js'
@@ -116,6 +118,18 @@ function plugin(id, title, permissions, install, options = {}) {
             workMemory: companionWorkSearch(host.desktopDir, host.workMemory ?? {
               enabled: () => active.has('work.memories') && active.has('companion.memory') &&
                 !host.signal.aborted && resources.getConfig().memory?.enabled === true,
+            }),
+            workHandoff: ({ sessionId, epoch, messageId, signal }) => turnWorkHandoff({
+              bridge: host.workHandoffBridge,
+              source: null,
+              origin: { sessionId, epoch, messageId },
+              signal,
+              onReadTurns: host.onWorkReadTurns,
+              enabled: () => !host.signal.aborted && !host.registry.readOnly &&
+                active.has(DESKTOP.work.companion.pluginId) &&
+                active.has('work.workspace') &&
+                active.has('companion.chat') &&
+                host.hostMode?.catalog?.plugins?.find(p => p.id === DESKTOP.work.companion.pluginId)?.enabled === true,
             }) }),
         }),
         ...(['companion.proactive', 'companion.schedule'].includes(entry.id) && { desktopResources: host.desktopResources }),
@@ -149,7 +163,13 @@ async function chatPlugin({ runtime, logger, notice, peer, desktopDir, hostMode,
     desktopName: hostMode?.shell?.name,
     sessionFile: join(desktopDir, DESKTOP.files.session),
     getProvider: () => peer('connections.models')?.getProvider(),
-    systemPrompt: tools => personaPrompt(peer('companion.persona'), tools),
+    assemblePrompt: ({ tools, residentText, hostContext, workInstructions }) => buildCompanionPrompt({
+      personaContext: peer('companion.persona'),
+      tools,
+      residentText,
+      hostContext,
+      workInstructions,
+    }),
     fallbackSend: driver ? (text, options) => driver.send(text, options) : undefined,
   })
   try {

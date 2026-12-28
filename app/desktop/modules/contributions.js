@@ -46,6 +46,7 @@ const tools = {
   'companion.perception': ['perception_get_owner_state'],
   'companion.schedule': ['fish_schedule'],
   'companion.social': ['social_send_owner_message', 'social_list_identities', 'social_list_inbox', 'social_read_messages', 'social_send_message'],
+  'work.handoff': DESKTOP.work.companion.tools,
 }
 
 export function contributions(id) {

@@ -198,6 +198,55 @@ async function verifyWorkGrants() {
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).schema, DESKTOP.plugins.schema)
     await host.close()
   }
+  const chatDeps = ['companion.state', 'companion.persona', 'companion.chat'].map(id => ({ ...byId(id), start() {} }))
+  const handoff = { ...byId('work.handoff'), start() {} }
+  const report = { ...byId('work.handoff.report'), start() {} }
+  const withHandoff = [...definitions, ...chatDeps, handoff]
+  const withHandoffAndReport = [...withHandoff, report]
+  rmSync(file)
+  host = await launch(withHandoffAndReport)
+  assert.equal(active(host, handoff.id), true)
+  assert.equal(active(host, report.id), true)
+  const handoffReportBase = JSON.parse(readFileSync(file, 'utf8')).selection
+  const handoffBase = { ...handoffReportBase }
+  delete handoffBase[report.id]
+  await host.close()
+  const missingHandoff = { ...handoffBase }
+  delete missingHandoff[handoff.id]
+  for (const [name, schema, selection, expectedHandoff, expectedReport, expectReauth] of [
+    ['preWorkHandoff missing both with deps enabled', DESKTOP.plugins.preWorkHandoffSchema, missingHandoff, true, true, false],
+    ['preWorkHandoff explicit false preserved', DESKTOP.plugins.preWorkHandoffSchema, { ...missingHandoff, [handoff.id]: false }, false, false, false],
+    ['preWorkHandoff missing companion.chat stays off', DESKTOP.plugins.preWorkHandoffSchema, { ...missingHandoff, 'companion.chat': false }, false, false, false],
+    ['preWorkHandoff missing work.workspace stays off', DESKTOP.plugins.preWorkHandoffSchema, { ...missingHandoff, [owner]: false }, false, false, false],
+    ['preWorkHandoff stale fingerprint requires re-auth', DESKTOP.plugins.preWorkHandoffSchema, { ...missingHandoff, [handoff.id]: 'a'.repeat(64) }, false, false, true],
+    ['preWorkHandoffReport missing report with handoff enabled', DESKTOP.plugins.preWorkHandoffReportSchema, handoffBase, true, true, false],
+    ['preWorkHandoffReport explicit false preserved', DESKTOP.plugins.preWorkHandoffReportSchema, { ...handoffBase, [report.id]: false }, true, false, false],
+    ['preWorkHandoffReport handoff false keeps report off', DESKTOP.plugins.preWorkHandoffReportSchema, { ...handoffBase, [handoff.id]: false }, false, false, false],
+    ['preWorkHandoffReport stale fingerprint requires re-auth', DESKTOP.plugins.preWorkHandoffReportSchema, { ...handoffBase, [report.id]: 'c'.repeat(64) }, true, false, 'report'],
+    ['current schema missing report is not recreated', DESKTOP.plugins.schema, handoffBase, true, false, false],
+    ['current schema missing key is not recreated', DESKTOP.plugins.schema, missingHandoff, false, false, false],
+    ['legacy schema missing companion.chat stays off', DESKTOP.plugins.legacySchema, { [owner]: original.selection[owner], 'companion.chat': false }, false, false, false],
+  ]) {
+    writeFileSync(file, JSON.stringify({ schema, revision: 'handoff-' + schema, selection }))
+    host = await launch(withHandoffAndReport)
+    assert.equal(active(host, handoff.id), expectedHandoff, name + ' (handoff)')
+    assert.equal(active(host, report.id), expectedReport, name + ' (report)')
+    if (expectReauth === true) assert.match(row(host, handoff.id).error, /重新授权/, name)
+    if (expectReauth === 'report') assert.match(row(host, report.id).error, /重新授权/, name)
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).schema, DESKTOP.plugins.schema, name)
+    await host.close()
+  }
+  // Disabling report independently keeps work.handoff enabled and active.
+  writeFileSync(file, JSON.stringify({ schema: DESKTOP.plugins.schema, revision: 'report-toggle', selection: handoffReportBase }))
+  host = await launch(withHandoffAndReport)
+  assert.equal(active(host, handoff.id), true)
+  assert.equal(active(host, report.id), true)
+  set(host, report.id, false)
+  await host.close()
+  host = await launch(withHandoffAndReport)
+  assert.equal(active(host, handoff.id), true)
+  assert.equal(active(host, report.id), false)
+  await host.close()
   assert.equal(byId('work.tasks'), undefined)
   for (const schema of [DESKTOP.plugins.preTasksSchema, DESKTOP.plugins.schema]) {
     for (const value of ['b'.repeat(64), false]) {
@@ -367,6 +416,8 @@ async function verifyToggles() {
     assert.ok(active(first, 'work.workspace') && active(first, 'work.browser.automation'))
     for (const id of ['work.codex', 'work.agy', 'work.dsh', 'work.grok', 'work.cursor']) assert.ok(active(first, id))
     assert.ok(!active(first, 'work.notice'))
+    assert.ok(active(first, 'work.handoff'))
+    assert.ok(active(first, 'work.handoff.report'))
     for (const id of ['connections.cua', 'work.cua', 'companion.cua-tools']) assert.ok(!active(first, id))
     set(first, 'work.notice', true)
     set(first, 'companion.pi', true)

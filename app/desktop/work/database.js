@@ -486,6 +486,16 @@ export function openDatabase(directory) {
       `)
       if (db.prepare('PRAGMA foreign_key_check').get()) reject('工作库迁移后引用异常。')
     }
+    // Pre-v49 rows have no trustworthy origin record. Default them to 'unknown'
+    // so upgrading never retroactively triggers proactive companion reports.
+    if (version < 49) {
+      if (!db.prepare('PRAGMA table_info(turn)').all().some(c => c.name === 'source')) {
+        db.exec("ALTER TABLE turn ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown' CHECK(source IN ('workbench','companion','unknown'))")
+      }
+      if (!db.prepare('PRAGMA table_info(followUp)').all().some(c => c.name === 'source')) {
+        db.exec("ALTER TABLE followUp ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown' CHECK(source IN ('workbench','companion','unknown'))")
+      }
+    }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // Crash recovery is a view-only transition. Replaying a prompt or old approval is unsafe.
     db.exec(`

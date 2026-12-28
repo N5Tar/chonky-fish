@@ -123,6 +123,19 @@ static void PetInstallMainMenu(void) {
     BOOL quickChat = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_QUICK_CHAT];
     BOOL notices = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE] && !PetHostProcess.shared.isCompanionReadOnly;
     if (_view && (quickChat || notices)) [self startBubblesWithChat:quickChat notices:notices];
+    if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF] &&
+        [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK] &&
+        [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_CHAT] &&
+        !PetHostProcess.shared.isCompanionReadOnly) {
+        [PetHostProcess.shared setWorkHandoffHandler:^(NSDictionary *request, void (^reply)(NSDictionary *result)) {
+            ForwardWorkHandoff(request, reply);
+        }];
+        if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT]) {
+            [PetHostProcess.shared setWorkReportReadHandler:^(NSDictionary *request, void (^reply)(NSDictionary *result)) {
+                ForwardWorkReportRead(request, reply);
+            }];
+        }
+    }
     if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_PREFERENCES]) {
         [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(onPreventSleepChanged:)
                                                      name:ChonkyFishPreventSleepChangedNotification object:nil];
@@ -145,6 +158,8 @@ static void PetInstallMainMenu(void) {
 
 - (void)unloadContributions {
     SetWorkNoticeHandler(nil);
+    [PetHostProcess.shared setWorkHandoffHandler:nil];
+    [PetHostProcess.shared setWorkReportReadHandler:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:ChonkyFishPreventSleepChangedNotification object:nil];
     [_bubbleController shutdown];
     _bubbleController = nil;

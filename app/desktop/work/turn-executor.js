@@ -251,7 +251,9 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         if (group?.active && reusable && !signal.aborted) {
           group.detach()
           transport.background.add(group)
+          const prevDispose = group.dispose
           group.dispose = () => {
+            prevDispose?.()
             transport.background.delete(group)
             entry.expire?.()
           }

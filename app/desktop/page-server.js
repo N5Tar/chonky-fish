@@ -13,6 +13,9 @@ import { createMigrationRepository } from '../shared/storage/migration/repositor
 import { detectSharedHostMode, desktopDataDirectory } from './host-lock.js'
 import { FULL_ACCESS_NOTICE } from './pi-host.js'
 import { createDesktopRegistry, loopbackRejection } from './fish-runtime.js'
+import { createWorkHandoffBridge } from './chat-work.js'
+import { buildCompanionBasePrompt } from './companion/prompt.js'
+import { createWorkReportBridge, createWorkReportCoordinator } from './work-report.js'
 import { acquireDesktopLock, createPluginHost } from './plugin-host.js'
 import { desktopPlugins } from './modules/index.js'
 import { detectDesktopInstallation } from './modules/hello.js'
@@ -126,8 +129,28 @@ function createTransport(registry, hostMode, localeFile, onLocaleChange) {
   }
 }
 
+function handoffEnabled(host) {
+  return Boolean(
+    host &&
+    !host.hostMode.readOnly &&
+    host.catalog.active.includes(DESKTOP.work.companion.pluginId) &&
+    host.catalog.active.includes('work.workspace') &&
+    host.catalog.active.includes('companion.chat') &&
+    host.catalog.plugins.find(p => p.id === DESKTOP.work.companion.pluginId)?.enabled === true,
+  )
+}
+
+function reportEnabled(host) {
+  return Boolean(
+    handoffEnabled(host) &&
+    host.catalog.active.includes(DESKTOP.work.companion.reportPluginId) &&
+    host.catalog.plugins.find(p => p.id === DESKTOP.work.companion.reportPluginId)?.enabled === true,
+  )
+}
+
 export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning, logger = console, onPreferenceChange,
-  onLocaleChange, definitions = desktopPlugins, shell, episodeMemory, workMemory } = {}) {
+  onLocaleChange, definitions = desktopPlugins, shell, episodeMemory, workMemory, workHandoffBridge, workReportBridge,
+  getActiveSessionId, isReportQuiet, reportCoalesceMs, reportRetryDelayMs } = {}) {
   const hostMode = detectSharedHostMode({ homeRoot, dshRunning })
   if (shell) Object.defineProperty(hostMode, 'shell', { value: shell })
   const { readOnly } = hostMode
@@ -138,11 +161,12 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning
   const running = join(desktopDir, DESKTOP.files.running)
   const registry = createDesktopRegistry({ logger, readOnly, notice: shell?.notice || FULL_ACCESS_NOTICE })
   const { promise: ready, resolve: resume } = Promise.withResolvers()
-  let plugins, transport, closing
+  let plugins, transport, workReport, closing
   function close() {
     return closing ??= (async () => {
       resume()
       try {
+        workReport?.close()
         plugins?.beginDrain()
         try {
           await Promise.all([transport?.close(), plugins?.active.get('companion.chat')?.close()])
@@ -182,11 +206,11 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning
     }
     await plugins.start({
       resources, desktopResources: withDesktopPaths(resources, desktopDir), desktopDir, registry, hostMode,
-      logger, onPreferenceChange, installationExisting, ready, pluginVersion, sendTurn, episodeMemory, workMemory,
+      logger, onPreferenceChange, installationExisting, ready, pluginVersion, sendTurn, episodeMemory, workMemory, workHandoffBridge,
+      onWorkReadTurns: readTurns => workReport?.markReadReported(readTurns),
     })
     resume()
     await plugins.settle()
-    installViewRouter({ registry, resources, hostMode, home: active.get('desktop.home'), isActive: id => active.has(id) })
     transport = createTransport(registry, hostMode, localeFile, onLocaleChange)
     const { server } = transport
     await new Promise((done, reject) => {
@@ -194,12 +218,46 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning
       server.listen(port, '127.0.0.1', done)
     })
     const modules = Object.fromEntries([...active].map(([id, api]) => [id.split('.')[1], api]))
-    return {
-      port: server.address().port, notice: registry.notice, hostMode, catalog, setEnabled: plugins.setEnabled,
+    const hostHandle = {
+      port: server.address().port, notice: registry.notice, hostMode, catalog,
+      setEnabled(input) {
+        const revision = plugins.setEnabled(input)
+        if (!reportEnabled(hostHandle)) workReport?.revoke()
+        return revision
+      },
       preferences: modules.preferences?.get?.() || { preventIdleSleep: false },
       locale: () => readResolvedLocale(localeFile),
       modules, runtime: active.get('companion.chat') || registry, close,
     }
+    if (modules.chat && workReportBridge) {
+      workReport = createWorkReportCoordinator({
+        runtime: modules.chat,
+        bridge: workReportBridge,
+        isEnabled: () => reportEnabled(hostHandle),
+        isReadOnly: () => hostHandle.hostMode.readOnly,
+        getActiveSessionId: getActiveSessionId ?? (() => {
+          if (modules.proactive?.service?.activeSessionId) {
+            return modules.proactive.service.activeSessionId()
+          }
+          if (shell?.requirePanelSession === true) return null
+          return modules.chat.sessionId
+        }),
+        isQuiet: isReportQuiet ?? ((sessionId, now = Date.now()) => {
+          try {
+            if (clampToActiveWindow(now) !== now) return true
+            if (modules.voice?.isConversationActive(sessionId)) return true
+            return Boolean(modules.abs?.service.inspect().clockView.rest.resting)
+          } catch { return true }
+        }),
+        buildBasePrompt: () => buildCompanionBasePrompt(active.get('companion.persona') || {}, []),
+        ...(reportCoalesceMs !== undefined ? { coalesceMs: reportCoalesceMs } : {}),
+        ...(reportRetryDelayMs !== undefined ? { retryDelayMs: reportRetryDelayMs } : {}),
+        logger,
+      })
+      hostHandle.workReport = workReport
+    }
+    installViewRouter({ registry, resources, hostMode, home: active.get('desktop.home'), isActive: id => active.has(id) })
+    return hostHandle
   } catch (error) {
     await close()
     throw error
@@ -210,13 +268,26 @@ export async function runDesktopParent(options = {}) {
   const output = (key, value) => process.stdout.write(`${key}=${typeof value === 'object' ? JSON.stringify(value) : value}\n`)
   const onPreferenceChange = prefs => output('PREF:preventIdleSleep', prefs.preventIdleSleep ? 1 : 0)
   const onLocaleChange = state => output('PREF:locale', state.resolvedLocale)
-  const host = await startPageServer({ ...options, onPreferenceChange, onLocaleChange })
+  let host
+  const workHandoffBridge = options.workHandoffBridge ?? createWorkHandoffBridge({
+    send: frame => output('WORK_HANDOFF', frame),
+    isEnabled: () => handoffEnabled(host),
+    isReadOnly: () => !host || host.hostMode.readOnly,
+  })
+  const workReportBridge = options.workReportBridge ?? createWorkReportBridge({
+    send: frame => output('WORK_REPORT_READ', frame),
+    isEnabled: () => reportEnabled(host),
+    isReadOnly: () => !host || host.hostMode.readOnly,
+  })
+  host = await startPageServer({ ...options, onPreferenceChange, onLocaleChange, workHandoffBridge, workReportBridge })
   const extension = options.shell?.attach?.(host.catalog, output)
   const control = createInterface({ input: process.stdin })
   let stopping = false
   async function shutdown() {
     if (stopping) return
     stopping = true
+    workReportBridge.close?.()
+    workHandoffBridge.close?.()
     extension?.close()
     control.close()
     process.stdin.pause()
@@ -232,6 +303,18 @@ export async function runDesktopParent(options = {}) {
       if (options.shell?.maxControlBytes && Buffer.byteLength(line) > options.shell.maxControlBytes) throw new Error('管理命令过长')
       const command = JSON.parse(line)
       if (command.type === 'shutdown') return void shutdown()
+      if (command.type === 'work.handoff.result') {
+        workHandoffBridge.receive?.(command)
+        return
+      }
+      if (command.type === 'work.report.read.result') {
+        workReportBridge.receive?.(command)
+        return
+      }
+      if (command.type === 'work.report.event') {
+        if (reportEnabled(host)) host.workReport?.enqueue(command)
+        return
+      }
       if (extension?.handle(command)) return
       if (command.type === 'pet.availability') {
         const { requestId } = command

@@ -18,7 +18,7 @@ internal record AppearanceConfig(string Directory, string State, string Images, 
 internal record WelcomeConfig(string Directory, string State, string Resources, string Script,
     int Schema, int MaxStateBytes, int MinLoadingMs, int MaxLoadingMs, int FadeOutMs, string[] Surfaces);
 internal record ShellConfig(string DataDir, string WebDataDir, Dictionary<string, string> Pages, Dictionary<string, Factory> Factories,
-    string Turn, ChatConfig Chat, Avatar Avatar, AppearanceConfig Appearance, WelcomeConfig Welcome, int StartupTimeoutMs, int ShutdownTimeoutMs, int MaxControlBytes,
+    string Turn, ChatConfig Chat, Avatar Avatar, AppearanceConfig Appearance, WelcomeConfig Welcome, JsonElement Work, int StartupTimeoutMs, int ShutdownTimeoutMs, int MaxControlBytes,
     int NoticeCooldownMs, int AvailabilityTimeoutMs)
 {
     public static ShellConfig Load() => JsonSerializer.Deserialize<ShellConfig>(
@@ -78,6 +78,8 @@ internal sealed class Companion : IDisposable
     public event Action<string, string>? LocaleChanged;
     public event Action<bool>? PluginResult;
     public event Action<string>? Available;
+    public event Action<string>? WorkHandoff;
+    public event Action<string>? WorkReportRead;
     public event Action? Disconnected;
     public bool Running => !closing && !child.Process.HasExited;
     public bool Has(string native) => Catalog.Plugins.Any(p => p.Native == native && Activated.Contains(p.Id));
@@ -149,6 +151,12 @@ internal sealed class Companion : IDisposable
                     if (obj.EnumerateObject().Count() == 2 && obj.GetProperty("available").GetBoolean()
                         && obj.GetProperty("requestId").GetString() is string id) Available?.Invoke(id);
                 }
+                break;
+            case "WORK_HANDOFF":
+                WorkHandoff?.Invoke(value);
+                break;
+            case "WORK_REPORT_READ":
+                WorkReportRead?.Invoke(value);
                 break;
             case "SHUTDOWN" when value == "OK":
                 stopped.TrySetResult();

@@ -9,7 +9,7 @@ import { createResources } from '../../shared/resources/index.js'
 import { setGitProgramResolver } from './git-worktrees.js'
 import { workRunner } from './runner.js'
 import { createPluginGrantReader } from '../plugin-host.js'
-import { workAutomation, workCua, workDetails, workIssues, workMemories, workMcp, workPlugins, workWindow } from './manifest.js'
+import { workAutomation, workCua, workDetails, workHandoff, workHandoffReport, workIssues, workMemories, workMcp, workPlugins, workWindow } from './manifest.js'
 import { createQuickDecisions, withQuickDecisions } from './jev/index.js'
 import { createStorageService } from '../storage/service.js'
 import { openWorkspace } from './store.js'
@@ -18,7 +18,7 @@ const invalid = { requestId: '', ok: false, error: '工作请求格式无效或�
 const decoder = new TextDecoder('utf-8', { fatal: true })
 
 export async function serveWorkspace(input, output, workspace, browser) {
-  let pieces = [], length = 0, queued
+  let pieces = [], length = 0, queued, queuedReports = []
   function write(value) {
     const data = JSON.stringify(value)
     if (Buffer.byteLength(data) > DESKTOP.work.maxResponseBytes || value.type === 'disconnected') {
@@ -31,9 +31,16 @@ export async function serveWorkspace(input, output, workspace, browser) {
     if (output.destroyed || input.destroyed) return
     if (!output.writableNeedDrain) write(value)
     else if (value.type === 'update') queued = value
+    else if (value.type === 'companionReportEvent') {
+      if (queuedReports.length >= DESKTOP.work.companion.maxReportQueue) queuedReports.shift()
+      queuedReports.push(value)
+    }
   })
   output.on('drain', () => {
-    if (queued && !output.destroyed) {
+    while (queuedReports.length && !output.destroyed && !output.writableNeedDrain) {
+      if (!write(queuedReports.shift())) break
+    }
+    if (queued && !output.destroyed && !output.writableNeedDrain) {
       const latest = queued
       queued = null
       write(latest)
@@ -57,6 +64,38 @@ export async function serveWorkspace(input, output, workspace, browser) {
       length = 0
       if (browser && request?.type === 'browserResult') {
         browser.receive(request)
+        continue
+      }
+      if (request?.type === 'companionHandoff') {
+        const result = workspace.handleCompanion
+          ? workspace.handleCompanion(request)
+          : {
+              type: 'companionHandoffResult',
+              requestId: typeof request.requestId === 'string' ? request.requestId : '',
+              ok: false,
+              error: { code: 'HANDOFF_DISABLED', message: '桌宠访问工作台未启用。' },
+            }
+        if (result instanceof Promise) {
+          result.then(reply => { if (!input.destroyed && !output.destroyed) write(reply) })
+          continue
+        }
+        if (!write(result) && !input.destroyed) await once(output, 'drain')
+        continue
+      }
+      if (request?.type === 'companionReportRead') {
+        const result = workspace.handleReportRead
+          ? workspace.handleReportRead(request)
+          : {
+              type: 'companionReportReadResult',
+              requestId: typeof request.requestId === 'string' ? request.requestId : '',
+              ok: false,
+              error: { code: 'REPORT_DISABLED', message: '工作结果主动汇报未启用。' },
+            }
+        if (result instanceof Promise) {
+          result.then(reply => { if (!input.destroyed && !output.destroyed) write(reply) })
+          continue
+        }
+        if (!write(result) && !input.destroyed) await once(output, 'drain')
         continue
       }
       const result = request ? workspace.handle(request) : invalid
@@ -115,10 +154,13 @@ export async function startWorkHost(platform = {}) {
       withQuickDecisions(runner, browser, quick)
     }
     const details = enabled(workDetails) ? (await import('./details/index.js')).createDetails : null
+    const muted = process.env.CHONKYFISH_WORK_MUTE === '1'
     workspace = openWorkspace({
       details, detailsEnabled: () => enabled(workWindow) && enabled(workDetails),
       issuesEnabled: () => enabled(workIssues),
       memoriesEnabled: () => enabled(workMemories),
+      handoffEnabled: () => !muted && enabled(workWindow) && enabled(workHandoff),
+      reportEnabled: () => !muted && enabled(workWindow) && enabled(workHandoff) && enabled(workHandoffReport),
       directory, runner, quick, storage,
       protectedRoots: [
         join(mode.homeRoot, HOME_DIR), join(resolve(resolveDefaultDshHome()), HOME_DIR),

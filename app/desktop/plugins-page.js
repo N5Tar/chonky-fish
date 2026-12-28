@@ -95,11 +95,13 @@ function pluginRow(plugin, plugins, byId, shell, t) {
         ${pending ? `<span class="cf-pill is-warn">${escapeHtml(pending)}</span>` : ''}
       </div>
       ${plugin.error ? `<div class="issue">${escapeHtml(plugin.error)}</div>` : ''}
-      <div>${escapeHtml(t('companion.plugins.permissionsPrefix'))}${plugin.permissions.map(key => escapeHtml(shell?.permissionLabels?.[key] || permissionLabels[key] || key)).join(sep) || escapeHtml(t('companion.plugins.noExtraPermissions'))}</div>
+      <div>${escapeHtml(t('companion.plugins.permissionsPrefix'))}${plugin.permissions.map(key => escapeHtml(shell?.permissionLabels?.[key] || (key === 'work.handoff' ? t('companion.plugins.permission.workHandoff') : key === 'work.handoff.report' ? t('companion.plugins.permission.workHandoffReport') : permissionLabels[key]) || key)).join(sep) || escapeHtml(t('companion.plugins.noExtraPermissions'))}</div>
       ${plugin.includes?.length ? `<div>${escapeHtml(t('companion.plugins.includesPrefix'))}${names(plugin.includes.map(item => item.id))}</div>` : ''}
       ${plugin.permissions.includes('work.execute') ? '<div class="impact">执行器沿用本机登录，默认以当前用户的全权限运行，无需逐次确认即可执行命令、读写项目外的文件、联网并向云端服务发送工作内容。请只打开可信项目。</div>' : ''}
       ${plugin.id === 'work.codex' ? `<div class="impact">${escapeHtml(shell?.codexNotice || '本机 Codex 启用 Computer Use 后可直接查看和操作其他应用，工作台自动允许单次访问。屏幕内容可能发送给模型。')}</div>` : ''}
       ${plugin.permissions.includes('work.notify') ? '<div>默认关闭，在工作台设置。示例「有一步需要你看看。」不含工作内容。</div>' : ''}
+      ${plugin.permissions.includes('work.handoff') ? `<div class="impact">${escapeHtml(t('companion.plugins.impact.workHandoff'))}</div>` : ''}
+      ${plugin.permissions.includes('work.handoff.report') ? `<div>${escapeHtml(t('companion.plugins.impact.workHandoffReport'))}</div>` : ''}
       ${plugin.permissions.includes('work.drafts') ? '<div>工作台与宠物陪伴在同一窗口切换，记录分开保存。发送任务需另行启用执行器。</div>' : ''}
       ${plugin.permissions.includes('full-access') ? '<div class="impact">可按当前用户权限直接读写文件和执行命令，无沙箱，执行前不会再请求确认。</div>' : ''}
       ${missing.length ? `<div class="impact">${escapeHtml(t('companion.plugins.requiresPrefix'))}${names(missing)}</div>` : ''}

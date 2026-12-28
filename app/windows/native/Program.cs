@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using Microsoft.Web.WebView2.Core;
@@ -83,6 +84,8 @@ internal sealed partial class Program : Application
             home = scratch?.FullName ?? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), config.DataDir);
             host = new Companion(config, home);
             host.Available += DisplayNotice;
+            host.WorkHandoff += json => Dispatcher.InvokeAsync(() => ForwardWorkHandoff(json));
+            host.WorkReportRead += json => Dispatcher.InvokeAsync(() => ForwardWorkReportRead(json));
             host.Power += enabled => SetThreadExecutionState(Continuous | (enabled && !smoke ? SystemRequired : 0));
             host.LocaleChanged += (_, source) => Dispatcher.InvokeAsync(() =>
             {
@@ -163,6 +166,7 @@ internal sealed partial class Program : Application
         var active = host!.Activated.Where(id => id.StartsWith("work.", StringComparison.Ordinal)).ToArray();
         var window = new Workspace(home, active, host.Origin, () => panel!.ShowCompanion(), smoke, appearance, welcome);
         window.Notice += RequestNotice;
+        window.ReportEvent += ForwardWorkReportEvent;
         window.LocaleChanged += locale => host.UpdateLocale(locale, "work");
         return window;
     }
@@ -195,6 +199,223 @@ internal sealed partial class Program : Application
         if (now - item.At > host!.Config.AvailabilityTimeoutMs || now < nextNotice) return;
         nextNotice = now + host.Config.NoticeCooldownMs;
         tray?.ShowBalloonTip(3000, L("大肥鱼工作台", "ChonkyFish Workbench"), item.Text, Forms.ToolTipIcon.Info);
+    }
+
+    private static bool ValidHandoffId(string? value) =>
+        !string.IsNullOrEmpty(value) && value.Length <= 128 &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or ':' or '-');
+
+    private void ReplyHandoffError(string requestId, string code, string message)
+    {
+        host?.Send(new
+        {
+            type = "work.handoff.result",
+            requestId,
+            ok = false,
+            error = new { code, message },
+        });
+    }
+
+    private void ForwardWorkHandoff(string json)
+    {
+        string requestId = "";
+        try
+        {
+            var maxBytes = host?.Config.Work.GetProperty("handoff").GetProperty("maxFrameBytes").GetInt32() ?? 65536;
+            if (Encoding.UTF8.GetByteCount(json) > maxBytes) return;
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return;
+            if (root.TryGetProperty("requestId", out var reqEl) && reqEl.ValueKind == JsonValueKind.String)
+                requestId = reqEl.GetString() ?? "";
+            if (!ValidHandoffId(requestId)) return;
+            bool allowed = !smoke && !exiting && host?.Running == true &&
+                host.Has("workHandoff") && host.Has("work") &&
+                host.Activated.Contains("companion.chat") &&
+                host.Catalog.Plugins.Any(p => p.Id == "work.handoff" && p.Enabled);
+            if (!allowed)
+            {
+                ReplyHandoffError(requestId, "HANDOFF_DISABLED", "桌宠访问工作台未授权、已停用或当前为只读模式。");
+                return;
+            }
+            var allowedKeys = new HashSet<string> { "requestId", "op", "args", "origin" };
+            foreach (var prop in root.EnumerateObject())
+            {
+                if (!allowedKeys.Contains(prop.Name))
+                {
+                    ReplyHandoffError(requestId, "INVALID_REQUEST", "工作台转交请求格式无效。");
+                    return;
+                }
+            }
+            if (!root.TryGetProperty("op", out var opEl) || opEl.ValueKind != JsonValueKind.String ||
+                !root.TryGetProperty("args", out var argsEl) || argsEl.ValueKind != JsonValueKind.Object)
+            {
+                ReplyHandoffError(requestId, "INVALID_REQUEST", "工作台转交请求格式无效。");
+                return;
+            }
+            string op = opEl.GetString()!;
+            var ops = host!.Config.Work.GetProperty("handoff").GetProperty("operations");
+            if (!ops.EnumerateArray().Any(item => item.ValueEquals(op)))
+            {
+                ReplyHandoffError(requestId, "INVALID_OPERATION", "不支持的工作台操作。");
+                return;
+            }
+            JsonElement? origin = null;
+            if (root.TryGetProperty("origin", out var originEl))
+            {
+                if (originEl.ValueKind != JsonValueKind.Object)
+                {
+                    ReplyHandoffError(requestId, "INVALID_ORIGIN", "陪伴消息来源格式无效。");
+                    return;
+                }
+                origin = originEl.Clone();
+            }
+            workspace ??= CreateWorkspace();
+            workspace.SendCompanionHandoff(requestId, op, argsEl, origin, replyJson =>
+            {
+                using var replyDoc = JsonDocument.Parse(replyJson);
+                var result = replyDoc.RootElement;
+                var envelope = new Dictionary<string, object?>
+                {
+                    ["type"] = "work.handoff.result",
+                    ["requestId"] = result.TryGetProperty("requestId", out var rId) && rId.ValueKind == JsonValueKind.String ? rId.GetString() : requestId,
+                    ["ok"] = result.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True,
+                };
+                if (result.TryGetProperty("status", out var statusEl)) envelope["status"] = statusEl.Clone();
+                if (result.TryGetProperty("data", out var dataEl)) envelope["data"] = dataEl.Clone();
+                if (result.TryGetProperty("meta", out var metaEl) && metaEl.ValueKind == JsonValueKind.Object) envelope["meta"] = metaEl.Clone();
+                if (result.TryGetProperty("error", out var errEl)) envelope["error"] = errEl.Clone();
+                host?.Send(envelope);
+            });
+        }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            if (ValidHandoffId(requestId)) ReplyHandoffError(requestId, "INVALID_REQUEST", "工作台转交请求格式无效。");
+        }
+    }
+
+    private static bool ValidReportToken(string? value, string prefix) =>
+        value != null && value.Length == prefix.Length + 24 &&
+        value.StartsWith(prefix, StringComparison.Ordinal) &&
+        value[prefix.Length..].All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+
+    private bool ReportAllowed() =>
+        !smoke && !exiting && host?.Running == true &&
+        host.Has("workHandoffReport") && host.Has("workHandoff") && host.Has("work") &&
+        host.Activated.Contains("companion.chat") &&
+        host.Catalog.Plugins.Any(p => p.Id == "work.handoff.report" && p.Enabled) &&
+        host.Catalog.Plugins.Any(p => p.Id == "work.handoff" && p.Enabled);
+
+    private void ReplyReportReadError(string requestId, string code, string message)
+    {
+        host?.Send(new
+        {
+            type = "work.report.read.result",
+            requestId,
+            ok = false,
+            error = new { code, message },
+        });
+    }
+
+    private bool ValidReportEvent(JsonElement root, out string reportRef, out string sessionKey, out string turnKey, out string itemKey, out string eventKind, out long version)
+    {
+        reportRef = sessionKey = turnKey = itemKey = eventKind = "";
+        version = 0;
+        if (root.ValueKind != JsonValueKind.Object || root.EnumerateObject().Count() != 7) return false;
+        var allowed = new HashSet<string> { "type", "reportRef", "sessionKey", "turnKey", "itemKey", "eventKind", "version" };
+        if (root.EnumerateObject().Any(prop => !allowed.Contains(prop.Name))) return false;
+        if (!root.TryGetProperty("type", out var typeEl) || typeEl.ValueKind != JsonValueKind.String ||
+            typeEl.GetString() != "companionReportEvent") return false;
+        if (!root.TryGetProperty("reportRef", out var rr) || rr.ValueKind != JsonValueKind.String || !ValidReportToken(rr.GetString(), "rr_")) return false;
+        if (!root.TryGetProperty("sessionKey", out var sk) || sk.ValueKind != JsonValueKind.String || !ValidReportToken(sk.GetString(), "sk_")) return false;
+        if (!root.TryGetProperty("turnKey", out var tk) || tk.ValueKind != JsonValueKind.String || !ValidReportToken(tk.GetString(), "tk_")) return false;
+        if (!root.TryGetProperty("itemKey", out var ik) || ik.ValueKind != JsonValueKind.String || !ValidReportToken(ik.GetString(), "ik_")) return false;
+        if (!root.TryGetProperty("eventKind", out var ek) || ek.ValueKind != JsonValueKind.String) return false;
+        string kind = ek.GetString()!;
+        var kinds = host!.Config.Work.GetProperty("handoff").GetProperty("reportKinds");
+        if (!kinds.EnumerateArray().Any(item => item.ValueEquals(kind))) return false;
+        if (!root.TryGetProperty("version", out var verEl) || verEl.ValueKind != JsonValueKind.Number ||
+            !verEl.TryGetInt64(out var parsedVer) || parsedVer < 1) return false;
+        reportRef = rr.GetString()!;
+        sessionKey = sk.GetString()!;
+        turnKey = tk.GetString()!;
+        itemKey = ik.GetString()!;
+        eventKind = kind;
+        version = parsedVer;
+        return true;
+    }
+
+    private void ForwardWorkReportEvent(string json)
+    {
+        try
+        {
+            if (!ReportAllowed()) return;
+            int maxEventBytes = host!.Config.Work.GetProperty("handoff").GetProperty("maxEventBytes").GetInt32();
+            if (Encoding.UTF8.GetByteCount(json) > maxEventBytes) return;
+            using var doc = JsonDocument.Parse(json);
+            if (!ValidReportEvent(doc.RootElement, out var reportRef, out var sessionKey, out var turnKey, out var itemKey, out var eventKind, out var version))
+                return;
+            host.Send(new
+            {
+                type = "work.report.event",
+                reportRef,
+                sessionKey,
+                turnKey,
+                itemKey,
+                eventKind,
+                version,
+            });
+        }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException) { }
+    }
+
+    private void ForwardWorkReportRead(string json)
+    {
+        string requestId = "";
+        try
+        {
+            int maxEventBytes = host?.Config.Work.GetProperty("handoff").GetProperty("maxEventBytes").GetInt32() ?? 1024;
+            if (Encoding.UTF8.GetByteCount(json) > maxEventBytes) return;
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return;
+            if (root.TryGetProperty("requestId", out var reqEl) && reqEl.ValueKind == JsonValueKind.String)
+                requestId = reqEl.GetString() ?? "";
+            if (!ValidHandoffId(requestId)) return;
+            if (!ReportAllowed())
+            {
+                ReplyReportReadError(requestId, "REPORT_DISABLED", "工作结果主动汇报未授权、已停用或当前为只读模式。");
+                return;
+            }
+            if (root.EnumerateObject().Count() != 2 ||
+                !root.TryGetProperty("reportRef", out var rrEl) ||
+                rrEl.ValueKind != JsonValueKind.String ||
+                !ValidReportToken(rrEl.GetString(), "rr_"))
+            {
+                ReplyReportReadError(requestId, "INVALID_REQUEST", "汇报读取请求格式无效。");
+                return;
+            }
+            string reportRef = rrEl.GetString()!;
+            workspace ??= CreateWorkspace();
+            workspace.SendCompanionReportRead(requestId, reportRef, replyJson =>
+            {
+                using var replyDoc = JsonDocument.Parse(replyJson);
+                var result = replyDoc.RootElement;
+                var envelope = new Dictionary<string, object?>
+                {
+                    ["type"] = "work.report.read.result",
+                    ["requestId"] = result.TryGetProperty("requestId", out var rId) && rId.ValueKind == JsonValueKind.String ? rId.GetString() : requestId,
+                    ["ok"] = result.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True,
+                };
+                if (result.TryGetProperty("data", out var dataEl)) envelope["data"] = dataEl.Clone();
+                if (result.TryGetProperty("error", out var errEl)) envelope["error"] = errEl.Clone();
+                host?.Send(envelope);
+            });
+        }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            if (ValidHandoffId(requestId)) ReplyReportReadError(requestId, "INVALID_REQUEST", "汇报读取请求格式无效。");
+        }
     }
 
     private void OpenWorkspace()

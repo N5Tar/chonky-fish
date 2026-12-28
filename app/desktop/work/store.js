@@ -17,7 +17,7 @@ import { startSettledRetention } from './settled-retention.js'
 import { scratchFolders } from './scratch.js'
 import { now, openDatabase, reject, WorkError } from './database.js'
 import { timeline, titleOf } from './timeline.js'
-import { agentReader, legacyAgent } from './agent-threads.js'
+import { agentReader, createAgyAgentRecovery, legacyAgent } from './agent-threads.js'
 import { textGeneration } from './text-generation.js'
 import { validPrices } from './algorithms/usage-settings.js'
 import { providerSettings } from './provider-settings.js'
@@ -26,6 +26,7 @@ import { providers } from './manifest.js'
 import { isEffort, isModelId } from './models.js'
 import { workIssues } from './issues.js'
 import { createMemories } from './memories/index.js'
+import { createCompanionHandoff } from './companion-handoff.js'
 import { defaultAgentRoles, normalizeAgentRole } from './algorithms/agent-routing.js'
 import { monitorCalls, monitorContext } from './algorithms/call-monitor.js'
 
@@ -110,7 +111,7 @@ function validate(request) {
 }
 
 export function openWorkspace({ directory, protectedRoots, runner = disabled, details, detailsEnabled, issuesEnabled = () => false,
-  memoriesEnabled = () => false, providerDrivers, allowTextGeneration = true, quick, storage }) {
+  memoriesEnabled = () => false, handoffEnabled = () => false, reportEnabled = () => false, providerDrivers, allowTextGeneration = true, quick, storage }) {
   const database = openDatabase(directory)
   const { db, transaction } = database
   installHistoryViews(db)
@@ -223,7 +224,20 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     return info?.available && runner.agentEnabled(item.driver)
       ? [{ id:item.id, driver:item.driver, name:item.name, model:info.model || '' }] : []
   })
-  turns = timeline({ ...database, available, runner, inspect, agentProviders, agentRoles: agentRolesFromTurn, push, notice, workspaces, issues, memories })
+  let companion
+  function emitReport(frame) {
+    if (closing || !publish || !handoffEnabled() || !reportEnabled()) return
+    try { publish(frame) } catch { /* Losing a report event must never affect execution. */ }
+  }
+  turns = timeline({ ...database, available, runner, inspect, agentProviders, agentRoles: agentRolesFromTurn, push, notice, workspaces, issues, memories,
+    onReportEvent: event => companion?.recordReportEvent(event) })
+  companion = createCompanionHandoff({
+    db, transaction, available, settings, inspect, runner, turns, push,
+    enabled: handoffEnabled,
+    reportEnabled: () => handoffEnabled() && reportEnabled(),
+    emitReport,
+    isClosing: () => closing || broken,
+  })
   runner.onHealthChange?.(() => push())
   // Stream live output. Once settled, fetch longer logs only on expansion.
   const recent = db.prepare(`SELECT m.id,m.turnId,m.role,m.title,m.status,m.steeredAt,m.phase,t.provider,
@@ -551,7 +565,10 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     }
   }
 
-  const readAgent = agentReader(db, runner, () => !closing && !broken)
+  const agyRecovery = createAgyAgentRecovery({
+    db, transaction, runner, isTurnLive: turnId => turns.hasLive?.(turnId) ?? false, onRecovered: push,
+  })
+  const readAgent = agentReader(db, runner, () => !closing && !broken, agyRecovery)
   function handle(request) {
     const requestId = request?.requestId
     if (!identifier(requestId)) return { requestId: '', ok: false, error: '工作请求标识无效。' }
@@ -711,6 +728,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         return { requestId, ok: true, threadId: request.threadId, ...history(request.threadId, request.before, limits.historyBytes) }
       }
       if (request.type === 'snapshot' || request.type === 'refreshModels' || request.type === 'loadModels') {
+        if (request.type === 'snapshot') agyRecovery.recoverAll({ notify: false })
         if (request.type !== 'loadModels') runner.retryHealth?.()
         if (request.type !== 'snapshot') runner.refreshModels?.(() => push(), request.type === 'loadModels')
         return { requestId, ok: true, state: snapshot() }
@@ -746,10 +764,14 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   })
   return {
     handle,
+    handleCompanion: companion.handle,
+    handleReportRead: companion.handleReportRead,
     subscribe(callback) { publish = callback },
     async close() {
       if (closing) return
       closing = true
+      companion.clearRefs()
+      companion.clearReports()
       retention.close()
       clearTimeout(timer)
       // Cancel discovery and ongoing turns together within the native quit timeout.

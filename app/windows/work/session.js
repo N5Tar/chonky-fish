@@ -1,6 +1,6 @@
 import { commands } from '../../desktop/work/commands.js'
 import { decodeDraft, encodeDraft, drivePath } from '../../desktop/work/algorithms/composer.js'
-import { workAutomation, windowsCodexPlugin, workDetails, workBrowser, workBackground, workAttachments, workFiles, workIssues, workNotice, workWindow, windowsWorkPlugins } from '../../desktop/work/manifest.js'
+import { workAutomation, windowsCodexPlugin, workDetails, workBrowser, workBackground, workAttachments, workFiles, workHandoff, workHandoffReport, workIssues, workNotice, workWindow, windowsWorkPlugins } from '../../desktop/work/manifest.js'
 import { bindProject, validateProject } from '../../desktop/work/project.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { attachmentSuggestions } from '../../desktop/work/attachment-search.js'
@@ -90,8 +90,39 @@ export function windowsWorkspace(workspace, enabled) {
       const reply = workspace.handle(request)
       return reply instanceof Promise ? reply.then(value => project(value)) : project(reply)
     },
+    handleCompanion(request) {
+      if (closed || !enabled(workWindow) || !enabled(workHandoff) || !workspace.handleCompanion) {
+        return {
+          type: 'companionHandoffResult',
+          requestId: typeof request?.requestId === 'string' ? request.requestId : '',
+          ok: false,
+          error: { code: 'HANDOFF_DISABLED', message: '桌宠访问工作台未启用或未获授权。' },
+        }
+      }
+      return workspace.handleCompanion(request)
+    },
+    handleReportRead(request) {
+      if (closed || !enabled(workWindow) || !enabled(workHandoff) || !enabled(workHandoffReport) || !workspace.handleReportRead) {
+        return {
+          type: 'companionReportReadResult',
+          requestId: typeof request?.requestId === 'string' ? request.requestId : '',
+          ok: false,
+          error: { code: 'REPORT_DISABLED', message: '工作结果主动汇报未启用或未获授权。' },
+        }
+      }
+      return workspace.handleReportRead(request)
+    },
     subscribe(send) {
-      workspace.subscribe(value => send(enabled(workWindow) ? project(value) : { type: 'disconnected' }))
+      workspace.subscribe(value => {
+        if (!enabled(workWindow)) {
+          send({ type: 'disconnected' })
+          return
+        }
+        if (value?.type === 'companionReportEvent' && (!enabled(workHandoff) || !enabled(workHandoffReport))) {
+          return
+        }
+        send(project(value))
+      })
     },
     close() { closed = true; search?.abort(); return workspace.close() },
   }

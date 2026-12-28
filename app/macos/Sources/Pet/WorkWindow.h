@@ -6,4 +6,6 @@ void CloseWorkWindow(void);
 BOOL ConfirmWorkQuit(void);
 void CancelWorkQuit(void);
 void SetWorkNoticeHandler(void (^handler)(WorkNoticeKind));
+void ForwardWorkHandoff(NSDictionary *request, void (^reply)(NSDictionary *result));
+void ForwardWorkReportRead(NSDictionary *request, void (^reply)(NSDictionary *result));
 void FlushWorkDrafts(void (^completion)(BOOL saved));

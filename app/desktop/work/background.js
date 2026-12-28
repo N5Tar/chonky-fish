@@ -3,6 +3,7 @@ import { now, reject } from './database.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { stepContent } from './algorithms/step.js'
 import { holdsCompletion, continuation } from './algorithms/background.js'
+import { deriveBackgroundWakeSource } from './algorithms/companion-report.js'
 
 const limits = DESKTOP.work.background
 const preview = text => text?.replace(/\s+/gu, ' ').trim().slice(0, limits.previewChars).toWellFormed()
@@ -95,7 +96,7 @@ export function backgroundGroup(changed) {
 
 // Delivery is serialized with user prompts. A completion arriving while a
 // different turn is active stays here until that turn has settled.
-export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onDiscard }) {
+export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onDiscard, onReportEvent, turnSource }) {
   const waiting = new Map()
   const finishedTurns = new Set()
   function rememberFinished(turnId) {
@@ -104,13 +105,14 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
     if (finishedTurns.size > limits.maxSettledTurns) finishedTurns.delete(finishedTurns.values().next().value)
     return true
   }
+  const sourceOf = task => turnSource ? turnSource(task.turnId) : task.source
   let closed = false, scheduled
   const forThread = id => [...waiting.values()].filter(t => t.threadId === id)
   const busy = id => [...live.values()].some(t => t.threadId === id)
   const current = db.prepare('SELECT turnId FROM thread WHERE id=?')
   const mark = db.prepare("UPDATE message SET status=? WHERE turnId=? AND status='running'")
 
-  function finish(task, status, error = '', notify = true) {
+  function finish(task, status, error = '', notify = true, reportReason) {
     const { turnId, background } = task
     clearTimeout(task.stopTimer)
     waiting.delete(turnId)
@@ -123,6 +125,12 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
     })
     if (notify && rememberFinished(turnId)) {
       Promise.resolve(onFinish?.(task,status)).then(level => { if (level) notice(level) },() => {})
+      if (onReportEvent && (status === 'completed' || status === 'failed') && !(status === 'completed' && task.terminalReported)) {
+        if (sourceOf(task) === 'companion') {
+          if (status === 'completed') task.terminalReported = true
+          onReportEvent({ eventKind: status, threadId: task.threadId, turnId, ...(reportReason ? { reason: reportReason } : {}) })
+        }
+      }
     }
   }
 
@@ -137,14 +145,16 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
         if (stopped || disconnected) {
           if (!disconnected && tasks.some(t => t.background.active)) continue
           for (const task of tasks) finish(task, stopped ? 'cancelled' : 'failed',
-            stopped ? '' : '执行器已断开，后台任务未能继续。')
+            stopped ? '' : '执行器已断开，后台任务未能继续。', true, disconnected ? 'background_disconnected' : undefined)
           if (!stopped) notice('failed')
           push()
           continue
         }
         if (busy(id)) continue
+        const resultTasks = tasks.filter(t => t.background.results.length > 0)
         const results = tasks.flatMap(t => t.background.results)
         const source = tasks[0]
+        const wakeSource = deriveBackgroundWakeSource(resultTasks.map(task => ({ source: sourceOf(task) })))
         for (const task of tasks) task.background.results.length = 0
         if (results.length) {
           // The retained turn owns its original immutable ID. Close it before
@@ -157,7 +167,7 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
               const wake = start({
                 threadId: id, expectedProjectId: source.projectId, expectedWorkspaceId: source.plan.row?.id,
                 inputId: randomUUID(), draft: continuation(results, limits),
-              }, true, source.identity)
+              }, true, source.identity, wakeSource)
               if (!wake?.turnId || typeof wake.afterCommit !== 'function') throw new Error()
               return wake
             })
@@ -167,9 +177,20 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
             // Never fall back to a fresh provider or replay the original user prompt.
             transaction(() => db.prepare('UPDATE turn SET error=? WHERE id=?')
               .run('后台任务已结束，无法在原会话自动续跑。请检查执行器和工作区。', current.get(id)?.turnId))
-            for (const task of completedSources) if (rememberFinished(task.turnId))
+            for (const task of completedSources) if (rememberFinished(task.turnId)) {
               Promise.resolve(onFinish?.(task,'completed')).then(level => { if (level) notice(level) },() => {})
-            for (const task of tasks) if (task.background.items.size === 0 && !completedSources.includes(task)) finish(task,'completed')
+              if (onReportEvent && sourceOf(task) === 'companion') {
+                onReportEvent({ eventKind: 'failed', threadId: task.threadId, turnId: task.turnId, reason: 'wake_failed' })
+              }
+            }
+            for (const task of tasks) if (task.background.items.size === 0 && !completedSources.includes(task)) {
+              const notify = !onReportEvent || sourceOf(task) !== 'companion'
+              finish(task, 'completed', '', notify)
+              if (!notify && rememberFinished(task.turnId)) {
+                Promise.resolve(onFinish?.(task,'completed')).then(level => { if (level) notice(level) },() => {})
+                onReportEvent?.({ eventKind: 'failed', threadId: task.threadId, turnId: task.turnId, reason: 'wake_failed' })
+              }
+            }
             notice('needs_attention')
           }
         } else {

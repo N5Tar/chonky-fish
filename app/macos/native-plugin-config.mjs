@@ -34,6 +34,8 @@ const factories = {
   workBrowser: 'WORK_BROWSER',
   workAutomation: 'WORK_AUTOMATION',
   workNotice: 'WORK_NOTICE',
+  workHandoff: 'WORK_HANDOFF',
+  workHandoffReport: 'WORK_HANDOFF_REPORT',
   workUsage: 'WORK_USAGE',
   ...Object.fromEntries(Object.keys(drivers).map(id => [id, 'WORK_' + id.toUpperCase()])),
 }
@@ -152,6 +154,9 @@ export function petBuildConfig() {
     WORK_MAX_TITLE: DESKTOP.work.maxTitleChars,
     WORK_MAX_NOTICE_BYTES: DESKTOP.work.maxNoticeBytes,
     WORK_NOTICE_COOLDOWN_MS: DESKTOP.work.noticeCooldownMs,
+    WORK_HANDOFF_MAX_FRAME_BYTES: DESKTOP.work.companion.maxFrameBytes,
+    WORK_HANDOFF_TIMEOUT_MS: DESKTOP.work.companion.timeoutMs,
+    WORK_REPORT_MAX_EVENT_BYTES: DESKTOP.work.companion.maxReportEventBytes,
     WORK_AVAILABILITY_TIMEOUT_MS: DESKTOP.work.availabilityTimeoutMs,
     PLUGIN_CHAT: desktopPlugins.find(plugin => plugin.views.includes('chat'))?.id || '',
     FULL_ACCESS_NOTICE,
@@ -169,7 +174,11 @@ export function petBuildConfig() {
     `@"${action}": @[@"${method}", @"${path}"]`)
   const cua = Object.entries(cuaRoutes).map(([action, [method, path]]) =>
     `@"${action}": @[@"${method}", @"${path}?scope=work"]`)
+  const handoffOps = DESKTOP.work.companion.operations.map(op => `@${JSON.stringify(op)}`).join(', ')
+  const reportKinds = DESKTOP.work.companion.reportEventKinds.map(kind => `@${JSON.stringify(kind)}`).join(', ')
   return [nativePluginConfig(desktopPlugins),
+    '#define CHONKYFISH_WORK_HANDOFF_OPS @[' + handoffOps + ']',
+    '#define CHONKYFISH_WORK_REPORT_KINDS @[' + reportKinds + ']',
     '#define CHONKYFISH_WORK_MCP_ROUTES @{' + mcp.join(', ') + '}',
     '#define CHONKYFISH_WORK_CUA_ROUTES @{' + cua.join(', ') + '}',
     '#define CHONKYFISH_PANEL_PAGES @{' + pages.join(', ') + '}',

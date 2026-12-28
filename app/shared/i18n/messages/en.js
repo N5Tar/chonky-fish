@@ -849,4 +849,8 @@ export default Object.freeze({
   'companion.plugins.depsPrefix': 'Dependencies: ',
   'companion.plugins.depsNone': 'None',
   'companion.plugins.permIdsPrefix': 'Permission IDs: ',
+  'companion.plugins.permission.workHandoff': 'Read all projects and user Workbench sessions (including manually created ones) and send plain-text requests to create or continue sessions',
+  'companion.plugins.impact.workHandoff': 'Enabled by default and can be disabled anytime. While enabled, the companion can read session status and necessary replies across all projects and pass redacted content to the active companion model (which may be remote). Forwarded requests run with the Workbench executor\'s existing permissions (which may have full local access to edit files, run commands, or access the network). Absolute paths, credentials, approvals, and general Workbench controls are never exposed; the companion cannot approve prompts or open arbitrary directories. Disabling blocks further calls immediately and applies fully after restart.',
+  'companion.plugins.permission.workHandoffReport': 'Receive text-free status signals only for requests created or continued via the companion and summarize redacted results in the active companion chat without tools',
+  'companion.plugins.impact.workHandoffReport': 'Enabled by default and depends on "Companion access to Workbench". Can be disabled independently while keeping manual lookup and handoff working. Direct Workbench inputs, manual takeovers/steers/edits, and unknown sources emit no report events. Raw material is used only for the single summary turn and is never persisted to chat history, memory, diary, or social. Disabling stops receiving and reporting immediately.',
 })

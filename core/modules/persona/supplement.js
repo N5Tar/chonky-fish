@@ -4,7 +4,7 @@ import { normalizeProfileDirectory } from './profile-directory.js'
 
 const HEADING = '补充人格设定（来自大肥鱼面板，可随时修改）：'
 
-export function createPanelSupplement({ storage, defaultProfileDirectory: fallback, logger, isMigrationBusy = () => false } = {}) {
+export function createPanelSupplement({ storage, defaultProfileDirectory: fallback, logger, isMigrationBusy = () => false, keepDefaultPrompt = false } = {}) {
   const defaults = Object.freeze({ prompt: '', profileDirectory: fallback })
   let cachedKey = ''
   let cachedState = defaults
@@ -26,7 +26,7 @@ export function createPanelSupplement({ storage, defaultProfileDirectory: fallba
       let profileDirectory = fallback
       try { profileDirectory = normalizeProfileDirectory(state.profileDirectory, fallback) }
       catch (error) { warn('个人档案目录无效，使用默认目录', error) }
-      cachedState = Object.freeze({ prompt: prompt !== DEFAULT_PANEL_PROMPT ? prompt : '', profileDirectory })
+      cachedState = Object.freeze({ prompt: keepDefaultPrompt || prompt !== DEFAULT_PANEL_PROMPT ? prompt : '', profileDirectory })
     } catch (error) {
       warn('读取面板人格设定失败，保留默认个人档案目录', error)
       cachedState = defaults

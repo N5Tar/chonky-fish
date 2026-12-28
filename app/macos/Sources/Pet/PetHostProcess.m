@@ -24,6 +24,77 @@ static BOOL SendCommand(NSTask *task, NSDictionary *command) {
     return [pipe.fileHandleForWriting writeData:frame error:NULL];
 }
 
+static BOOL ValidHandoffId(id value) {
+    if (![value isKindOfClass:NSString.class] || ![value length] || [value length] > 128) return NO;
+    static NSCharacterSet *invalid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        invalid = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"].invertedSet;
+    });
+    return [value rangeOfCharacterFromSet:invalid].location == NSNotFound;
+}
+
+static BOOL IsPluginEnabledInCatalog(NSDictionary *catalog, NSString *identifier) {
+    for (id item in catalog[@"plugins"]) {
+        if ([item isKindOfClass:NSDictionary.class] && [item[@"id"] isEqual:identifier]) {
+            return item[@"enabled"] == (__bridge id)kCFBooleanTrue;
+        }
+    }
+    return NO;
+}
+
+static NSDictionary *HandoffFailure(NSString *requestId, NSString *code, NSString *message) {
+    return @{
+        @"type": @"work.handoff.result",
+        @"requestId": requestId ?: @"",
+        @"ok": @NO,
+        @"error": @{ @"code": code, @"message": message },
+    };
+}
+
+static BOOL ValidReportToken(id value, NSString *prefix) {
+    if (![value isKindOfClass:NSString.class]) return NO;
+    NSString *text = (NSString *)value;
+    if (text.length != prefix.length + 24 || ![text hasPrefix:prefix]) return NO;
+    static NSCharacterSet *nonHex;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        nonHex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"].invertedSet;
+    });
+    return [[text substringFromIndex:prefix.length] rangeOfCharacterFromSet:nonHex].location == NSNotFound;
+}
+
+static BOOL ValidReportEventObject(NSDictionary *event) {
+    if (![event isKindOfClass:NSDictionary.class] || event.count != 7) return NO;
+    NSSet *allowedKeys = [NSSet setWithArray:@[@"type", @"reportRef", @"sessionKey", @"turnKey", @"itemKey", @"eventKind", @"version"]];
+    for (id key in event) {
+        if (![allowedKeys containsObject:key]) return NO;
+    }
+    NSString *type = event[@"type"];
+    if (![type isEqual:@"companionReportEvent"] && ![type isEqual:@"work.report.event"]) return NO;
+    if (!ValidReportToken(event[@"reportRef"], @"rr_") ||
+        !ValidReportToken(event[@"sessionKey"], @"sk_") ||
+        !ValidReportToken(event[@"turnKey"], @"tk_") ||
+        !ValidReportToken(event[@"itemKey"], @"ik_")) return NO;
+    if (![event[@"eventKind"] isKindOfClass:NSString.class] ||
+        ![CHONKYFISH_WORK_REPORT_KINDS containsObject:event[@"eventKind"]]) return NO;
+    id version = event[@"version"];
+    if (![version isKindOfClass:NSNumber.class] || version == (__bridge id)kCFBooleanTrue || version == (__bridge id)kCFBooleanFalse ||
+        CFGetTypeID((__bridge CFTypeRef)version) != CFNumberGetTypeID() ||
+        CFNumberIsFloatType((__bridge CFNumberRef)version) || [version longLongValue] < 1) return NO;
+    return YES;
+}
+
+static NSDictionary *ReportReadFailure(NSString *requestId, NSString *code, NSString *message) {
+    return @{
+        @"type": @"work.report.read.result",
+        @"requestId": requestId ?: @"",
+        @"ok": @NO,
+        @"error": @{ @"code": code, @"message": message },
+    };
+}
+
 static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     NSDictionary *factories = CHONKYFISH_NATIVE_FACTORIES;
     NSMutableSet *active = [NSMutableSet set];
@@ -67,6 +138,8 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     NSString *_currentLocale;
     NSString *_availabilityID;
     void (^_whenAvailable)(void);
+    void (^_workHandoffHandler)(NSDictionary *request, void (^reply)(NSDictionary *result));
+    void (^_workReportReadHandler)(NSDictionary *request, void (^reply)(NSDictionary *result));
 }
 
 + (instancetype)shared {
@@ -149,6 +222,86 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                         show();
                     });
                 }
+            } else if ([line hasPrefix:@"WORK_HANDOFF="]) {
+                NSUInteger payloadBytes = nl.location - @"WORK_HANDOFF=".length;
+                NSDictionary *request = payloadBytes <= CHONKYFISH_WORK_HANDOFF_MAX_FRAME_BYTES
+                    ? ReadObject(line, @"WORK_HANDOFF=")
+                    : nil;
+                NSString *requestId = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : nil;
+                if (!ValidHandoffId(requestId)) continue;
+                BOOL allowed = _port && _catalog[@"readOnly"] == (__bridge id)kCFBooleanFalse &&
+                    [_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF] &&
+                    [_active containsObject:@CHONKYFISH_PLUGIN_WORK] &&
+                    [_active containsObject:@CHONKYFISH_PLUGIN_CHAT] &&
+                    IsPluginEnabledInCatalog(_catalog, @CHONKYFISH_PLUGIN_WORK_HANDOFF);
+                NSSet *allowedKeys = [NSSet setWithArray:@[@"requestId", @"op", @"args", @"origin"]];
+                BOOL validShape = request != nil &&
+                    [request[@"op"] isKindOfClass:NSString.class] &&
+                    [CHONKYFISH_WORK_HANDOFF_OPS containsObject:request[@"op"]] &&
+                    [request[@"args"] isKindOfClass:NSDictionary.class] &&
+                    (!request[@"origin"] || [request[@"origin"] isKindOfClass:NSDictionary.class]);
+                if (validShape) {
+                    for (id key in request) {
+                        if (![allowedKeys containsObject:key]) { validShape = NO; break; }
+                    }
+                }
+                void (^handler)(NSDictionary *, void (^)(NSDictionary *)) = _workHandoffHandler;
+                if (!allowed) {
+                    SendCommand(task, HandoffFailure(requestId, @"HANDOFF_DISABLED", @"桌宠访问工作台未授权、已停用或当前为只读模式。"));
+                } else if (!validShape) {
+                    SendCommand(task, HandoffFailure(requestId, @"INVALID_REQUEST", @"工作台转交请求格式无效。"));
+                } else if (!handler) {
+                    SendCommand(task, HandoffFailure(requestId, @"WORK_UNAVAILABLE", @"工作台桥接尚未就绪。"));
+                } else {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        @synchronized (self->_stateLock) {
+                            if (self->_task != task || self->_shuttingDown) return;
+                        }
+                        handler(request, ^(NSDictionary *result) {
+                            if (![result isKindOfClass:NSDictionary.class]) return;
+                            @synchronized (self->_stateLock) {
+                                if (self->_task != task || self->_shuttingDown) return;
+                                SendCommand(task, result);
+                            }
+                        });
+                    });
+                }
+            } else if ([line hasPrefix:@"WORK_REPORT_READ="]) {
+                NSUInteger payloadBytes = nl.location - @"WORK_REPORT_READ=".length;
+                NSDictionary *request = payloadBytes <= CHONKYFISH_WORK_REPORT_MAX_EVENT_BYTES
+                    ? ReadObject(line, @"WORK_REPORT_READ=")
+                    : nil;
+                NSString *requestId = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : nil;
+                if (!ValidHandoffId(requestId)) continue;
+                BOOL allowed = _port && _catalog[@"readOnly"] == (__bridge id)kCFBooleanFalse &&
+                    [_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT] &&
+                    [_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF] &&
+                    [_active containsObject:@CHONKYFISH_PLUGIN_WORK] &&
+                    [_active containsObject:@CHONKYFISH_PLUGIN_CHAT] &&
+                    IsPluginEnabledInCatalog(_catalog, @CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT) &&
+                    IsPluginEnabledInCatalog(_catalog, @CHONKYFISH_PLUGIN_WORK_HANDOFF);
+                BOOL validShape = request != nil && request.count == 2 && ValidReportToken(request[@"reportRef"], @"rr_");
+                void (^handler)(NSDictionary *, void (^)(NSDictionary *)) = _workReportReadHandler;
+                if (!allowed) {
+                    SendCommand(task, ReportReadFailure(requestId, @"REPORT_DISABLED", @"工作结果主动汇报未授权、已停用或当前为只读模式。"));
+                } else if (!validShape) {
+                    SendCommand(task, ReportReadFailure(requestId, @"INVALID_REQUEST", @"汇报读取请求格式无效。"));
+                } else if (!handler) {
+                    SendCommand(task, ReportReadFailure(requestId, @"WORK_UNAVAILABLE", @"工作台桥接尚未就绪。"));
+                } else {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        @synchronized (self->_stateLock) {
+                            if (self->_task != task || self->_shuttingDown) return;
+                        }
+                        handler(request, ^(NSDictionary *result) {
+                            if (![result isKindOfClass:NSDictionary.class]) return;
+                            @synchronized (self->_stateLock) {
+                                if (self->_task != task || self->_shuttingDown) return;
+                                SendCommand(task, result);
+                            }
+                        });
+                    });
+                }
             } else if ([line hasPrefix:@"PLUGIN_RESULT="] && _changePending) {
                 _changePending = NO;
                 NSDictionary *result = ReadObject(line, @"PLUGIN_RESULT=");
@@ -212,6 +365,8 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                     host->_catalog = nil;
                     host->_availabilityID = nil;
                     host->_whenAvailable = nil;
+                    host->_workHandoffHandler = nil;
+                    host->_workReportReadHandler = nil;
                     [PetPowerGuard.shared releaseAssertion];
                     [host post:ChonkyFishHostStoppedNotification task:nil info:@{@"pending":@(host->_changePending)}];
                     host->_changePending = NO;
@@ -325,6 +480,43 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     });
 }
 
+- (void)setWorkHandoffHandler:(nullable void (^)(NSDictionary *request, void (^reply)(NSDictionary *result)))handler {
+    @synchronized (_stateLock) {
+        _workHandoffHandler = [handler copy];
+    }
+}
+
+- (void)setWorkReportReadHandler:(nullable void (^)(NSDictionary *request, void (^reply)(NSDictionary *result)))handler {
+    @synchronized (_stateLock) {
+        _workReportReadHandler = [handler copy];
+    }
+}
+
+- (void)forwardWorkReportEvent:(NSDictionary *)event {
+    if (!ValidReportEventObject(event)) return;
+    NSDictionary *frame = @{
+        @"type": @"work.report.event",
+        @"reportRef": event[@"reportRef"],
+        @"sessionKey": event[@"sessionKey"],
+        @"turnKey": event[@"turnKey"],
+        @"itemKey": event[@"itemKey"],
+        @"eventKind": event[@"eventKind"],
+        @"version": event[@"version"],
+    };
+    NSData *encoded = [NSJSONSerialization dataWithJSONObject:frame options:0 error:NULL];
+    if (!encoded || encoded.length > CHONKYFISH_WORK_REPORT_MAX_EVENT_BYTES) return;
+    @synchronized (_stateLock) {
+        if (_shuttingDown || !_task.running || !_port || _catalog[@"readOnly"] != (__bridge id)kCFBooleanFalse) return;
+        if (![_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT] ||
+            ![_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF] ||
+            ![_active containsObject:@CHONKYFISH_PLUGIN_WORK] ||
+            ![_active containsObject:@CHONKYFISH_PLUGIN_CHAT] ||
+            !IsPluginEnabledInCatalog(_catalog, @CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT) ||
+            !IsPluginEnabledInCatalog(_catalog, @CHONKYFISH_PLUGIN_WORK_HANDOFF)) return;
+        SendCommand(_task, frame);
+    }
+}
+
 - (NSDictionary *)plugin:(NSString *)identifier revision:(NSString *)revision {
     @synchronized (_stateLock) {
         if (![self currentPort] || _changePending || ![_catalog[@"revision"] isEqual:revision]) return nil;
@@ -384,6 +576,8 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
         _shuttingDown = YES;
         _availabilityID = nil;
         _whenAvailable = nil;
+        _workHandoffHandler = nil;
+        _workReportReadHandler = nil;
         _port = 0;
         task = _task;
         ended = _ended;

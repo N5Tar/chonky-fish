@@ -474,8 +474,14 @@ export async function agy(rpc) {
         continue
       }
       holding(false)
+      if (result.status === 'completed' && group?.items.size) agents.sync()
       if (result.status === 'completed' && group?.items.size) {
         handedOff = true
+        const prevVerify = group.verify
+        group.verify = () => {
+          prevVerify?.()
+          agents.sync()
+        }
         const prevDispose = group.dispose
         group.dispose = () => {
           prevDispose?.()
@@ -485,9 +491,7 @@ export async function agy(rpc) {
           if (method !== 'session/update') return false
           const event = params?.update
           if (params?.sessionId !== sessionId) {
-            if (!agents.owns(params?.sessionId)) return false
-            agents.receive(params.sessionId, event)
-            return true
+            return agents.receive(params?.sessionId, event)
           }
           if (event?.sessionUpdate !== 'tool_call_update') return false
           const prior = tools.get(event.toolCallId)

@@ -309,8 +309,37 @@ static BOOL ConfirmWorktreeCleanup(NSArray<NSString *> *paths) {
 @end
 
 static WorkWindowController *CurrentWork;
+static WorkHostProcess *SharedWorkHost;
+static BOOL SharedWorkHostHasLiveWork;
 static NSString *const LastWorkSelection = @"PanelWorkSelection";
 static void (^NoticeHandler)(WorkNoticeKind);
+
+static BOOL StateHasLiveWork(NSDictionary *state) {
+    NSArray *threads = [state[@"threads"] isKindOfClass:NSArray.class] ? state[@"threads"] : nil;
+    for (NSDictionary *thread in threads) {
+        if ([thread isKindOfClass:NSDictionary.class] &&
+            (thread[@"background"] || [@[@"starting", @"running", @"waiting", @"cancelling", @"background"] containsObject:thread[@"status"]])) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static WorkHostProcess *EnsureSharedWorkHost(void) {
+    if (!SharedWorkHost) {
+        SharedWorkHost = [[WorkHostProcess alloc] initWithReply:^(NSDictionary *reply) {
+            if ([reply[@"type"] isEqual:@"disconnected"]) {
+                SharedWorkHostHasLiveWork = NO;
+            } else if ([reply[@"type"] isEqual:@"update"] && [reply[@"state"] isKindOfClass:NSDictionary.class]) {
+                SharedWorkHostHasLiveWork = StateHasLiveWork(reply[@"state"]);
+            }
+        }];
+        SharedWorkHost.companionReportEvent = ^(NSDictionary *event) {
+            [PetHostProcess.shared forwardWorkReportEvent:event];
+        };
+    }
+    return SharedWorkHost;
+}
 
 @implementation WorkWindowController
 
@@ -399,7 +428,9 @@ static void (^NoticeHandler)(WorkNoticeKind);
         contentWorld:WKContentWorld.pageWorld name:@"workThreadMenu"];
     if (_files || _browser) [config.userContentController addScriptMessageHandler:self
         contentWorld:WKContentWorld.defaultClientWorld name:@"workLink"];
-    _host = [[WorkHostProcess alloc] initWithReply:^(NSDictionary *reply) { [weakSelf receiveFromHost:reply]; }];
+    _host = EnsureSharedWorkHost();
+    [_host setReplyHandler:^(NSDictionary *reply) { [weakSelf receiveFromHost:reply]; }];
+    SharedWorkHostHasLiveWork = NO;
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onLocaleChanged:)
         name:ChonkyFishLocaleChangedNotification object:PetHostProcess.shared];
     if (_browser.automation) {
@@ -536,6 +567,8 @@ static void (^NoticeHandler)(WorkNoticeKind);
     [_web stopLoading];
     if (_window.contentView == _web) _window.contentView = nil;
     _web = nil; // The web view configuration retains its scheme handler.
+    if (SharedWorkHost == _host) SharedWorkHost = nil;
+    SharedWorkHostHasLiveWork = NO;
     [_host stop];
 }
 
@@ -1149,10 +1182,15 @@ void OpenWorkWindow(void) {
 void CloseWorkWindow(void) {
     [CurrentWork invalidate];
     CurrentWork = nil;
+    if (SharedWorkHost) {
+        [SharedWorkHost stop];
+        SharedWorkHost = nil;
+    }
+    SharedWorkHostHasLiveWork = NO;
 }
 
 BOOL ConfirmWorkQuit(void) {
-    if ([CurrentWork hasLiveWork] &&
+    if ((CurrentWork ? [CurrentWork hasLiveWork] : SharedWorkHostHasLiveWork) &&
         !ConfirmWorkAction(
             WorkL(@"还有工作正在进行", @"Tasks are still running"),
             WorkL(@"退出会请求停止所有工作并保存草稿。未确认停止的任务会显示为「结果未知」。",
@@ -1168,6 +1206,89 @@ void CancelWorkQuit(void) {
 
 void SetWorkNoticeHandler(void (^handler)(WorkNoticeKind)) {
     NoticeHandler = [handler copy];
+}
+
+void ForwardWorkHandoff(NSDictionary *request, void (^reply)(NSDictionary *result)) {
+    NSString *requestId = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : @"";
+    if (!reply) return;
+    PetHostProcess *companion = PetHostProcess.shared;
+    if (!WorkEnabled() || companion.isCompanionReadOnly ||
+        ![companion isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF] ||
+        ![companion isPluginActive:@CHONKYFISH_PLUGIN_CHAT]) {
+        reply(@{
+            @"type": @"work.handoff.result", @"requestId": requestId, @"ok": @NO,
+            @"error": @{ @"code": @"HANDOFF_DISABLED", @"message": @"桌宠访问工作台未授权、已停用或当前为只读模式。" },
+        });
+        return;
+    }
+    if (CurrentWork && CurrentWork.quitting) {
+        reply(@{
+            @"type": @"work.handoff.result", @"requestId": requestId, @"ok": @NO,
+            @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台正在退出，暂不可用。" },
+        });
+        return;
+    }
+    if (CurrentWork && CurrentWork.disconnected) {
+        reply(@{
+            @"type": @"work.handoff.result", @"requestId": requestId, @"ok": @NO,
+            @"error": @{ @"code": @"WORK_DISCONNECTED", @"message": @"工作台连接已断开，请先在工作台重连。" },
+        });
+        return;
+    }
+    WorkHostProcess *host = CurrentWork ? CurrentWork.host : EnsureSharedWorkHost();
+    [host sendCompanionHandoff:request reply:^(NSDictionary *result) {
+        NSMutableDictionary *wrapped = [@{
+            @"type": @"work.handoff.result",
+            @"requestId": [result[@"requestId"] isKindOfClass:NSString.class] ? result[@"requestId"] : requestId,
+            @"ok": result[@"ok"] ?: @NO,
+        } mutableCopy];
+        if (result[@"status"]) wrapped[@"status"] = result[@"status"];
+        if (result[@"data"]) wrapped[@"data"] = result[@"data"];
+        if ([result[@"meta"] isKindOfClass:NSDictionary.class]) wrapped[@"meta"] = result[@"meta"];
+        if (result[@"error"]) wrapped[@"error"] = result[@"error"];
+        reply(wrapped);
+    }];
+}
+
+void ForwardWorkReportRead(NSDictionary *request, void (^reply)(NSDictionary *result)) {
+    NSString *requestId = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : @"";
+    if (!reply) return;
+    PetHostProcess *companion = PetHostProcess.shared;
+    if (!WorkEnabled() || companion.isCompanionReadOnly ||
+        ![companion isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF] ||
+        ![companion isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT] ||
+        ![companion isPluginActive:@CHONKYFISH_PLUGIN_CHAT]) {
+        reply(@{
+            @"type": @"work.report.read.result", @"requestId": requestId, @"ok": @NO,
+            @"error": @{ @"code": @"REPORT_DISABLED", @"message": @"工作结果主动汇报未授权、已停用或当前为只读模式。" },
+        });
+        return;
+    }
+    if (CurrentWork && CurrentWork.quitting) {
+        reply(@{
+            @"type": @"work.report.read.result", @"requestId": requestId, @"ok": @NO,
+            @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台正在退出，暂不可用。" },
+        });
+        return;
+    }
+    if (CurrentWork && CurrentWork.disconnected) {
+        reply(@{
+            @"type": @"work.report.read.result", @"requestId": requestId, @"ok": @NO,
+            @"error": @{ @"code": @"WORK_DISCONNECTED", @"message": @"工作台连接已断开，请先在工作台重连。" },
+        });
+        return;
+    }
+    WorkHostProcess *host = CurrentWork ? CurrentWork.host : EnsureSharedWorkHost();
+    [host sendCompanionReportRead:request reply:^(NSDictionary *result) {
+        NSMutableDictionary *wrapped = [@{
+            @"type": @"work.report.read.result",
+            @"requestId": [result[@"requestId"] isKindOfClass:NSString.class] ? result[@"requestId"] : requestId,
+            @"ok": result[@"ok"] ?: @NO,
+        } mutableCopy];
+        if (result[@"data"]) wrapped[@"data"] = result[@"data"];
+        if (result[@"error"]) wrapped[@"error"] = result[@"error"];
+        reply(wrapped);
+    }];
 }
 
 void FlushWorkDrafts(void (^completion)(BOOL)) {

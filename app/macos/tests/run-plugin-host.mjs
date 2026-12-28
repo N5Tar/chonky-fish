@@ -42,6 +42,11 @@ try {
     '#define CHONKYFISH_STARTUP_TIMEOUT_MS 3000',
     '#define CHONKYFISH_SHUTDOWN_TIMEOUT_MS 2000',
     '#define CHONKYFISH_WORK_AVAILABILITY_TIMEOUT_MS ' + DESKTOP.work.availabilityTimeoutMs,
+    '#define CHONKYFISH_WORK_HANDOFF_MAX_FRAME_BYTES ' + DESKTOP.work.companion.maxFrameBytes,
+    '#define CHONKYFISH_WORK_HANDOFF_OPS @[' + DESKTOP.work.companion.operations.map(op => '@' + JSON.stringify(op)).join(', ') + ']',
+    '#define CHONKYFISH_WORK_REPORT_MAX_EVENT_BYTES ' + DESKTOP.work.companion.maxReportEventBytes,
+    '#define CHONKYFISH_WORK_REPORT_KINDS @[' + DESKTOP.work.companion.reportEventKinds.map(kind => '@' + JSON.stringify(kind)).join(', ') + ']',
+    '#define CHONKYFISH_PLUGIN_CHAT "companion.chat"',
     '#define CHONKYFISH_WORK_ATTACHMENT_DIR ' + JSON.stringify(DESKTOP.files.workAttachments),
   ].join('\n'))
   writeFileSync(file('fixture.mjs'), String.raw`
@@ -97,6 +102,8 @@ int main(void) {
         assert(![host isPluginActive:@"desktop.preferences"]);
         assert([host isPluginActive:@"work.workspace"]);
         assert([host isPluginActive:@"work.files"]);
+        assert(![host isPluginActive:@"work.handoff"]);
+        assert(![host isPluginActive:@"work.handoff.report"]);
         assert(![host isPluginActive:@"work.browser"]);
         assert(![host isPluginActive:@"work.browser.automation"]);
         assert(!PetPowerGuard.shared.preventIdleSleep);

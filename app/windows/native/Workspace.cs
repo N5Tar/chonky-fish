@@ -29,6 +29,8 @@ internal sealed partial class Workspace : Grid, IDisposable
     private readonly Welcome? welcome;
     private Exception? pageError;
     private readonly HashSet<string> starting = new();
+    private readonly Dictionary<string, (string Op, Action<string> Reply)> handoffReplies = new();
+    private readonly Dictionary<string, Action<string>> reportReplies = new();
     public bool IsActive => IsVisible && Window.GetWindow(this)?.IsActive == true;
     private readonly JsonElement limits;
     private readonly string webData;
@@ -43,6 +45,7 @@ internal sealed partial class Workspace : Grid, IDisposable
     private string locale = "zh-CN";
     private string? memoryResetRequest;
     public event Action<string>? Notice;
+    public event Action<string>? ReportEvent;
     public event Action<string>? LocaleChanged;
     public event Action? PageReady;
     private CoreWebView2 Browser => view.CoreWebView2;
@@ -89,6 +92,8 @@ internal sealed partial class Workspace : Grid, IDisposable
     {
         stopped = true;
         CancelBrowserRequests();
+        FailAllHandoffs("工作台已关闭，未能完成请求。");
+        FailAllReportReads("工作台已关闭，未能完成请求。");
         EndSpeech();
         CloseTerminals();
         visuals.Clear();
@@ -141,7 +146,7 @@ internal sealed partial class Workspace : Grid, IDisposable
             $"if (window === top && location.href === '{Page}') window.windowsWorkbench = {setup};");
         if (stopped) return;
         Browser.WebMessageReceived += Receive;
-        StartWorker();
+        if (worker == null) StartWorker();
         Browser.Navigate(Page);
     }
 
@@ -153,6 +158,8 @@ internal sealed partial class Workspace : Grid, IDisposable
         previous?.Dispose();
         disconnected = false;
         CancelBrowserRequests();
+        FailAllHandoffs("工作台连接已中断，请重试。");
+        FailAllReportReads("工作台连接已中断，请重试。");
         starting.Clear();
         running = false;
         worker = new NativeProcess(home, "app/windows/work/host.js",
@@ -177,6 +184,8 @@ internal sealed partial class Workspace : Grid, IDisposable
         EndSpeech();
         CloseTerminals();
         CancelBrowserRequests();
+        FailAllHandoffs("工作台连接已中断，请重试。");
+        FailAllReportReads("工作台连接已中断，请重试。");
         ready.TrySetException(error);
         if (smoke && !ready.Task.IsCompletedSuccessfully) { Console.WriteLine("Workspace connection lost: " + error.GetType().Name); return; }
         if (view.CoreWebView2?.Source == Page)
@@ -223,7 +232,37 @@ internal sealed partial class Workspace : Grid, IDisposable
                     _ = ForwardBrowserCommand(child, JsonSerializer.Deserialize<JsonElement>(line));
                     continue;
                 }
-                if (running || starting.Count != 0 || line.Contains("\"resolvedLocale\":", StringComparison.Ordinal) ||
+                if (line.StartsWith("{\"type\":\"companionHandoffResult\",", StringComparison.Ordinal))
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    if (doc.RootElement.TryGetProperty("requestId", out var id) && id.GetString() is string key &&
+                        handoffReplies.Remove(key, out var entry))
+                    {
+                        entry.Reply(line);
+                    }
+                    continue;
+                }
+                if (line.StartsWith("{\"type\":\"companionReportEvent\",", StringComparison.Ordinal))
+                {
+                    int maxEventBytes = limits.GetProperty("handoff").GetProperty("maxEventBytes").GetInt32();
+                    if (grants.Contains("work.handoff") && grants.Contains("work.handoff.report") &&
+                        Encoding.UTF8.GetByteCount(line) <= maxEventBytes)
+                    {
+                        ReportEvent?.Invoke(line);
+                    }
+                    continue;
+                }
+                if (line.StartsWith("{\"type\":\"companionReportReadResult\",", StringComparison.Ordinal))
+                {
+                    using var doc = JsonDocument.Parse(line);
+                    if (doc.RootElement.TryGetProperty("requestId", out var id) && id.GetString() is string key &&
+                        reportReplies.Remove(key, out var reply))
+                    {
+                        reply(line);
+                    }
+                    continue;
+                }
+                if (running || starting.Count != 0 || view.CoreWebView2 == null || line.Contains("\"resolvedLocale\":", StringComparison.Ordinal) ||
                     ((grants.Contains("work.terminal") || grants.Contains("work.details") || grants.Contains("work.files")) && line.Contains("\"state\":", StringComparison.Ordinal)))
                 {
                     using var doc = JsonDocument.Parse(line);
@@ -241,7 +280,7 @@ internal sealed partial class Workspace : Grid, IDisposable
                             t.GetProperty("status").GetString() is "starting" or "running" or "waiting" or "cancelling");
                     }
                 }
-                if (Browser.Source == Page) Browser.PostWebMessageAsJson(line);
+                if (view.CoreWebView2?.Source == Page) Browser.PostWebMessageAsJson(line);
             }
             if (child == worker && shutdown == null) Fail(new EndOfStreamException());
         }
@@ -250,8 +289,205 @@ internal sealed partial class Workspace : Grid, IDisposable
 
     private void Reply(object message)
     {
-        if (!stopped && Browser.Source == Page)
+        if (!stopped && view.CoreWebView2?.Source == Page)
             Browser.PostWebMessageAsJson(JsonSerializer.Serialize(message));
+    }
+
+    private void FailAllHandoffs(string reason)
+    {
+        var items = handoffReplies.ToArray();
+        handoffReplies.Clear();
+        foreach (var (requestId, entry) in items)
+        {
+            bool write = entry.Op is "session_create" or "session_send";
+            string payload = write
+                ? JsonSerializer.Serialize(new
+                {
+                    type = "companionHandoffResult",
+                    requestId,
+                    ok = false,
+                    status = "unknown",
+                    error = new { code = "OUTCOME_UNKNOWN", message = "工作台连接已中断，无法确认需求是否已受理。请先查询核实，不要自动重发。" },
+                })
+                : JsonSerializer.Serialize(new
+                {
+                    type = "companionHandoffResult",
+                    requestId,
+                    ok = false,
+                    error = new { code = "WORK_DISCONNECTED", message = reason },
+                });
+            entry.Reply(payload);
+        }
+    }
+
+    private void FailAllReportReads(string reason)
+    {
+        var items = reportReplies.ToArray();
+        reportReplies.Clear();
+        foreach (var (requestId, reply) in items)
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionReportReadResult",
+                requestId,
+                ok = false,
+                error = new { code = "WORK_DISCONNECTED", message = reason },
+            }));
+        }
+    }
+
+    internal void SendCompanionReportRead(string requestId, string reportRef, Action<string> reply)
+    {
+        int maxEventBytes = limits.GetProperty("handoff").GetProperty("maxEventBytes").GetInt32();
+        if (!grants.Contains("work.handoff") || !grants.Contains("work.handoff.report") ||
+            string.IsNullOrEmpty(reportRef))
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionReportReadResult",
+                requestId,
+                ok = false,
+                error = new { code = "REPORT_DISABLED", message = "工作结果主动汇报未授权或请求无效。" },
+            }));
+            return;
+        }
+        if (stopped || shutdown != null)
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionReportReadResult",
+                requestId,
+                ok = false,
+                error = new { code = "WORK_UNAVAILABLE", message = "工作台正在关闭，暂不可用。" },
+            }));
+            return;
+        }
+        if (disconnected)
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionReportReadResult",
+                requestId,
+                ok = false,
+                error = new { code = "WORK_DISCONNECTED", message = "工作台连接已断开，请先在工作台重连。" },
+            }));
+            return;
+        }
+        string line = JsonSerializer.Serialize(new
+        {
+            type = "companionReportRead",
+            requestId,
+            reportRef,
+        });
+        if (Encoding.UTF8.GetByteCount(line) > maxEventBytes)
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionReportReadResult",
+                requestId,
+                ok = false,
+                error = new { code = "FRAME_TOO_LARGE", message = "汇报读取请求过大。" },
+            }));
+            return;
+        }
+        if (worker == null)
+        {
+            try { StartWorker(); }
+            catch (Exception error)
+            {
+                Fail(error);
+                reply(JsonSerializer.Serialize(new
+                {
+                    type = "companionReportReadResult",
+                    requestId,
+                    ok = false,
+                    error = new { code = "WORK_UNAVAILABLE", message = "无法启动本地工作台，请检查应用安装。" },
+                }));
+                return;
+            }
+        }
+        if (reportReplies.ContainsKey(requestId)) return;
+        reportReplies[requestId] = reply;
+        Write(line);
+    }
+
+    internal void SendCompanionHandoff(string requestId, string op, JsonElement args, JsonElement? origin, Action<string> reply)
+    {
+        var handoff = limits.GetProperty("handoff");
+        int maxBytes = handoff.GetProperty("maxFrameBytes").GetInt32();
+        bool allowedOp = handoff.GetProperty("operations").EnumerateArray().Any(item => item.ValueEquals(op));
+        if (!grants.Contains("work.handoff") || !allowedOp || args.ValueKind != JsonValueKind.Object)
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionHandoffResult",
+                requestId,
+                ok = false,
+                error = new { code = "HANDOFF_DISABLED", message = "桌宠访问工作台未授权或请求无效。" },
+            }));
+            return;
+        }
+        if (stopped || shutdown != null)
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionHandoffResult",
+                requestId,
+                ok = false,
+                error = new { code = "WORK_UNAVAILABLE", message = "工作台正在关闭，暂不可用。" },
+            }));
+            return;
+        }
+        if (disconnected)
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionHandoffResult",
+                requestId,
+                ok = false,
+                error = new { code = "WORK_DISCONNECTED", message = "工作台连接已断开，请先在工作台重连。" },
+            }));
+            return;
+        }
+        var payload = new Dictionary<string, object>
+        {
+            ["type"] = "companionHandoff",
+            ["requestId"] = requestId,
+            ["op"] = op,
+            ["args"] = args.Clone(),
+        };
+        if (origin is { ValueKind: JsonValueKind.Object } validOrigin) payload["origin"] = validOrigin.Clone();
+        string line = JsonSerializer.Serialize(payload);
+        if (Encoding.UTF8.GetByteCount(line) > maxBytes)
+        {
+            reply(JsonSerializer.Serialize(new
+            {
+                type = "companionHandoffResult",
+                requestId,
+                ok = false,
+                error = new { code = "FRAME_TOO_LARGE", message = "工作台请求过长，请缩短后重试。" },
+            }));
+            return;
+        }
+        if (worker == null)
+        {
+            try { StartWorker(); }
+            catch (Exception error)
+            {
+                Fail(error);
+                reply(JsonSerializer.Serialize(new
+                {
+                    type = "companionHandoffResult",
+                    requestId,
+                    ok = false,
+                    error = new { code = "WORK_UNAVAILABLE", message = "无法启动本地工作台，请检查应用安装。" },
+                }));
+                return;
+            }
+        }
+        if (handoffReplies.ContainsKey(requestId)) return;
+        handoffReplies[requestId] = (op, reply);
+        Write(line);
     }
 
     private static bool ValidMemoriesRequest(JsonElement message)
@@ -509,7 +745,7 @@ internal sealed partial class Workspace : Grid, IDisposable
             Fail(new IOException("工作进程输入已关闭。"));
     }
 
-    private bool CanPrompt => !stopped && shutdown == null && !disconnected && IsVisible && Browser.Source == Page;
+    private bool CanPrompt => !stopped && shutdown == null && !disconnected && IsVisible && view.CoreWebView2?.Source == Page;
 
     private void ConfirmRemoval(string type, string requestId, string json)
     {
@@ -553,7 +789,7 @@ internal sealed partial class Workspace : Grid, IDisposable
     private async Task StopAsync()
     {
         await Task.Yield();
-        if (ready.Task.IsCompletedSuccessfully && !disconnected && Browser.Source == Page)
+        if (ready.Task.IsCompletedSuccessfully && !disconnected && view.CoreWebView2?.Source == Page)
         {
             flushed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Reply(new { type = "flush" });
@@ -561,6 +797,8 @@ internal sealed partial class Workspace : Grid, IDisposable
                 throw new IOException("工作台草稿保存失败。");
         }
         stopped = true;
+        FailAllHandoffs("工作台已关闭，未能完成请求。");
+        FailAllReportReads("工作台已关闭，未能完成请求。");
         if (worker == null) return;
         try
         {

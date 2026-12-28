@@ -173,6 +173,12 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
     if ([permissions containsObject:@"work.notify"]) {
         [details appendString:@"\n\n提醒偏好可在工作台设置，初始为关闭。鱼鱼只会显示状态，例如「有一步在等你点头。」"];
     }
+    if ([permissions containsObject:@"work.handoff"]) {
+        [details appendString:@"\n\n默认启用，可随时停用。启用时，桌宠可读取所有项目与工作台用户会话（含手动发起的会话）的状态和必要回复，并将脱敏内容交给当前陪伴模型（可能在远端）；转交的纯文本需求会以工作台已有执行器权限运行（可能拥有本机全权限、修改文件、执行命令或联网）。不会暴露绝对路径、凭据、审批选项或通用控制接口，也不能替你批准或代开任意目录。关闭后立即阻止后续调用，重启后完全生效。"];
+    }
+    if ([permissions containsObject:@"work.handoff.report"]) {
+        [details appendString:@"\n\n默认启用，依赖「桌宠访问工作台」，可单独关闭（关闭后仍可手动查询和转交）。启用时，仅对从桌宠新建或追加的需求发出无正文状态信号，并在当前陪伴聊天中按需读取脱敏结果生成无工具摘要；工作台直接输入、接管后手动追加/插话/改写或来源不明的工作不发汇报事件。原始材料仅用于当次概括，不写入聊天记录、记忆、日记或社交。关闭后立即停止接收与汇报。"];
+    }
     if (affected.count) {
         NSMutableArray *titles = [NSMutableArray array];
         for (NSDictionary *row in affected) [titles addObject:row[@"title"] ?: row[@"id"]];

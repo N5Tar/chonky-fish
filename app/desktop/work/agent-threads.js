@@ -2,9 +2,17 @@
 // stay on this side of the bridge, including when a child is reused.
 import { randomUUID } from 'node:crypto'
 import { DESKTOP } from '../../../core/contracts/spec.js'
+import {
+  canRecoverHistoricalCard,
+  identityFromStoredCard,
+  isUuid,
+  planHistoricalSubagentRecovery,
+} from './algorithms/agy-subagents.js'
 import { stepContent } from './algorithms/step.js'
+import { agyTranscriptPath, readAgyTranscriptEntries, statAgyTranscript } from './protocol/agy-transcript.js'
 
 const limits = DESKTOP.work
+const subLimits = DESKTOP.work.agySubagents
 const title = value => stepContent({ title: value || '子智能体' }, limits).title
 const publicItem = ({ role, text, kind, title, summary, status, exitCode, durationMs, viewedImagePath, appId, truncated }) =>
   role === 'step' ? { role, text, kind, title, summary, status, exitCode, durationMs, viewedImagePath, appId } :
@@ -35,7 +43,12 @@ export function recordAgents(db, insert, threadId, turnId) {
       children.set(key, child)
     } else {
       db.prepare('UPDATE message SET title=?,status=? WHERE id=?').run(name, status, child.id)
-      if ('nativeSessionId' in event) {
+      if (event.clearNativeSession === true) {
+        db.prepare(`UPDATE agentThread SET revision=revision+1,nativeSessionId=NULL,
+          instanceId=CASE WHEN ?<>'' THEN ? ELSE instanceId END,
+          model=CASE WHEN ?<>'' THEN ? ELSE model END WHERE messageId=?`)
+          .run(event.instanceId || '', event.instanceId || '', event.model || '', event.model || '', child.id)
+      } else if ('nativeSessionId' in event) {
         db.prepare(`UPDATE agentThread SET revision=revision+1,nativeSessionId=coalesce(nullif(?,''),nativeSessionId),
           instanceId=CASE WHEN ?<>'' THEN ? ELSE instanceId END,
           model=CASE WHEN ?<>'' THEN ? ELSE model END WHERE messageId=?`)
@@ -77,7 +90,169 @@ function visibleAgent(agent, budget) {
     truncated: messages.length < agent.messages.length }
 }
 
-export function agentReader(db, runner, active) {
+function cachePut(map, key, value, max) {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  if (map.size > max) map.delete(map.keys().next().value)
+}
+
+export function createAgyAgentRecovery({ db, transaction, runner, isTurnLive = () => false, onRecovered }) {
+  const transcriptCache = new Map()
+  const candidateTurns = db.prepare(`SELECT DISTINCT t.id turnId,t.threadId,t.provider,t.status,t.error,t.startedAt,t.updatedAt,t.instanceId,p.sessionId
+    FROM agentThread a JOIN message m ON m.id=a.messageId JOIN turn t ON t.id=m.turnId
+    JOIN providerSession p ON p.threadId=t.threadId AND p.provider=coalesce(t.instanceId,t.provider)
+    WHERE m.role='agent' AND t.provider='agy' AND coalesce(a.instanceId,'')=''
+      AND a.childId NOT LIKE 'agt\\_%' ESCAPE '\\' AND coalesce(a.nativeSessionId,'')=''
+      AND p.sessionId<>''
+      AND NOT EXISTS(SELECT 1 FROM threadFork f JOIN turn b ON b.id=f.turnId
+        WHERE f.threadId=t.id AND b.rowid>=t.rowid)
+      AND (m.status='running' OR (m.status='unknown' AND t.status='completed') OR
+        (m.status='failed' AND ((t.status='cancelled' AND t.error=?) OR (t.status='unknown' AND t.error=?))) OR
+        (m.status='cancelled' AND t.status='cancelled' AND t.error='' AND t.startedAt IS NOT NULL AND t.updatedAt IS NOT NULL))
+    ORDER BY t.rowid DESC LIMIT ?`)
+  const findCandidateTurn = db.prepare(`SELECT t.id turnId,t.threadId,t.provider,t.status,t.error,t.startedAt,t.updatedAt,t.instanceId,p.sessionId
+    FROM visibleMessage v JOIN message m ON m.id=v.id JOIN agentThread a ON a.messageId=m.id
+    JOIN turn t ON t.id=m.turnId
+    JOIN providerSession p ON p.threadId=t.threadId AND p.provider=coalesce(t.instanceId,t.provider)
+    WHERE v.viewId=? AND v.id=? AND m.role='agent' AND t.provider='agy' AND coalesce(a.instanceId,'')=''
+      AND a.childId NOT LIKE 'agt\\_%' ESCAPE '\\' AND coalesce(a.nativeSessionId,'')=''
+      AND p.sessionId<>''
+      AND NOT EXISTS(SELECT 1 FROM threadFork f JOIN turn b ON b.id=f.turnId
+        WHERE f.threadId=t.id AND b.rowid>=t.rowid)`)
+  const turnAgentRows = db.prepare(`SELECT m.id messageId,m.title,m.status,a.childId,a.nativeSessionId,a.instanceId agentInstanceId
+    FROM message m JOIN agentThread a ON a.messageId=m.id
+    WHERE m.turnId=? AND m.role='agent' ORDER BY m.seq`)
+  const agentItems = db.prepare('SELECT body FROM agentItem WHERE messageId=? ORDER BY seq')
+  const otherSessions = db.prepare(`SELECT DISTINCT a.nativeSessionId FROM agentThread a JOIN message m ON m.id=a.messageId
+    WHERE m.turnId<>? AND coalesce(a.nativeSessionId,'')<>''`)
+  const unresolvedNonAgentStep = db.prepare(`SELECT 1 FROM message m LEFT JOIN stepInfo s ON s.messageId=m.id
+    WHERE m.turnId=? AND m.role='step' AND (m.status='running' OR
+      (m.status='failed' AND s.kind IN ('command','background_task') AND s.exitCode IS NULL)) LIMIT 1`)
+  const updateAgentSession = db.prepare(`UPDATE agentThread SET revision=revision+1,nativeSessionId=?
+    WHERE messageId=? AND coalesce(nativeSessionId,'')=''`)
+  const updateAgentStatus = db.prepare(`UPDATE message SET status=? WHERE id=? AND status=?`)
+  const updateTurnCompleted = db.prepare(`UPDATE turn SET status='completed',error=''
+    WHERE id=? AND ((status='cancelled' AND error=?) OR status='background')`)
+
+  function readTurnCards(turnId) {
+    return turnAgentRows.all(turnId).map(row => {
+      const items = agentItems.all(row.messageId).map(item => {
+        try { return JSON.parse(item.body) } catch { return null }
+      }).filter(Boolean)
+      const prompts = items.filter(item => item.role === 'user' && typeof item.text === 'string').map(item => item.text)
+      const identity = identityFromStoredCard({ name: row.title, prompts }, limits)
+      return {
+        ...row,
+        prompts,
+        hasPrompt: identity.hasPrompt,
+        onlyUserItems: items.length > 0 && items.every(item => item.role === 'user'),
+      }
+    })
+  }
+
+  function loadEntries(transcriptPath, memo, force) {
+    if (!transcriptPath) return null
+    if (memo.has(transcriptPath)) return memo.get(transcriptPath)
+    const nowMs = Date.now()
+    const cached = transcriptCache.get(transcriptPath)
+    const stat = statAgyTranscript(transcriptPath)
+    if (!stat) {
+      cachePut(transcriptCache, transcriptPath, { size: -1, mtimeMs: -1, checkedAt: nowMs }, subLimits.maxTrackedIds)
+      memo.set(transcriptPath, null)
+      return null
+    }
+    if (!force && cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs &&
+        nowMs - cached.checkedAt < subLimits.recoveryRetryCooldownMs) {
+      memo.set(transcriptPath, null)
+      return null
+    }
+    const read = readAgyTranscriptEntries(transcriptPath, subLimits.maxRecoveryBytes)
+    if (!read || read.truncated) {
+      cachePut(transcriptCache, transcriptPath, { size: stat.size, mtimeMs: stat.mtimeMs, checkedAt: nowMs }, subLimits.maxTrackedIds)
+      memo.set(transcriptPath, null)
+      return null
+    }
+    cachePut(transcriptCache, transcriptPath, { size: read.stat.size, mtimeMs: read.stat.mtimeMs, checkedAt: nowMs }, subLimits.maxTrackedIds)
+    memo.set(transcriptPath, read.entries)
+    return read.entries
+  }
+
+  function recoverTurn(turnRow, memo, force = false) {
+    if (!turnRow || isTurnLive(turnRow.turnId) || !isUuid(turnRow.sessionId)) return false
+    const turn = { ...turnRow, live: false }
+    const turnCards = readTurnCards(turn.turnId)
+    if (!turnCards.some(card => canRecoverHistoricalCard(card, turn, subLimits))) return false
+    const runtime = runner?.runtime?.(turn.instanceId || 'agy')
+    const transcriptPath = agyTranscriptPath(turn.sessionId, runtime)
+    const entries = loadEntries(transcriptPath, memo, force)
+    if (!entries?.length) return false
+    turn.hasUnresolvedNonAgentStep = !!unresolvedNonAgentStep.get(turn.turnId)
+    const otherTurnSessionIds = new Set(otherSessions.all(turn.turnId).map(row => row.nativeSessionId))
+    const plan = planHistoricalSubagentRecovery({
+      parentSessionId: turn.sessionId,
+      turn,
+      turnCards,
+      otherTurnSessionIds,
+      entries,
+      limits: { ...limits, ...subLimits },
+    })
+    if (!plan.updates.length) return false
+    let changed = false
+    transaction(() => {
+      let completedAny = false
+      for (const update of plan.updates) {
+        if (update.status !== 'completed') continue
+        const card = turnCards.find(item => item.messageId === update.messageId)
+        if (!card) continue
+        const linked = updateAgentSession.run(update.nativeSessionId, update.messageId).changes > 0
+        if (!linked) continue
+        changed = true
+        if (updateAgentStatus.run('completed', update.messageId, card.status).changes > 0) {
+          completedAny = true
+        }
+      }
+      if (completedAny && plan.recoverParentTurn && !isTurnLive(turn.turnId)) {
+        const stillUnresolved = turnAgentRows.all(turn.turnId).some(row => row.status !== 'completed')
+        if (!stillUnresolved && !unresolvedNonAgentStep.get(turn.turnId)) {
+          if (updateTurnCompleted.run(turn.turnId, subLimits.recoveredBackgroundError).changes > 0) {
+            changed = true
+          }
+        }
+      }
+    })
+    return changed
+  }
+
+  function recoverAll({ notify = true } = {}) {
+    let changed = false
+    const memo = new Map()
+    try {
+      const turns = candidateTurns.all(subLimits.recoveredBackgroundError, subLimits.recoveredActiveError, subLimits.maxRecoveryRows)
+      for (const turnRow of turns) {
+        try {
+          if (recoverTurn(turnRow, memo, false)) changed = true
+        } catch { /* Never block workspace snapshots on an unreadable transcript. */ }
+      }
+    } catch { return false }
+    if (changed && notify) onRecovered?.()
+    return changed
+  }
+
+  function recoverOne(threadId, messageId) {
+    let changed = false
+    try {
+      const turnRow = findCandidateTurn.get(threadId, messageId)
+      if (!turnRow) return false
+      changed = recoverTurn(turnRow, new Map(), true)
+    } catch { return false }
+    if (changed) onRecovered?.()
+    return changed
+  }
+
+  return { recoverAll, recoverOne }
+}
+
+export function agentReader(db, runner, active, recovery) {
   const find = db.prepare(`SELECT m.threadId,m.title,m.status,m.turnId,m.seq,t.provider,t.status turnStatus,
     a.nativeTurnId,a.childId,a.nativeSessionId,a.instanceId agentInstanceId,a.model agentModel,t.instanceId FROM visibleMessage m JOIN turn t ON t.id=m.turnId
     LEFT JOIN stepInfo s ON s.messageId=m.id LEFT JOIN agentThread a ON a.messageId=m.id
@@ -110,8 +285,12 @@ export function agentReader(db, runner, active) {
   return async ({ threadId, messageId, requestId }) => {
     const unavailable = { requestId, ok: false }
     const reply = agents => ({ requestId, ok: true, threadId, agents: agents.map(a => visibleAgent(a, limits.historyBytes / agents.length)) })
-    const row = find.get(threadId, messageId)
+    let row = find.get(threadId, messageId)
     if (!row) return unavailable
+    if (row.provider === 'agy' && !row.agentInstanceId && !row.nativeSessionId && recovery?.recoverOne(threadId, messageId)) {
+      row = find.get(threadId, messageId)
+      if (!row) return unavailable
+    }
     let local
     if (row.childId) {
       const cross = !!row.agentInstanceId

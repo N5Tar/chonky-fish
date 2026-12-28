@@ -21,9 +21,12 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { dirname, join } from 'node:path'
 import { DESKTOP } from '../../core/contracts/spec.js'
 import { memoryUpdateBlock, turnMemory } from './chat-memory.js'
+import { turnWorkHandoff } from './chat-work.js'
+import { formatHostContext } from './companion/prompt.js'
 import { summarizeHistory } from './chat-compaction.js'
 import { contextBudget, estimateTokens, prefixLength, reachesBudget } from './algorithms/chat-context.js'
-import { runToolLoop } from '../shared/models/agent-loop.js'
+import { runToolLoop, streamCompletion } from '../shared/models/agent-loop.js'
+import { isSafeReportText } from './algorithms/work-report.js'
 
 const VERSION = 1
 
@@ -370,9 +373,11 @@ export function createFishRuntime({
   sessionFile,
   getProvider,
   systemPrompt = () => '',
+  assemblePrompt,
   desktopName = 'macOS',
   fallbackSend,
   workMemory,
+  workHandoff,
   getEpisodes,
   sendTurn,
   logger,
@@ -428,7 +433,7 @@ export function createFishRuntime({
   /* ------------------------------------------------------------- turns */
 
   let baseline
-  function modelMessages(entry, memory) {
+  function modelMessages(entry, memory, handoff) {
     let end = session.entries.indexOf(entry)
     const checkpoint = session.compaction
     const cycle = session.epoch + ':' + (checkpoint?.throughId ?? '')
@@ -446,8 +451,12 @@ export function createFishRuntime({
         persist()
       }
     }
-    const system = [systemPrompt(memory.definitions), desktopNotes(memory, resident ? baseline.at : undefined),
-      resident && baseline.text].filter(Boolean).join('\n\n')
+    const residentText = resident ? baseline.text : ''
+    const hostContext = desktopNotes(memory, resident ? baseline.at : undefined, handoff)
+    const workInstructions = handoff?.definitions?.length ? handoff.instructions : ''
+    const system = assemblePrompt
+      ? assemblePrompt({ tools: memory.definitions, residentText, hostContext, workInstructions })
+      : [systemPrompt(memory.definitions), residentText, hostContext, workInstructions].filter(Boolean).join('\n\n')
     const through = checkpoint?.summary ? session.entries.findIndex(item => item.id === checkpoint.throughId) : -1
     const compacted = through >= 0 && through < end
     const start = compacted ? through + 1 : 0
@@ -486,16 +495,14 @@ export function createFishRuntime({
       driver, reason, messages: Object.freeze(messages) }), afterTurn.promise)
   }
 
-  function desktopNotes(memory, startedAt) {
-    const now = startedAt ?? new Date()
-    const names = [...tools.available().map(def => def.name), ...memory.definitions.map(t => t.function.name)]
-    return [
-      '## 桌面宿主',
-      `${startedAt ? '本段上下文开始于' : '现在是'} ${now.toLocaleString('zh-CN', { hour12: false })}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）。`,
-      `你运行在大肥鱼的 ${desktopName} 桌面版里，会话会一直保留。`,
-      names.length ? `可用工具：${names.join('、')}。需要时直接调用，不要假装调用过。` : '当前没有可用工具。',
-      '带【系统旁白】前缀的消息是日程、主动搭话或内部驱动给你的提示，不是主人说的话；要不要行动、怎么跟主人说由你自己决定。',
-    ].join('\n')
+  function desktopNotes(memory, startedAt, handoff) {
+    const handoffTools = handoff?.definitions?.length ? handoff.definitions : []
+    const names = [
+      ...tools.available().map(def => def.name).filter(name => !memory.owns(name) && !handoff?.owns?.(name)),
+      ...memory.definitions.map(t => t.function.name),
+      ...handoffTools.map(t => t.function.name),
+    ]
+    return formatHostContext({ desktopName, startedAt, toolNames: names })
   }
 
   async function runTurn(signal, job) {
@@ -508,23 +515,35 @@ export function createFishRuntime({
       previous: () => previousInput(job) }, entry, memorySignal)
     const workSearch = !source && workMemory?.({ messageId: entry.id, epoch: job.epoch, text: entry.content })
     const memory = turnMemory({ execute, workSearch, signal: memorySignal, residentSummary: active?.residentSummary?.() })
+    const isOwnerTurn = !source && entry.role === 'user' && entry.visible === true && !entry.source
+    const handoff = isOwnerTurn && workHandoff
+      ? workHandoff({ sessionId: session.sessionId, epoch: job.epoch, messageId: entry.id, signal })
+      : turnWorkHandoff({})
+    job.handoff = handoff
+    job.ownerVisible = false
     const provider = !sendTurn && getProvider?.()
     if (!provider) {
       const send = sendTurn || fallbackSend
       if (!send) throw new Error('尚未配置模型：请先在「模型厂商」配置 API Key 与模型。')
       const result = await send(textOf(entry.content), {
-        signal, sessionId: job.epoch, memory,
+        signal, sessionId: job.epoch, memory, workHandoff: handoff, desktopName,
         onCompaction: reason => {
           if (!signal.aborted) notifyCompaction(job, 'pi', reason)
         },
       })
       signal.throwIfAborted()
       entry.completed = true
-      append({ role: 'assistant', content: String(result?.text || ''), visible: true })
+      const text = String(result?.text || '')
+      job.ownerVisible = Boolean(sanitizeAssistantText(text))
+      append({ role: 'assistant', content: text, visible: true })
       return
     }
-    const definitions = () => [...tools.definitions().filter(tool => !memory.owns(tool.function.name)), ...memory.definitions]
-    const context = modelMessages(entry, memory)
+    const definitions = () => [
+      ...tools.definitions().filter(tool => !memory.owns(tool.function.name) && !handoff.owns(tool.function.name)),
+      ...memory.definitions,
+      ...handoff.definitions,
+    ]
+    const context = modelMessages(entry, memory, handoff)
     const budget = contextBudget(provider, limits.context)
     const identity = JSON.stringify([provider.id, provider.model])
     streaming = ''
@@ -557,12 +576,16 @@ export function createFishRuntime({
           session.compaction = { throughId, summary }
           delete session.usage
           persist()
-          return modelMessages(entry, memory).messages
+          return modelMessages(entry, memory, handoff).messages
         },
       },
       tools: definitions(), refreshTools: definitions,
       executeTool: call => {
         signal.throwIfAborted()
+        if (handoff.owns(call.name)) {
+          try { return handoff.execute(call.name, JSON.parse(call.arguments || '{}')) }
+          catch { return { ok: false, error: { code: 'INVALID_ARGUMENTS', message: '工具参数不是合法 JSON。' } } }
+        }
         if (!memory.owns(call.name)) return tools.execute(call.name, call.arguments, { callId: call.id, signal, source })
         try { return memory.execute(call.name, JSON.parse(call.arguments)) } catch { return [] }
       },
@@ -583,8 +606,8 @@ export function createFishRuntime({
           changed()
         }
       },
-      onToolCall: call => !memory.owns(call.name) && emit('tool/call', call, session),
-      onToolResult: (call, text) => !memory.owns(call.name) && emit('tool/result', call, text, session),
+      onToolCall: call => !memory.owns(call.name) && !handoff.owns(call.name) && emit('tool/call', call, session),
+      onToolResult: (call, text) => !memory.owns(call.name) && !handoff.owns(call.name) && emit('tool/result', call, text, session),
       onMessage: message => {
         if (signal.aborted) return
         if (message.role === 'assistant' && !hasToolCalls(message)) entry.completed = true
@@ -592,8 +615,11 @@ export function createFishRuntime({
         stepHasToolCalls = false
         message = memory.persistent(message)
         if (!message) return
+        message = handoff.persistent(message)
+        if (!message) return
         const cleanText = message.role === 'assistant' ? sanitizeAssistantText(textOf(message.content)) : ''
         const visible = message.role === 'assistant' && !hasToolCalls(message) && Boolean(cleanText)
+        if (visible) job.ownerVisible = true
         append({ ...message, visible })
       },
     })
@@ -625,6 +651,9 @@ export function createFishRuntime({
         append({ role: 'assistant', content: `（没连上大脑：${detail}）`, visible: true, error: true })
       }
     } finally {
+      if (!error && !closing && session.epoch === job.epoch && job.ownerVisible) {
+        job.handoff?.commitReadTurns?.()
+      }
       job.finishCompaction?.(!error && !closing && session.epoch === job.epoch)
       // A retained Pi callback cannot outlive its owner turn.
       controller.abort()
@@ -686,6 +715,125 @@ export function createFishRuntime({
       const done = enqueue(source, entry)
       if (options.wait) await done
       return { ok: true, messageId: entry.id, sessionId: session.sessionId, done }
+    },
+
+    /**
+     * 工作台主动汇报：仅本次向无工具模型（或隔离模式 Pi）传入脱敏素材，
+     * 绝不把原始工作内容写入会话日志、记忆或伪造主人消息。
+     */
+    async deliverReport(sessionId, {
+      systemPrompt: reportSystem = '',
+      promptText = '',
+      fallbackText = '',
+      reportKeys = [],
+      quiet = false,
+      signal: externalSignal,
+      canCommit = () => true,
+    } = {}) {
+      if (closing) return { ok: false, error: 'closed' }
+      if (readOnly) return { ok: false, error: 'read-only' }
+      if (typeof sessionId !== 'string' || !sessionId.trim()) return { ok: false, error: 'missing-session-id' }
+      if (sessionId !== session.sessionId) return { ok: false, error: 'no-agent' }
+      if (typeof promptText !== 'string' || !promptText.trim()) return { ok: false, error: 'empty-text' }
+      if (running || queue.length) return { ok: false, error: 'agent-busy' }
+      if (!canCommit()) return { ok: false, error: 'revoked' }
+      if (reportKeys.length && session.entries.some(item =>
+        item?.role === 'assistant' &&
+        item.visible === true &&
+        item.source?.kind === DESKTOP.work.companion.reportSourceKind &&
+        Array.isArray(item.source.reportKeys) &&
+        item.source.reportKeys.some(key => reportKeys.includes(key))
+      )) {
+        return { ok: false, error: 'already-visible' }
+      }
+
+      const startEpoch = session.epoch
+      const startSessionId = session.sessionId
+      const localController = new AbortController()
+      const combinedSignal = externalSignal
+        ? AbortSignal.any([localController.signal, externalSignal])
+        : localController.signal
+      const source = {
+        kind: DESKTOP.work.companion.reportSourceKind,
+        ephemeral: true,
+        quiet: Boolean(quiet),
+        ...(reportKeys.length ? { reportKeys: [...reportKeys] } : {}),
+      }
+      const reportMessageId = randomUUID()
+      const event = { source, ephemeral: true, messageId: reportMessageId, epoch: startEpoch, sessionId: startSessionId }
+      running = true
+      controller = localController
+      status = { phase: 'ready', error: null }
+      emit('turn/start', event, session)
+      changed()
+
+      let finalText = ''
+      let fallbackUsed = false
+      let turnError = null
+      try {
+        const timeout = AbortSignal.timeout(DESKTOP.work.companion.reportTimeoutMs)
+        const modelSignal = AbortSignal.any([combinedSignal, timeout])
+        const provider = !sendTurn && getProvider?.()
+        if (provider) {
+          const result = await streamCompletion({
+            baseUrl: provider.baseUrl,
+            apiKey: provider.apiKey,
+            model: provider.model,
+            messages: [
+              ...(reportSystem ? [{ role: 'system', content: reportSystem }] : []),
+              { role: 'user', content: promptText },
+            ],
+            tools: [],
+            fetchImpl,
+            signal: modelSignal,
+          })
+          const cleaned = sanitizeAssistantText(result?.content || '')
+          if (result?.finishReason === 'stop' && (!result.toolCalls || !result.toolCalls.length) && isSafeReportText(cleaned)) {
+            finalText = cleaned
+          }
+        } else {
+          const send = sendTurn || fallbackSend
+          if (send) {
+            const result = await send(promptText, { signal: modelSignal, reportPrompt: reportSystem, tools: [] })
+            const cleaned = sanitizeAssistantText(result?.text || '')
+            if (isSafeReportText(cleaned)) finalText = cleaned
+          }
+        }
+      } catch (caught) {
+        turnError = caught
+      }
+
+      try {
+        if (closing || readOnly || session.epoch !== startEpoch || session.sessionId !== startSessionId || localController.signal.aborted || externalSignal?.aborted || !canCommit()) {
+          return { ok: false, error: 'revoked' }
+        }
+        if (!finalText) {
+          const safeFallback = sanitizeAssistantText(fallbackText)
+          if (!isSafeReportText(safeFallback)) return { ok: false, error: 'report-empty' }
+          finalText = safeFallback
+          fallbackUsed = true
+        }
+        const entry = append({
+          role: 'assistant',
+          content: finalText,
+          visible: true,
+          source: {
+            kind: DESKTOP.work.companion.reportSourceKind,
+            quiet: Boolean(quiet),
+            ...(fallbackUsed ? { fallback: true } : {}),
+            ...(reportKeys.length ? { reportKeys: [...reportKeys] } : {}),
+          },
+        })
+        return { ok: true, messageId: entry.id, sessionId: startSessionId, fallbackUsed, quiet: Boolean(quiet) }
+      } finally {
+        localController.abort()
+        running = false
+        streaming = ''
+        controller = null
+        if (session.epoch === startEpoch) emit('turn/end', { ...event, error: turnError }, session)
+        changed()
+        if (queue.length) void pump()
+      }
     },
 
     stop() {
