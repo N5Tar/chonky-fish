@@ -100,6 +100,9 @@ export function createDetails({db,workspaces,enabled,changed}) {
       const request = bound.get(threadId)
       try { scripts.hooks(workspaces.detailsContext(request),'runOnSettle').catch(()=>{}) } catch {}
     },
+    hasRunningJobs(threadId) {
+      return scripts.scoped(threadId).some(job => !job.finished)
+    },
     removed(ids) {
       for (const id of ids) usage.delete(id)
       scripts.removed(ids)

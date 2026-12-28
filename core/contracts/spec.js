@@ -307,7 +307,10 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 45,
+    schema: 46,
+    settledRetention: Object.freeze({
+      defaultDays: 30, disabledValue: 0, minDays: 1, maxDays: 3650, intervalMs: 3_600_000,
+    }),
     tasks: Object.freeze({
       environment: Object.freeze({
         pollMs: 3000, timeoutMs: 120000, download: 'https://cli.github.com/',

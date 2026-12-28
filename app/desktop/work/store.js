@@ -14,6 +14,8 @@ import { decodeDraft } from './algorithms/composer.js'
 import { plainDraftText } from './algorithms/citations.js'
 import { correctMessage, forkThread, installHistoryViews } from './forks.js'
 import { checkouts } from './checkouts.js'
+import { isValidSettledRetentionDays } from './algorithms/settled-retention.js'
+import { startSettledRetention } from './settled-retention.js'
 import { scratchFolders } from './scratch.js'
 import { now, openDatabase, reject, WorkError } from './database.js'
 import { timeline, titleOf } from './timeline.js'
@@ -91,6 +93,7 @@ const disabled = {
 }
 
 function validField(key, value, request) {
+  if (key === 'days') return isValidSettledRetentionDays(value, limits.settledRetention)
   if (key === 'nativeConfirmedReset') return value === true
   if (key === 'answers') return Array.isArray(value) && value.length <= limits.maxApprovalOptions && size(value) < limits.maxRequestBytes
   if (key === 'input') return value && typeof value === 'object' && !Array.isArray(value) && identifier(value.action) && size(value) < limits.maxRequestBytes / 2
@@ -543,6 +546,28 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     return { model, effort }
   }
 
+  // Record-only removal. Worktree deletion is a separate, explicitly confirmed operation.
+  function removeRecords({ type, projectId, threadId }) {
+    if (type === 'removeProject' && db.prepare('SELECT 1 FROM project WHERE id=? AND scratch=1').get(projectId)) reject('请单独管理无项目会话。')
+    workspaces.assertReady(projectId ?? db.prepare('SELECT projectId FROM thread WHERE id=?').get(threadId)?.projectId, threadId)
+    const ids = type === 'deleteThread' ? [threadId] :
+      db.prepare('SELECT id FROM thread WHERE projectId=?').all(projectId).map(row => row.id)
+    turns.assertIdle(ids)
+    const result = type === 'deleteThread' ? db.prepare('DELETE FROM thread WHERE id=?').run(threadId)
+      : db.prepare('DELETE FROM project WHERE id=?').run(projectId)
+    if (!result.changes) reject('此记录已不存在。')
+    return ids
+  }
+
+  function afterRemoval(ids) {
+    // A failed release must not suppress other cleanup after a committed delete.
+    for (const id of ids) {
+      try { runner.release?.(id)?.catch?.(() => {}) } catch {}
+    }
+    try { panel?.removed(ids) } catch {}
+    try { memories.cleanupDetached() } catch {}
+  }
+
   function mutate(request) {
     const { type, projectId, threadId, provider, draft } = request
     switch (type) {
@@ -667,20 +692,12 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       }
       case 'deleteThread':
       case 'removeProject': {
-        if (type === 'removeProject' && db.prepare('SELECT 1 FROM project WHERE id=? AND scratch=1').get(projectId)) reject('请单独管理无项目会话。')
-        workspaces.assertReady(projectId ?? db.prepare('SELECT projectId FROM thread WHERE id=?').get(threadId)?.projectId, threadId)
-        const ids = type === 'deleteThread' ? [threadId] :
-          db.prepare('SELECT id FROM thread WHERE projectId=?').all(projectId).map(row => row.id)
-        turns.assertIdle(ids)
-        const result = type === 'deleteThread' ? db.prepare('DELETE FROM thread WHERE id=?').run(threadId)
-          : db.prepare('DELETE FROM project WHERE id=?').run(projectId)
-        if (!result.changes) reject('此记录已不存在。')
-        return { afterCommit: () => {
-          for (const id of ids) runner.release?.(id)
-          panel?.removed(ids)
-          memories.cleanupDetached()
-        } }
+        const ids = removeRecords(request)
+        return { afterCommit: () => afterRemoval(ids) }
       }
+      case 'setSettledRetentionDays':
+        db.prepare('UPDATE settings SET settledRetentionDays=?').run(request.days)
+        return { afterCommit: () => { retention.configure(request.days); push() } }
       case 'setFollowUpMode':
         db.prepare('UPDATE settings SET followUpMode=?').run(request.mode)
         return {}
@@ -904,6 +921,15 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       return { requestId, ok: false, error: error instanceof WorkError ? error.message : '无法访问本机工作记录。' }
     }
   }
+  const retention = startSettledRetention({
+    db, transaction, active: () => !closing && !broken,
+    remove(threadId, projectId) {
+      workspaces.assertRetentionSafe(projectId, threadId)
+      if (panel?.hasRunningJobs?.(threadId)) reject('此会话仍有脚本在运行。')
+      removeRecords({ type: 'deleteThread', projectId, threadId })
+    },
+    onRemoved(ids) { afterRemoval(ids); push() },
+  })
   return {
     handle,
     taskContextForTurn: taskService.turnContext,
@@ -912,6 +938,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     async close() {
       if (closing) return
       closing = true
+      retention.close()
       clearTimeout(timer)
       // Cancel discovery and ongoing turns together within the native quit timeout.
       const stopping = turns.shutdown()

@@ -92,6 +92,13 @@ export function checkouts({ db, transaction, directory, policy, scratch, availab
     }
   }
 
+  function assertRetentionSafe(projectId, threadId) {
+    const base = resolve(projectId)
+    const row = checkout.get(threadId)
+    if (row?.path && !row.cleaned && !available(directoryOf(base, row))) reject(unavailable)
+    checkDirectory(row?.path || base.path)
+  }
+
   function checkDirectory(path, write = false) {
     manager.assertOutsideRemoval(path)
     for (const op of busy.keys()) {
@@ -334,6 +341,6 @@ export function checkouts({ db, transaction, directory, policy, scratch, availab
     return { projectId, threadId, base: base.scratch ? target.path : base.path, cwd: target.path, tree: !!row?.path && !base.scratch, item }
   }
 
-  return { plan, prepare, projectThreads, refs, update, assertReady, manager, detailsContext, withProject,
+  return { plan, prepare, projectThreads, refs, update, assertReady, assertRetentionSafe, manager, detailsContext, withProject,
     close: () => Promise.allSettled([manager.close(), ...busy.values(), ...reads.values()]) }
 }

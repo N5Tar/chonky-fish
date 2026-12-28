@@ -195,6 +195,12 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
         [body[@"title"] isKindOfClass:NSString.class] && [body[@"title"] length] <= 2 * CHONKYFISH_WORK_MAX_TITLE;
     if ([type isEqual:@"setSettled"]) return body.count == 4 && ValidWorkUUID(body[@"threadId"]) &&
         ValidWorkFlag(body[@"settled"]);
+    if ([type isEqual:@"setSettledRetentionDays"]) {
+        NSNumber *days = body[@"days"];
+        return body.count == 3 && [days isKindOfClass:NSNumber.class] && !ValidWorkFlag(days) &&
+            days.intValue >= 0 && days.intValue <= CHONKYFISH_WORK_MAX_SETTLED_RETENTION_DAYS &&
+            days.doubleValue == days.intValue;
+    }
     if ([type isEqual:@"createThread"]) return body.count == 4 && ValidIdentifier(body[@"projectId"]) &&
         ValidProviderID(body[@"provider"]);
     if ([type isEqual:@"setFollowUpMode"]) return body.count == 3 && [@[@"steer",@"queue"] containsObject:body[@"mode"]];

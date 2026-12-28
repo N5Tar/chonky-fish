@@ -110,6 +110,7 @@ export function petBuildConfig() {
     WORK_MAX_RESPONSE_BYTES: DESKTOP.work.maxResponseBytes,
     WORK_MAX_REQUEST_ID: DESKTOP.work.maxRequestIdChars,
     WORK_MAX_ENTRIES: DESKTOP.work.maxEntries,
+    WORK_MAX_SETTLED_RETENTION_DAYS: DESKTOP.work.settledRetention.maxDays,
     WORK_MAX_PATH: DESKTOP.work.maxPathChars,
     WORK_IMAGE_SCHEME: DESKTOP.work.imageScheme,
     WORK_PREVIEW_BYTES: DESKTOP.work.previewBytes,

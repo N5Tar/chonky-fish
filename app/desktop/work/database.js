@@ -510,18 +510,27 @@ export function openDatabase(directory) {
           AND (m.role='user' OR (m.role='assistant' AND coalesce(m.phase,'') IN ('','final_answer')))
       ) WHERE memoryMode='enabled' AND NOT EXISTS(SELECT 1 FROM episodeStream s WHERE s.threadId=thread.id)`)
     }
-    if (version < 45) {
+    if (version < 46) {
       db.exec(`CREATE TABLE IF NOT EXISTS turnContext(
         turnId TEXT PRIMARY KEY REFERENCES turn(id) ON DELETE CASCADE, projectId TEXT NOT NULL,
         residentChars INTEGER NOT NULL DEFAULT 0, memoryToolChars INTEGER NOT NULL DEFAULT 0,
         workbenchChars INTEGER NOT NULL DEFAULT 0, otherChars INTEGER NOT NULL DEFAULT 0
       ) STRICT;`)
+      if (!db.prepare('PRAGMA table_info(settings)').all().some(c => c.name === 'settledRetentionDays')) {
+        const { defaultDays, disabledValue, minDays, maxDays } = DESKTOP.work.settledRetention
+        db.exec(`ALTER TABLE settings ADD COLUMN settledRetentionDays INTEGER NOT NULL DEFAULT ${defaultDays}
+          CHECK(settledRetentionDays=${disabledValue} OR settledRetentionDays BETWEEN ${minDays} AND ${maxDays})`)
+      }
     }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // Crash recovery is a view-only transition. Replaying a prompt or old approval is unsafe.
     db.exec(`
       CREATE INDEX IF NOT EXISTS turn_thread ON turn(threadId);
       CREATE INDEX IF NOT EXISTS episode_input_stream ON episodeInput(stream);
+      -- Accepted turns restore the thread. Repair any stale marker before
+      -- recovery changes an interrupted turn to an idle status.
+      UPDATE thread SET settledAt=NULL WHERE settledAt IS NOT NULL
+        AND id IN (SELECT threadId FROM turn WHERE status IN ${locked});
       UPDATE turn SET status='unknown',error='连接已中断，上次执行结果未知。'
         WHERE status IN ('starting','running','waiting','cancelling');
       UPDATE turn SET status='cancelled',error='执行器已断开，后台任务未恢复。' WHERE status='background';

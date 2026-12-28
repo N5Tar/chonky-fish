@@ -1,6 +1,49 @@
 #settings { flex: none; border: none; background: transparent; }
 #settings:hover:enabled { background: var(--cf-accent-soft); color: var(--cf-accent); }
 #settings:disabled, .worktree-indicator.cleaned { opacity: .55; }
+.retention-card {
+  display: grid; gap: 12px; padding: 16px; border-radius: 12px;
+  border: 1px solid var(--cf-ring); background: var(--prefs-side);
+}
+.retention-row {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+}
+.retention-copy { flex: 1 1 260px; min-width: 0; }
+.retention-title-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.prefs-group .retention-label {
+  display: inline; padding: 0; border: 0; border-radius: 0; background: transparent;
+  font-weight: 560; color: var(--cf-ink); cursor: pointer;
+}
+.retention-copy small { display: block; margin-top: 4px; font-size: 12px; color: var(--prefs-muted); line-height: 1.45; }
+.retention-controls { display: flex; align-items: center; gap: 8px; flex: none; }
+.retention-input-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.retention-input {
+  width: 84px; height: 30px; padding: 0 9px; text-align: right;
+  font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.retention-input[aria-invalid="true"] {
+  border-color: var(--cf-danger);
+  box-shadow: 0 0 0 2px var(--cf-danger-bg);
+}
+.retention-unit { font-size: 12.5px; color: var(--prefs-muted); }
+.retention-warning {
+  margin: 0; padding: 10px 12px; border-radius: 10px;
+  background: var(--cf-warn-bg); color: var(--cf-warn);
+  font-size: 12px; line-height: 1.5;
+}
+.retention-feedback {
+  padding: 9px 12px; border-radius: 10px; font-size: 12px; line-height: 1.45;
+  border: 1px solid var(--cf-ring); background: var(--cf-surface-solid);
+  overflow-wrap: anywhere;
+}
+.retention-feedback.is-error {
+  color: var(--cf-danger); background: var(--cf-danger-bg);
+  border-color: color-mix(in srgb, var(--cf-danger) 30%, transparent);
+}
+.retention-feedback.is-ok {
+  color: var(--cf-success); background: var(--cf-success-bg);
+  border-color: color-mix(in srgb, var(--cf-success) 30%, transparent);
+}
 .quick-model {
   display: grid; gap: 12px; padding: 16px; border-radius: 12px; border: 1px solid var(--cf-ring);
   background: var(--prefs-side);

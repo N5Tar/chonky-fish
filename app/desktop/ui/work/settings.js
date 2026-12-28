@@ -8,6 +8,7 @@ import { mountMonitor } from './monitor.jsx'
 import { mountStorageSettings } from './storage-settings.jsx'
 import { mountAgentRolesSettings } from './agent-roles-settings.js'
 import { mountQuickDecision } from './quick-decision.js'
+import { mountSettledRetentionSettings } from './settled-retention-settings.js'
 import { element, get } from './timeline.js'
 
 const statusKey = status => 'settings.worktrees.status.' + (
@@ -15,7 +16,7 @@ const statusKey = status => 'settings.worktrees.status.' + (
     ? status : 'other'
 )
 
-export function createWorkSettings(workspace, beforeOpen) {
+export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   const entry = get('settings'), dialog = get('workSettings'), list = get('treeList')
   const refresh = get('refreshWorktrees'), feedback = get('treeFeedback')
   const all = get('selectWorktrees'), clean = get('cleanWorktrees')
@@ -50,6 +51,7 @@ export function createWorkSettings(workspace, beforeOpen) {
   const quick = quickBridge && mountQuickDecision(quickPane, input => quickBridge.postMessage(input))
   if (!quickBridge) quickPane.remove()
   let shell
+  const settledRetentionSettings = mountSettledRetentionSettings(get('settledRetentionGroup'), workspace, settledRetention)
   const memorySettings = mountMemorySettings(get('memorySettings'), workspace)
   const storageSettings = mountStorageSettings(
     get('storageSettings'),
@@ -74,6 +76,7 @@ export function createWorkSettings(workspace, beforeOpen) {
       if (id === 'worktrees') scan()
     },
     afterClose() {
+      settledRetentionSettings.reset()
       providers.show(false)
       memorySettings.show(false)
       quick?.show(false)
@@ -114,6 +117,7 @@ export function createWorkSettings(workspace, beforeOpen) {
     notice.value = state.noticeLevel || 'off'
     notice.disabled = !ready || busy
     if (noticeGroup) noticeGroup.hidden = !state.noticeEnabled
+    settledRetentionSettings.sync({ ready, busy, state })
     general.dataset.available = 'true'
     chat.dataset.available = String(!!state.followUpMode)
     memoriesPane.dataset.available = String(!!ready)
