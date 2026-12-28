@@ -7,7 +7,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { setImmediate as flushImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
@@ -33,9 +33,15 @@ import { encodeDraft } from '../algorithms/composer.js'
 const workHostPath = fileURLToPath(new URL('../host.js', import.meta.url))
 const pageServerPath = fileURLToPath(new URL('../../page-server.js', import.meta.url))
 
-function tempRoot(t, prefix = 'cf-handoff-') {
+// Windows keeps the workspace database locked until the per-test shutdown hooks finish.
+const tempRoots = []
+after(() => {
+  for (const dir of tempRoots) rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+})
+
+function tempRoot(prefix = 'cf-handoff-') {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  tempRoots.push(dir)
   return dir
 }
 
@@ -44,7 +50,7 @@ function makeOrigin(overrides = {}) {
 }
 
 function workspaceFixture(t, { initialHandoff = true, availableProviders = ['codex'] } = {}) {
-  const root = tempRoot(t)
+  const root = tempRoot()
   const directory = join(root, 'data')
   const projectA = join(root, '项目 Alpha')
   const projectB = join(root, '项目 Alpha 副本')
@@ -584,7 +590,7 @@ test('Windows 会话包装层同步门控 work.handoff，未授权时拒绝 comp
 })
 
 test('普通对话与 Pi 驱动鉴权一致：内部旁白无工具、撤权即时生效、结果不写入持久化会话、回执不明禁盲重发', async t => {
-  const dir = tempRoot(t, 'cf-handoff-chat-')
+  const dir = tempRoot('cf-handoff-chat-')
   const seen = []
   let enabled = true
   let failWriteUnknown = false
@@ -732,7 +738,7 @@ rl.on('line', line => {
 })
 
 test('端到端 stdio 私有管道：page-server <-> 模拟原生桥 <-> 唯一 work/host，只读与未授权全拦截', async t => {
-  const home = tempRoot(t, 'cf-handoff-e2e-')
+  const home = tempRoot('cf-handoff-e2e-')
   const dsh = join(home, 'dsh')
   const project = join(home, '示例项目')
   mkdirSync(project)
@@ -831,7 +837,7 @@ test('端到端 stdio 私有管道：page-server <-> 模拟原生桥 <-> 唯一 
 })
 
 test('真实 startPageServer + 生产插件注册：默认启用无需手动开关即可下发五工具，旁白/撤权/显式禁用重启均拦截', async t => {
-  const home = tempRoot(t, 'cf-handoff-registry-')
+  const home = tempRoot('cf-handoff-registry-')
   const dsh = join(home, 'dsh')
   const project = join(home, '真实链路项目')
   mkdirSync(project)
@@ -851,8 +857,10 @@ test('真实 startPageServer + 生产插件注册：默认启用无需手动开�
     })
     workerRef.proc = worker
     t.after(async () => {
+      if (worker.exitCode !== null || worker.signalCode !== null) return
+      const exited = once(worker, 'exit')
       worker.stdin.end()
-      await Promise.allSettled([once(worker, 'exit')])
+      await exited
     })
     createInterface({ input: worker.stdout }).on('line', line => {
       const msg = JSON.parse(line)
@@ -935,6 +943,7 @@ test('真实 startPageServer + 生产插件注册：默认启用无需手动开�
   t.after(() => new Promise(resolve => api.close(resolve)))
 
   // Boot fresh server FIRST without touching plugin selection; work.handoff must be active by default.
+  t.after(() => server?.close())
   server = await startPageServer({
     homeRoot: home,
     dshRunning: false,
@@ -1021,7 +1030,6 @@ test('真实 startPageServer + 生产插件注册：默认启用无需手动开�
     workHandoffBridge: bridge,
     logger: { warn() {}, info() {} },
   })
-  t.after(() => server.close())
   assert.equal(server.catalog.active.includes('work.handoff'), false)
   const afterRestart = await (await fetch(`http://127.0.0.1:${server.port}/desktop/turn`, {
     method: 'POST',

@@ -48,7 +48,7 @@ function compile(config) {
     ...['Cocoa', 'WebKit', 'IOKit', 'Intents', 'QuartzCore', 'CoreGraphics', 'ImageIO', 'UniformTypeIdentifiers', 'QuickLookUI', 'AVFoundation', 'Speech', 'Accelerate'].flatMap(name => ['-framework', name]),
     '-larchive', join(src, 'WorkPreviewOffice.m'), fileURLToPath(new URL('./appearance-picker.m', import.meta.url)),
     '-o', join(temp, 'work-test'), fileURLToPath(new URL('./work-window.m', import.meta.url)),
-    ...['PetPowerGuard', 'PetHostProcess', 'PanelWelcome', 'WorkHostProcess', 'WorkApplicationIcon', 'WorkTerminal', 'WorkTabMenu', 'WorkVisualStore', 'WorkBrowser', 'WorkMiniPlayer', 'WorkComposer', 'WorkDictation', 'WorkFilePanel', 'WorkPreviewFiles', 'PetChatClient', 'PetOverlayLayout',
+    ...['PetPowerGuard', 'PetHostProcess', 'PanelWelcome', 'WorkHostProcess', 'WorkApplicationIcon', 'WorkTerminal', 'WorkTabMenu', 'WorkVisualStore', 'WorkBrowser', 'WorkMiniPlayer', 'WorkComposer', 'WorkDictation', 'CompanionVoice', 'WorkFilePanel', 'WorkPreviewFiles', 'PetChatClient', 'PetOverlayLayout',
       'PetQuickInputView', 'PetSpeechBubbleView'].map(name => join(src, name + '.m')),
   ], { stdio: 'inherit' })
 }

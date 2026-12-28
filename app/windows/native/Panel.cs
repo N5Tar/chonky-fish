@@ -22,6 +22,8 @@ internal sealed class Panel : Window
     private readonly Action work;
     private readonly Appearance? appearance;
     private readonly Welcome? welcome;
+    private readonly CompanionVoice companionVoice;
+    private readonly bool smoke;
     private bool pending;
     private bool exiting;
     private bool trusted;
@@ -39,12 +41,17 @@ internal sealed class Panel : Window
         if (source == "work" && view.CoreWebView2 != null && !string.IsNullOrEmpty(Browser.Source)) Browser.Reload();
     }
 
-    public Panel(Companion host, Action work, Appearance? appearance, Welcome? welcome = null, bool smoke = false)
+    public Panel(Companion host, Action work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false)
     {
         this.host = host;
         this.work = work;
         this.appearance = appearance;
         this.welcome = welcome;
+        this.smoke = smoke;
+        companionVoice = new CompanionVoice(
+            Dispatcher,
+            () => view.CoreWebView2,
+            () => !exiting && view.IsVisible && trusted && host.Running && host.Activated.Contains("companion.voice") && Is("chat", Browser.Source));
         Title = L("大肥鱼", "ChonkyFish");
         Width = Math.Min(1160, SystemParameters.WorkArea.Width * .88);
         Height = Math.Min(810, SystemParameters.WorkArea.Height * .88);
@@ -52,19 +59,20 @@ internal sealed class Panel : Window
         MinHeight = 520;
         Background = new SolidColorBrush(Color.FromRgb(243, 249, 255));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        if (!smoke)
+        if (!smoke || forcePreStage)
         {
             preStage = Welcome.CreatePreStage();
             pages.Children.Add(preStage);
             view.Visibility = Visibility.Hidden;
         }
         pages.Children.Add(view);
+        view.IsVisibleChanged += (_, _) => { if (!view.IsVisible) companionVoice.Stop(); };
         Content = pages;
         Closing += (_, e) => { if (!exiting) { e.Cancel = true; Hide(); } };
-        Closed += (_, _) => { host.PluginResult -= PluginResult; view.Dispose(); };
+        Closed += (_, _) => { companionVoice.Dispose(); host.PluginResult -= PluginResult; view.Dispose(); };
     }
 
-    public async Task Initialize(string dataDirectory, bool smoke, bool deferInitialNavigate = false)
+    public async Task Initialize(string dataDirectory, bool verifyPages, bool deferInitialNavigate = false)
     {
         if (smoke)
         {
@@ -84,12 +92,16 @@ internal sealed class Panel : Window
         Browser.NavigationStarting += (_, e) =>
         {
             e.Cancel = !Allowed(e.Uri);
-            if (!e.Cancel) trusted = false;
+            if (!e.Cancel)
+            {
+                trusted = false;
+                companionVoice.Stop();
+            }
         };
         Browser.NavigationCompleted += (_, e) =>
         {
             trusted = e.IsSuccess && Allowed(Browser.Source);
-            if (!smoke && trusted)
+            if (!verifyPages && trusted)
             {
                 companionLoaded = true;
                 if (!showingWorkspace)
@@ -116,7 +128,7 @@ internal sealed class Panel : Window
         if (welcome != null) await welcome.Attach(view, allowedPages, "companion");
         Browser.WebMessageReceived += OnMessage;
         host.PluginResult += PluginResult;
-        if (smoke) await VerifyPages();
+        if (verifyPages) await VerifyPages();
         else if (!deferInitialNavigate) Browser.Navigate(host.Pages[DefaultView]);
     }
 
@@ -158,7 +170,7 @@ internal sealed class Panel : Window
     public void ShowCompanion()
     {
         welcome?.RecordSurface("companion");
-        Open(view.Source == null || (Is("home", Browser.Source) && host.Pages.ContainsKey("chat")) ? DefaultView : null, true);
+        Open(Is("home", view.CoreWebView2?.Source ?? "") && host.Pages.ContainsKey("chat") ? DefaultView : null, true);
     }
 
     public void Open(string? target = null, bool companion = false)
@@ -168,16 +180,20 @@ internal sealed class Panel : Window
         {
             showingWorkspace = false;
             if (workspace != null) workspace.Visibility = Visibility.Hidden;
-            string? navTarget = target ?? (view.CoreWebView2 != null && string.IsNullOrEmpty(Browser.Source) ? DefaultView : null);
-            if (navTarget != null && host.Pages.TryGetValue(navTarget, out var url) && Browser.Source != url)
-            {
-                if (preStage != null && !companionLoaded) preStage.Visibility = Visibility.Visible;
+            // Deferred WebView2 navigation starts at about:blank, not an empty URL.
+            string source = view.CoreWebView2?.Source ?? "";
+            string? navTarget = target ?? (!Allowed(source) ? DefaultView : null);
+            if (navTarget != null && view.CoreWebView2 != null && host.Pages.TryGetValue(navTarget, out var url) && source != url)
                 Browser.Navigate(url);
-            }
             if (preStage == null || companionLoaded)
             {
                 if (preStage != null) preStage.Visibility = Visibility.Collapsed;
                 view.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                view.Visibility = Visibility.Hidden;
+                preStage.Visibility = Visibility.Visible;
             }
             Title = L("大肥鱼", "ChonkyFish");
         }
@@ -186,6 +202,43 @@ internal sealed class Panel : Window
         if (ShowActivated) Activate();
         if (workspace is { IsVisible: true }) workspace.FocusPage();
         else if (view.IsVisible) view.Focus();
+    }
+
+    internal bool IsDeferredSource => smoke && !Allowed(view.CoreWebView2?.Source ?? "");
+    internal bool ShowsWorkspace(Workspace page) => smoke && preStage?.Visibility != Visibility.Visible && view.Visibility != Visibility.Visible && page.Visibility == Visibility.Visible;
+
+    internal async Task VerifyCompanionColdAsync(bool expectExisting)
+    {
+        if (!smoke) throw new InvalidOperationException();
+        for (int i = 0; i < 300; i++)
+        {
+            bool visible = preStage?.Visibility != Visibility.Visible && view.Visibility == Visibility.Visible && workspace?.Visibility != Visibility.Visible;
+            if (visible && Allowed(view.CoreWebView2?.Source ?? "") && await Browser.ExecuteScriptAsync($$"""
+                (() => {
+                  const el = document.querySelector('#chat-input');
+                  if (!el || el.disabled || el.getBoundingClientRect().width <= 0) return false;
+                  el.focus();
+                  const card = el.closest('.cf-card'), s = getComputedStyle(el);
+                  const clean = document.activeElement === el && s.outlineStyle === 'none' && parseFloat(s.outlineWidth) === 0 &&
+                    ['Top','Right','Bottom','Left'].every(k => parseFloat(s['border' + k + 'Width']) === 0) &&
+                    !!card && card.matches(':focus-within') && getComputedStyle(card).boxShadow !== 'none';
+                  if (!clean) return false;
+                  if ({{(expectExisting ? "true" : "false")}}) return el.value === 'cold-chat';
+                  el.value = 'cold-chat'; el.dispatchEvent(new Event('input', { bubbles: true }));
+                  return el.value === 'cold-chat';
+                })()
+                """) == "true")
+            {
+                if (welcome?.LastSurface != "companion") throw new InvalidDataException($"Expected last surface companion, got {welcome?.LastSurface}.");
+                await Task.Delay(350);
+                if (await Browser.ExecuteScriptAsync("document.querySelector('#chat-input').value === 'cold-chat'") != "true")
+                    throw new InvalidDataException("Companion draft lost before opening workbench.");
+                await Browser.ExecuteScriptAsync("document.querySelector('[data-open-work]').click()");
+                return;
+            }
+            await Task.Delay(50);
+        }
+        throw new InvalidDataException($"Companion page blank or focus check failed (src={view.CoreWebView2?.Source}, loaded={companionLoaded}).");
     }
 
     public async Task ReturnToWorkspaceAsync()
@@ -201,6 +254,7 @@ internal sealed class Panel : Window
     public void Shutdown()
     {
         exiting = true;
+        companionVoice.Dispose();
         Close();
     }
 
@@ -209,7 +263,7 @@ internal sealed class Panel : Window
 
     private void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
-        if (view.Visibility != Visibility.Visible || !trusted || !Allowed(e.Source) || Browser.Source != e.Source) return;
+        if (!trusted || !Allowed(e.Source) || Browser.Source != e.Source) return;
         string json = e.WebMessageAsJson;
         if (Encoding.UTF8.GetByteCount(json) > host.Config.MaxControlBytes) return;
         try
@@ -217,6 +271,17 @@ internal sealed class Panel : Window
             using var doc = JsonDocument.Parse(json);
             var value = doc.RootElement;
             if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("type", out var type)) return;
+            if (type.ValueEquals("companion.voice") && !smoke && host.Activated.Contains("companion.voice") && Is("chat", e.Source))
+            {
+                bool isStop = value.TryGetProperty("action", out var actionEl) && actionEl.ValueEquals("stop");
+                if (isStop || view.Visibility == Visibility.Visible)
+                {
+                    var clone = value.Clone();
+                    Dispatcher.InvokeAsync(() => companionVoice.Handle(clone));
+                }
+                return;
+            }
+            if (view.Visibility != Visibility.Visible) return;
             if (type.ValueEquals("work.open") && value.EnumerateObject().Count() == 1 && host.Has("work"))
             {
                 Dispatcher.InvokeAsync(work);
@@ -318,7 +383,32 @@ internal sealed class Panel : Window
                 {
                     "plugins" => "document.querySelector('#plugin-bridge-note')?.hidden && !!document.querySelector('button[data-plugin]:enabled')",
                     "home" => "!!document.querySelector('#open-work:enabled')",
-                    _ => "!!document.querySelector('#chat-input') && !!document.querySelector('#messages')"
+                    _ => """
+                        (() => {
+                            const editor = document.querySelector('textarea#chat-input.cf-conv-draft');
+                            const send = document.querySelector('.cf-conv-composer .cf-conv-send');
+                            const voice = document.querySelector('.cf-conv-tools #voice-button');
+                            const models = document.querySelector('.cf-conv-tools #desktop-model-select');
+                            const column = editor?.closest('.cf-conv-column');
+                            if (!editor || !send || !voice || !models || !column ||
+                                document.querySelector('.cf-companion-stage') || document.querySelectorAll('#feed-button').length !== 1 ||
+                                !document.querySelector('#messages.cf-conv-messages.cf-conv-column') ||
+                                !document.querySelector('.cf-conv-stop') || !window.ChonkyFishVoiceBundle?.createDesktopVoiceController) return false;
+                            const box = column.getBoundingClientRect();
+                            if (box.width > 745 || box.width < 1 || box.bottom > innerHeight + 1 ||
+                                box.left < 0 || box.right > innerWidth + 1) return false;
+                            editor.value = '草稿';
+                            editor.dispatchEvent(new Event('input', {bubbles:true}));
+                            editor.dispatchEvent(new CompositionEvent('compositionstart'));
+                            const selection = editor.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', cancelable:true, isComposing:true}));
+                            editor.dispatchEvent(new CompositionEvent('compositionend'));
+                            const newline = editor.dispatchEvent(new KeyboardEvent('keydown', {key:'Enter', shiftKey:true, cancelable:true}));
+                            const intact = editor.value === '草稿' && selection && newline && editor.getBoundingClientRect().width > 0;
+                            editor.value = '';
+                            editor.dispatchEvent(new Event('input', {bubbles:true}));
+                            return intact && send.disabled;
+                        })()
+                        """
                 };
                 if (!await done.Task || await Browser.ExecuteScriptAsync(check) != "true")
                     throw new InvalidDataException($"页面未正常载入 {page}");

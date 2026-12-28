@@ -5,10 +5,7 @@ button { font-family: inherit; color: inherit; cursor: pointer; }
 button:disabled { cursor: default; }
 button svg, nav svg, #reminder svg, #modelMenu footer svg, #projectPath svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .cf-seg-btn { display: flex; align-items: center; gap: 7px; }
-.tool-icon { display: grid; place-items: center; width: 29px; height: 29px; color: var(--cf-ink-secondary); background: none; border: none; border-radius: var(--cf-radius-xs); }
-.tool-icon:enabled:hover { color: var(--cf-accent); background: var(--cf-accent-soft); }
-.tool-icon:disabled { opacity: .45; }
-.tool-icon:enabled:active { color: var(--cf-accent); background: var(--cf-focus-ring); }
+/* .tool-icon base rules live in conversation/message.css so workbench and companion share one definition. */
 .cf-seg-btn.is-active { background: var(--cf-surface-solid); box-shadow: 0 1px 3px #14263f1a, 0 0 0 1px #14263f0a; }
 .cf-seg-btn.is-active svg, .cf-seg-btn:hover { color: var(--cf-accent); }
 span.cf-seg-btn { cursor: default; }
@@ -65,115 +62,37 @@ main { position: relative; }
 .folio { display: block; width: 100%; }
 h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
 #hint { margin: 8px 0 18px; font-size: 14px; color: var(--cf-ink-secondary); line-height: 1.7; overflow-wrap: anywhere; }
-/* 以对话面板为基准居中，避免常显滚动条单独挤窄消息区。 */
-#messages, #threadNow, .composer {
-  --column-width: min(var(--column-limit, 744px), 100cqi - var(--details-inset, 0px) - 2 * var(--gutter, 23px));
-  width: var(--column-width);
-  margin-inline-start: calc((100cqi - var(--details-inset, 0px) - var(--column-width)) / 2);
-}
 #earlier { flex: none; margin: 0 auto 18px; }
 .timeline-selection::selection,
 .timeline-selection :not(input, textarea, [contenteditable])::selection { background-color: transparent; }
 .timeline-selection ::highlight(work-text) { background-color: Highlight; }
 #messages {
-  --msg-avatar-size: 39px; --msg-avatar-gap: 12px; --msg-avatar-gutter: 51px;
-  --msg-avatar-top: -4px; --msg-user-avatar-top: -1px;
   --turn-fold-pad-top: 4px; --turn-fold-pad-bottom: 6px;
 }
 #agentFeed {
   --msg-avatar-size: 36px; --msg-avatar-gap: 10px;
   --msg-avatar-top: -4px; --msg-user-avatar-top: 0px;
 }
-.message { margin: 0 0 22px; }
-.message.user { display: flex; flex-direction: column; align-items: flex-end; width: fit-content; max-width: 90%; margin-left: auto; }
-.message.has-avatar { display: flex; align-items: flex-start; gap: var(--msg-avatar-gap); }
-.message.has-avatar:not(.turn-fold) + .message.has-avatar.is-continued { margin-top: -4px; }
 .message.turn-fold > .msg-avatar { display: none; }
 .message.turn-fold.has-avatar { margin: 0 0 10px; padding-bottom: 0; border-bottom: 0; }
 .message.turn-fold.has-avatar > .msg-avatar { display: grid; margin-top: 0; }
+.message.turn-fold.has-avatar + .message.has-avatar.is-continued { margin-top: 0; }
 .message.turn-fold.has-avatar > .turn-fold-main {
   flex: 1 1 0; min-width: 0; display: flex; align-items: flex-start;
   padding: var(--turn-fold-pad-top, 4px) 0 var(--turn-fold-pad-bottom, 6px);
   border-bottom: 1px solid var(--cf-ring);
 }
 .turn-fold-toggle { max-width: 100%; text-align: left; }
-.message.user.has-avatar { flex-direction: row-reverse; align-items: flex-start; width: fit-content; max-width: 90%; margin-left: auto; }
-.message.has-avatar > .msg-main { flex: 1 1 0; min-width: 0; }
-.message.user.has-avatar > .msg-main { flex: 0 1 auto; display: flex; flex-direction: column; align-items: flex-end; min-width: 0; max-width: 100%; }
-.message.user > .body, .message.user > .msg-main > .body { width: fit-content; max-width: 100%; padding: 7px 14px; border-radius: 15px 15px 4px 15px; background: #deedff; color: #143660; }
-.msg-avatar {
-  position: relative; flex: 0 0 var(--msg-avatar-size); width: var(--msg-avatar-size); height: var(--msg-avatar-size);
-  display: grid; place-items: center; border-radius: 50%; overflow: hidden; margin-top: var(--msg-avatar-top, -4px);
-  user-select: none; -webkit-user-select: none; pointer-events: none;
-}
-.message.user.has-avatar > .msg-avatar { margin-top: var(--msg-user-avatar-top, -1px); }
-.message.has-avatar.is-continued > .msg-avatar { height: 0; margin-top: 0; visibility: hidden; }
-.msg-avatar.is-owner {
-  background: color-mix(in srgb, var(--cf-accent) 11%, var(--cf-surface-solid));
-  color: color-mix(in srgb, var(--cf-accent) 82%, var(--cf-ink));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cf-accent) 22%, var(--cf-ring-strong));
-}
-.msg-avatar.is-owner::after {
-  content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cf-accent) 22%, var(--cf-ring-strong));
-}
-.msg-avatar.is-owner img {
-  width: 100%; height: 100%; display: block; object-fit: cover;
-}
-.msg-avatar.is-owner svg {
-  width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 1.9;
-  stroke-linecap: round; stroke-linejoin: round;
-}
-/* 主时间线宽容器且两侧留白足够（含 --details-inset、滚动条与左侧 minimap）时，头像外置以保留正文与 #composer 同宽。 */
-#messages[data-avatar-layout="outside"] > .message.has-avatar { position: relative; }
-#messages[data-avatar-layout="outside"] > .message.has-avatar:not(.user):not(.turn-fold) { display: block; }
+/* 主时间线 turn-fold 在宽/窄布局下的补充规则；通用消息与头像布局在 conversation/message.css。 */
 #messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar { display: block; }
 #messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar > .turn-fold-main { width: 100%; }
-#messages[data-avatar-layout="outside"] > .message.user.has-avatar {
-  display: flex; flex-direction: column; align-items: flex-end; width: fit-content; max-width: 90%; margin-left: auto;
-}
-#messages[data-avatar-layout="outside"] > .message.user.has-avatar > .msg-main { flex: none; width: auto; max-width: 100%; }
-#messages[data-avatar-layout="outside"] > .message.has-avatar > .msg-avatar {
-  position: absolute; inset-block-start: 0; inset-inline-end: calc(100% + var(--msg-avatar-gap));
-  margin-top: var(--msg-avatar-top, -4px);
-}
-#messages[data-avatar-layout="outside"] > .message.user.has-avatar > .msg-avatar {
-  inset-inline-end: auto; inset-inline-start: calc(100% + var(--msg-avatar-gap));
-  margin-top: var(--msg-user-avatar-top, -1px);
-}
 #messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar > .msg-avatar { margin-top: 0; }
-#messages[data-avatar-layout="outside"] > .message.has-avatar.is-continued > .msg-avatar { display: none; }
-/* 中/窄屏或留白不足时，头像置于消息头部，正文保持原宽不缩进；时长行可与头像并排。 */
-#messages:not([data-avatar-layout="outside"]) > .message.has-avatar:not(.user):not(.turn-fold) {
-  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
-}
-#messages:not([data-avatar-layout="outside"]) > .message.has-avatar:not(.user):not(.turn-fold) > .msg-main {
-  flex: none; width: 100%;
-}
-#messages:not([data-avatar-layout="outside"]) > .message.user.has-avatar {
-  display: flex; flex-direction: column; align-items: flex-end; gap: 6px; width: fit-content; max-width: 90%; margin-left: auto;
-}
-#messages:not([data-avatar-layout="outside"]) > .message.user.has-avatar > .msg-main {
-  flex: none; width: auto; max-width: 100%;
-}
-#messages:not([data-avatar-layout="outside"]) > .message.has-avatar:not(.turn-fold) > .msg-avatar { margin-top: 0; }
 #messages:not([data-avatar-layout="outside"]) > .message.turn-fold.has-avatar {
   display: flex; flex-direction: row; align-items: flex-start; gap: var(--msg-avatar-gap);
 }
 #messages:not([data-avatar-layout="outside"]) > .message.turn-fold.has-avatar > .msg-avatar {
   display: grid; margin-top: 0;
 }
-#messages:not([data-avatar-layout="outside"]) > .message.has-avatar.is-continued > .msg-avatar { display: none; }
-.msg-avatar.is-main,
-.msg-avatar.is-agent {
-  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--agent-accent-2, #fff) 24%, var(--cf-surface-solid)) 0%, color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 14%, var(--cf-surface-solid)) 100%);
-  box-shadow: inset 0 0 0 1.15px color-mix(in srgb, var(--agent-role-color, var(--agent-accent, var(--cf-accent))) 40%, var(--cf-ring));
-}
-:is(.msg-avatar.is-main, .msg-avatar.is-agent) .agent-avatar-art {
-  width: 96%; height: 96%;
-  background-size: contain; background-position: center bottom;
-}
-.message.system { color: var(--cf-ink-secondary); font-size: 13px; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message pre { margin: 6px 0; padding: 10px 14px; max-height: 46vh; overflow: auto; background: var(--cf-surface-subtle); font: 12.5px/1.7 var(--cf-mono); tab-size: 4; border-radius: var(--cf-radius-sm); }
 .message > details { font-size: 13px; overflow-wrap: anywhere; }
 .message summary { cursor: pointer; }
@@ -184,7 +103,6 @@ h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
 .patch .header { background: var(--cf-surface-subtle); color: var(--cf-pond); }
 .patch .added { background: var(--cf-success-bg); color: var(--cf-success); }
 .patch .removed { background: var(--cf-danger-bg); color: var(--cf-danger); }
-.composer { position: relative; flex: none; padding-block: 8px 14px; }
 #handoff { color: var(--cf-pond); font-size: 12px; margin: 0 4px 9px; }
 #latest { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); border-radius: 18px; box-shadow: var(--cf-shadow-floating); }
 #attention { max-height: 27vh; overflow: auto; overscroll-behavior: contain; margin: 0 0 10px; padding: 10px 14px; border-radius: var(--cf-radius-md); background: var(--cf-warn-bg); color: var(--cf-warn); font-size: 13px; overflow-wrap: anywhere; }
@@ -205,10 +123,6 @@ h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
 .work-questions .options { justify-content: flex-end; }
 .work-questions [role=status] { margin-right: auto; }
 .options button { white-space: normal; min-height: 30px; height: auto; max-width: 100%; text-align: left; padding-block: 5px; }
-.composer .cf-card { padding: 13px 12px 10px; border-radius: var(--cf-radius-lg); }
-.composer .cf-card:focus-within { box-shadow: 0 0 0 1px var(--cf-focus-ring), var(--cf-shadow-card-hover); }
-#draft { width: 100%; display: block; margin: 0 0 8px; padding: 2px 4px; min-height: 42px; max-height: 24vh; border: 0; outline: 0; resize: none; background: transparent; color: inherit; font: inherit; }
-#draft::placeholder { color: var(--cf-ink-tertiary); }
 /* 草稿页与对话页共用同一个输入框，首发受理前始终居中。 */
 .draft-mode #feed { display: none; }
 .draft-mode #conversation { overflow-y: auto; }
@@ -227,7 +141,6 @@ h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
 .project-picker:hover { color: var(--cf-pond); }
 .project-picker:focus-within { outline: 2px solid var(--cf-focus-ring); outline-offset: 4px; border-radius: 6px; }
 /* The popup spans both panes. Keep the selected model and its levels in a single control. */
-.tools { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
 #agyPermission, #modelPicker {
   display: flex; align-items: center; min-width: 0; flex: 0 1 auto; gap: 7px; height: 30px; padding: 0 7px;
   font-size: 14px; font-weight: 540; border: 0; border-radius: var(--cf-radius-xs);
@@ -256,8 +169,6 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
 #effortGlyph i:nth-child(5) { height: 11px; }
 #effortGlyph i:nth-child(6) { height: 12px; }
 #effortGlyph i:nth-child(7) { height: 13px; }
-#send, #cancel { height: 31px; width: 31px; flex: none; padding: 0; border-radius: 50%; }
-#send svg { width: 18px; height: 18px; stroke-width: 2.3; }
 #modelMenu {
   display: grid; grid-template-columns: auto 1fr 200px; grid-template-rows: minmax(0, 1fr) auto;
   width: 558px; max-width: calc(100vw - 16px); height: 396px; max-height: calc(100vh - 16px);
@@ -312,10 +223,7 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
 #readiness { font-size: 12px; color: var(--cf-warn); overflow-wrap: anywhere; margin-top: 6px; }
 #reason { max-height: 8vh; overflow-y: auto; }
 @container (max-width: 480px) {
-  #messages, #threadNow, .composer { --gutter: 16px; }
   #messages {
-    --msg-avatar-size: 33px; --msg-avatar-gap: 10px;
-    --msg-avatar-top: -3px; --msg-user-avatar-top: 2px;
     --turn-fold-pad-top: 1px; --turn-fold-pad-bottom: 5px;
   }
   #messages .message.turn-fold.has-avatar .turn-fold-toggle { padding-block: 3px; }
@@ -355,12 +263,10 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
   .illustration { display: none; }
   #feed { padding-block: 12px; }
   #hint { margin-bottom: 10px; }
-  #draft { min-height: 32px; max-height: 16vh; }
   .draft-mode #draft { min-height: 54px; }
   .draft-mode .composer { padding-block: 10px; }
   #draftHeading { margin-bottom: 12px; }
   #attention { max-height: 21vh; }
-  .composer .cf-card { padding: 7px 10px; }
 }
 
 #followUps {

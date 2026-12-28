@@ -143,11 +143,22 @@ await test('现有页面和原来的模块入口都由桌面宿主提供', async
     assert.equal(Array.isArray(absActivities.episodes), true)
     assert.equal(absActivities.episodes.length >= 1, true)
     const chat = await (await fetch(`${base}/page?view=chat`)).text()
-    assert.equal(chat.includes("view: 'chat'"), true)
+    assert.equal(chat.includes('"view":"chat"'), true)
     assert.equal(chat.includes('href="/page"'), true)
-    assert.equal(chat.includes('ChonkyFishVoiceBundle'), true)
+    assert.equal(chat.includes('/desktop/companion-bundle.js'), true)
     assert.equal(chat.includes('/desktop/voice-bundle.js'), true)
-    assert.equal(chat.includes('id="desktop-model-select"'), true)
+    assert.equal(chat.includes('/runtime.js'), false)
+    assert.equal(chat.includes('cf-companion-stage'), false)
+    assert.equal(chat.includes('cf-companion-topbar'), false)
+    assert.equal(chat.includes('pet-avatar'), false)
+    assert.equal(chat.includes('stage-balance'), false)
+    const companionBundle = await fetch(`${base}/desktop/companion-bundle.js`)
+    assert.equal(companionBundle.status, 200)
+    const companionBundleText = await companionBundle.text()
+    assert.equal(companionBundleText.includes('.cf-conv-messages'), true)
+    assert.equal(companionBundleText.includes('.tool-icon'), true)
+    assert.equal(companionBundleText.includes('.cf-companion-root'), true)
+    assert.equal(companionBundleText.includes('cf-companion-stage'), false)
     const voiceBundle = await fetch(`${base}/desktop/voice-bundle.js`)
     assert.equal(voiceBundle.status, 200)
     assert.equal((await voiceBundle.text()).includes('ChonkyFishVoiceBundle'), true)
@@ -324,74 +335,63 @@ await test('配置模型厂商后，悄悄话直接走当前激活的 OpenAI 兼
   }
 })
 
-await test('悄悄话前端挂载：正确加载语音包、立绘头像，并拦截表单原生提交跳转', async () => {
+await test('悄悄话聊天页使用极简单列与共享样式，无宠物舞台和立绘资源传输，保留唯一余额投喂与模型语音入口', async () => {
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-chat-boot-'))
   const server = await startPageServer({ homeRoot: home, dshRunning: false, sendTurn: async () => ({ text: '收到' }) })
   try {
     const base = `http://127.0.0.1:${server.port}`
     const html = await (await fetch(`${base}/page?view=chat`)).text()
-    const runtimeCode = await (await fetch(`${base}/runtime.js`)).text()
-    const voiceCode = await (await fetch(`${base}/desktop/voice-bundle.js`)).text()
-    const elements = new Map()
-    const mkEl = id => {
-      if (id && elements.has(id)) return elements.get(id)
-      const listeners = new Map()
-      const el = {
-        id, className: '', style: {}, dataset: {}, src: '', value: '', innerHTML: '', textContent: '', hidden: false, disabled: false,
-        scrollTop: 0, scrollHeight: 0,
-        classList: { add() {}, remove() {}, toggle() {}, contains() { return false } },
-        setAttribute() {}, getAttribute() { return null },
-        addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn) },
-        removeEventListener() {},
-        listeners,
-        appendChild() {}, append() {}, prepend() {}, remove() {}, focus() {},
-        querySelector(sel) { return sel && sel.startsWith('#') ? mkEl(sel.slice(1)) : mkEl() },
-        querySelectorAll() { return [] },
-      }
-      if (id) elements.set(id, el)
-      return el
-    }
-    const posted = []
-    const sandbox = {
-      console, setTimeout, clearTimeout, setInterval, clearInterval, URL, URLSearchParams, Promise, Error, Set, Map, Array, Object, JSON, Math, Date, RegExp, Number, String, Boolean,
-      fetch: (u, o) => {
-        posted.push([String(u), o?.method || 'GET', o?.body])
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, messages: [] }), text: () => Promise.resolve('') })
-      },
-      localStorage: { getItem: () => null, setItem() {} },
-      location: { href: `${base}/page?view=chat`, search: '?view=chat' },
-      addEventListener() {}, removeEventListener() {},
-      document: {
-        hidden: false, body: mkEl('body'), documentElement: mkEl('html'),
-        getElementById: id => mkEl(id),
-        querySelector: sel => sel && sel.startsWith('#') ? mkEl(sel.slice(1)) : mkEl(),
-        querySelectorAll: () => [],
-        createElement: () => mkEl(), addEventListener() {}, removeEventListener() {},
-      },
-      navigator: {},
-    }
-    sandbox.window = sandbox
-    sandbox.self = sandbox
-    const ctx = vm.createContext(sandbox)
-    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)]
-    for (let i = 0; i < scripts.length; i += 1) {
-      const attrs = scripts[i][1]
-      let code = scripts[i][2]
-      if (attrs.includes('/desktop/voice-bundle.js')) code = voiceCode
-      if (attrs.includes('/runtime.js')) code = runtimeCode
-      vm.runInContext(code, ctx, { filename: `chat-script-${i}` })
-    }
     assert.equal(html.includes('id="dfy-confirm"'), true)
-    assert.equal(elements.get('brand-avatar')?.src?.startsWith('data:image/'), true)
-    assert.equal(elements.get('pet-avatar')?.src?.startsWith('data:image/'), true)
-    assert.equal(elements.get('voice-button')?.disabled, true)
-    const submitHandlers = elements.get('chat-form')?.listeners.get('submit') || []
-    assert.equal(submitHandlers.length, 1)
-    let prevented = false
-    elements.get('chat-input').value = '你好鱼鱼'
-    submitHandlers[0]({ preventDefault() { prevented = true } })
-    assert.equal(prevented, true)
-    assert.equal(posted.some(([u, m]) => u.includes('/desktop/chat/send') && m === 'POST'), true)
+    assert.equal(html.includes('id="cf-companion-composer-mount"'), true)
+    assert.equal(html.includes('id="feed-button"'), true)
+    assert.equal(html.includes('id="top-balance"'), true)
+    assert.equal(html.includes('id="restart-button"'), true)
+    assert.equal(html.includes('id="stage-balance"'), false)
+    assert.equal(html.includes('id="pet-avatar"'), false)
+    assert.equal(html.includes('cf-companion-stage'), false)
+    assert.equal(html.includes('cf-companion-topbar'), false)
+    assert.equal(html.includes('/desktop/companion-bundle.js'), true)
+    assert.equal(html.includes('/desktop/voice-bundle.js'), true)
+    assert.equal(html.includes('/runtime.js'), false)
+    assert.equal(html.includes('createDesktopChat'), false)
+    assert.equal(html.includes('onVoiceController'), false)
+    assert.equal(html.includes('cf-conv-column cf-conv-messages cf-companion-messages'), true)
+    assert.equal(html.includes('__CHONKYFISH_COMPANION__'), true)
+    const cfgMatch = html.match(/window\.__CHONKYFISH_COMPANION__\s*=\s*(\{[\s\S]*?\})<\/script>/)
+    assert.ok(cfgMatch, 'companion config injected')
+    const cfg = JSON.parse(cfgMatch[1])
+    assert.equal(cfg.view, 'chat')
+    assert.equal(cfg.resolvedLocale, 'zh-CN')
+    assert.equal(cfg.voiceEnabled, true)
+    assert.equal(cfg.modelsEnabled, true)
+    assert.equal(cfg.routes.chatStop, '/desktop/chat/stop')
+    assert.equal(cfg.assets.avatar.startsWith('data:image/'), true)
+    assert.equal(cfg.assets.poses, undefined)
+
+    // Real panel-state endpoint round-trip on isolated temp home:
+    const st0 = await (await fetch(`${base}/chonkyfish/state`)).json()
+    assert.deepEqual(st0, {})
+    const put1 = await fetch(`${base}/chonkyfish/state`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ version: 1, generation: 0, savedAt: new Date().toISOString(), state: { name: '小鱼', prompt: '温柔', balance: 116, ledger: [] } }),
+    })
+    assert.equal(put1.status, 204)
+    const st1 = await (await fetch(`${base}/chonkyfish/state`)).json()
+    assert.equal(st1.generation, 1)
+    assert.equal(st1.state.balance, 116)
+    assert.equal(st1.state.prompt, '温柔')
+    const putStale = await fetch(`${base}/chonkyfish/state`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ version: 1, generation: 0, savedAt: new Date().toISOString(), state: { name: '旧', balance: 10, ledger: [] } }),
+    })
+    assert.equal(putStale.status, 409)
+
+    // Non-chat embedded view still loads DSH runtime cleanly.
+    const walletHtml = await (await fetch(`${base}/page?view=wallet`)).text()
+    assert.equal(walletHtml.includes('/runtime.js'), true)
+    assert.equal(walletHtml.includes('/desktop/companion-bundle.js'), false)
   } finally {
     await server.close()
     rmSync(home, { recursive: true, force: true })

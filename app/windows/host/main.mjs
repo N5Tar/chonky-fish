@@ -44,6 +44,7 @@ function allowRequest(request) {
 }
 
 let voice
+let companion
 export function windowsHostOptions(env = process.env) {
   const homeRoot = requireWindowsDesktopHome(env)
   return {
@@ -79,6 +80,9 @@ export function windowsHostOptions(env = process.env) {
       sleepDescription: '在 Windows 上保持系统运行，让锁屏或熄屏期间的日程仍可执行。手动睡眠与合盖操作遵循系统设置。',
       voiceBundle() {
         return voice ??= readFileSync(new URL('../voice.js', import.meta.url), 'utf8')
+      },
+      companionBundle() {
+        return companion ??= readFileSync(new URL('../companion.js', import.meta.url), 'utf8')
       },
     },
   }

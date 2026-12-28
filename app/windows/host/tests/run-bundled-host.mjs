@@ -46,6 +46,9 @@ try {
   assert.match(await read('PREF:preventIdleSleep'), /^[01]$/)
   assert.match(await read('PREF:locale'), /^(zh-CN|en)$/)
   assert.deepEqual(catalog.plugins.filter(p => p.enabled && !catalog.active.includes(p.id)).map(p => p.id), [])
+  assert.equal(catalog.plugins.find(p => p.id === 'companion.codex')?.enabled, false)
+  assert.ok(!catalog.active.includes('companion.codex'))
+  assert.ok(!catalog.plugins.some(p => p.id === 'companion.pi'))
   const origin = 'http://127.0.0.1:' + port
   async function get(path) {
     const url = new URL(path, origin)
@@ -54,6 +57,8 @@ try {
     assert.equal(response.status, 200, path)
     return response
   }
+  const chat = await (await get(DESKTOP.routes.chat)).json()
+  assert.deepEqual(chat.executors, ['pi'])
   const views = catalog.plugins.filter(p => catalog.active.includes(p.id)).flatMap(p => p.views)
   const registered = catalog.plugins.flatMap(p => p.views)
   assert.deepEqual(registered.sort(), Object.keys(shell.pages).sort())
@@ -69,7 +74,7 @@ try {
     for (const [, asset] of html.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)="([^"]+)"/gi)) scripts.add(asset)
     for (const [, source] of html.matchAll(/<script>([\s\S]*?)<\/script>/gi)) new Script(source, { filename: view })
   }
-  for (const path of [DESKTOP.routes.runtime, DESKTOP.routes.voiceBundle, DESKTOP.routes.uiComponentsJs,
+  for (const path of [DESKTOP.routes.runtime, DESKTOP.routes.companionBundle, DESKTOP.routes.voiceBundle, DESKTOP.routes.uiComponentsJs,
     DESKTOP.routes.uiComponentsCss, DESKTOP.routes.uiTokens]) assert.ok(scripts.has(path), path)
   for (const path of scripts) {
     const source = await (await get(path)).text()

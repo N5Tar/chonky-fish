@@ -52,6 +52,9 @@ function createDesktopSourcePolicy({ runtime, maxEntries = 512, now = Date.now }
   const registrations = new Map()
   let closed = false
   const key = (sessionId, submissionId) => `${sessionId}\0${submissionId}`
+  const offReset = runtime.on?.('reset', () => {
+    registrations.clear()
+  })
 
   return {
     register({ conversationRef, inputId, submissionId, text, callRef } = {}) {
@@ -99,6 +102,7 @@ function createDesktopSourcePolicy({ runtime, maxEntries = 512, now = Date.now }
     },
     close() {
       closed = true
+      try { offReset?.() } catch {}
       registrations.clear()
     },
   }
@@ -443,9 +447,9 @@ function installReadOnlyVoice(runtime, { resources, hostMode, tts, providers, as
 }
 
 export function install(runtime, context) {
-  const { resources, hostMode, ready = Promise.resolve(), ctx, logger } = context
+  const { resources, hostMode, ready = Promise.resolve(), ctx, logger, tts: suppliedTts } = context
   const readOnly = Boolean(hostMode?.readOnly || runtime.readOnly)
-  const tts = voiceTtsTarget()
+  const tts = suppliedTts || voiceTtsTarget()
   const assetRoot = fileURLToPath(new URL('../../shared/audio/web/assets/', import.meta.url))
 
   if (readOnly) {
@@ -482,6 +486,8 @@ export function install(runtime, context) {
       if (closed) return
       closed = true
       try { disposeBundle() } catch {}
+      try { sourcePolicy.close() } catch {}
+      try { foreground.dispose() } catch {}
       try { voice.close() } catch {}
     },
   }

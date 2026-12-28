@@ -5,6 +5,7 @@ import { createBackgroundView } from './background.js'
 import { pruneQuestions, questionCard } from './questions.js'
 import { createThreadDetails } from './details/panel.jsx'
 import { createIssues } from './issues.jsx'
+import { bindComposerInteractions, fitTextarea, observeTextareaWidth } from '../conversation/composer.js'
 import { createComposer } from './composer.js'
 import { createNewThreadPicker } from './new-thread.js'
 import { workspacePath } from './workspace-path.js'
@@ -434,47 +435,23 @@ get('retry').addEventListener('click', () => {
   workspace.action(project?.unavailable && !project.scratch ? 'chooseProject' : 'snapshot')
 })
 function fitDraft() {
-  const editor = get('draft')
-  if (!editor.offsetWidth) return
-  const top = editor.scrollTop
-  editor.style.height = 'auto'
-  editor.style.height = editor.scrollHeight + 'px'
-  editor.scrollTop = top
+  fitTextarea(get('draft'))
 }
-let editorWidth
-new ResizeObserver(([entry]) => {
-  if (entry.contentRect.width === editorWidth) return
-  editorWidth = entry.contentRect.width
-  fitDraft()
-}).observe(get('draftBox'))
-get('draft').addEventListener('input', event => {
-  fitDraft()
-  composer.input(event)
-})
-get('draft').addEventListener('compositionstart', () => { composing = true; renderControls(workspace.view()) })
-get('draft').addEventListener('compositionend', () => { composing = false; renderControls(workspace.view()) })
-get('draft').addEventListener('blur', event => {
-  if (!event.relatedTarget) workspace.save()
-})
-get('draft').addEventListener('paste', event => {
-  if (event.defaultPrevented) return
-  const input = event.currentTarget
-  const text = event.clipboardData?.getData('text/plain') || ''
-  if (input.value.length + text.length - (input.selectionEnd - input.selectionStart) <= input.maxLength) return
-  event.preventDefault()
-  get('feedback').hidden = false
-  get('error').textContent = t('composer.pasteOverflow', { max: input.maxLength })
-})
-get('draft').addEventListener('keydown', event => {
-  if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.shiftKey) return
-  if (event.metaKey && event.key.toLowerCase() === 's') {
-    event.preventDefault()
-    if (!event.repeat) workspace.save()
-  } else if (event.key === 'Enter') {
+observeTextareaWidth(get('draftBox'), get('draft'))
+bindComposerInteractions(get('draft'), {
+  onInput: event => composer.input(event),
+  onCompositionChange(next) { composing = next; renderControls(workspace.view()) },
+  onBlur(event) { if (!event.relatedTarget) workspace.save() },
+  onPasteOverflow(max) {
+    get('feedback').hidden = false
+    get('error').textContent = t('composer.pasteOverflow', { max })
+  },
+  onSave: () => workspace.save(),
+  onSubmit: alternate => composer.submit(alternate),
+  shouldPreventEnter() {
     const view = workspace.view()
-    if (event.repeat || view.sending || view.canSend || view.editing || event.currentTarget.readOnly) event.preventDefault()
-    if (!event.repeat) composer.submit(event.metaKey)
-  }
+    return Boolean(view.sending || view.canSend || view.editing)
+  },
 })
 get('save').addEventListener('click', () => workspace.save(undefined, workspace.view().conflict))
 get('send').addEventListener('click', event => composer.submit(event.metaKey))

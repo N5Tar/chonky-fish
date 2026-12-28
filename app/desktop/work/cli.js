@@ -234,54 +234,57 @@ export async function agyModelOutput(signal, runtime) {
   return stdout
 }
 
-// Text generation is separate from a full-access work turn. Pin every
-// capability probe and the final invocation to the same signed installation.
-export async function codexBranchNameOutput({ cwd, model, prompt, schema, output, signal, runtime, source,
-  timeoutMs = work.branchNameTimeoutMs, onStep, memory }) {
-  if (!isAbsolute(cwd)) throw new Error()
-  signal.throwIfAborted()
-  const route = memory ? codexMemoryRoute(runtime?.args) : []
-  const target = executable('codex', runtime?.binaryPath)
-  const path = verifiedPath('codex', runtime?.binaryPath)
-  const env = environment('codex', runtime)
-  function run(step, args, input = '') {
-    signal.throwIfAborted()
-    if (path !== target.path || executable('codex', runtime?.binaryPath).key !== target.key) throw new Error()
-    const started = performance.now()
-    const timeout = input ? timeoutMs : work.branchListTimeoutMs
-    return new Promise((resolve, reject) => {
-      let stdinFailed = false
-      const child = execFile(path, [...route, ...args], { cwd, env, signal, windowsHide: true, killSignal: 'SIGKILL',
-        timeout, maxBuffer: work.maxFrameBytes, encoding: 'utf8' }, (error, stdout, stderr) => {
-        const outcome = !error ? 'succeeded'
-          : error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output-limit'
-          : signal.aborted ? (signal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled')
-          : stdinFailed ? 'stdin-failed' : error.killed ? 'timeout' : 'failed'
-        onStep?.({ step, outcome, timeoutMs: timeout, elapsedMs: Math.round(performance.now() - started),
-          ...(Number.isInteger(error?.code) && { exitCode: error.code }),
-          stderrBytes: Buffer.byteLength(stderr ?? '') })
-        if (!error) return resolve(stdout)
-        reject(new Error({ timeout: 'Codex 文本生成超时。', cancelled: 'Codex 文本生成已取消。',
-          'output-limit': 'Codex 文本生成命令输出超过缓冲区上限。' }[outcome] || 'Codex 文本生成执行失败。'))
-      })
-      child.stdin.on('error', () => { stdinFailed = true; child.kill('SIGKILL') })
-      child.stdin.end(input)
-    })
-  }
+export function resolveExecutable(provider, binaryPath) {
+  return executable(provider, binaryPath)
+}
 
-  const overrides = ['features.plugins=false', 'features.apps=false', 'features.connectors=false',
-    'features.hooks=false', 'features.codex_hooks=false', 'features.shell_tool=false',
-    'features.multi_agent=false', 'features.multi_agent_v2=false', 'web_search="disabled"', 'daybreak=false']
-    .flatMap(setting => ['--config', setting])
-  const version = /^codex-cli (\d+)\.(\d+)\.\d+$/.exec((await run('version', ['--version'])).trim())
-  if (!version || (+version[1] === 0 && +version[2] < 161)) return false
-  const help = await run('help', ['exec', '--help'])
-  if (!['--ephemeral', '--thread-source', '--skip-git-repo-check', '--sandbox', 'read-only',
-    '--config', '--output-schema', '--output-last-message'].every(flag => help.includes(flag))) return false
-  const features = await run('features', [...overrides, 'features', 'list'])
-  for (const key of ['plugins', 'apps', 'hooks', 'shell_tool']) {
-    if (!new RegExp('^' + key + '[ \\t]+.+[ \\t]+false[ \\t]*$', 'm').test(features)) return false
+export function verifyExecutable(provider, binaryPath) {
+  return verifiedPath(provider, binaryPath)
+}
+
+export function cliEnvironment(provider, runtime) {
+  return environment(provider, runtime)
+}
+
+export function runPinnedCodexStep({ path, key, cwd, env, args, input = '', signal, timeoutMs,
+  route = [], step = 'run', runtime, onStep, label = 'Codex 文本生成', classifyFailure }) {
+  signal.throwIfAborted()
+  if (path !== executable('codex', runtime?.binaryPath).path || executable('codex', runtime?.binaryPath).key !== key) {
+    throw new Error()
   }
+  const started = performance.now()
+  const timeout = timeoutMs ?? (input ? work.branchNameTimeoutMs : work.branchListTimeoutMs)
+  return new Promise((resolve, reject) => {
+    let stdinFailed = false
+    const child = execFile(path, [...route, ...args], { cwd, env, signal, windowsHide: true, killSignal: 'SIGKILL',
+      timeout, maxBuffer: work.maxFrameBytes, encoding: 'utf8' }, (error, stdout, stderr) => {
+      const outcome = !error ? 'succeeded'
+        : error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? 'output-limit'
+        : signal.aborted ? (signal.reason?.name === 'TimeoutError' ? 'timeout' : 'cancelled')
+        : stdinFailed ? 'stdin-failed' : error.killed ? 'timeout' : 'failed'
+      onStep?.({ step, outcome, timeoutMs: timeout, elapsedMs: Math.round(performance.now() - started),
+        ...(Number.isInteger(error?.code) && { exitCode: error.code }),
+        stderrBytes: Buffer.byteLength(stderr ?? '') })
+      if (!error) return resolve(stdout)
+      const wrapped = new Error({ timeout: `${label}超时。`, cancelled: `${label}已取消。`,
+        'output-limit': `${label}命令输出超过缓冲区上限。` }[outcome] || `${label}执行失败。`)
+      wrapped.outcome = outcome
+      if (Number.isInteger(error?.code)) wrapped.exitCode = error.code
+      if (outcome === 'cancelled') wrapped.name = 'AbortError'
+      if (outcome === 'failed' && typeof classifyFailure === 'function') {
+        try {
+          const category = classifyFailure(stdout)
+          if (typeof category === 'string' && category) wrapped.category = category
+        } catch { /* ignore classifier failure */ }
+      }
+      reject(wrapped)
+    })
+    child.stdin.on('error', () => { stdinFailed = true; child.kill('SIGKILL') })
+    child.stdin.end(input)
+  })
+}
+
+export async function disableCodexMcpOverrides(run, overrides) {
   async function enabledServers(step) {
     const all = JSON.parse(await run(step, [...overrides, 'mcp', 'list', '--json']))
     if (!Array.isArray(all) || all.some(s => typeof s?.enabled !== 'boolean' ||
@@ -297,6 +300,38 @@ export async function codexBranchNameOutput({ cwd, model, prompt, schema, output
     for (const name of names) if (/^[\w-]+$/.test(name)) overrides.push('--config', 'mcp_servers.' + name + '.enabled=false')
     if ((await enabledServers('mcp-verify')).length) return false
   }
+  return true
+}
+
+// Text generation is separate from a full-access work turn. Pin every
+// capability probe and the final invocation to the same signed installation.
+export async function codexBranchNameOutput({ cwd, model, prompt, schema, output, signal, runtime, source,
+  timeoutMs = work.branchNameTimeoutMs, onStep, memory }) {
+  if (!isAbsolute(cwd)) throw new Error()
+  signal.throwIfAborted()
+  const route = memory ? codexMemoryRoute(runtime?.args) : []
+  const target = executable('codex', runtime?.binaryPath)
+  const path = verifiedPath('codex', runtime?.binaryPath)
+  const env = environment('codex', runtime)
+  const run = (step, args, input = '') => runPinnedCodexStep({
+    path, key: target.key, cwd, env, args, input, signal, runtime, route, step, onStep,
+    timeoutMs: input ? timeoutMs : work.branchListTimeoutMs,
+  })
+
+  const overrides = ['features.plugins=false', 'features.apps=false', 'features.connectors=false',
+    'features.hooks=false', 'features.codex_hooks=false', 'features.shell_tool=false',
+    'features.multi_agent=false', 'features.multi_agent_v2=false', 'web_search="disabled"', 'daybreak=false']
+    .flatMap(setting => ['--config', setting])
+  const version = /^codex-cli (\d+)\.(\d+)\.\d+$/.exec((await run('version', ['--version'])).trim())
+  if (!version || (+version[1] === 0 && +version[2] < 161)) return false
+  const help = await run('help', ['exec', '--help'])
+  if (!['--ephemeral', '--thread-source', '--skip-git-repo-check', '--sandbox', 'read-only',
+    '--config', '--output-schema', '--output-last-message'].every(flag => help.includes(flag))) return false
+  const features = await run('features', [...overrides, 'features', 'list'])
+  for (const key of ['plugins', 'apps', 'hooks', 'shell_tool']) {
+    if (!new RegExp('^' + key + '[ \\t]+.+[ \\t]+false[ \\t]*$', 'm').test(features)) return false
+  }
+  if (!(await disableCodexMcpOverrides(run, overrides))) return false
   await run('generate', ['exec', ...overrides, '--ephemeral', '--thread-source', source, '--skip-git-repo-check',
     '--sandbox', 'read-only', ...(model ? ['--model', model] : []), '--config', 'model_reasoning_effort="low"',
     '--output-schema', schema, '--output-last-message', output, '-'], prompt)

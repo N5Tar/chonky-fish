@@ -821,6 +821,47 @@ internal sealed partial class Workspace : Grid, IDisposable
         throw new InvalidDataException("工作台检查失败 " + condition + detail);
     }
 
+    public async Task SmokeColdSwitchAsync(Panel panel, string initialSurface)
+    {
+        if (!smoke) throw new InvalidOperationException();
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        for (int i = 0; !panel.ShowsWorkspace(this) && i < 200; i++) await Task.Delay(50);
+        if (!panel.ShowsWorkspace(this)) throw new InvalidDataException("Workbench did not become visible.");
+        await VerifyAsync("(() => { const c = document.getElementById('cf-launch-curtain'), cv = c?.shadowRoot?.querySelector('canvas.surf.painted'); return !!cv && cv.width > 0 && cv.height > 0; })()");
+        await VerifyAsync("!document.getElementById('cf-launch-curtain') && document.documentElement.dataset.workLaunch === 'ready' && !document.querySelector('.workspace')?.inert");
+        Console.WriteLine($"ColdStart({initialSurface}) surf painted and exited OK");
+        await Browser.ExecuteScriptAsync("document.querySelector('#startScratch').click()");
+        await VerifyAsync("!document.querySelector('#draftHeading').hidden && !!document.querySelector('#draftProject').value");
+        await VerifyAsync("""
+            (() => {
+              const el = document.querySelector('#draft');
+              if (!el || el.disabled || el.getBoundingClientRect().width <= 0) return false;
+              el.focus();
+              const card = el.closest('.cf-card'), s = getComputedStyle(el);
+              const clean = document.activeElement === el && s.outlineStyle === 'none' && parseFloat(s.outlineWidth) === 0 &&
+                ['Top','Right','Bottom','Left'].every(k => parseFloat(s['border' + k + 'Width']) === 0) &&
+                !!card && card.matches(':focus-within') && getComputedStyle(card).boxShadow !== 'none';
+              if (!clean) return false;
+              el.value = 'work-cold-switch'; el.dispatchEvent(new Event('input', { bubbles: true }));
+              window.__cfCurtainSeen = 0;
+              window.__cfCurtainObs?.disconnect();
+              window.__cfCurtainObs = new MutationObserver(() => {
+                if (document.getElementById('cf-launch-curtain')) window.__cfCurtainSeen++;
+              });
+              window.__cfCurtainObs.observe(document.body, { childList: true });
+              return el.value === 'work-cold-switch';
+            })()
+            """);
+        await Browser.ExecuteScriptAsync("document.querySelector('#companion').click()");
+        await panel.VerifyCompanionColdAsync(initialSurface == "companion");
+        for (int i = 0; !panel.ShowsWorkspace(this) && i < 200; i++) await Task.Delay(50);
+        if (!panel.ShowsWorkspace(this)) throw new InvalidDataException("Workbench did not reappear after companion switch.");
+        await Task.Delay(400);
+        if (await Browser.ExecuteScriptAsync("window.__cfCurtainSeen === 0 && !document.getElementById('cf-launch-curtain') && document.querySelector('#draft').value === 'work-cold-switch'") != "true")
+            throw new InvalidDataException("Workbench replayed loading curtain or lost draft on return.");
+        Console.WriteLine($"ColdStart({initialSurface}) round-trip OK (no replay, drafts intact)");
+    }
+
     public async Task SmokeAsync(Panel panel)
     {
         await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));

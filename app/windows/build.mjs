@@ -11,6 +11,8 @@ import { activationRequirements } from '../desktop/plugin-host.js'
 import { cuaRoutes } from '../desktop/modules/cua-routes.js'
 import { workMcpRoutes } from '../desktop/modules/mcp-routes.js'
 import { buildVoiceBundle } from '../desktop/voice-bundle.js'
+import { buildCompanionBundle } from '../desktop/ui/companion/build.mjs'
+import { buildPiSdk } from '../desktop/companion/build-pi.mjs'
 import { windowsPlugins } from './host/plugins.js'
 import { buildAppearance } from '../desktop/ui/appearance/build.mjs'
 import { buildWelcome } from '../desktop/ui/welcome/build.mjs'
@@ -142,7 +144,7 @@ export function copyRuntime(stage, config) {
   const copy = (path, dest = path) => cpSync(join(root, path), join(res, dest), {
     recursive: true, filter(src) {
       const item = relative(root, src).replaceAll('\\', '/')
-      if (['app/desktop/ui/work', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/desktop/ui/settings', 'app/desktop/work/tools', 'app/desktop/ui/AppIcon.png'].includes(item)) return false
+      if (['app/desktop/ui/work', 'app/desktop/ui/conversation', 'app/desktop/ui/companion', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/desktop/ui/settings', 'app/desktop/work/tools', 'app/desktop/ui/AppIcon.png'].includes(item)) return false
       return !/(^|\/)(?:tests?|\.build|\.git|\.env.*|native|__snapshots__)(\/|$)/.test(item) &&
         !/\.(?:log|pem|key|sqlite|bak|pfx|zip|tgz)$/i.test(item)
     },
@@ -154,6 +156,7 @@ export function copyRuntime(stage, config) {
   copy('app/desktop/ui/work/folder.svg')
   copy('app/desktop/ui/work/T3-LICENSE.txt', 'notices/T3-LICENSE.txt')
   copyJevRuntime(res, cache)
+  buildPiSdk(join(res, 'app/desktop/companion'))
   for (const build of [buildWorkIssue, buildWorkMemory, buildWorkPanel, buildWorkBrowser, buildWorkWait, buildWorkAgent]) build(res)
   writeFileSync(join(res, DESKTOP.files.workVisual), "import './app/windows/work/visual-cli.js'\n")
   buildAppearance(res, readFileSync(join(here, 'ui/appearance.js'), 'utf8'))
@@ -174,6 +177,7 @@ export function copyRuntime(stage, config) {
   }
   writeFileSync(join(res, 'package.json'), JSON.stringify({ type: 'module', private: true, version: pkg.version }))
   writeFileSync(join(res, 'app/windows/voice.js'), buildVoiceBundle())
+  writeFileSync(join(res, 'app/windows/companion.js'), buildCompanionBundle())
   writeFileSync(join(stage, 'shell.json'), JSON.stringify(config))
   const runtime = process.env.WINDOWS_NODE_DIR || optionalTool(join(cache, 'node-v' + nodeVersion + '-win-x64'), dirname(process.execPath))
   const node = join(runtime, 'node.exe')

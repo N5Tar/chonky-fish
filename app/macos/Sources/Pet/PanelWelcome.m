@@ -209,7 +209,7 @@ static NSDictionary *ReadWelcomeState(NSString *path, NSUInteger limit) {
     NSString *action = body[@"action"];
     BOOL workActive = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK];
     if ([action isEqualToString:@"load"]) {
-        if (!self.pendingMode) {
+        if (!self.pendingMode || (![entry.surface isEqualToString:@"work"] && workActive)) {
             reply(@{@"active": @NO}, nil);
             return;
         }

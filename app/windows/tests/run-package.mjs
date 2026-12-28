@@ -65,15 +65,38 @@ try {
   assert.deepEqual(dimensions, [16,20,24,32,40,48,64,96,128,256])
   console.log('Desktop icon and embedded application icons OK')
   assert.deepEqual(JSON.parse(readFileSync(join(app, 'shell.json'), 'utf8')), shellConfig(), 'rebuild Windows after configuration changes')
-  for (const path of ['node.exe', 'ChonkyFish.exe', 'resources/app/windows/voice.js', 'resources/app/windows/ui/index.html', 'resources/Welcome/welcome.js'])
+  for (const path of ['node.exe', 'ChonkyFish.exe', 'resources/app/windows/voice.js', 'resources/app/windows/companion.js',
+    'resources/app/desktop/companion/pi-sdk.mjs', 'resources/app/windows/ui/index.html', 'resources/Welcome/welcome.js'])
     assert(existsSync(join(app, path)), path)
   const html = readFileSync(join(res, 'app/windows/ui/index.html'), 'utf8')
   for (const id of ['findThread', 'draftHeading', 'startScratch', 'showBrowser', 'modelPicker', 'memorySettings'])
     assert.ok(html.includes('id="' + id + '"'), '缺少工作台组件 ' + id)
-  for (const path of ['app/macos', 'app/desktop/ui/work/client.js', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/dsh/host', 'node_modules/esbuild', 'client.js', '.git']) assert(!existsSync(join(res, path)), path)
+  for (const path of ['app/macos', 'app/desktop/ui/work/client.js', 'app/desktop/ui/conversation', 'app/desktop/ui/companion',
+    'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/dsh/host', 'node_modules/esbuild', 'client.js', '.git']) assert(!existsSync(join(res, path)), path)
   assert(!readdirSync(res, { recursive: true }).some(file => /(^|[\\/])(\.env|tests|\.ai)([\\/]|$)|\.(sqlite|pem|key|pfx)$/i.test(file)))
   const env = { ...process.env, PATH: join(process.env.SystemRoot, 'System32'), TEMP: tmp, TMP: tmp, DSH_HOME: join(tmp, 'never-write') }
   for (const name of ['NODE_PATH', 'NODE_OPTIONS', 'DOTNET_ROOT', 'DOTNET_EXE', 'WEBVIEW2_USER_DATA_FOLDER']) delete env[name]
+  // Exercise the installed SDK without relying on the development dependencies or a live account.
+  execFileSync(join(app, 'node.exe'), ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict'
+    import { runPiDirectTurn } from './app/desktop/pi-direct.js'
+    const requests = []
+    const result = await runPiDirectTurn({
+      provider: { id: 'offline', model: 'companion-test', baseUrl: 'http://127.0.0.1:1/v1' },
+      messages: [{ role: 'user', content: 'hello' }],
+      signal: new AbortController().signal,
+      async fetchImpl(url, init) {
+        const { model, messages } = JSON.parse(init.body)
+        requests.push([String(url), model, messages.filter(m => m.role === 'user').length])
+        return Response.json({ id: 'local', model, choices: [
+          { index: 0, message: { role: 'assistant', content: 'hello from Pi' }, finish_reason: 'stop' }
+        ] })
+      }
+    })
+    assert.equal(result.text, 'hello from Pi')
+    assert.deepEqual(requests, [['http://127.0.0.1:1/v1/chat/completions', 'companion-test', 1]])
+  `], { cwd: res, windowsHide: true, env, stdio: 'inherit', timeout: 15000 })
+  console.log('Packaged Pi SDK used the selected model and delivered one user message OK')
   const guide = execFileSync(join(app,'node.exe'), [join(res, EPISODES.cli), 'guide'],
     { cwd: res, windowsHide: true, env, encoding: 'utf8' })
   assert.match(guide, /memory_search[\s\S]*memory_write[\s\S]*memory_update[\s\S]*memory_forget/)
@@ -115,6 +138,14 @@ try {
   assert.match(log, /Workbench saved memory list and return OK/)
   assert.match(log, /Workbench memory default, pause and resume OK/)
   assert.doesNotMatch(log, /System\.Collections\.Generic\.KeyNotFoundException/)
+  for (const mode of ['work', 'companion']) {
+    const switchLog = execFileSync(join(app, 'ChonkyFish.exe'), ['--smoke-cold-switch=' + mode], {
+      env, encoding: 'utf8', windowsHide: true, cwd: tmp, timeout: 90_000,
+    })
+    console.log(switchLog)
+    assert.match(switchLog, new RegExp(`Cold-switch smoke \\(${mode}\\) OK`))
+    assert.match(switchLog, new RegExp(`Windows cold-switch smoke \\(${mode}\\) OK, shutdown acknowledged`))
+  }
   if (process.argv.includes('--codex')) {
     execFileSync(process.execPath, [fileURLToPath(new URL('../work/tests/run-installed-codex.mjs', import.meta.url)), app],
       { stdio: 'inherit', cwd: tmp, timeout: 90_000, windowsHide: true })

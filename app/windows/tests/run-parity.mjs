@@ -182,6 +182,12 @@ try {
   assert.match(winBuild, /buildWelcome\(res,/)
   assert.match(macNative, /\[PanelWelcome configure:config/)
   assert.match(winNative, /welcome\.Attach\(view,/)
+  const macWelcome = readFileSync(new URL('../../macos/Sources/Pet/PanelWelcome.m', import.meta.url), 'utf8')
+  const winWelcome = readFileSync(new URL('../native/Welcome.cs', import.meta.url), 'utf8')
+  const winPanel = readFileSync(new URL('../native/Panel.cs', import.meta.url), 'utf8')
+  assert.match(macWelcome, /!\[entry\.surface isEqualToString:@"work"\]\s*&&\s*workActive/)
+  assert.match(winWelcome, /pageSurface\s*!=\s*"work"\s*&&\s*workAvailable\(\)/)
+  assert.match(winPanel, /!Allowed\(source/)
   console.log('PASS 启动欢迎与加载幕共享构建及双端主窗口桥接一致')
 
   const mac = await page('macOS', buildWorkPage, 1)

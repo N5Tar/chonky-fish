@@ -9,7 +9,7 @@ const supported = new Set([
   ...work.keys(),
   'desktop.plugins', 'desktop.appearance', 'desktop.home', 'desktop.preferences', 'desktop.config',
   'desktop.hello', 'desktop.migration', 'connections.models', 'connections.mcp', 'connections.cua',
-  'companion.state', 'companion.wallet', 'companion.persona', 'companion.chat',
+  'companion.state', 'companion.wallet', 'companion.persona', 'companion.codex', 'companion.chat',
   'companion.proactive', 'companion.schedule', 'companion.skills', 'companion.diary',
   'companion.memory', 'companion.events', 'companion.abs', 'companion.voice',
   'companion.tasks', 'companion.social', 'pet.avatar', 'pet.quick-chat',

@@ -34,6 +34,10 @@
       }
     },
     {
+      "files": ["app/desktop/ui/companion/client.js"],
+      "globals": { "__COMPANION_CSS__": "readonly", "__COMPANION_ICONS__": "readonly" }
+    },
+    {
       "files": ["app/desktop/ui/work/**"],
       "globals": {
         "__DETAILS__": "readonly", "__IMAGE_SCHEME__": "readonly", "__MARKDOWN_CACHE_CHARS__": "readonly",

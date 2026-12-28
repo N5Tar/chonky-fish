@@ -1,19 +1,13 @@
-import React, { Component, createContext, memo, useContext, useEffect, useRef, useState } from 'react'
-import { createRoot } from 'react-dom/client'
-import { BookmarkPlus, GitFork, Pencil, RotateCw, Reply as ReplyIcon, Info, Lightbulb, MessageSquareWarning, OctagonAlert, Star, TriangleAlert } from 'lucide-react'
+import React, { createContext, memo, useContext, useState } from 'react'
+import { BookmarkPlus, GitFork, Pencil, RotateCw, Reply as ReplyIcon } from 'lucide-react'
 import { copyableDraftText, decodeDraft, fileName } from '../../../work/algorithms/composer.js'
 import { citationParts } from '../../../work/algorithms/citations.js'
 import { t, useLocale } from '../../i18n.js'
+import { CopyButton, createConversationMessage } from '../../conversation/markdown.jsx'
 import { responseLabel, responseTime } from '../algorithms/response.js'
 import { fileHref } from '../composer-files.js'
-import { copyText } from './actions.js'
-import { flushSync } from 'react-dom'
-import { createMarkdownRenderer, preserveBreaks } from './algorithms/render.js'
-import { destination, imageSource, referenceHref } from './algorithms/destination.js'
-import { splitMarkdownBlocks } from './algorithms/t3/markdownStreamBlocks.ts'
+import { destination, imageSource, linkProseFiles, referenceHref } from './algorithms/destination.js'
 import { handleMarkdownFragmentClick } from './algorithms/t3/markdownFragments.ts'
-import { hastPlainTextDeep } from './algorithms/t3/markdownHast.logic.ts'
-import { extractFenceLanguage, extractFenceTitle, extractPreCodeMeta, isClosedCodeFence } from './algorithms/t3/codeFence.ts'
 import { maskMarkdownFrontmatter } from './algorithms/t3/prose.ts'
 import { CodeBlock } from './code-block.jsx'
 import { Diagram, Preview } from './diagram.jsx'
@@ -23,7 +17,6 @@ import { splitVisualBlocks } from './algorithms/visual-blocks.js'
 import { VisualFrame } from './visual-frame.jsx'
 
 const Directory = createContext('')
-const Block = createContext(null)
 
 function Link({ href, children, id, 'data-footnote-ref': ref, 'data-footnote-backref': back }) {
   useLocale()
@@ -82,58 +75,6 @@ function Image({ src, alt, node }) {
   </>
 }
 
-function Pre({ node, children }) {
-  const { text, streaming, nested, user } = useContext(Block)
-  const child = node.children[0]
-  if (child?.tagName !== 'code' || node.children.length !== 1) return <pre>{children}</pre>
-  const code = hastPlainTextDeep(child)
-  const language = extractFenceLanguage(child.properties.className?.join(' '))
-  const title = extractFenceTitle(extractPreCodeMeta(node))
-  const incomplete = streaming && !isClosedCodeFence(node, text, code)
-  let preview
-  if (language === 'mermaid') preview = <Diagram code={code} />
-  else if (!user && !nested && /^(?:md|markdown)$/i.test(language)) {
-    preview = <div className="chat-markdown"><Markdown text={maskMarkdownFrontmatter(code)} nested /></div>
-  }
-  return <CodeBlock code={code} language={language} title={title} streaming={incomplete} preview={preview} />
-}
-
-const alerts = {
-  note: ['message.alert.note', Info], tip: ['message.alert.tip', Lightbulb], important: ['message.alert.important', MessageSquareWarning],
-  warning: ['message.alert.warning', TriangleAlert], caution: ['message.alert.caution', OctagonAlert], insight: ['message.alert.insight', Star],
-}
-function Quote({ children, node, dir }) {
-  useLocale()
-  const kind = node.properties.dataAlert
-  if (!Object.hasOwn(alerts, kind)) return <blockquote dir={dir}>{children}</blockquote>
-  const [labelKey, Icon] = alerts[kind]
-  return <blockquote dir={dir} data-alert={kind}>
-    <div className="alert-title"><Icon aria-hidden="true" />{t(labelKey)}</div>{children}
-  </blockquote>
-}
-
-const render = createMarkdownRenderer({
-  a: Link, pre: Pre, code: InlineCode, table: MarkdownTable, img: Image, blockquote: Quote,
-  source: () => null,
-  input: ({ checked }) => <input type="checkbox" checked={!!checked} readOnly disabled />,
-})
-
-const Source = memo(function Source({ text, user, streaming, breaks, nested }) {
-  return <Block.Provider value={{ text, streaming, nested, user }}>
-    {render(text, user, breaks, !streaming)}
-  </Block.Provider>
-})
-
-function Markdown({ text, user = false, streaming = false, nested = false, lineBreaks = false }) {
-  // Retain streamed blocks when the turn ends so selections and wrap settings survive.
-  const streamed = useRef(false)
-  if (streaming) streamed.current = true
-  const blocks = streamed.current && !user ? splitMarkdownBlocks(text) ?? [text] : [text]
-  const breaks = lineBreaks || preserveBreaks(text, user)
-  return blocks.map((source, i) => <Source key={i} text={source} breaks={breaks} user={user}
-    nested={nested} streaming={streaming && i === blocks.length - 1} />)
-}
-
 function CitationCard({ citation, reveal }) {
   useLocale()
   const flat = value => value.replace(/\s+/g, ' ')
@@ -149,7 +90,7 @@ function CitationCard({ citation, reveal }) {
   </div>
 }
 
-const Reply = memo(function Reply({ text, streaming, user, lineBreaks, published, reveal }) {
+const Reply = memo(function Reply({ text, streaming, user, lineBreaks, published, reveal, Markdown }) {
   useLocale()
   // Parse a document before Words can strip its head or turn indented CSS into code.
   const enabled = !user && !lineBreaks && window.webkit?.messageHandlers?.workVisual
@@ -180,28 +121,10 @@ const Reply = memo(function Reply({ text, streaming, user, lineBreaks, published
     : <Markdown key={i} text={part.text} streaming={streaming && i === parts.length - 1} />)
 })
 
-function CopyReply({ text, titleKey = 'message.copyReply', className = 'copy-reply' }) {
-  useLocale()
-  const [status, setStatus] = useState('')
-  const timer = useRef()
-  useEffect(() => () => clearTimeout(timer.current), [])
-  async function copy() {
-    setStatus(await copyText(text) ? 'copied' : 'failed')
-    clearTimeout(timer.current)
-    timer.current = setTimeout(() => setStatus(''), 1200)
-  }
-  const label = status === 'copied' ? t('message.copied') : status === 'failed' ? t('message.copyFailed') : t(titleKey)
-  return <button className={'tool-icon ' + className} type="button" aria-label={label} data-link-tooltip={label} onClick={copy}>
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d={status === 'copied' ? 'M4 12l5 5L20 6' : status ? 'M5 5l14 14M5 19L19 5' : 'M9 9h12v12H9zM15 6V3H3v12h3'}/>
-    </svg>
-  </button>
-}
-
 function UserActions({ message, actions, copyTextValue }) {
   useLocale()
   return <div className="user-actions">
-    {copyTextValue && <CopyReply text={copyTextValue} titleKey="message.copyMessage" className="copy-message" />}
+    {copyTextValue && <CopyButton text={copyTextValue} titleKey="message.copyMessage" className="copy-message" />}
     {actions?.correct &&
       <button className="tool-icon" type="button" aria-label={t('message.correct')} data-link-tooltip={t('message.correctTooltip')}
         disabled={message.forking} aria-busy={message.forking} onClick={() => actions.correct(message.id)}>
@@ -220,7 +143,7 @@ function ResponseActions({ message, actions, bodyRef }) {
         onClick={() => actions.retry(message.turnId)} data-link-tooltip={t('message.retryTooltip')}>
         <RotateCw aria-hidden="true" />{t('message.retry')}
       </button>}
-    <CopyReply text={message.text} />
+    <CopyButton text={message.text} />
     {actions && message.forkable &&
       <button className="tool-icon" type="button" aria-label={t('message.fork')} data-link-tooltip={t('message.fork')}
         disabled={message.forking} aria-busy={message.forking} onClick={() => actions.fork(message.id)}>
@@ -240,55 +163,40 @@ function ResponseActions({ message, actions, bodyRef }) {
   </div>
 }
 
-class MessageBoundary extends Component {
-  state = { failed: false }
-  static getDerivedStateFromError() { return { failed: true } }
-  render() {
-    return this.state.failed ? <div className="markdown-fallback">{this.props.text}</div> : this.props.children
-  }
-}
+const workConversationMessage = createConversationMessage({
+  components: {
+    a: Link,
+    code: InlineCode,
+    table: MarkdownTable,
+    img: Image,
+  },
+  cacheChars: __MARKDOWN_CACHE_CHARS__,
+  entryOverhead: __MARKDOWN_ENTRY_OVERHEAD__,
+  transformTree: linkProseFiles,
+  renderPreview({ code, language, user, nested, Markdown }) {
+    if (language === 'mermaid') return <Diagram code={code} />
+    if (!user && !nested && /^(?:md|markdown)$/i.test(language)) {
+      return <div className="chat-markdown"><Markdown text={maskMarkdownFrontmatter(code)} nested /></div>
+    }
+    return undefined
+  },
+  renderCodeBlock: props => <CodeBlock {...props} />,
+  renderReply: ({ message, text, user, streaming, lineBreaks, actions, Markdown }) => (
+    <Reply text={text} user={user} streaming={streaming} lineBreaks={lineBreaks}
+      published={message.role === 'visual'} reveal={actions?.reveal} Markdown={Markdown} />
+  ),
+  renderAssistantActions: props => <ResponseActions {...props} />,
+  renderUserActions: props => <UserActions {...props} />,
+  formatUserCopy: copyableDraftText,
+  wrapContent: (content, { cwd }) => <Directory.Provider value={cwd}>{content}</Directory.Provider>,
+})
+
+const { Markdown, MessageBoundary } = workConversationMessage
+export const MessageBody = workConversationMessage.MessageBody
+export const mountMessage = workConversationMessage.mountMessage
 
 export function FileMarkdown({ text, cwd }) {
   return <MessageBoundary text={text}><Directory.Provider value={cwd}>
     <Markdown text={maskMarkdownFrontmatter(text)} />
   </Directory.Provider></MessageBoundary>
-}
-
-// Timeline rows and shared answers use the same DOM, directory resolution
-// and renderer. Only the timeline supplies response actions and selection IDs.
-export function MessageBody({ message, cwd, streaming = false, lineBreaks = false, actions, readOnly = false }) {
-  const body = useRef(null)
-  const { role, text } = message
-  const user = role === 'user'
-  const assistant = role === 'assistant' && !readOnly
-  const showActions = assistant && !streaming && !lineBreaks && !message.hideMeta && text.trim()
-  const userCopy = user && !readOnly && !lineBreaks ? copyableDraftText(text) : ''
-  const showUserActions = user && !readOnly && !lineBreaks && Boolean(userCopy || (actions?.correct && text.trim()))
-  return <>
-    <div ref={body} className={user ? 'body chat-markdown user-message-markdown' : 'body chat-markdown'}
-      data-streaming={streaming ? '' : undefined}
-      data-assistant-citation-source={assistant && actions ? message.id : undefined}
-      data-publish-issue={assistant && actions ? message.issue?.id : undefined}>
-      <MessageBoundary text={text}>
-        <Directory.Provider value={cwd}>
-          <Reply text={text} user={user} streaming={streaming} lineBreaks={lineBreaks}
-            published={role === 'visual'} reveal={actions?.reveal} />
-        </Directory.Provider>
-      </MessageBoundary>
-    </div>
-    {showActions && <ResponseActions message={message} actions={actions} bodyRef={body} />}
-    {showUserActions && <UserActions message={message} actions={actions} copyTextValue={userCopy} />}
-  </>
-}
-
-// The native timeline measures scroll anchors immediately after reconciling each reply.
-export function mountMessage(row, { lineBreaks = false, actions } = {}) {
-  const root = createRoot(row)
-  return {
-    update(message, streaming, cwd) {
-      flushSync(() => root.render(<MessageBody message={message} cwd={cwd} streaming={streaming}
-        lineBreaks={lineBreaks} actions={actions} />))
-    },
-    dispose: () => root.unmount(),
-  }
 }

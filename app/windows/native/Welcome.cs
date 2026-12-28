@@ -121,7 +121,7 @@ internal sealed class Welcome
         switch (action)
         {
             case "load":
-                if (smoke || pendingMode == null) return new { active = false };
+                if (smoke || pendingMode == null || (pageSurface != "work" && workAvailable())) return new { active = false };
                 var mode = pendingMode;
                 if (mode is "loading" or "handoff") pendingMode = null;
                 return new

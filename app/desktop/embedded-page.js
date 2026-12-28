@@ -1,11 +1,96 @@
 /**
  * 桌面端嵌入式视图页（/page?view=chat|wallet|settings|sense|diary|social）：
- * 给 app/dsh/ui/original.html 套上桌面窗口外壳、会话桥接与聊天模型切换器。
+ * - chat 视图使用共享会话模块与独立 companionBundle（单列极简桌面聊天，不加载旧 DSH original.html / runtime.js）。
+ * - 其余视图沿用原 DSH 模板与 runtime.js 装配。
  */
 import { DESKTOP, ROUTES } from '../../core/contracts/spec.js'
-import { activeMenus, isPluginActive, isViewActive } from './nav.js'
+import { activeMenus, hostI18n, hostLocale, isPluginActive, isViewActive } from './nav.js'
 import { safeJsonScript } from './pages/page-shell.js'
-import { desktopUiHeadTags, renderDesktopSidebar, renderDesktopToolbar } from './ui/shell.js'
+import { desktopUiHeadTags, renderDesktopDocument, renderDesktopSidebar, renderDesktopToolbar } from './ui/shell.js'
+
+function companionChatPageHtml({ bridge, notice, hostMode, resources, readOnly, voice, models, reportSession, viewTitle }) {
+  const { t } = hostI18n(hostMode)
+  const resolvedLocale = hostLocale(hostMode)
+  const showWallet = isViewActive(hostMode, 'wallet')
+  const config = {
+    view: 'chat',
+    locale: hostMode?.localeState?.().locale || resolvedLocale,
+    resolvedLocale,
+    readOnly,
+    voiceEnabled: voice,
+    modelsEnabled: models,
+    reportSession,
+    sessionId: DESKTOP.sessionId,
+    assets: {
+      avatar: resources?.assets?.avatar || '',
+    },
+    routes: {
+      chat: DESKTOP.routes.chat,
+      chatStream: DESKTOP.routes.chatStream,
+      chatSend: DESKTOP.routes.chatSend,
+      chatReset: DESKTOP.routes.chatReset,
+      chatStop: DESKTOP.routes.chatStop,
+      models: ROUTES.models,
+      modelsPage: ROUTES.modelsPage,
+      state: ROUTES.state,
+      session: ROUTES.session,
+      config: ROUTES.config,
+    },
+    limits: {
+      maxBodyBytes: DESKTOP.chat.maxBodyBytes,
+      maxDraftChars: DESKTOP.work.maxDraftChars,
+    },
+  }
+  const toolbarControls = [
+    showWallet
+      ? `<button type="button" class="cf-companion-feed-tool" id="feed-button" title="${t('companion.pet.feedTitle')}" aria-label="${t('companion.pet.feedTitle')}"${readOnly ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16a8 8 0 0 1-16 0ZM8 8.5c0-1.5 1-2.5 2-2.5m4 2.5c0-1.5 1-2.5 2-2.5"/></svg><span id="top-balance">128</span></button>`
+      : '',
+    `<button type="button" class="tool-icon" id="restart-button" title="${t('companion.chat.newChat')}" aria-label="${t('companion.chat.newChat')}"${readOnly ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M17 4a2 2 0 0 1 3 3l-8 8-4 1 1-4Z"/></svg></button>`,
+  ].filter(Boolean).join('')
+  const chips = [
+    t('companion.chip.howAreYou'),
+    t('companion.chip.whatToEat'),
+    t('companion.chip.walletEnough'),
+    t('companion.chip.keepCompany'),
+  ].map(label => `<button class="cf-companion-chip" type="button" data-suggest="${label}">${label}</button>`).join('')
+  const bodyHtml = `<main class="cf-companion-root" aria-label="${t('companion.chat.areaLabel')}">
+  <div class="cf-companion-feed" id="feed" tabindex="0" aria-label="${t('companion.chat.historyLabel')}">
+    <div class="cf-conv-column cf-companion-empty" id="cf-conv-empty">
+      <strong id="cf-companion-empty-title">${t('companion.chat.emptyTitle', { name: t('companion.defaultName') })}</strong>
+      <p>${t('companion.chat.emptyHint')}</p>
+      <div class="cf-companion-chips">${chips}</div>
+    </div>
+    <div id="messages" class="cf-conv-column cf-conv-messages cf-companion-messages" role="log" aria-live="polite" hidden></div>
+  </div>
+  <div class="cf-conv-column cf-companion-composer-wrap">
+    <button class="cf-btn is-ghost is-sm cf-companion-latest" id="latest" type="button" hidden>${t('empty.backToBottom')}</button>
+    <div id="cf-companion-composer-mount"></div>
+    <div class="cf-companion-foot" id="chat-foot" hidden></div>
+  </div>
+</main>`
+  const tailHtml = `<div class="dfy-confirm" id="dfy-confirm" hidden>
+  <div class="dfy-confirm-card" role="dialog" aria-modal="true" aria-labelledby="dfy-confirm-text">
+    <p id="dfy-confirm-text"></p>
+    <div class="dfy-confirm-actions">
+      <button type="button" id="dfy-confirm-cancel">${t('companion.confirm.cancel')}</button>
+      <button type="button" id="dfy-confirm-ok">${t('companion.confirm.ok')}</button>
+    </div>
+  </div>
+</div>
+<div class="cf-companion-toast" id="toast" role="status"></div>
+<script>window.__CHONKYFISH_STATE__ = ${safeJsonScript(bridge)}; window.__CHONKYFISH_COMPANION__ = ${safeJsonScript(config)}</script>
+${voice ? `<script src="${DESKTOP.routes.voiceBundle}"></script>` : ''}
+<script src="${DESKTOP.routes.companionBundle}"></script>`
+  return renderDesktopDocument({
+    activeId: 'chat',
+    title: viewTitle,
+    notice,
+    hostMode,
+    rightExtra: toolbarControls,
+    bodyHtml,
+    tailHtml,
+  }).replace('<body class="cf-app-body">', '<body class="cf-app-body cf-companion-body">')
+}
 
 export function embeddedPageHtml({ view, stateBridge, notice, hostMode = null, resources, templateHtml }) {
   const chat = view === 'chat' && isViewActive(hostMode, 'chat')
@@ -23,12 +108,14 @@ export function embeddedPageHtml({ view, stateBridge, notice, hostMode = null, r
         eventsEndpoint: routes.events, sessionEndpoint: reportSession ? stateBridge.sessionEndpoint : undefined,
       }
     : null
-  const { chatStream, chatSend, chatReset } = DESKTOP.routes
+  const viewTitle = activeMenus(hostMode).find(item => item[0] === view)?.[1] || ''
+  if (chat) {
+    return companionChatPageHtml({ bridge, notice, hostMode, resources, readOnly, voice, models, reportSession, viewTitle })
+  }
   const controls = new Map([
     ['wallet-button', 'wallet'], ['pet-wallet', 'wallet'], ['feed-button', 'wallet'],
     ['sense-button', 'sense'], ['diary-button', 'diary'], ['social-button', 'social'], ['settings-button', 'settings'],
   ])
-  const viewTitle = activeMenus(hostMode).find(item => item[0] === view)?.[1] || ''
   const desktopPolishStyle = `
 <style id="desktop-shell-style">
   body {
@@ -173,140 +260,24 @@ export function embeddedPageHtml({ view, stateBridge, notice, hostMode = null, r
 </style>`
   const boot = `
 <script>window.__CHONKYFISH_STATE__ = ${safeJsonScript(bridge)}</script>
-${voice ? `<script src="${DESKTOP.routes.voiceBundle}"></script>` : ''}
 <script>var RESOURCES = ${safeJsonScript({ ...resources, routes })}; var ChonkyFishVoiceBundle = window.ChonkyFishVoiceBundle || {}</script>
 <script src="${DESKTOP.routes.runtime}"></script>
 <script>
-${chat ? `function createDesktopChat() {
-  var ROUTES_DESKTOP = ${safeJsonScript({ chat: DESKTOP.routes.chat, chatStream, chatSend, chatReset })}
-  var STATE_BRIDGE = window.__CHONKYFISH_STATE__ || {}
-  var messages = []
-  var running = false
-  var status = { phase: 'connecting', error: null }
-  var listeners = new Set()
-  var source = null
-  var ready = null
-  function emit() { listeners.forEach(function (fn) { try { fn() } catch (error) {} }) }
-  function apply(snapshot) {
-    if (!snapshot || !snapshot.ok) return
-    messages = Array.isArray(snapshot.messages) ? snapshot.messages : []
-    running = Boolean(snapshot.running)
-    status = snapshot.status && snapshot.status.phase ? { phase: snapshot.status.phase, error: snapshot.status.error || null } : { phase: 'ready', error: null }
-    emit()
-  }
-  function connect() {
-    if (source || typeof EventSource === 'undefined') return
-    source = new EventSource(ROUTES_DESKTOP.chatStream)
-    source.onmessage = function (event) { try { apply(JSON.parse(event.data)) } catch (error) {} }
-  }
-  function post(path, body) {
-    return fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}) })
-      .then(function (response) { return response.json() })
-  }
-  return {
-    ensure: function () {
-      if (!ready) {
-        ready = fetch(ROUTES_DESKTOP.chat).then(function (r) { return r.json() }).then(function (snapshot) {
-          apply(snapshot)
-          connect()
-        }).catch(function (error) {
-          status = { phase: 'error', error: { message: '桌面宿主没有响应' } }
-          ready = null
-          emit()
-        })
-      }
-      return ready
-    },
-    send: function (text) {
-      running = true
-      emit()
-      return post(ROUTES_DESKTOP.chatSend, { text: text }).then(function (body) {
-        if (!body || !body.ok) throw new Error((body && body.error) || '发送失败')
-      })
-    },
-    getMessages: function () { return messages.slice() },
-    isRunning: function () { return running },
-    getStatus: function () { return status },
-    onChange: function (fn) { listeners.add(fn); return function () { listeners.delete(fn) } },
-    reset: function () { return post(ROUTES_DESKTOP.chatReset).then(apply) },
-    onVoiceController: function (fn) {
-      if (typeof fn === 'function') { try { fn(null) } catch (error) {} }
-      return function () {}
-    },
-    getSessionId: function () { return ${JSON.stringify(DESKTOP.sessionId)} },
-    reportActiveSession: function (sessionId, panelFocused) {
-      if (!${reportSession}) return Promise.resolve()
-      var endpoint = STATE_BRIDGE.sessionEndpoint || ${reportSession ? safeJsonScript(ROUTES.session) : 'null'}
-      var payload = { sessionId: sessionId || ${JSON.stringify(DESKTOP.sessionId)} }
-      if (panelFocused === true || panelFocused === false) payload.panelFocused = panelFocused
-      return fetch(endpoint, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(payload),
-        keepalive: true,
-      }).catch(function () {})
-    }
-  }
-}
-var desktopChat = createDesktopChat()` : 'var desktopChat = null'}
-${reportSession ? `if (desktopChat) {
-  var syncPanelFocus = function (focused) {
-    desktopChat.reportActiveSession(desktopChat.getSessionId(), Boolean(focused))
-  }
-  syncPanelFocus(!document.hidden)
-  document.addEventListener('visibilitychange', function () { syncPanelFocus(!document.hidden) })
-  window.addEventListener('focus', function () { syncPanelFocus(true) })
-  window.addEventListener('pagehide', function () { syncPanelFocus(false) })
-} else {
-  fetch(${JSON.stringify(ROUTES.session)}, {
-    method: 'PUT',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId: ${JSON.stringify(DESKTOP.sessionId)}, panelFocused: false }),
-    keepalive: true,
-  }).catch(function () {})
-}` : ''}
-mountChonkyFishPage(document.getElementById('cf-content-host') || document.body, desktopChat, { view: '${view}' })
-</script>
-${models ? `<script>
-;(function () {
-  var MODELS_URL = ${JSON.stringify(ROUTES.models)}
-  var MODELS_PAGE_URL = ${JSON.stringify(ROUTES.modelsPage)}
-  var sel = document.getElementById('desktop-model-select')
-  if (!sel) return
-  function loadChatModels() {
-    fetch(MODELS_URL).then(function (r) { return r.json() }).then(function (b) {
-      var list = Array.isArray(b.providers) ? b.providers : []
-      if (!list.length) {
-        sel.innerHTML = '<option value="">未配置模型</option><option value="__manage__">前往配置模型…</option>'
-        return
-      }
-      sel.innerHTML = list.map(function (p) {
-        var label = (p.name || p.id) + ' · ' + (p.model || '')
-        return '<option value="' + String(p.id).replace(/"/g, '&quot;') + '">' + label.replace(/</g, '&lt;') + '</option>'
-      }).join('') + '<option value="__manage__">管理模型厂商…</option>'
-      sel.value = b.activeId || list[0].id
-    }).catch(function () {})
-  }
-  sel.addEventListener('change', function () {
-    if (sel.value === '__manage__') { window.location.href = MODELS_PAGE_URL; return }
-    if (!sel.value || ${readOnly}) return
-    fetch(MODELS_URL, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ activeId: sel.value }),
-    }).then(loadChatModels).catch(function () {})
-  })
-  loadChatModels()
-})()
-</script>` : ''}`
-  const modelControl = models ? `<select id="desktop-model-select" class="desktop-model-select" aria-label="选择当前对话模型"${readOnly ? ' disabled' : ''}><option value="">加载模型…</option></select>` : ''
-  const windowPrefix = `<div class="cf-window">${renderDesktopSidebar({ activeId: view, hostMode })}<div class="cf-main">${renderDesktopToolbar({ activeId: view, title: viewTitle, notice, hostMode, rightExtra: modelControl })}<div id="cf-content-host">`
+${reportSession ? `fetch(${JSON.stringify(ROUTES.session)}, {
+  method: 'PUT',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ sessionId: ${JSON.stringify(DESKTOP.sessionId)}, panelFocused: false }),
+  keepalive: true,
+}).catch(function () {})` : ''}
+mountChonkyFishPage(document.getElementById('cf-content-host') || document.body, null, { view: '${view}' })
+</script>`
+  const windowPrefix = `<div class="cf-window">${renderDesktopSidebar({ activeId: view, hostMode })}<div class="cf-main">${renderDesktopToolbar({ activeId: view, title: viewTitle, notice, hostMode })}<div id="cf-content-host">`
   const windowSuffix = `</div></div></div>`
   const confirmMarkup = `<div class="dfy-confirm" id="dfy-confirm" hidden><div class="dfy-confirm-card" role="dialog" aria-modal="true" aria-labelledby="dfy-confirm-text"><p id="dfy-confirm-text"></p><div class="dfy-confirm-actions"><button type="button" class="ghost-btn" id="dfy-confirm-cancel">取消</button><button type="button" class="primary" id="dfy-confirm-ok">确定</button></div></div></div>`
   // 共享模板中的按钮会直接打开弹窗，需与桌面导航一起裁剪。保留面板供共享脚本初始化。
   return templateHtml
     .replace(/<button\b[^>]*\bid="([^"]+)"[^>]*>[\s\S]*?<\/button>/g, (html, id) => {
-      if (id === 'voice-button') return voice ? html : ''
+      if (id === 'voice-button') return ''
       return controls.has(id) && !isViewActive(hostMode, controls.get(id)) ? '' : html
     })
     .replace(/id="(wallet|settings|sense|diary|social)-panel"/g, (html, id) =>

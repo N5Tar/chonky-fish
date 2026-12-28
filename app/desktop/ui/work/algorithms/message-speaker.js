@@ -1,3 +1,5 @@
+export { messageSpeakerSignature, resolveMessageAvatarLayout } from '../../conversation/algorithms/avatar-layout.js'
+
 const SEGMENT_BREAK_ROLES = new Set(['user', 'turn-fold', 'fork', 'fork-handoff', 'system', 'notice'])
 
 function foldTurnId(item) {
@@ -109,23 +111,4 @@ export function messageSpeaker(item, previous, context, next) {
   const index = previous ? 1 : 0
   if (next) rows.push(next)
   return resolveMessageSpeakers(rows, context)[index]
-}
-
-export function messageSpeakerSignature(speaker) {
-  if (!speaker) return ''
-  const persona = speaker.persona
-  return [
-    speaker.kind,
-    speaker.showAvatar ? '1' : '0',
-    speaker.continued ? '1' : '0',
-    speaker.character || '',
-    persona?.role || '',
-    persona?.variant ?? '',
-  ].join('|')
-}
-
-export function resolveMessageAvatarLayout(leftGap, rightGap, gutter) {
-  const need = Number.isFinite(gutter) && gutter > 0 ? gutter : 0
-  if (!need) return 'header'
-  return Math.floor(leftGap) >= need && Math.floor(rightGap) >= need ? 'outside' : 'header'
 }

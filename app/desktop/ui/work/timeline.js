@@ -1,5 +1,7 @@
 import { drivers } from '../../work/drivers.js'
 import { currentLocale, t } from '../i18n.js'
+import { applyMessageAvatar as applySharedMessageAvatar, createStandardMessageRow } from '../conversation/row.js'
+import { createScrollController, defaultShouldUpdateRow, reconcileRows, syncContainerAvatarLayout, trackTimelineSelection } from '../conversation/timeline.js'
 import { mountMessage } from './markdown/message.jsx'
 import { element, patch } from './elements.js'
 import { createTimelineMinimap } from './timeline-minimap.js'
@@ -12,7 +14,7 @@ import { minimapViewport } from './algorithms/timeline-minimap.ts'
 import { foldTurns } from './algorithms/turn-fold.js'
 import { forkRows } from './algorithms/fork-rows.js'
 import { resolveThreadAvatar } from './algorithms/agent-persona.js'
-import { messageSpeakerSignature, resolveMessageAvatarLayout, resolveMessageSpeakers } from './algorithms/message-speaker.js'
+import { resolveMessageSpeakers } from './algorithms/message-speaker.js'
 import { forkDivider } from './fork-divider.jsx'
 import { createActivity, compactionRow, diffHeading, turnFoldRow, workingRow, thinkingRow } from './activity.js'
 export { element, patch } from './elements.js'
@@ -30,53 +32,12 @@ export const statusLabel = new Proxy({}, {
   },
 })
 
-function ownerAvatarIcon() {
-  const source = get('companion')?.querySelector('img')?.getAttribute('src')
-  if (source) {
-    const img = document.createElement('img')
-    img.src = source
-    img.alt = ''
-    img.setAttribute('aria-hidden', 'true')
-    img.draggable = false
-    return img
-  }
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  const path = document.createElementNS(svg.namespaceURI, 'path')
-  svg.setAttribute('viewBox', '0 0 24 24')
-  svg.setAttribute('aria-hidden', 'true')
-  path.setAttribute('d', 'M15.8 7.5a3.8 3.8 0 1 1-7.6 0 3.8 3.8 0 0 1 7.6 0ZM4.8 19.6a7.2 6.2 0 0 1 14.4 0')
-  svg.append(path)
-  return svg
+function ownerAvatarSrc() {
+  return get('companion')?.querySelector('img')?.getAttribute('src') || ''
 }
 
 function applyMessageAvatar(row, slot, speaker) {
-  for (const attr of ['data-character', 'data-role', 'data-variant']) {
-    slot.removeAttribute(attr)
-  }
-  if (!speaker) {
-    row.classList.remove('has-avatar', 'is-continued')
-    row.removeAttribute('data-speaker')
-    slot.className = 'msg-avatar'
-    slot.setAttribute('aria-hidden', 'true')
-    slot.replaceChildren()
-    return
-  }
-  row.classList.add('has-avatar')
-  row.classList.toggle('is-continued', Boolean(speaker.continued))
-  row.dataset.speaker = speaker.kind
-  slot.className = 'msg-avatar is-' + speaker.kind
-  slot.setAttribute('aria-hidden', 'true')
-  if (speaker.character) slot.dataset.character = speaker.character
-  if (speaker.kind === 'agent' && speaker.persona) {
-    slot.dataset.variant = String(speaker.persona.variant)
-    if (speaker.persona.role) slot.dataset.role = speaker.persona.role
-  }
-  if (!speaker.showAvatar) {
-    slot.replaceChildren()
-    return
-  }
-  if (speaker.kind === 'owner') slot.replaceChildren(ownerAvatarIcon())
-  else slot.replaceChildren(element('span', '', 'agent-avatar-art'))
+  applySharedMessageAvatar(row, slot, speaker, { getOwnerAvatarSrc: ownerAvatarSrc })
 }
 
 function createRow(message, position, review, speaker) {
@@ -97,15 +58,8 @@ function createRow(message, position, review, speaker) {
   if (message.role === 'working') return workingRow()
   if (message.role === 'thinking') return thinkingRow()
 
-  const user = message.role === 'user'
-  const row = element('article', '', user ? 'message user' : 'message')
-  if (message.role === 'system' || message.role === 'notice') {
-    row.classList.add('system')
-    row.setAttribute('aria-label', t('timeline.systemNotice'))
-    return { row, update(item) { row.setAttribute('aria-label', t('timeline.systemNotice')); row.textContent = item.text } }
-  }
-  if (user) row.setAttribute('aria-label', position.item ? t('timeline.delegatedTask') : t('timeline.me'))
   if (message.role === 'diff') {
+    const row = element('article', '', 'message')
     const details = element('details', '', 'change')
     const key = (review ? 'review:' : 'chat:') + message.id
     details.open = position.open.get(key) ?? (review || !message.compact)
@@ -126,97 +80,37 @@ function createRow(message, position, review, speaker) {
       }
     } }
   }
-  if (!user) row.setAttribute('aria-label', position.item ? t('timeline.subagentReply') : t('timeline.assistantReply'))
-  const hasAvatar = Boolean(speaker)
-  let avatarSlot, contentHost = row
-  if (hasAvatar) {
-    avatarSlot = element('span', '', 'msg-avatar')
-    contentHost = element('div', '', 'msg-main')
-    row.append(avatarSlot, contentHost)
-    applyMessageAvatar(row, avatarSlot, speaker)
-  }
-  const mounted = mountMessage(contentHost, { actions: position.responses })
-  return {
-    row,
-    hasAvatar,
-    updateAvatar: hasAvatar ? next => applyMessageAvatar(row, avatarSlot, next) : null,
-    update(item, streaming, cwd) {
-      row.setAttribute('aria-label', user
-        ? (position.item ? t('timeline.delegatedTask') : t('timeline.me'))
-        : (position.item ? t('timeline.subagentReply') : t('timeline.assistantReply')))
-      mounted.update(item, streaming, cwd)
-    },
-    dispose: mounted.dispose,
-  }
+  return createStandardMessageRow(message, {
+    speaker,
+    actions: position.responses,
+    mount: mountMessage,
+    getOwnerAvatarSrc: ownerAvatarSrc,
+    getUserLabel: () => position.item ? t('timeline.delegatedTask') : t('timeline.me'),
+    getAssistantLabel: () => position.item ? t('timeline.subagentReply') : t('timeline.assistantReply'),
+    getSystemLabel: () => t('timeline.systemNotice'),
+  })
 }
 
 // 只更新变化的行。工作进程回放完整快照时，阅读位置、文本选区和折叠状态保持不变。
 function reconcile(container, entries, thread, messages, position, review, cwd, threadId = thread?.id) {
-  // Remove folded rows first so the final reply and its frames stay attached.
-  const ids = new Set(messages.map(item => item.id))
-  for (const [id, entry] of entries) {
-    if (ids.has(id)) continue
-    entry.dispose?.()
-    entry.row.remove()
-    entries.delete(id)
-  }
-  let node = container.firstChild
   const locale = currentLocale()
   const live = ['starting', 'running', 'cancelling'].includes(thread?.status)
   const threadAvatar = threadId ? resolveThreadAvatar(threadId) : ''
   const speakerContext = position?.persona ? { persona: position.persona, threadAvatar } : { threadAvatar }
   const speakers = resolveMessageSpeakers(messages, speakerContext)
-  for (let index = 0; index < messages.length; index++) {
-    const item = messages[index]
-    const speaker = speakers[index]
-    const speakerSignature = messageSpeakerSignature(speaker)
-    let entry = entries.get(item.id)
-    const last = entry?.message
-    const streaming = live && item.role === 'assistant' && index === messages.length - 1
-    if (!last || item.role !== last.role || Boolean(entry.hasAvatar) !== (item.role === 'turn-fold' || Boolean(speaker))) {
-      if (entry?.row === node) node = node.nextSibling
-      entry?.dispose?.()
-      entry?.row.remove()
-      entry = createRow(item, position, review, speaker)
-      entry.avatarSignature = speakerSignature
-      entries.set(item.id, entry)
-    } else if (entry.hasAvatar && entry.avatarSignature !== speakerSignature) {
-      entry.updateAvatar(speaker)
-      entry.avatarSignature = speakerSignature
-    }
-    if (entry.row !== node) container.insertBefore(entry.row, node)
-    node = entry.row.nextSibling
-    if (entry.locale !== locale || entry.streaming !== streaming || entry.cwd !== cwd || item.role === 'activity' || item.role === 'agents' ||
-        item.issue?.id !== last?.issue?.id || item.issue?.title !== last?.issue?.title ||
-        (item.role === 'fork-handoff' && (item.from.label !== last?.from?.label || item.to.label !== last?.to?.label ||
-          item.from.name !== last?.from?.name || item.to.name !== last?.to?.name)) ||
-        !last || item.startedAt !== last.startedAt || item.expanded !== last.expanded || item.text !== last.text || item.title !== last.title ||
-        item.retry !== last.retry || item.completedAt !== last.completedAt || item.hideMeta !== last.hideMeta || item.forkable !== last.forkable || item.forking !== last.forking ||
-        item.status !== last.status || item.role !== last.role) {
-      const restoreSelection = last && item.role === 'assistant' && (streaming || entry.streaming || item.text !== last.text)
-        ? position.toolbar?.beforeUpdate(entry.row) : null
-      entry.update(item, streaming, cwd)
-      restoreSelection?.()
-      entry.locale = locale
-      entry.streaming = streaming
-      entry.cwd = cwd
-      entry.message = item
-    }
-  }
-}
-
-// WKWebView 的原生选区会填满跨行的块间空白。只替换绘制，拖选和复制仍使用原生 Range。
-function trackTimelineSelection(views) {
-  if (!window.Highlight || !CSS.highlights || !CSS.supports('selector(::highlight(work-text))')) return
-  document.addEventListener('selectionchange', () => {
-    const selection = document.getSelection()
-    const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null
-    // WK also paints the gaps on ancestors when the endpoint lands in
-    // the composer, a task status, or the whitespace after the last row.
-    const active = !!range && views.some(view => range.intersectsNode(view))
-    document.documentElement.classList.toggle('timeline-selection', active)
-    if (active) CSS.highlights.set('work-text', new Highlight(range))
-    else CSS.highlights.delete('work-text')
+  reconcileRows(container, entries, messages, {
+    speakers,
+    live,
+    context: cwd,
+    locale,
+    createRow: (item, speaker) => createRow(item, position, review, speaker),
+    shouldRecreate: (entry, item, speaker) => Boolean(entry.hasAvatar) !== (item.role === 'turn-fold' || Boolean(speaker)),
+    shouldUpdate: (entry, item, info) => defaultShouldUpdateRow(entry, item, info) ||
+      item.role === 'activity' || item.role === 'agents' ||
+      item.issue?.id !== info.last?.issue?.id || item.issue?.title !== info.last?.issue?.title ||
+      (item.role === 'fork-handoff' && (item.from.label !== info.last?.from?.label || item.to.label !== info.last?.to?.label ||
+        item.from.name !== info.last?.from?.name || item.to.name !== info.last?.to?.name)),
+    beforeUpdate: entryRow => position.toolbar?.beforeUpdate(entryRow),
   })
 }
 
@@ -229,8 +123,14 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
   const narrow = window.matchMedia('(max-width: 1040px)')
   const buttons = Array.from(get('layouts').querySelectorAll('button'))
   const latest = get('latest')
-  const bottom = () => feed.scrollHeight - feed.clientHeight - feed.scrollTop < 20
-  let current, position, cwd, visible = [], restored = false
+  const scroll = createScrollController({
+    feed,
+    messages,
+    latestButton: latest,
+    isSelecting: () => toolbar.selecting,
+    getVisibleIndex: (count, rect, viewport) => minimapViewport(count, rect, viewport).start,
+  })
+  let current, position, cwd, visible = []
   let lastLayout = 'inline', lastFull = false, lastNarrow = false
 
   const agents = createAgentView(readAgent, (feed, view, items) => {
@@ -240,55 +140,16 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     if (position.layout !== 'inline') { position.layout = 'inline'; render() }
   })
 
-  function remember() {
-    if (!position || !feed.clientHeight) return
-    position.anchor = null
-    position.scrollTop = feed.scrollTop
-    position.bottom = bottom()
-    latest.hidden = position.bottom
-  }
-
-  // WebKit can deliver a scroll event after the next layout or thread switch.
-  // A taller reply alone must not be mistaken for scrolling away from the end.
-  function trackScroll() {
-    if (restored && feed.scrollTop !== position.scrollTop) remember()
-  }
-
+  function remember() { scroll.remember() }
+  function trackScroll() { scroll.trackScroll() }
   function capture() {
     if (!position) return
     if (changes.clientHeight) position.reviewTop = changes.scrollTop
-    if (!restored || !feed.clientHeight) return
-    trackScroll()
-    // Only store the message ID and its offset, never a detached DOM node.
-    if (position.bottom || position.anchor || !visible.length) return
-    const viewport = feed.getBoundingClientRect()
-    const rect = i => messages.children[i].getBoundingClientRect()
-    const { start } = minimapViewport(visible.length, rect, viewport)
-    if (visible[start]) position.anchor = { id: visible[start].id, offset: rect(start).top - viewport.top }
+    scroll.capture(visible)
   }
-
   function restore() {
-    // A maximized inspector hides the feed. Its scrollTop still belongs to
-    // the previous thread until we can lay out and restore the new one.
     if (!position || !feed.clientHeight) return
-    restored = true
-    if (minimap.navigating()) return
-    const row = position.anchor && rows.get(position.anchor.id)?.row
-    if (row) {
-      const offset = row.getBoundingClientRect().top - feed.getBoundingClientRect().top
-      feed.scrollTop += offset - position.anchor.offset
-      position.scrollTop = feed.scrollTop
-      latest.hidden = bottom()
-      return
-    }
-    if (position.bottom) {
-      // Let output continue below the user's selection without moving the
-      // highlighted words and toolbar out from under the pointer.
-      if (toolbar.selecting) { latest.hidden = bottom(); return }
-      return toEnd()
-    }
-    if (feed.scrollTop !== position.scrollTop) feed.scrollTop = position.scrollTop
-    remember()
+    scroll.restore(rows, { navigating: minimap.navigating() })
   }
 
   function toggleFold(id, button) {
@@ -365,18 +226,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
   }
 
   function syncAvatarLayout() {
-    if (messages.hidden || !feed.clientWidth) return false
-    const feedRect = feed.getBoundingClientRect()
-    const colRect = messages.getBoundingClientRect()
-    const leftGap = colRect.left - feedRect.left
-    const rightGap = feedRect.left + feed.clientWidth - colRect.right
-    const gutter = parseFloat(getComputedStyle(messages).getPropertyValue('--msg-avatar-gutter')) || 0
-    // 头像外侧仍要留出紧凑索引的 8px 热区，右侧也与滚动条留出间距。
-    const edge = 8
-    const nextLayout = resolveMessageAvatarLayout(leftGap - edge, rightGap - edge, gutter)
-    if (messages.dataset.avatarLayout === nextLayout) return false
-    messages.dataset.avatarLayout = nextLayout
-    return true
+    return syncContainerAvatarLayout(feed, messages, { edgePadding: 8 })
   }
 
   function show(thread, state, directory, forking, canRetry, layoutOnly = false) {
@@ -384,7 +234,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
       conversation = thread
       cwd = directory
       agents.sync(thread)
-      restored = false
+      scroll.setRestored(false)
       if (!thread?.isDraft && !lastFull) {
         if (syncAvatarLayout()) minimap.refresh()
         restore()
@@ -394,7 +244,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     }
     const { threads } = state
     conversation = thread
-    restored = false
+    scroll.setRestored(false)
     cwd = directory
     agents.sync(thread)
     const next = thread?.id
@@ -415,6 +265,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
         positions.set(current, { layout: 'inline', bottom: true, scrollTop: 0, reviewTop: 0, open: new Map(), toggleFold, readStep, toolbar, agentCard: agents.card, responses: { ...actions, reveal } })
       }
       position = positions.get(current)
+      scroll.bind(position)
     }
     for (const id of positions.keys()) if (id !== current && !threads.some(t => t.id === id)) positions.delete(id)
     const items = thread?.messages || []
@@ -470,10 +321,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
 
   for (const button of buttons) button.addEventListener('click', () => choose(button.dataset.layout))
   get('return').addEventListener('click', () => choose('inline'))
-  function toEnd() {
-    feed.scrollTop = feed.scrollHeight
-    remember()
-  }
+  function toEnd() { scroll.toEnd() }
   latest.addEventListener('click', toEnd)
   feed.addEventListener('scroll', trackScroll)
   function followLayout() {
@@ -486,7 +334,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
   resize.observe(feed)
   resize.observe(messages)
   feed.addEventListener('visualresize', event => {
-    if (!restored || !feed.clientHeight) return
+    if (!scroll.restored || !feed.clientHeight) return
     if (position.previousTail === visible.at(-1)?.id || event.target.closest('.message') !== messages.lastElementChild) return followLayout()
     trackScroll()
     // Keep a newly published dashboard's header and controls visible, even for a tall page.

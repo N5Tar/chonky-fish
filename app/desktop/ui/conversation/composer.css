@@ -1,0 +1,23 @@
+/* Shared composer base layout used by workbench and companion conversation pages. */
+.cf-conv-composer { position: relative; flex: none; padding-block: 8px 14px; }
+.cf-conv-composer .cf-card { padding: 13px 12px 10px; border-radius: var(--cf-radius-lg); }
+.cf-conv-composer .cf-card:focus-within { box-shadow: 0 0 0 1px var(--cf-focus-ring), var(--cf-shadow-card-hover); }
+.cf-conv-box { position: relative; }
+.cf-conv-draft {
+  width: 100%; display: block; margin: 0 0 8px; padding: 2px 4px; min-height: 42px; max-height: 24vh;
+  border: 0; outline: 0; resize: none; background: transparent; color: inherit; font: inherit;
+}
+.cf-conv-draft::placeholder { color: var(--cf-ink-tertiary); }
+.cf-conv-notice {
+  margin: 0 4px 6px; font-size: 12px; color: var(--cf-accent); max-height: 8vh;
+  overflow: auto; overflow-wrap: anywhere; user-select: text;
+}
+.cf-conv-notice.problem { color: var(--cf-danger); }
+.cf-conv-tools { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.cf-conv-send, .cf-conv-stop { height: 31px; width: 31px; flex: none; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+.cf-conv-send svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+.cf-conv-stop svg { width: 13px; height: 13px; fill: currentColor; stroke: none; }
+@media (max-height: 580px) {
+  .cf-conv-draft { min-height: 32px; max-height: 16vh; }
+  .cf-conv-composer .cf-card { padding: 7px 10px; }
+}

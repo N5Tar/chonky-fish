@@ -54,6 +54,7 @@ const clientDirs = [
 
 function desktopTests(path, suites, pr) {
   suites.add('test:parity')
+  if (path.startsWith('app/desktop/ui/conversation/')) suites.add('test:work-ui')
   if (/^app\/desktop\/(?:ui\/work|work|storage)\//.test(path)) {
     suites.add('test:jev')
     if (/\/work\/cua[.-]/.test(path)) suites.add('test:cua')

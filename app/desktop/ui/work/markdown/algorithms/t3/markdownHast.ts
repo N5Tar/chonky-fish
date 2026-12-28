@@ -101,6 +101,10 @@ const COLOR_SCHEME_MEDIA =
   /^[\t\n\f\r ]*\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)[\t\n\f\r ]*$/i;
 const FIRST_SRCSET_URL = /^[\t\n\f\r ]*([^\t\n\f\r ]+)/;
 
+function isWindowsDrivePathHref(url: string): boolean {
+  return /^[a-z]:[\\/]/i.test(url);
+}
+
 function normalizeUrlScheme(url: string): string {
   return url.replace(/^(?:https?|file):/i, (scheme) => scheme.toLowerCase());
 }
@@ -146,7 +150,7 @@ export function rehypePreserveImageSourceMeta() {
       if (node.type === "element" && node.tagName === "img") {
         node.properties = {
           ...node.properties,
-          ...(typeof src === "string" && /^[a-z]:[\\/]/i.test(src) ? { dataLocalSrc: src } : {}),
+          ...(typeof src === "string" && isWindowsDrivePathHref(src) ? { dataLocalSrc: src } : {}),
           ...(typeof title === "string" ? { dataMarkdownTitle: title } : {}),
         };
         for (const key of ["src", "dataDarkSrc", "dataLightSrc"]) {

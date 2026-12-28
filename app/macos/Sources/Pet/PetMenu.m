@@ -3,12 +3,14 @@
 #import "PanelAppearance.h"
 #import "PanelWelcome.h"
 #import "PetBuildConfig.h"
+#import "CompanionVoice.h"
 #import "WorkWindow.h"
 #import <WebKit/WebKit.h>
 
 // Only the visible document is attached to the panel. Each side retains its own WebView and bridge.
 static NSWindow *HomeWindow;
 static WKWebView *CompanionWeb;
+static CompanionVoice *PetCompanionVoice;
 static BOOL HomeShowsWork;
 static id LocaleObserver;
 static NSString *const LastCompanionPage = @"PanelCompanionPage";
@@ -30,6 +32,14 @@ static void SyncPanelTitle(void) {
 @end
 
 @implementation PetMainWindow
+- (void)orderOut:(id)sender {
+    [PetCompanionVoice stop];
+    [super orderOut:sender];
+}
+- (void)close {
+    [PetCompanionVoice stop];
+    [super close];
+}
 - (void)sendEvent:(NSEvent *)event {
     // Full-size WebKit content paints the wallpaper behind the transparent
     // title bar. Only reclaim clicks there that AppKit would send to the page.
@@ -83,6 +93,7 @@ void PetShowPanelPage(NSView *page, BOOL work) {
             }];
     }
     if (window.contentView != page) {
+        if (window.contentView == CompanionWeb) [PetCompanionVoice stop];
         page.frame = window.contentView.bounds;
         window.contentView = page;
         [window makeFirstResponder:page];
@@ -197,6 +208,7 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
 // A same-origin client-side history update does not authorize a different document.
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
     self.committedDocument = nil;
+    if (webView == CompanionWeb) [PetCompanionVoice stop];
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
@@ -213,6 +225,7 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     self.committedDocument = nil;
+    if (webView == CompanionWeb) [PetCompanionVoice stop];
     NSInteger port = PetHostProcess.shared.currentPort;
     if (webView == CompanionWeb && port > 0)
         [webView loadRequest:[NSURLRequest requestWithURL:PageURL(port, EntryPath(NO))]];
@@ -222,16 +235,25 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
     PetHostProcess *host = PetHostProcess.shared;
     NSInteger port = host.currentPort;
     BOOL openWork = [message.name isEqual:@"openWork"];
-    NSURL *expected = openWork ? self.committedDocument : PageURL(port, @CHONKYFISH_ROUTE_PLUGINS);
+    BOOL voiceCall = [message.name isEqual:@"companionVoice"];
+    NSURL *expected = (openWork || voiceCall) ? self.committedDocument : PageURL(port, @CHONKYFISH_ROUTE_PLUGINS);
     WKWebView *web = message.webView;
     WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
-    if (port <= 0 || !web || web != HomeWindow.contentView || !HomeWindow.isKeyWindow ||
+    BOOL requireKey = !(voiceCall && [message.body isKindOfClass:NSDictionary.class] &&
+        ([message.body[@"action"] isEqual:@"stop"] || [message.body[@"action"] isEqual:@"inspect"]));
+    if (port <= 0 || !web || web != HomeWindow.contentView || (requireKey && !HomeWindow.isKeyWindow) ||
         !message.frameInfo.isMainFrame ||
         ![origin.protocol isEqual:@"http"] || ![origin.host isEqual:@"127.0.0.1"] || origin.port != port ||
         ![self.committedDocument isEqual:expected] ||
         ![message.frameInfo.request.URL isEqual:expected] || ![web.URL isEqual:expected]) return;
 
     NSDictionary *body = message.body;
+    if (voiceCall) {
+        if (![host isPluginActive:@"companion.voice"] || ![body isKindOfClass:NSDictionary.class]) return;
+        BOOL isChat = [PageIdentifier(expected, port) isEqual:@"chat"];
+        [PetCompanionVoice handle:body web:web isChatAllowed:isChat];
+        return;
+    }
     if (openWork) {
         NSString *view = PageIdentifier(expected, port);
         if (!view || ![host isPluginActive:@CHONKYFISH_PLUGIN_WORK] || ![body isKindOfClass:NSDictionary.class]) return;
@@ -299,8 +321,11 @@ void PetClosePages(void) {
         [NSNotificationCenter.defaultCenter removeObserver:LocaleObserver];
         LocaleObserver = nil;
     }
+    [PetCompanionVoice stop];
+    PetCompanionVoice = nil;
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"desktopPlugins"];
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"openWork"];
+    [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"companionVoice"];
     [PanelWelcome detach:CompanionWeb.configuration.userContentController];
     [PanelWelcome clearPreStageForWindow:HomeWindow];
     CompanionWeb.navigationDelegate = nil;
@@ -319,6 +344,10 @@ static void openHome(NSInteger port, BOOL plugins, BOOL preferChat) {
         }
         if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK]) {
             [config.userContentController addScriptMessageHandler:bridge name:@"openWork"];
+        }
+        if ([PetHostProcess.shared isPluginActive:@"companion.voice"]) {
+            PetCompanionVoice = [CompanionVoice new];
+            [config.userContentController addScriptMessageHandler:bridge name:@"companionVoice"];
         }
         [PanelAppearance configure:config window:PetPanelWindow()];
         [PanelAppearance installScript:config.userContentController];

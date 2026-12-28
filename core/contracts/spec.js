@@ -617,6 +617,7 @@ export const DESKTOP = Object.freeze({
     storage: '/desktop/storage',
     locale: '/desktop/locale',
     runtime: '/runtime.js',
+    companionBundle: '/desktop/companion-bundle.js',
     voiceBundle: '/desktop/voice-bundle.js',
     turn: '/desktop/turn',
     chat: '/desktop/chat',
@@ -634,6 +635,12 @@ export const DESKTOP = Object.freeze({
   }),
   chat: Object.freeze({
     context: Object.freeze({ defaultWindow: 128000, reserveTokens: 16384, keepRecentTokens: 20000 }),
+    codex: Object.freeze({
+      stepTimeoutMs: 90_000,
+      tempPrefix: 'cf-companion-codex-',
+      schemaFile: 'turn-schema.json',
+      outputFile: 'turn-output.json',
+    }),
     maxToolSteps: 12,
     maxToolResultChars: 16000,
     maxBodyBytes: 64 * 1024,

@@ -25,7 +25,7 @@ import { turnWorkHandoff } from './chat-work.js'
 import { formatHostContext } from './companion/prompt.js'
 import { summarizeHistory } from './chat-compaction.js'
 import { contextBudget, estimateTokens, prefixLength, reachesBudget } from './algorithms/chat-context.js'
-import { runToolLoop, streamCompletion } from '../shared/models/agent-loop.js'
+import { runPiCompletion, runPiDirectTurn } from './pi-direct.js'
 import { isSafeReportText } from './algorithms/work-report.js'
 
 const VERSION = 1
@@ -360,9 +360,12 @@ export function createDesktopRegistry({ logger, notice = '', readOnly = false } 
  *   sessionFile: string,
  *   registry?: ReturnType<typeof createDesktopRegistry>,
  *   getProvider: () => ({ baseUrl: string, apiKey?: string, model: string } | null),
+ *   getCodex?: () => ({ available: () => Promise<boolean>, run: (turn: object) => Promise<{ text?: string, steps?: number }>, close?: () => Promise<void> | void } | null),
  *   systemPrompt?: () => string,
- *   fallbackSend?: (text: string, options: {signal: AbortSignal}) => Promise<{ text: string }>, // 没配模型时（如 Pi）
+ *   fallbackSend?: (text: string, options: {signal: AbortSignal}) => Promise<{ text: string }>, // 没配模型时（旧全权限 Pi 兼容，仅测试/兼容注入）
  *   sendTurn?: (text: string, options: {signal: AbortSignal}) => Promise<{ text: string }>,     // 测试注入：整轮替换
+ *   executeTurn?: (turn: object) => Promise<{ text?: string, steps?: number }>,                 // 单轮执行器接点（默认经 Pi SDK；后续 CLI 复用）
+ *   loadPiSdk?: () => Promise<{ runAgentLoop: Function, streamSimple: Function }>,              // 可选 Pi SDK 加载注入
  *   logger?: { warn?: Function },
  *   fetchImpl?: typeof fetch,
  *   notice?: string,
@@ -372,6 +375,7 @@ export function createDesktopRegistry({ logger, notice = '', readOnly = false } 
 export function createFishRuntime({
   sessionFile,
   getProvider,
+  getCodex,
   systemPrompt = () => '',
   assemblePrompt,
   desktopName = 'macOS',
@@ -380,6 +384,8 @@ export function createFishRuntime({
   workHandoff,
   getEpisodes,
   sendTurn,
+  executeTurn,
+  loadPiSdk,
   logger,
   fetchImpl,
   registry: suppliedRegistry,
@@ -401,6 +407,74 @@ export function createFishRuntime({
   const detach = registry.bindSession(() => ({ sessionId: session.sessionId, epoch: session.epoch }))
   let closing = null
   let activeTurn = null
+  let codexProbeState = { adapter: null, available: false, probed: false, promise: null }
+  let codexProbeTimer = null
+
+  function activeCodexAdapter() {
+    if (readOnly || closing) return null
+    try {
+      const adapter = getCodex?.()
+      return adapter && typeof adapter.run === 'function' && typeof adapter.available === 'function' ? adapter : null
+    } catch {
+      return null
+    }
+  }
+
+  function probeCodex() {
+    const adapter = activeCodexAdapter()
+    if (!adapter) {
+      if (codexProbeState.adapter || codexProbeState.available) {
+        codexProbeState = { adapter: null, available: false, probed: false, promise: null }
+      }
+      return Promise.resolve(false)
+    }
+    if (codexProbeState.adapter === adapter) {
+      if (codexProbeState.promise) return codexProbeState.promise
+      if (codexProbeState.probed) return Promise.resolve(codexProbeState.available)
+    }
+    const previousAvailable = codexProbeState.adapter === adapter ? codexProbeState.available : false
+    const state = { adapter, available: false, probed: false, promise: null }
+    codexProbeState = state
+    state.promise = Promise.resolve()
+      .then(() => adapter.available())
+      .then(result => result === true, () => false)
+      .then(ok => {
+        if (codexProbeState !== state) return false
+        state.promise = null
+        state.probed = true
+        state.available = ok && !closing && activeCodexAdapter() === adapter
+        if (!closing && state.available !== previousAvailable) changed()
+        return state.available
+      })
+    return state.promise
+  }
+
+  function availableExecutors() {
+    const adapter = activeCodexAdapter()
+    if (!adapter) return ['pi']
+    if (codexProbeState.adapter === adapter && codexProbeState.available) {
+      return ['pi', 'codex']
+    }
+    if (codexProbeState.adapter !== adapter || (!codexProbeState.probed && !codexProbeState.promise)) {
+      if (!codexProbeTimer && !closing) {
+        codexProbeTimer = setImmediate(() => {
+          codexProbeTimer = null
+          if (!closing) void probeCodex()
+        })
+      }
+    }
+    return ['pi']
+  }
+
+  function validateTarget(options = {}) {
+    if (options?.sessionId !== undefined && options.sessionId !== session.sessionId) {
+      return { ok: false, status: 409, code: 'STALE_SESSION', error: 'STALE_SESSION', message: '会话已变更，请刷新后重试。' }
+    }
+    if (options?.epoch !== undefined && String(options.epoch) !== String(session.epoch)) {
+      return { ok: false, status: 409, code: 'STALE_EPOCH', error: 'STALE_EPOCH', message: '对话已重置，请刷新后重试。' }
+    }
+    return null
+  }
 
   function warn(...args) {
     try { logger?.warn?.(...args) } catch { /* best effort */ }
@@ -505,8 +579,35 @@ export function createFishRuntime({
     return formatHostContext({ desktopName, startedAt, toolNames: names })
   }
 
+  function visibleCodexMessages(entry, memory, handoff) {
+    const end = session.entries.indexOf(entry)
+    const resident = memory.residentSummary
+    const hostContext = desktopNotes(memory, undefined, handoff)
+    const workInstructions = handoff?.definitions?.length ? handoff.instructions : ''
+    const system = assemblePrompt
+      ? assemblePrompt({ tools: memory.definitions, residentText: resident?.text || '', hostContext, workInstructions })
+      : [systemPrompt(memory.definitions), resident?.text || '', hostContext, workInstructions].filter(Boolean).join('\n\n')
+    const history = session.entries
+      .slice(0, end)
+      .filter(item =>
+        (item.role === 'user' || item.role === 'assistant') &&
+        item.visible === true &&
+        !item.source &&
+        !item.error &&
+        !item.implicitMemory &&
+        !hasToolCalls(item))
+      .map(item => ({ role: item.role, content: item.role === 'assistant' ? sanitizeAssistantText(textOf(item.content)) : textOf(item.content) }))
+      .filter(item => item.content)
+    return [
+      ...(system ? [{ role: 'system', content: system }] : []),
+      ...history,
+      { role: 'user', content: textOf(entry.content) },
+    ]
+  }
+
   async function runTurn(signal, job) {
     const { source, entry } = job
+    const executor = job.executor || 'pi'
     const episodes = !source && getEpisodes?.()
     const active = episodes?.enabled?.() ? episodes : null
     if (active?.ownerId) entry.memoryOwner = active.ownerId
@@ -521,77 +622,24 @@ export function createFishRuntime({
       : turnWorkHandoff({})
     job.handoff = handoff
     job.ownerVisible = false
-    const provider = !sendTurn && getProvider?.()
-    if (!provider) {
-      const send = sendTurn || fallbackSend
-      if (!send) throw new Error('尚未配置模型：请先在「模型厂商」配置 API Key 与模型。')
-      const result = await send(textOf(entry.content), {
-        signal, sessionId: job.epoch, memory, workHandoff: handoff, desktopName,
-        onCompaction: reason => {
-          if (!signal.aborted) notifyCompaction(job, 'pi', reason)
-        },
-      })
-      signal.throwIfAborted()
-      entry.completed = true
-      const text = String(result?.text || '')
-      job.ownerVisible = Boolean(sanitizeAssistantText(text))
-      append({ role: 'assistant', content: text, visible: true })
-      return
-    }
     const definitions = () => [
       ...tools.definitions().filter(tool => !memory.owns(tool.function.name) && !handoff.owns(tool.function.name)),
       ...memory.definitions,
       ...handoff.definitions,
     ]
-    const context = modelMessages(entry, memory, handoff)
-    const budget = contextBudget(provider, limits.context)
-    const identity = JSON.stringify([provider.id, provider.model])
-    streaming = ''
-    let stepHasToolCalls = false
-    await runToolLoop({
-      baseUrl: provider.baseUrl,
-      apiKey: provider.apiKey,
-      model: provider.model,
-      messages: context.messages,
-      contextPolicy: {
-        due(messages, definitions) {
-          const sample = session.usage?.identity === identity ? session.usage : null
-          return reachesBudget(messages, definitions, budget, sample)
-        },
-        observe(messages, definitions, tokens) {
-          if (!signal.aborted) session.usage = { identity, tokens, estimate: estimateTokens({ messages, tools: definitions }) }
-        },
-        async compact(reason) {
-          const count = prefixLength(context.prefix, reason === 'threshold' ? budget.recent : 0)
-          const throughId = context.prefix[count - 1]?.id
-          if (!throughId) return null
-          signal.throwIfAborted()
-          notifyCompaction(job, 'direct', reason)
-          const history = repairToolPairs(context.prefix.slice(0, count).filter(item => !item.implicitMemory).map(toModelMessage))
-          if (context.previous) history.unshift(context.previous)
-          const summary = await summarizeHistory(history, {
-            baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.model, fetchImpl, signal,
-          })
-          signal.throwIfAborted()
-          session.compaction = { throughId, summary }
-          delete session.usage
-          persist()
-          return modelMessages(entry, memory, handoff).messages
-        },
+    const executeAuthorizedTool = call => {
+      signal.throwIfAborted()
+      if (handoff.owns(call.name)) {
+        try { return handoff.execute(call.name, JSON.parse(call.arguments || '{}')) }
+        catch { return { ok: false, error: { code: 'INVALID_ARGUMENTS', message: '工具参数不是合法 JSON。' } } }
+      }
+      if (!memory.owns(call.name)) return tools.execute(call.name, call.arguments, { callId: call.id, signal, source })
+      try { return memory.execute(call.name, JSON.parse(call.arguments)) } catch { return [] }
+    }
+    const baseCallbacks = {
+      onCompaction: (reason, driver = executor) => {
+        if (!signal.aborted) notifyCompaction(job, driver, reason)
       },
-      tools: definitions(), refreshTools: definitions,
-      executeTool: call => {
-        signal.throwIfAborted()
-        if (handoff.owns(call.name)) {
-          try { return handoff.execute(call.name, JSON.parse(call.arguments || '{}')) }
-          catch { return { ok: false, error: { code: 'INVALID_ARGUMENTS', message: '工具参数不是合法 JSON。' } } }
-        }
-        if (!memory.owns(call.name)) return tools.execute(call.name, call.arguments, { callId: call.id, signal, source })
-        try { return memory.execute(call.name, JSON.parse(call.arguments)) } catch { return [] }
-      },
-      maxSteps: limits.maxToolSteps,
-      fetchImpl,
-      signal,
       onDelta: (_chunk, full) => {
         if (signal.aborted || stepHasToolCalls) return
         const next = sanitizeAssistantText(full, { streaming: true })
@@ -622,7 +670,101 @@ export function createFishRuntime({
         if (visible) job.ownerVisible = true
         append({ ...message, visible })
       },
-    })
+    }
+    streaming = ''
+    let stepHasToolCalls = false
+
+    // Codex CLI path: locked executor, never falls back to Pi, never reads hidden tool/internal entries.
+    if (!sendTurn && executor === 'codex') {
+      const codex = job.codex || activeCodexAdapter()
+      if (!codex || activeCodexAdapter() !== codex) {
+        throw Object.assign(new Error('Codex CLI 已停用或撤权，未发送本次消息。'), { code: 'CODEX_DISABLED' })
+      }
+      const codexMessages = visibleCodexMessages(entry, memory, handoff)
+      await codex.run({
+        sessionId: session.sessionId,
+        epoch: job.epoch,
+        entry,
+        source: source || null,
+        executor: 'codex',
+        messages: codexMessages,
+        tools: definitions(),
+        refreshTools: definitions,
+        executeTool: executeAuthorizedTool,
+        maxSteps: limits.maxToolSteps,
+        signal,
+        ...baseCallbacks,
+      })
+      return
+    }
+
+    const provider = !sendTurn && (job.provider !== undefined ? job.provider : getProvider?.())
+    if (!provider) {
+      const send = sendTurn || fallbackSend
+      if (!send) {
+        throw Object.assign(new Error('尚未配置模型：请先在「模型厂商」配置 API Key 与模型。'), { code: 'MODEL_NOT_CONFIGURED' })
+      }
+      const result = await send(textOf(entry.content), {
+        signal, sessionId: job.epoch, memory, workHandoff: handoff, desktopName,
+        onCompaction: reason => {
+          if (!signal.aborted) notifyCompaction(job, 'pi', reason)
+        },
+      })
+      signal.throwIfAborted()
+      entry.completed = true
+      const text = String(result?.text || '')
+      job.ownerVisible = Boolean(sanitizeAssistantText(text))
+      append({ role: 'assistant', content: text, visible: true })
+      return
+    }
+    const context = modelMessages(entry, memory, handoff)
+    const budget = contextBudget(provider, limits.context)
+    const identity = JSON.stringify([provider.id, provider.model])
+    const turnInput = {
+      sessionId: session.sessionId,
+      epoch: job.epoch,
+      entry,
+      source: source || null,
+      executor: 'pi',
+      provider,
+      messages: context.messages,
+      contextPolicy: {
+        due(messages, defs) {
+          const sample = session.usage?.identity === identity ? session.usage : null
+          return reachesBudget(messages, defs, budget, sample)
+        },
+        observe(messages, defs, tokens) {
+          if (!signal.aborted) session.usage = { identity, tokens, estimate: estimateTokens({ messages, tools: defs }) }
+        },
+        async compact(reason) {
+          const count = prefixLength(context.prefix, reason === 'threshold' ? budget.recent : 0)
+          const throughId = context.prefix[count - 1]?.id
+          if (!throughId) return null
+          signal.throwIfAborted()
+          notifyCompaction(job, 'direct', reason)
+          const history = repairToolPairs(context.prefix.slice(0, count).filter(item => !item.implicitMemory).map(toModelMessage))
+          if (context.previous) history.unshift(context.previous)
+          const summary = await summarizeHistory(history, {
+            provider, fetchImpl, signal, loadSdk: loadPiSdk,
+          })
+          signal.throwIfAborted()
+          session.compaction = { throughId, summary }
+          delete session.usage
+          persist()
+          return modelMessages(entry, memory, handoff).messages
+        },
+      },
+      tools: definitions(),
+      refreshTools: definitions,
+      executeTool: executeAuthorizedTool,
+      maxSteps: limits.maxToolSteps,
+      fetchImpl,
+      signal,
+      loadSdk: loadPiSdk,
+      ...baseCallbacks,
+    }
+    const runner = executeTurn || runPiDirectTurn
+    await runner(turnInput)
   }
 
   async function pump() {
@@ -647,7 +789,15 @@ export function createFishRuntime({
         const detail = cause && !reason.includes(String(cause.code || cause.message || ''))
           ? `${reason} (${[cause.code, cause.message].filter(Boolean).join(': ')})`
           : reason
-        status = { phase: 'ready', error: { message: detail } }
+        status = {
+          phase: 'ready',
+          error: {
+            message: detail,
+            ...(caught?.code ? { code: String(caught.code) } : {}),
+            messageId: job.entry.id,
+            executor: job.executor || 'pi',
+          },
+        }
         append({ role: 'assistant', content: `（没连上大脑：${detail}）`, visible: true, error: true })
       }
     } finally {
@@ -671,9 +821,9 @@ export function createFishRuntime({
     for (const job of queue.splice(0)) job.resolve({ ok: false, error })
   }
 
-  function enqueue(source, entry) {
+  function enqueue(source, entry, lock = {}) {
     return new Promise(resolve => {
-      queue.push({ source, resolve, entry, epoch: session.epoch })
+      queue.push({ source, resolve, entry, epoch: session.epoch, ...lock })
       if (!running) activeTurn = pump()
     })
   }
@@ -688,15 +838,66 @@ export function createFishRuntime({
     tools,
     routes,
 
+    /** 按需离线探测指定执行器可用性（仅在已授权启用且非只读时运行）。 */
+    async ensureExecutor(name) {
+      if (name === 'codex') return probeCodex()
+      return name === 'pi'
+    },
+
+    getExecutors() {
+      return availableExecutors()
+    },
+
+    /** 同步校验并受理主人发言，锁定执行器与模型快照，返回用户消息 ID。 */
+    acceptSend(text, options = {}) {
+      if (closing) return { ok: false, status: 503, code: 'CLOSED', error: 'closed', message: '会话已关闭。' }
+      if (readOnly) return { ok: false, status: 409, code: 'READ_ONLY', error: 'read-only', message: '只读模式下不能发送消息。' }
+      const mismatch = validateTarget(options)
+      if (mismatch) return mismatch
+      const value = String(text || '').trim()
+      if (!value) return { ok: false, status: 400, code: 'EMPTY_TEXT', error: 'empty-text', message: '消息不能为空。' }
+
+      const executor = options.executor === undefined ? 'pi' : options.executor
+      if (executor !== 'pi' && executor !== 'codex') {
+        return { ok: false, status: 400, code: 'UNKNOWN_EXECUTOR', error: 'UNKNOWN_EXECUTOR', message: `不支持的执行器：${String(executor)}` }
+      }
+
+      const lock = { executor }
+      if (!sendTurn) {
+        if (executor === 'codex') {
+          const codex = activeCodexAdapter()
+          if (!codex) {
+            return { ok: false, status: 409, code: 'CODEX_DISABLED', error: 'CODEX_DISABLED', message: 'Codex CLI 未启用或未授权，请先在插件管理中启用「桌宠 Codex CLI」。' }
+          }
+          if (codexProbeState.adapter !== codex || !codexProbeState.available) {
+            return { ok: false, status: 409, code: 'CODEX_UNAVAILABLE', error: 'CODEX_UNAVAILABLE', message: 'Codex CLI 当前不可用，请检查本机安装与隔离能力。' }
+          }
+          lock.codex = codex
+        } else {
+          const provider = getProvider?.()
+          if (!provider && !fallbackSend && !executeTurn) {
+            return { ok: false, status: 409, code: 'MODEL_NOT_CONFIGURED', error: 'MODEL_NOT_CONFIGURED', message: '尚未配置模型：请先在「模型厂商」配置 API Key 与模型。' }
+          }
+          lock.provider = provider ? { ...provider } : null
+        }
+      }
+
+      const entry = append({ role: 'user', content: value, visible: true })
+      emit('owner/message', { text: value, messageId: entry.id, epoch: session.epoch, sessionId: session.sessionId }, session)
+      const done = enqueue(null, entry, lock)
+      return { ok: true, messageId: entry.id, sessionId: session.sessionId, epoch: session.epoch, executor, done }
+    },
+
     /** 主人发言。返回整轮完成后的结果。 */
-    async send(text) {
+    async send(text, options = {}) {
       if (closing) return { ok: false, error: 'closed' }
       if (readOnly) return { ok: false, error: 'read-only' }
       const value = String(text || '').trim()
       if (!value) return { ok: false, error: 'empty-text' }
-      const entry = append({ role: 'user', content: value, visible: true })
-      emit('owner/message', { text: value, messageId: entry.id, epoch: session.epoch, sessionId: session.sessionId }, session)
-      return enqueue(null, entry)
+      if (options?.executor === 'codex') await runtime.ensureExecutor('codex')
+      const accepted = runtime.acceptSend(value, options)
+      if (!accepted.ok) return accepted
+      return accepted.done
     },
 
     /**
@@ -775,10 +976,8 @@ export function createFishRuntime({
         const modelSignal = AbortSignal.any([combinedSignal, timeout])
         const provider = !sendTurn && getProvider?.()
         if (provider) {
-          const result = await streamCompletion({
-            baseUrl: provider.baseUrl,
-            apiKey: provider.apiKey,
-            model: provider.model,
+          const result = await runPiCompletion({
+            provider,
             messages: [
               ...(reportSystem ? [{ role: 'system', content: reportSystem }] : []),
               { role: 'user', content: promptText },
@@ -786,6 +985,7 @@ export function createFishRuntime({
             tools: [],
             fetchImpl,
             signal: modelSignal,
+            loadSdk: loadPiSdk,
           })
           const cleaned = sanitizeAssistantText(result?.content || '')
           if (result?.finishReason === 'stop' && (!result.toolCalls || !result.toolCalls.length) && isSafeReportText(cleaned)) {
@@ -836,13 +1036,18 @@ export function createFishRuntime({
       }
     },
 
-    stop() {
+    stop(options = {}) {
+      const mismatch = validateTarget(options)
+      if (mismatch) return mismatch
       try { controller?.abort() } catch { /* already done */ }
+      return { ok: true }
     },
 
-    reset() {
+    reset(options = {}) {
       if (closing) return { ok: false, error: 'closed' }
       if (readOnly) return { ok: false, error: 'read-only' }
+      const mismatch = validateTarget(options)
+      if (mismatch) return mismatch
       runtime.stop()
       rejectQueued('reset')
       if (session.entries.length) {
@@ -850,9 +1055,11 @@ export function createFishRuntime({
         try { writeJsonAtomic(archive, session) } catch (error) { warn('[desktop/runtime] 归档失败', error) }
       }
       session = freshSession()
+      status = { phase: 'ready', error: null }
       persist()
       emit('reset', session)
       changed()
+      return { ok: true, sessionId: session.sessionId, epoch: session.epoch }
     },
 
     isRunning() {
@@ -866,14 +1073,19 @@ export function createFishRuntime({
     /** 页面看到的消息：主人发言与鱼鱼的最终可见回复（排除中间 tool_calls 步骤与泄漏标记）；跑的时候带一条流式草稿。 */
     getMessages() {
       const list = []
-      for (const entry of session.entries) {
+      for (let seq = 0; seq < session.entries.length; seq += 1) {
+        const entry = session.entries[seq]
         if (!entry.visible) continue
         if (entry.role === 'user') {
           list.push({ id: entry.id, role: 'user', text: textOf(entry.content), time: timeLabel(entry.at), at: entry.at })
         } else if (entry.role === 'assistant') {
-          const clean = entry.error ? textOf(entry.content).trim() : visibleAssistantText(entry)
+          const voiceClean = visibleAssistantText(entry)
+          const clean = entry.error ? textOf(entry.content).trim() : voiceClean
           if (!clean) continue
-          list.push({ id: entry.id, role: 'fish', text: clean, time: timeLabel(entry.at), at: entry.at })
+          const message = { id: entry.id, role: 'fish', text: clean, time: timeLabel(entry.at), at: entry.at }
+          // sourceRef.seq is the real session.entries index matching voice.js sessionQuery.
+          if (voiceClean) message.sourceRef = { sessionId: session.sessionId, seq }
+          list.push(message)
         }
       }
       if (running && streaming) list.push({ id: 'streaming', role: 'fish', text: streaming, time: timeLabel(new Date().toISOString()), streaming: true })
@@ -894,6 +1106,7 @@ export function createFishRuntime({
         status: runtime.getStatus(),
         messages: runtime.getMessages(),
         tools: tools.available().map(def => def.name),
+        executors: availableExecutors(),
       }
     },
 
@@ -924,6 +1137,7 @@ export function createFishRuntime({
     close() {
       if (!closing) {
         closing = Promise.resolve().then(async () => {
+          if (codexProbeTimer) { clearImmediate(codexProbeTimer); codexProbeTimer = null }
           runtime.stop()
           rejectQueued('closed')
           await activeTurn
@@ -938,5 +1152,11 @@ export function createFishRuntime({
   }
 
   if (!readOnly && !existsSync(sessionFile)) persist()
+  if (activeCodexAdapter()) {
+    codexProbeTimer = setImmediate(() => {
+      codexProbeTimer = null
+      if (!closing) void probeCodex()
+    })
+  }
   return runtime
 }

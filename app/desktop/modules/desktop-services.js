@@ -91,6 +91,14 @@ export function installViewRouter({ registry, resources, hostMode, isActive, hom
     response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
     response.end(readFileSync(join(root, 'app/dsh/ui/runtime.js')))
   })
+  if (hasView('chat')) route(DESKTOP.routes.companionBundle, async (request, response) => {
+    const code = hostMode.shell?.companionBundle
+      ? await hostMode.shell.companionBundle()
+      : (await import('../ui/companion/build.mjs')).buildCompanionBundle()
+    response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8',
+      'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' })
+    response.end(request.method === 'HEAD' ? undefined : code)
+  })
   route(DESKTOP.routes.page, (request, response) => {
     const url = new URL(request.url, 'http://127.0.0.1')
     const view = url.searchParams.get('view')

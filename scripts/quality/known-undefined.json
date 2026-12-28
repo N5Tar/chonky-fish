@@ -6,11 +6,5 @@
       "replyJson(response, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED' } })",
       "try { replyJson(response, 503, { ok: false, error: { code: 'DIARY_UNAVAILABLE' } }) } catch { /* response already gone */ }"
     ]
-  },
-  "app/desktop/ui/work/markdown/algorithms/t3/markdownHast.ts": {
-    "identifier": "isWindowsDrivePathHref",
-    "lines": [
-      "const value = isWindowsDrivePathHref(url) ? `file:///${url.replaceAll(\"\\\\\", \"/\")}` : url;"
-    ]
   }
 }

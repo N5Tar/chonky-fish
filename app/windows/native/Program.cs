@@ -19,6 +19,7 @@ internal sealed partial class Program : Application
     private const uint Continuous = 0x80000000, SystemRequired = 1;
 
     private bool smoke, exiting, startWorkbench;
+    private string? coldSwitch;
     private string home = "";
     private DirectoryInfo? scratch;
     private Forms.NotifyIcon? tray;
@@ -46,10 +47,17 @@ internal sealed partial class Program : Application
         if (args is ["--jev-probe"]) return JevWorker.Probe();
         if (args is ["--jev-worker", var directory]) return JevWorker.Run(directory, false);
         if (args is ["--jev-worker", var gpuDir, "gpu"]) return JevWorker.Run(gpuDir, true);
+        string? coldSwitch = args switch
+        {
+            ["--smoke-cold-switch=work"] => "work",
+            ["--smoke-cold-switch=companion"] => "companion",
+            _ => null
+        };
         var app = new Program
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown,
-            smoke = args is ["--smoke-test"],
+            smoke = args is ["--smoke-test"] || coldSwitch != null,
+            coldSwitch = coldSwitch,
             startWorkbench = args is ["--workbench"]
         };
         if (args is ["--visual-preview"])
@@ -69,6 +77,7 @@ internal sealed partial class Program : Application
 
     private async Task Start()
     {
+        bool verifyAllPages = smoke && coldSwitch == null;
         try
         {
             var config = ShellConfig.Load();
@@ -107,14 +116,43 @@ internal sealed partial class Program : Application
             var webData = Path.Join(home, config.WebDataDir);
             if (new DirectoryInfo(webData).LinkTarget != null) throw new InvalidDataException("浏览器资料目录不可用。");
             if (host.Has("appearance")) appearance = new Appearance(config.Appearance, home, smoke);
-            welcome = new Welcome(config.Welcome, home, smoke, startWorkbench && host.Has("work"),
+            if (coldSwitch != null)
+            {
+                var welcomeDir = home;
+                foreach (var part in config.Welcome.Directory.Split('/')) welcomeDir = Path.Join(welcomeDir, part);
+                Directory.CreateDirectory(welcomeDir);
+                File.WriteAllText(Path.Join(welcomeDir, config.Welcome.State),
+                    JsonSerializer.Serialize(new { schema = config.Welcome.Schema, completed = true, surface = coldSwitch }));
+            }
+            welcome = new Welcome(config.Welcome, home, verifyAllPages, startWorkbench && host.Has("work"),
                 () => host.Has("work"), () => host.CurrentLocale, OpenWorkspace);
-            bool openWorkOnLaunch = !smoke && host.Has("work") &&
+            bool openWorkOnLaunch = !verifyAllPages && host.Has("work") &&
                 (startWorkbench || !welcome.Completed || welcome.LastSurface == "work");
-            panel = new Panel(host, OpenWorkspace, appearance, welcome, smoke);
+            panel = new Panel(host, OpenWorkspace, appearance, welcome, smoke, coldSwitch != null);
             MainWindow = panel;
-            await panel.Initialize(webData, smoke, openWorkOnLaunch).WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));
+            await panel.Initialize(webData, verifyAllPages, openWorkOnLaunch).WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));
             if (exiting) return;
+            if (coldSwitch != null)
+            {
+                if (!host.Has("work")) throw new InvalidDataException("工作台插件未激活。");
+                if (openWorkOnLaunch != (coldSwitch == "work")) throw new InvalidDataException("未恢复上次打开的页面。");
+                if (openWorkOnLaunch)
+                {
+                    if (!panel.IsDeferredSource) throw new InvalidDataException("Expected deferred companion navigation on cold start to work.");
+                    OpenWorkspace();
+                }
+                else
+                {
+                    await panel.VerifyCompanionColdAsync(false);
+                    for (int i = 0; workspace == null && i < 100; i++) await Task.Delay(50);
+                }
+                if (workspace == null) throw new InvalidDataException("Workbench did not open.");
+                await workspace.SmokeColdSwitchAsync(panel, coldSwitch);
+                if (welcome.LastSurface != "work") throw new InvalidDataException($"Expected last surface work, got {welcome.LastSurface}.");
+                Console.WriteLine($"Cold-switch smoke ({coldSwitch}) OK");
+                await Quit();
+                return;
+            }
             if (host.Has("avatar"))
             {
                 if (host.Has("quickChat"))
@@ -512,7 +550,9 @@ internal sealed partial class Program : Application
                 }
             }
             if (Directory.Exists(scratch.FullName)) { failed = true; Console.WriteLine("Temporary profile still in use."); }
-            Console.WriteLine(failed ? "Windows smoke test FAILED" : "Windows smoke test OK, shutdown acknowledged");
+            Console.WriteLine(failed
+                ? (coldSwitch != null ? $"Windows cold-switch smoke ({coldSwitch}) FAILED" : "Windows smoke test FAILED")
+                : (coldSwitch != null ? $"Windows cold-switch smoke ({coldSwitch}) OK, shutdown acknowledged" : "Windows smoke test OK, shutdown acknowledged"));
         }
         Shutdown(failed ? 1 : 0);
     }

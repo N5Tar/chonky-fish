@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { getActiveProvider } from '../../shared/models/store.js'
 import { createPiHost } from '../pi-host.js'
+import { createCompanionCodex } from '../companion/codex.js'
 import { buildCompanionPrompt } from '../companion/prompt.js'
 import { createFishRuntime } from '../fish-runtime.js'
 import { turnWorkHandoff } from '../chat-work.js'
@@ -157,12 +158,12 @@ function persona({ resources, isActive }) {
 }
 
 async function chatPlugin({ runtime, logger, notice, peer, desktopDir, hostMode, createChatRuntime }) {
-  const driver = peer('companion.pi')
   const chat = createChatRuntime({
     logger, notice,
     desktopName: hostMode?.shell?.name,
     sessionFile: join(desktopDir, DESKTOP.files.session),
     getProvider: () => peer('connections.models')?.getProvider(),
+    getCodex: () => peer('companion.codex'),
     assemblePrompt: ({ tools, residentText, hostContext, workInstructions }) => buildCompanionPrompt({
       personaContext: peer('companion.persona'),
       tools,
@@ -170,10 +171,10 @@ async function chatPlugin({ runtime, logger, notice, peer, desktopDir, hostMode,
       hostContext,
       workInstructions,
     }),
-    fallbackSend: driver ? (text, options) => driver.send(text, options) : undefined,
   })
   try {
-    registerChatRoutes({ ...chat, routes: runtime.routes })
+    // Pass runtime directly (not { ...chat }) so sessionId / epoch getters stay live.
+    registerChatRoutes(chat, { routes: runtime.routes })
     return chat
   } catch (error) {
     await chat.close()
@@ -217,8 +218,10 @@ export const desktopPlugins = [
   plugin('companion.pi', 'Pi 全权限兼容驱动', ['full-access', 'process'], ({ peer, desktopDir }) =>
     createPiHost({ sessionDir: join(desktopDir, DESKTOP.files.piSessions), personaContext: peer('companion.persona') }),
     { requires: ['companion.persona', 'connections.models'], writeOnly: true, defaultEnabled: false }),
+  plugin('companion.codex', '桌宠 Codex CLI', ['process', 'network', 'models.use'], () => createCompanionCodex(),
+    { requires: ['connections.models'], writeOnly: true, defaultEnabled: false }),
   plugin('companion.chat', '悄悄话', ['routes', 'session.write', 'models.use'], chatPlugin,
-    { requires: ['companion.persona'], optional: ['connections.models', 'companion.pi'], views: ['chat'] }),
+    { requires: ['companion.persona'], optional: ['connections.models', 'companion.codex'], views: ['chat'] }),
   plugin('companion.tools', '内置工具', ['tools', 'full-access', 'process', 'network'], feature(installTools),
     { requires: chat, writeOnly: true }),
   plugin('companion.mcp-tools', 'MCP 工具', ['tools', 'events', 'network', 'process'], feature(installMcpTools),

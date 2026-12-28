@@ -1,4 +1,3 @@
-#draftBox { position: relative; }
 #draftBox.dragging { outline: 2px dashed var(--cf-accent); outline-offset: 5px; border-radius: var(--cf-radius-md); }
 #voiceLevel { color: var(--cf-accent); min-width: 0; flex: 1; height: 24px; }
 #voiceLevel:not([hidden]) ~ #modelPicker { display: none; }
@@ -8,8 +7,6 @@
 #dictate[aria-busy="true"] span { width: 15px; height: 15px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: transcribing 1s linear infinite; }
 @keyframes transcribing { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { #dictate[aria-busy="true"] span { animation: none; } }
-#composerNotice { margin: 0 4px 6px; font-size: 12px; color: var(--cf-accent); max-height: 8vh; overflow: auto; overflow-wrap: anywhere; user-select: text; }
-#composerNotice.problem { color: var(--cf-danger); }
 #modelIcon img { width: 16px; height: 16px; }
 @container (min-width: 460px) {
   #effortGlyph[data-label] i { display: none; }
