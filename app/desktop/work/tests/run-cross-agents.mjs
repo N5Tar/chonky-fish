@@ -158,8 +158,8 @@ test('FishAgent guide and --help flags are offline and match the bundled skill',
     assert.equal(result.code, 0, `${argv.join(' ')}: ${result.stderr}`)
     assert.equal(result.stdout, shellInstructions(skill))
   }
-  assert.match(skill, /models/)
-  assert.match(skill, /spawn/)
+  assert.match(skill, /默认按角色派发，无需用户明说委派/)
+  assert.match(skill, /单个已绑定角色.*spawn.*无需先查 .*guide.*models/)
   assert.match(skill, /不要 sleep 或轮询/)
   if (process.platform === 'win32') assert.match(shellInstructions(skill), /\$env:CHONKYFISH_AGENT/)
 })
@@ -241,6 +241,9 @@ test('agent bridge routes a role, stores child output, truncates reads, hands of
   const instructions = f.bridge.instructions('codex.lab', 'gpt-5.4')
   assert.match(instructions, /<fish_agents>/)
   assert.match(instructions, /ui · UI 与前端 · 界面工作/)
+  assert.match(instructions, /独立 UI.*默认按匹配的 role 派发，无需用户明说委派/)
+  assert.match(instructions, /单文件几行的小改.*主会话处理/)
+  assert.match(instructions, /spawn '{"role":"ui"/)
   assert.doesNotMatch(instructions, /gemini-2\.5-pro|used 83%|Current host CLI:/)
   assert.match(instructions, /继续同一任务时用 send 联系原子智能体/)
 
@@ -289,7 +292,8 @@ test('agent bridge keeps the no-role local-first guidance and provider spawn pat
   const f = await bridgeFixture(t, agent)
   f.db.prepare('DELETE FROM agentRole').run()
   const instructions = f.bridge.instructions('codex', 'gpt-5.4')
-  assert.match(instructions, /尚未配置已授权角色/)
+  assert.match(instructions, /尚未配置已授权角色.*普通任务由主会话处理.*provider/)
+  assert.doesNotMatch(instructions, /默认按匹配的 role 派发|"role":/)
   assert.doesNotMatch(instructions, /gemini-2\.5-pro|used 83%|Current host CLI:/)
 })
 
@@ -300,6 +304,7 @@ test('same-provider review role spawns and resumes through the real agent socket
   f.db.prepare(`UPDATE agentRole SET id='review',title='代码审查',providerId='codex.lab',model='gpt-5.4',effort=''
     WHERE id='ui'`).run()
   assert.doesNotMatch(f.bridge.instructions('codex.lab', 'gpt-5.4'), /Current host CLI: codex\.lab/)
+  assert.match(f.bridge.instructions('codex.lab', 'gpt-5.4'), /review 角色独立只读审查/)
 
   const spawned = await f.call('spawn', { role: 'review', title: '独立审查', prompt: 'Review the current changes read-only.' })
   assert.equal(spawned.status, 'running')
@@ -512,6 +517,29 @@ test('FishAgent models lists valid IDs, resolves unambiguous display names, and 
   assert.match(builtIn, /CHONKYFISH_AGENT/)
   assert.equal(DESKTOP.work.crossAgents.timeoutMs, undefined)
   assert.ok(DESKTOP.work.crossAgents.ipcTimeoutMs > 0)
+})
+
+test('main workflow explains domain terms and aligns on a verifiable goal before routing', () => {
+  const workflow = workbenchInstructions()
+  const start = workflow.indexOf('**Find the goal.')
+  const routing = workflow.indexOf('**Choose who acts')
+  assert.ok(start >= 0 && routing > start)
+  const goal = workflow.slice(start, routing)
+  assert.match(goal, /domain term.*plain sentence.*user's language/)
+  assert.match(goal, /first principles.*smallest independently verifiable outcome/)
+  assert.match(goal, /inferred motives as assumptions/)
+  assert.match(goal, /in your own words.*observable result/)
+  assert.match(goal, /one focused question.*proceed without waiting for confirmation/)
+  assert.match(workflow.slice(routing), /original request, the underlying goal and its acceptance checks/)
+})
+
+test('main workflow routes confirmed plans before implementation and verifies delegated results', () => {
+  const workflow = workbenchInstructions()
+  assert.match(workflow, /Recheck .*<fish_agents>.*every turn.*short reply/)
+  assert.match(workflow, /matching bound roles by default, without requiring delegation wording/)
+  assert.match(workflow, /one bound role.*spawn.*directly/)
+  assert.match(workflow, /independent, read-only review/)
+  assert.match(workflow, /Check each result's status, scope and evidence/)
 })
 
 test('workbench renders host-specific instructions without caching project data', () => {

@@ -137,15 +137,19 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
   function instructions() {
     if (!runner.background()) return ''
     const roles = configuredRoster()
-    const spawnExample = roles.length
-      ? `{"role":"${roles[0].id}","title":"...","prompt":"..."}`
-      : `{"role":"...","title":"...","prompt":"..."}`
-    return shellInstructions(['<fish_agents>', 'The main session coordinates work and may delegate matching subtasks to bound roles through "$CHONKYFISH_AGENT" (guide, models, roles, spawn, send, read, stop).',
+    const routing = roles.length ? [
       '团队成员：',
-      ...(roles.length ? roles.map(r => `- ${r.id} · ${r.title} · ${r.whenToUse}`)
-        : ['尚未配置已授权角色；需要执行器信息时按需查询 models。']),
-      '按职责通过 role 派发；用户要求审查当前改动时，按已配置的 review 职责安排独立只读审查。继续同一任务时用 send 联系原子智能体。',
-      `Spawn: "$CHONKYFISH_AGENT" spawn '${spawnExample}'`, '</fish_agents>'].join('\n'))
+      ...roles.map(r => `- ${r.id} · ${r.title} · ${r.whenToUse}`),
+      '每轮动手前按完整任务匹配职责，方案确认后也要重新判断。功能实现、多文件改动、独立 UI、批量检索等实质任务默认按匹配的 role 派发，无需用户明说委派。用工作台派发，不用宿主内置子智能体。',
+      '问答、方案讨论、例行自查、单文件几行的小改及无匹配职责的工作由主会话处理。用户要求审查当前改动时交给已配置的 review 角色独立只读审查。遵循用户指定的执行方式或不委派要求。',
+      `单角色直接派发示例： "$CHONKYFISH_AGENT" spawn '{"role":"${roles[0].id}","title":"...","prompt":"..."}'`,
+    ] : [
+      '尚未配置已授权角色，普通任务由主会话处理。仅当用户指定执行器或独立并行有明确收益时，查询 models 并用可用的 provider 派发。',
+    ]
+    return shellInstructions(['<fish_agents>', '主会话负责分工和验收。"$CHONKYFISH_AGENT" (guide, models, roles, spawn, send, read, stop)',
+      ...routing,
+      '继续同一任务时用 send 联系原子智能体。派发成功后结束本轮，唤醒后核对结果与证据，再整合交付。',
+      '</fish_agents>'].join('\n'))
   }
 
   function getLatest(agentId) {
