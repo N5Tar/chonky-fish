@@ -3,6 +3,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
+import { residentSearchRecords } from '../../../../core/modules/memory/algorithms/resident-format.js'
+import { projectResidentId, readResidentCollections } from '../../../shared/storage/memory/resident.js'
 import { searchEpisodes } from '../../../../core/modules/memory/episode-tools.js'
 import { inspectPrivateDatabase } from '../../../shared/platform/private-fs.js'
 import { readEpisodeCollections } from '../../../shared/storage/memory/episodes.js'
@@ -10,10 +12,13 @@ import { redactSecrets } from '../../../shared/adapters/memory/algorithms/redact
 import { memoryPage } from './algorithms/memory-page.js'
 
 export function workSources(db, projectId = null) {
-  return db.prepare(`SELECT s.id, t.projectId, p.name AS project, p.scratch, t.id AS threadId, t.title AS thread FROM episodeStream s
+  const projects = db.prepare(`SELECT id AS projectId, name AS project, scratch FROM project
+    WHERE (? IS NULL OR id=?) AND (SELECT useMemories FROM settings)=1 ORDER BY id`).all(projectId, projectId)
+  const streams = db.prepare(`SELECT s.id, t.projectId, p.name AS project, p.scratch, t.id AS threadId, t.title AS thread FROM episodeStream s
     JOIN thread t ON t.id=s.threadId JOIN project p ON p.id=t.projectId
     WHERE t.memoryMode='enabled' AND (? IS NULL OR t.projectId=?)
     AND (SELECT useMemories FROM settings)=1 ORDER BY t.updatedAt DESC, t.id`).all(projectId, projectId)
+  return [...streams, ...projects.map(row => ({ ...row, id: projectResidentId(row.projectId) }))]
 }
 
 function readWorkRows(directory, projectId) {
@@ -27,7 +32,15 @@ function readWorkRows(directory, projectId) {
     db.exec(`PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=${EPISODES.busyMs}`)
     if (db.prepare('PRAGMA user_version').get().user_version !== DESKTOP.work.schema) return []
     const sources = workSources(db, projectId)
-    const rows = readEpisodeCollections({ paths: { home }, work: true }, sources.map(row => row.id))
+    const resources = { paths: { home }, work: true }
+    const rows = readEpisodeCollections(resources, sources.filter(row => row.threadId).map(row => row.id))
+    const docs = readResidentCollections(resources, sources.filter(row => !row.threadId).map(row => row.id))
+    for (const [ownerId, doc] of docs) {
+      for (const record of residentSearchRecords(doc)) {
+        const entry = doc[record.zone].find(item => item.id === record.id)
+        rows.push({ ownerId, record, entry })
+      }
+    }
     const current = new Map(workSources(db, projectId).map((row, index) => [row.id, { ...row, index }]))
     checkIdentity()
     return rows.filter(row => current.has(row.ownerId)).map(row => ({ ...row, source: current.get(row.ownerId) }))
@@ -36,7 +49,7 @@ function readWorkRows(directory, projectId) {
 
 export function readWorkEpisodes(directory, query, projectId) {
   const records = readWorkRows(directory, projectId).map(({ record, ownerId, generation, source }) => ({
-    ...record, source: 'workbench', project: redactSecrets(source.project).slice(0, EPISODES.maxQuery), ownerId, generation,
+    zone: 'episodes', ...record, source: 'workbench', project: source.scratch ? '无项目' : redactSecrets(source.project).slice(0, EPISODES.maxQuery), ownerId, generation,
   }))
   return searchEpisodes(records, query)
 }
@@ -72,8 +85,8 @@ export function companionWorkSearch(directory, { enabled }) {
     return async query => {
       if (!enabled() || typeof query !== 'string' || !query.trim() || query.length > EPISODES.maxQuery) return []
       const hits = await searchWorkEpisodes(directory, { subject: query.trim() })
-      return enabled() ? hits.map(({ source, project, topic, action, date, body, place, person, sourceRole, kind, confirmation }) =>
-        ({ source, project, topic, action, date, place, person, excerpt: body,
+      return enabled() ? hits.map(({ source, project, zone, topic, action, date, body, place, person, sourceRole, kind, confirmation }) =>
+        ({ source, project, zone, topic, action, date, place, person, excerpt: body,
           ...(sourceRole && { sourceRole }), ...(kind && { kind }), ...(confirmation && { confirmed: true }) })) : []
     }
   }

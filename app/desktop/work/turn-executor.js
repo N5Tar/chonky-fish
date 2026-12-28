@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { workAttachments, workCua, workDetails, workVisual, workAutomation, workIssues, workMcp, workTasks, workMemories } from './manifest.js'
 import { launchCli, verifiedIdentity } from './cli.js'
+import { isNativeCommand } from './algorithms/composer.js'
 import { runTurn } from './protocol/index.js'
 import { SessionTransport } from './protocol/rpc.js'
 import { createAgentBridge } from './agent-bridge.js'
@@ -201,7 +202,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       const reused = Boolean(entry)
       if (!entry) {
         const cli = launch(provider, cwd, signal, environment, runtime)
-        entry = { ...entry, agent, cli, identity, instanceId: options.instanceId ?? provider, environment, wait, issue, task:taskTool, panel:panelTool, memory:memoryTool,
+        entry = { memoryFingerprint: '', agent, cli, identity, instanceId: options.instanceId ?? provider, environment, wait, issue, task:taskTool, panel:panelTool, memory:memoryTool,
           transport: new SessionTransport(cli.child, provider) }
       }
       const { cli, transport } = entry
@@ -216,11 +217,33 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       panelTool?.bind({ threadId, projectId: options.agentContext?.projectId ?? project.id, turnId: options.turnId, signal }, options.panelCommand)
       const allowMemory = memoryTool && typeof options.memoryCommand === 'function'
       if (allowMemory) memoryTool.bind({ threadId, projectId: options.agentContext?.projectId ?? project.id, turnId: options.turnId, signal }, options.memoryCommand)
+      const syncMemory = !options.subagent && !isNativeCommand(turn.text) && (allowMemory || options.resident)
+      const memoryGuide = allowMemory ? shellInstructions(memoryInstructions) : ''
+      function baseline() {
+        const summary = options.resident?.()
+        if (options.resident && !summary) return
+        const residentText = summary?.text ?? ''
+        return {
+          memoryInstructions: [memoryGuide, residentText].filter(Boolean).join('\n\n'),
+          memoryGuide, residentText, fingerprint: summary?.fingerprint ?? '',
+        }
+      }
+      // Read after CLI setup. A thread may have been disabled while the provider connected.
+      const fresh = !turn.sessionId && !transport.session
+      function prepareMemory() {
+        const snapshot = baseline()
+        if (!snapshot) return {}
+        const previous = entry.memoryFingerprint
+        entry.memoryFingerprint = snapshot.fingerprint
+        if (fresh || previous == null) return { ...snapshot, injectMemory: true }
+        if (previous === snapshot.fingerprint) return {}
+        return { memoryUpdate: snapshot.residentText || '常驻记忆已清空，请忽略此前的常驻记忆。' }
+      }
       const result = await runTurn({ ...turn, mcpServers, child: cli.child, transport, cwd, issueTool: !!issue, waitInstructions: wait?.instructions,
         attachments: !options.subagent && enabled(workAttachments), visualInstructions: visual?.instructions,
         ...(!options.subagent && { workbenchInstructions: workbenchInstructions({ cwd }) }),
         ...(agentInstructions && { agentInstructions }),
-        ...(allowMemory && { memoryInstructions: shellInstructions(memoryInstructions), injectMemory: true }),
+        ...(syncMemory && { prepareMemory, restoreMemory: baseline }),
         ...(panelTool && { panelInstructions: shellInstructions(panelInstructions) }),
         ...(taskTool && options.taskInstructions && { taskInstructions: shellInstructions(options.taskInstructions +
           (taskTool.environment.CHONKYFISH_ENV ? '\nFishEnv: "$CHONKYFISH_ENV" check for Git and GitHub CLI status. "$CHONKYFISH_ENV" install gh only on request, with owner confirmation.' : '')) }),
@@ -229,6 +252,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
           emit(event)
           if (event.type === 'session') wait?.bind(options, transport.background)
         } })
+      if (result.compacted) entry.memoryFingerprint = result.memoryFingerprint
       if (result.status === 'completed') {
         visual?.collect?.()
         reusable = !!threadId && !!transport.session

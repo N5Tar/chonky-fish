@@ -418,7 +418,15 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
             onAgentEvent: event => onEvent(event, true),
             projectId: task.projectId, threadId, cwd: project.path },
           provider, instanceId: task.instanceId, project, threadId, turnId, model, effort, sessionId, changeModel: task.changeModel, handoff: task.handoff, text, signal, onEvent, approve, ask,
-          memoryCommand: memory?.command,
+          memoryCommand: memory?.command, resident: memory?.resident,
+          onContext({ residentChars, memoryToolChars, workbenchChars, otherChars }) {
+            if (native || signal.aborted || live.get(turnId) !== task) return
+            update(() => db.prepare(`INSERT INTO turnContext(turnId,projectId,residentChars,memoryToolChars,workbenchChars,otherChars)
+              VALUES(?,?,?,?,?,?) ON CONFLICT(turnId) DO UPDATE SET
+              residentChars=residentChars+excluded.residentChars, memoryToolChars=memoryToolChars+excluded.memoryToolChars,
+              workbenchChars=workbenchChars+excluded.workbenchChars, otherChars=otherChars+excluded.otherChars`)
+              .run(turnId, task.projectId, residentChars, memoryToolChars, workbenchChars, otherChars))
+          },
           taskContext: taskCtx,
           ...(workspaces.details?.command && { panelCommand: (command, args) =>
             workspaces.details.command({ threadId, projectId: task.projectId, cwd: project.path, signal }, command, args) }),

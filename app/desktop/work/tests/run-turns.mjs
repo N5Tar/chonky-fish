@@ -2744,3 +2744,34 @@ test('界面语言设置：支持跟随系统与中英文切换、持久化并�
   request('setLocale', { locale: '' }, false)
   request('setLocale', {}, false)
 })
+
+test('注入计量按轮持久化，压缩恢复累加，空轮不拉低均值，原生命令不计入', async t => {
+  const { request, create, draft, calls, close, open } = fixture(t)
+  const threadId = create()
+  const record = (residentChars, memoryToolChars, workbenchChars, otherChars) =>
+    calls.at(-1).onContext({ residentChars, memoryToolChars, workbenchChars, otherChars })
+  for (const text of ['private 首轮', '续跑', '空轮', '/compact']) {
+    request('startTurn', draft(threadId, text))
+    await setImmediate()
+    if (text === '续跑') { record(2, 0, 0, 0); record(4, 5, 0, 0) }
+    else if (text === '空轮') record(0, 0, 0, 0)
+    else record(6, 5, 4, 3)
+    calls.at(-1).finish()
+    await setImmediate()
+  }
+  await close()
+  open()
+  const data = request('callMonitor').data
+  assert(!JSON.stringify(data).includes('private'))
+  const c = data.context
+  assert.deepEqual([c.turns, c.injectedTurns, c.totalInjectedChars, c.averageInjectedChars, c.maxInjectedChars],
+    [3, 2, 29, 14.5, 18])
+  assert.deepEqual(c.blocks.map(b => [b.name, b.count, b.totalChars, b.averageChars, b.maxChars]), [
+    ['residentMemory', 2, 12, 6, 6], ['memoryTools', 2, 10, 5, 5],
+    ['workbenchInstructions', 1, 4, 4, 4], ['otherTools', 1, 3, 3, 3],
+  ])
+  assert.equal(c.projects.length, 1)
+  assert.equal(c.projects[0].projectId, calls[0].project.id)
+  assert.equal(c.projects[0].turns, 3)
+  assert.equal(c.projects[0].injectedResidentChars, 12)
+})

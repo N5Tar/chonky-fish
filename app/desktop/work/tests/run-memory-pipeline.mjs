@@ -11,7 +11,8 @@ import { openWorkspace } from '../store.js'
 import { createMemories } from '../memories/index.js'
 import { companionWorkSearch, searchWorkEpisodes } from '../memories/companion-read.js'
 import { memoryPage } from '../memories/algorithms/memory-page.js'
-import { episodePaths } from '../../../shared/resources/episodes.js'
+import { projectResidentId } from '../../../shared/storage/memory/resident.js'
+import { episodePaths, residentPaths } from '../../../shared/resources/episodes.js'
 import { encodeDraft, isNativeCommand } from '../algorithms/composer.js'
 import { defaults } from '../algorithms/provider-settings.js'
 
@@ -73,7 +74,7 @@ function fixture(t, generate, push) {
       replyIds.push(replyId)
     }
     for (const part of options.reply ?? []) reply(part)
-    if (options.live) Object.assign(options.live, { steer, reply })
+    if (options.live) Object.assign(options.live, { steer, reply, resident: session.resident })
     const finish = completed => {
       session.end(completed, replyIds)
       service.onTurnSettled(threadId)
@@ -133,7 +134,7 @@ test('查看记忆只投影各项目已保存记录，停用、删除、暂停�
   assert.equal(nextOffset, null)
   assert.deepEqual(items.map(row => row.threadId), ['a', 'b', 'c'])
   assert.deepEqual(items[2], {
-    ...fact('黄'), id: items[2].id, date: null, sourceRole: 'user', projectId: 'two', project: 'Project two',
+    ...fact('黄'), zone: 'episodes', id: items[2].id, date: null, sourceRole: 'user', projectId: 'two', project: 'Project two',
     threadId: 'c', thread: '方案',
   })
   assert.deepEqual(await list({ offset: 2 }), { items: items.slice(2), nextOffset: null })
@@ -1054,4 +1055,107 @@ test('工作区整理使用全局默认、标题或专用模型，切换配置�
   assert.equal(last.lastError, '')
   await send('普通聊天')
   assert.equal(calls.at(-1).memoryCommand, undefined)
+})
+
+test('项目常驻三区与会话事件共同整理、检索、计数，更新去重且关闭会话只移除事件', async t => {
+  const prompts = []
+  const f = fixture(t, async (_, prompt) => {
+    const { resident, messages } = JSON.parse(prompt.split('\n').at(-1))
+    prompts.push(resident)
+    const evidence = [{ line: 1, quote: messages[0].text }]
+    if (prompts.length === 1) return JSON.stringify({
+      resident: [
+        { op: 'add', zone: 'preferences', scope: '答复', rule: '中文', evidence },
+        { op: 'add', zone: 'pitfalls', scenario: '安装', mistake: '杀进程', fix: '原子替换', evidence },
+        { op: 'add', zone: 'workflows', trigger: '构建', steps: ['先测试', '再打包'], evidence },
+      ],
+      events: [{ line: 1, ...fact() }],
+    })
+    return JSON.stringify({ resident: [
+      { op: 'update', zone: 'preferences', id: resident.preferences[0].id, scope: '答复', rule: '简洁中文', evidence },
+      { op: 'add', zone: 'preferences', scope: '答复', rule: '简洁中文', evidence },
+      { op: 'remove', zone: 'pitfalls', id: resident.pitfalls[0].id, evidence },
+    ] })
+  })
+  const list = () => f.service.handle({ action: 'list' })
+  f.turn('a', '徽标采用墨绿，答复中文，安装不要杀进程，原子替换。构建先测试再打包')
+  f.compact()
+  await f.service.idle()
+  assert.deepEqual(prompts[0], { preferences: [], pitfalls: [], workflows: [] })
+  const { items } = await list()
+  assert.deepEqual(items.map(item => item.zone), EPISODES.zones)
+  assert.equal(items[1].body, '错因：杀进程\n正解：原子替换')
+  assert.deepEqual(items[2].steps, ['先测试', '再打包'])
+  assert.equal(items[2].body, '1. 先测试\n2. 再打包')
+  assert.deepEqual(Object.keys(items[0].evidence[0]).sort(), ['quote', 'role'])
+  assert.equal(f.service.status().count, 4)
+  const live = {}
+  const command = f.turn('b', '改成简洁中文，移除安装纠偏', { live })
+  const summary = live.resident()
+  assert.equal(summary.chars, summary.text.length)
+  assert.doesNotMatch(summary.text, /墨绿/)
+  assert.match(summary.text, /原子替换/)
+  const metrics = f.service.projectContextMetrics().find(p => p.projectId === 'one')
+  assert.equal(metrics.residentChars, summary.chars)
+  assert.deepEqual(EPISODES.zones.map(z => metrics.zones[z].count), [1, 1, 1, 1])
+  assert.equal((await command('memory_search', { subject: '安装' }))[0].zone, 'pitfalls')
+  assert.equal((await f.companion('安装'))[0].zone, 'pitfalls')
+  f.compact('b')
+  await f.service.idle()
+  assert.equal(prompts[1].preferences[0].id, items[0].id)
+  assert.equal(f.service.status().count, 3)
+  await f.mode('a', 'disabled')
+  assert.equal(f.turn('a', '不能读'), undefined)
+  await f.restart()
+  const saved = (await list()).items
+  assert.deepEqual(saved.map(item => item.zone), ['preferences', 'workflows'])
+  assert.equal(saved[0].id, items[0].id)
+  assert.equal(saved[0].revision, 2)
+  assert.equal(saved[0].body, '简洁中文')
+  assert.equal(f.service.status().count, 2)
+  assert.deepEqual(await f.turn('c', '其他项目')('memory_search', { subject: '答复' }), [])
+  await f.service.handle({ action: 'reset' })
+  assert.equal(f.service.status().count, 0)
+  assert.deepEqual((await list()).items, [])
+})
+
+test('常驻工具写入、撤权与删除遵守当前会话权限', async t => {
+  const f = fixture(t)
+  const live = {}
+  const command = f.turn('a', '请记住偏好中文', { live })
+  const args = { zone: 'preferences', key: '答复', content: '中文', quote: '偏好中文' }
+  assert.ok((await command('resident_upsert', args)).ok)
+  const [{ id }] = (await command('resident_list', { zone: 'all' })).preferences
+  assert.match(live.resident().text, /中文/)
+  f.service.handle({ action: 'setSettings', useMemories: false })
+  assert.equal(live.resident(), undefined)
+  assert.equal((await command('resident_upsert', args)).error, 'EPISODE_DISABLED')
+  assert.deepEqual(await f.companion('中文'), [])
+  f.service.handle({ action: 'setSettings', useMemories: true })
+  const remove = f.turn('b', '移除中文偏好')
+  assert.ok((await remove('resident_remove', { zone: 'preferences', id, quote: '移除中文偏好' })).ok)
+  assert.equal(f.service.status().count, 0)
+})
+
+test('常驻文件拒绝额外硬链接，清空只删除受管文件，项目移除后仍可重试', async t => {
+  const f = fixture(t)
+  const live = {}
+  const command = f.turn('a', '请记住偏好中文', { live })
+  const args = { zone: 'preferences', key: '答复', content: '中文', quote: '偏好中文' }
+  assert.ok((await command('resident_upsert', args)).ok)
+  const paths = { home: join(f.directory, DESKTOP.files.workDirectory) }
+  const { file, root } = residentPaths({ paths, work: true }, projectResidentId('one'))
+  const link = join(root, 'unmanaged')
+  linkSync(file, link)
+  assert.equal(live.resident().text, '')
+  assert.equal((await command('resident_upsert', args)).ok, false)
+  assert.deepEqual((await f.service.handle({ action: 'list' })).items, [])
+  assert.equal((await f.service.handle({ action: 'reset' })).lastError, 'cleanup')
+  assert.ok(existsSync(file))
+  rmSync(link)
+  writeFileSync(link, 'keep')
+  f.db.exec("DELETE FROM project WHERE id='one'")
+  assert.equal((await f.service.handle({ action: 'reset' })).lastError, '')
+  assert.ok(!existsSync(file))
+  assert.equal(readFileSync(link, 'utf8'), 'keep')
 })

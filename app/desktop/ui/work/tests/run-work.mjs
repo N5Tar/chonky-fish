@@ -8,8 +8,8 @@ import vm from 'node:vm'
 import { DESKTOP } from '../../../../../core/contracts/spec.js'
 import { homePageHtml } from '../../../home-page.js'
 import { workWindow } from '../../../work/manifest.js'
-import { monitorView, formatDuration } from '../algorithms/monitor.js'
-import { memoryView } from '../algorithms/memory-list.js'
+import { contextMonitorView, formatChars, formatDuration, monitorView } from '../algorithms/monitor.js'
+import { memoryView, zoneOf } from '../algorithms/memory-list.js'
 import { projectIdentity, sidebarSections, sidebarTime } from '../algorithms/sidebar.js'
 import { buildWorkPage } from '../build.mjs'
 import { createWorkspace } from '../workspace.js'
@@ -1242,4 +1242,149 @@ test('监控搜索保留总数，未计时排在末尾，技能没有耗时列',
   assert.equal(formatDuration(null), '—')
   assert.equal(formatDuration(0), '0 ms')
   assert.equal(formatDuration(62000, '分', '秒'), '1 分 2 秒')
+})
+
+test('记忆列表支持四区分区筛选、常驻项无会话兼容、证据来源推导与多字段检索', () => {
+  const items = [
+    {
+      id: 'pref-1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish',
+      topic: '代码风格', body: '默认使用 ESM，不引入多余依赖',
+      revision: 2, updatedAt: '2026-12-20', evidence: [{ quote: '不要加额外库' }],
+    },
+    {
+      id: 'pit-1', zone: 'pitfalls', projectId: 'p1', project: 'ChonkyFish',
+      topic: 'WKWebView 注入', body: 'fallback body',
+      mistake: '直接拼接 innerHTML 触发 CSP 拦截', fix: '使用 React 或安全 DOM 构造',
+      evidence: [{ quote: '千万别用 innerHTML', role: 'user' }],
+    },
+    {
+      id: 'wf-1', zone: 'workflows', projectId: 'p2', project: 'OtherApp',
+      topic: '发布前检查', body: '按步骤验证',
+      steps: ['运行 npm run test:i18n', '运行 npm run test:work-ui'],
+      evidence: [{ quote: '每次提交前跑这两组测试', role: 'assistant' }],
+    },
+    {
+      id: 'ep-legacy', projectId: 'p1', project: 'ChonkyFish',
+      threadId: 't-1', thread: '调试会话', topic: '旧事件记录',
+      body: '没有 zone 字段的历史条目', sourceRole: 'user',
+    },
+  ]
+
+  assert.equal(zoneOf(items[3]), 'episodes')
+  assert.equal(zoneOf({ zone: 'unknown-zone' }), 'episodes')
+
+  const all = memoryView(items, { project: '', thread: '', source: 'all', query: '', zone: 'all' }, 0, 10)
+  assert.deepEqual(all.zones, { all: 4, preferences: 1, pitfalls: 1, workflows: 1, episodes: 1 })
+  assert.equal(all.total, 4)
+  assert.deepEqual([...all.threads.keys()], ['t-1'])
+  assert.deepEqual(all.rows.map(r => [r.item.id, r.zone, r.source, r.number]), [
+    ['pref-1', 'preferences', 'user', 1],
+    ['pit-1', 'pitfalls', 'user', 2],
+    ['wf-1', 'workflows', 'assistant', 3],
+    ['ep-legacy', 'episodes', 'user', 4],
+  ])
+
+  // Selecting a specific zone keeps total counts for all zones and preserves original #number.
+  const pitfalls = memoryView(items, { zone: 'pitfalls', source: 'all', query: '' }, 0, 10)
+  assert.deepEqual(pitfalls.zones, { all: 4, preferences: 1, pitfalls: 1, workflows: 1, episodes: 1 })
+  assert.deepEqual(pitfalls.rows.map(r => [r.item.id, r.number]), [['pit-1', 2]])
+
+  // Selecting a specific thread filters out resident items without threadId.
+  const threaded = memoryView(items, { thread: 't-1', source: 'all', query: '' }, 0, 10)
+  assert.deepEqual(threaded.rows.map(r => r.item.id), ['ep-legacy'])
+
+  // Search matches mistake, fix, steps, and evidence.quote.
+  assert.deepEqual(memoryView(items, { query: 'CSP' }, 0, 10).rows.map(r => r.item.id), ['pit-1'])
+  assert.deepEqual(memoryView(items, { query: '安全 DOM' }, 0, 10).rows.map(r => r.item.id), ['pit-1'])
+  assert.deepEqual(memoryView(items, { query: 'test:work-ui' }, 0, 10).rows.map(r => r.item.id), ['wf-1'])
+  assert.deepEqual(memoryView(items, { query: '不要加额外库' }, 0, 10).rows.map(r => r.item.id), ['pref-1'])
+  assert.deepEqual(memoryView(items, { zone: 'workflows', query: '#3' }, 0, 10).rows.map(r => r.item.id), ['wf-1'])
+})
+
+test('上下文注入监控汇总常驻容量预算、项目名映射与注入块排序比例', () => {
+  const payload = {
+    tools: [],
+    skills: [],
+    context: {
+      budgetChars: 4000,
+      turns: 12,
+      injectedTurns: 10,
+      totalInjectedChars: 24500,
+      averageInjectedChars: 2450,
+      maxInjectedChars: 4200,
+      blocks: [
+        { name: 'residentMemory', count: 10, totalChars: 12000, averageChars: 1200, maxChars: 1800 },
+        { name: 'memoryTools', count: 10, totalChars: 6000, averageChars: 600, maxChars: 600 },
+        { name: 'workbenchInstructions', count: 0, totalChars: 0, averageChars: null, maxChars: 0 },
+        { name: 'otherTools', count: 8, totalChars: 6500, averageChars: 812.5, maxChars: 900 },
+      ],
+      projects: [
+        {
+          projectId: 'proj-alpha',
+          residentChars: 4320,
+          budgetChars: 4000,
+          truncated: true,
+          zones: {
+            preferences: { count: 3, chars: 1200 },
+            pitfalls: { count: 4, chars: 1820 },
+            workflows: { count: 2, chars: 1300 },
+            episodes: { count: 15 },
+          },
+          turns: 6,
+          injectedResidentChars: 24000,
+        },
+        {
+          projectId: 'unmapped-project-identifier-9999',
+          residentChars: 1000,
+          budgetChars: 4000,
+          truncated: false,
+          zones: {
+            preferences: { count: 2, chars: 600 },
+            pitfalls: { count: 1, chars: 400 },
+            workflows: { count: 0, chars: 0 },
+            episodes: { count: 4 },
+          },
+          turns: 4,
+          injectedResidentChars: 4000,
+        },
+      ],
+    },
+  }
+
+  const projectsMap = new Map([['proj-alpha', 'ChonkyFish']])
+  const view = contextMonitorView(payload, projectsMap, '', 'totalChars', -1)
+  assert.equal(view.totalResidentChars, 5320)
+  assert.equal(view.averageInjectedChars, 2450)
+  assert.equal(view.maxInjectedChars, 4200)
+  assert.equal(view.projects.length, 2)
+  assert.equal(view.projects[0].name, 'ChonkyFish')
+  assert.equal(view.projects[0].ratio, 100)
+  assert.equal(view.projects[0].overBudget, true)
+  assert.equal(view.projects[0].truncated, true)
+  assert.equal(view.projects[0].zones.episodes.count, 15)
+  assert.equal(view.projects[1].name, 'unmapped…')
+  assert.equal(view.projects[1].ratio, 25)
+  assert.equal(view.projects[1].overBudget, false)
+
+  assert.deepEqual(view.blocks.map(b => [b.name, b.width]), [
+    ['residentMemory', '100%'],
+    ['otherTools', (100 * 6500 / 12000) + '%'],
+    ['memoryTools', '50%'],
+    ['workbenchInstructions', '0%'],
+  ])
+
+  // Null averageChars always sorts last even in ascending order.
+  const byAverageAsc = contextMonitorView(payload, projectsMap, '', 'averageChars', 1)
+  assert.deepEqual(byAverageAsc.blocks.map(b => b.name), [
+    'memoryTools', 'otherTools', 'residentMemory', 'workbenchInstructions',
+  ])
+
+  // Search filters projects and blocks while keeping totalResidentChars intact.
+  const searched = contextMonitorView(payload, projectsMap, 'chonky', 'totalChars', -1)
+  assert.equal(searched.totalResidentChars, 5320)
+  assert.deepEqual(searched.projects.map(p => p.name), ['ChonkyFish'])
+
+  assert.equal(formatChars(null, '字', 'zh-CN'), '—')
+  assert.equal(formatChars(4320, '字', 'zh-CN'), '4,320 字')
+  assert.equal(formatChars(1250.6, 'chars', 'en'), '1,251 chars')
 })

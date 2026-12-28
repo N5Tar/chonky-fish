@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DESKTOP } from '../../core/contracts/spec.js'
-import { turnMemory } from './chat-memory.js'
+import { memoryUpdateBlock, turnMemory } from './chat-memory.js'
 import { summarizeHistory } from './chat-compaction.js'
 import { contextBudget, estimateTokens, prefixLength, reachesBudget } from './algorithms/chat-context.js'
 import { runToolLoop } from '../shared/models/agent-loop.js'
@@ -427,13 +427,33 @@ export function createFishRuntime({
 
   /* ------------------------------------------------------------- turns */
 
+  let baseline
   function modelMessages(entry, memory) {
-    const system = [systemPrompt(memory.definitions), desktopNotes(memory)].filter(Boolean).join('\n\n')
-    const end = session.entries.indexOf(entry)
+    let end = session.entries.indexOf(entry)
     const checkpoint = session.compaction
+    const cycle = session.epoch + ':' + (checkpoint?.throughId ?? '')
+    const resident = memory.residentSummary
+    if (resident) {
+      if (baseline?.cycle !== cycle || baseline.owner !== entry.memoryOwner) {
+        baseline = { cycle, owner: entry.memoryOwner, start: end, text: resident.text,
+          fingerprint: resident.fingerprint, at: new Date() }
+      } else if (baseline.fingerprint !== resident.fingerprint) {
+        session.entries.splice(end++, 0, {
+          id: randomUUID(), at: new Date().toISOString(), role: 'assistant',
+          content: memoryUpdateBlock(resident.text), visible: false, implicitMemory: true,
+        })
+        baseline.fingerprint = resident.fingerprint
+        persist()
+      }
+    }
+    const system = [systemPrompt(memory.definitions), desktopNotes(memory, resident ? baseline.at : undefined),
+      resident && baseline.text].filter(Boolean).join('\n\n')
     const through = checkpoint?.summary ? session.entries.findIndex(item => item.id === checkpoint.throughId) : -1
     const compacted = through >= 0 && through < end
-    const prefix = session.entries.slice(compacted ? through + 1 : 0, end).filter(item => !item.error)
+    const start = compacted ? through + 1 : 0
+    // A fresh baseline supersedes every implicit update from earlier checkpoints.
+    const prefix = session.entries.slice(start, end).filter((item, i) =>
+      !item.error && (!item.implicitMemory || (resident && start + i >= baseline.start)))
     const history = repairToolPairs(prefix.map(toModelMessage))
     if (compacted) history.unshift({ role: 'user', content: '【历史摘要，仅供参考】\n' + checkpoint.summary })
     return { prefix, previous: compacted ? history[0] : null, messages: [
@@ -466,12 +486,12 @@ export function createFishRuntime({
       driver, reason, messages: Object.freeze(messages) }), afterTurn.promise)
   }
 
-  function desktopNotes(memory) {
-    const now = new Date()
+  function desktopNotes(memory, startedAt) {
+    const now = startedAt ?? new Date()
     const names = [...tools.available().map(def => def.name), ...memory.definitions.map(t => t.function.name)]
     return [
       '## 桌面宿主',
-      `现在是 ${now.toLocaleString('zh-CN', { hour12: false })}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）。`,
+      `${startedAt ? '本段上下文开始于' : '现在是'} ${now.toLocaleString('zh-CN', { hour12: false })}（${Intl.DateTimeFormat().resolvedOptions().timeZone}）。`,
       `你运行在大肥鱼的 ${desktopName} 桌面版里，会话会一直保留。`,
       names.length ? `可用工具：${names.join('、')}。需要时直接调用，不要假装调用过。` : '当前没有可用工具。',
       '带【系统旁白】前缀的消息是日程、主动搭话或内部驱动给你的提示，不是主人说的话；要不要行动、怎么跟主人说由你自己决定。',
@@ -487,7 +507,7 @@ export function createFishRuntime({
     const execute = active?.beginTurn({ sessionId: session.sessionId, epoch: job.epoch,
       previous: () => previousInput(job) }, entry, memorySignal)
     const workSearch = !source && workMemory?.({ messageId: entry.id, epoch: job.epoch, text: entry.content })
-    const memory = turnMemory({ execute, workSearch, signal: memorySignal })
+    const memory = turnMemory({ execute, workSearch, signal: memorySignal, residentSummary: active?.residentSummary?.() })
     const provider = !sendTurn && getProvider?.()
     if (!provider) {
       const send = sendTurn || fallbackSend
@@ -528,7 +548,7 @@ export function createFishRuntime({
           if (!throughId) return null
           signal.throwIfAborted()
           notifyCompaction(job, 'direct', reason)
-          const history = repairToolPairs(context.prefix.slice(0, count).map(toModelMessage))
+          const history = repairToolPairs(context.prefix.slice(0, count).filter(item => !item.implicitMemory).map(toModelMessage))
           if (context.previous) history.unshift(context.previous)
           const summary = await summarizeHistory(history, {
             baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.model, fetchImpl, signal,

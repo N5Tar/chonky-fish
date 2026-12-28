@@ -7,15 +7,19 @@ export const workSearchTool = { type: 'function', function: {
     required: ['query'], additionalProperties: false },
 } }
 
+export function memoryUpdateBlock(text) {
+  return '<fish_memory_update>\n' + (text || '常驻记忆已清空，请忽略此前的常驻记忆。') + '\n</fish_memory_update>'
+}
+
 // All memory tools are turn-local capabilities. Never persist their calls or raw results.
-export function turnMemory({ execute, workSearch, signal }) {
+export function turnMemory({ execute, workSearch, signal, residentSummary }) {
   const definitions = []
   if (execute) definitions.push(...episodeTools)
   if (workSearch) definitions.push(workSearchTool)
   const privateIds = new Set()
   const owns = name => name === EPISODES.workTool || episodeTools.some(tool => tool.function.name === name)
   return {
-    definitions, owns,
+    definitions, owns, residentSummary,
     async execute(name, args) {
       if (signal.aborted || !args || typeof args !== 'object') return []
       try {

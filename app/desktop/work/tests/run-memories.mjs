@@ -365,3 +365,20 @@ test('v42 升级后保留排队原话，移除路由字段，不自动整理仅�
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0)
   } finally { migrated.close() }
 })
+
+test('v44 升级创建严格的注入计量表，历史轮次不补造数据，删除轮次级联清理', t => {
+  const directory = tempDirectory(t, 'cf-turn-context-', () => migrated.close())
+  const old = openDatabase(directory)
+  try {
+    seedConversation(old.db, directory)
+    old.db.exec('DROP TABLE turnContext; PRAGMA user_version=44')
+  } finally { old.close() }
+  const migrated = openDatabase(directory)
+  const { db } = migrated
+  assert.equal(db.prepare("SELECT strict FROM pragma_table_list WHERE name='turnContext'").get().strict, 1)
+  assert.equal(db.prepare('SELECT count(*) n FROM turnContext').get().n, 0)
+  db.exec('INSERT INTO turnContext(turnId,projectId) SELECT id,threadId FROM turn')
+  assert.deepEqual(Object.values(db.prepare('SELECT residentChars,memoryToolChars,workbenchChars,otherChars FROM turnContext').get()), [0, 0, 0, 0])
+  db.exec('DELETE FROM turn')
+  assert.equal(db.prepare('SELECT count(*) n FROM turnContext').get().n, 0)
+})

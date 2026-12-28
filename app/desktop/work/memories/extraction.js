@@ -1,13 +1,13 @@
 import { DESKTOP } from '../../../../core/contracts/spec.js'
 import { consumeEpisodeEvent } from '../../../shared/adapters/memory/episode-events.js'
-import { extractEpisodes } from '../../modules/episode-memory.js'
+import { extractZonedMemory } from '../../modules/episode-memory.js'
 import { locked } from '../database.js'
 import { idleExtraction } from './idle-extraction.js'
 
 // Compaction and idle drain the same stream in message order. The generator
 // chooses the model for this run, independently of how each message arrived.
 export function extraction({ db, transaction, textGeneration, inputs, active, available, backgroundWaiting,
-  streamOf, storeFor, count, notify }) {
+  streamOf, storeFor, residentFor, count, notify }) {
   const ready = new Map()
   const setFailure = db.prepare('UPDATE episodeStream SET failureReason=? WHERE id=? AND threadId IS NOT NULL')
   const failed = db.prepare(`SELECT failureReason FROM episodeStream s WHERE s.threadId IS NOT NULL
@@ -44,20 +44,27 @@ export function extraction({ db, transaction, textGeneration, inputs, active, av
     const { threadId, through } = request
     const controller = new AbortController()
     const { signal } = controller
-    const valid = () => !signal.aborted && streamOf(threadId) === stream && !!available(threadId)
+    const projectId = available(threadId)?.projectId
+    const valid = () => !signal.aborted && !!projectId && streamOf(threadId) === stream &&
+      available(threadId)?.projectId === projectId
     let stage = 'storage'
     const done = Promise.resolve().then(async () => {
       if (!valid()) return
       const messages = inputs.read(stream, through)
       if (!messages.length) return
       notify()
-      const { projectId } = available(threadId)
-      async function extract(batch) {
+      const residentStore = residentFor(projectId)
+      async function extract(messages) {
+        const resident = residentStore.read()
         stage = 'model'
-        const facts = await extractEpisodes(batch, { signal, responseRetries: DESKTOP.work.memories.responseRetries },
+        const batch = await extractZonedMemory(messages, { resident, signal, responseRetries: DESKTOP.work.memories.responseRetries },
           (prompt, input) => textGeneration.runPrompt('memory', prompt + '\n' + input, { signal, projectId }))
         stage = 'storage'
-        return facts
+        if (batch.resident.length && valid()) {
+          residentStore.apply(batch.resident)
+          notify(projectId)
+        }
+        return batch.events
       }
       await consumeEpisodeEvent({ sessionId: threadId, epoch: stream, messages }, {
         signal, enabled: valid, store: storeFor(stream), extract,

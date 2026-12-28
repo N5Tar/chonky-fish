@@ -344,3 +344,37 @@ test('文件名大小写更正和删除中断后，只读查询仍能找到其�
   assert.deepEqual(store.snapshot().records, rows.map(row => row.record))
   assert.equal(readdirSync(paths.records).length, 1)
 })
+
+test('直连冻结常驻前缀，更新隐式插在本轮前，压缩后重新建立基线', async t => {
+  const requests = []
+  let text = '第一版偏好'
+  const chat = createFishRuntime({
+    sessionFile: join(fixture(t), 'session.json'),
+    getProvider: () => ({ baseUrl: 'https://example.test', model: 'test', contextWindow: 16384 }),
+    getEpisodes: () => ({ ownerId: 'owner', enabled: () => true, beginTurn() {},
+      residentSummary: () => ({ text, fingerprint: text }) }),
+    fetchImpl: async (_, { body }) => {
+      const { messages } = JSON.parse(body)
+      if (messages[0].content.startsWith('压缩历史')) return stream('已压缩')
+      requests.push(messages)
+      return stream('好的', 'stop', { prompt_tokens: requests.length === 3 ? 13000 : 100 })
+    },
+  })
+  t.after(() => chat.close())
+  await chat.send('一')
+  text = '第二版偏好'
+  await chat.send('二')
+  await chat.send('三')
+  assert.match(requests[0][0].content, /第一版偏好/)
+  assert.deepEqual(requests[1][0], requests[0][0])
+  assert.deepEqual(requests[1].at(-2), { role: 'assistant', content: '<fish_memory_update>\n第二版偏好\n</fish_memory_update>' })
+  assert.equal(requests[1].at(-1).content, '二')
+  assert.equal(requests[2].filter(m => m.content.includes('<fish_memory_update>')).length, 1)
+  assert.equal(chat.getEntries().find(row => row.implicitMemory).visible, false)
+  await chat.send('四')
+  assert.match(requests[3][0].content, /第二版偏好/)
+  assert.doesNotMatch(JSON.stringify(requests[3]), /第一版偏好|fish_memory_update/)
+  text = ''
+  await chat.send('五')
+  assert.match(requests[4].at(-2).content, /常驻记忆已清空/)
+})

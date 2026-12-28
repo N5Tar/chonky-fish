@@ -1,22 +1,48 @@
+import { EPISODES } from '../../../../../core/contracts/spec.js'
 import { redactSecrets } from '../../../../shared/adapters/memory/algorithms/redact.js'
+
+export function residentItemCount(doc) {
+  return EPISODES.residentZones.reduce((total, zone) => total + doc[zone].length, 0)
+}
 
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
 
 // Only settings may browse the collection. Never forward the storage or tool record itself.
-function displayItem({ source, record }) {
+function displayItem({ source, record, entry }) {
   const { projectId, project, scratch, threadId, thread } = source
-  const { id, topic, action, body, person, place, date, sourceRole, kind, confirmation } = record
+  const { id, zone = 'episodes', topic, action, body, person, place, date, sourceRole, kind, confirmation } = record
+  const item = {
+    id, zone, topic: redactSecrets(topic), action: redactSecrets(action), body: redactSecrets(body),
+    projectId, project: scratch ? '无项目' : redactSecrets(project),
+  }
+  if (entry) {
+    item.revision = entry.revision
+    item.updatedAt = redactSecrets(entry.updatedAt)
+    item.evidence = entry.evidence.map(({ quote, role }) => ({ quote: redactSecrets(quote), ...(role && { role }) }))
+    if (zone === 'pitfalls') {
+      item.mistake = redactSecrets(entry.mistake)
+      item.fix = redactSecrets(entry.fix)
+      item.body = '错因：' + item.mistake + '\n正解：' + item.fix
+    } else if (zone === 'workflows') {
+      item.steps = entry.steps.map(redactSecrets)
+      item.body = item.steps.map((step, i) => (i + 1) + '. ' + step).join('\n')
+    }
+    return item
+  }
   return {
-    id, topic: redactSecrets(topic), action: redactSecrets(action), body: redactSecrets(body),
+    ...item, threadId, thread: redactSecrets(thread || '新会话'),
     person: redactSecrets(person), place: redactSecrets(place), date,
     ...(sourceRole && { sourceRole }), ...(kind && { kind }), ...(confirmation && { confirmation: redactSecrets(confirmation) }),
-    projectId, project: scratch ? '无项目' : redactSecrets(project), threadId, thread: redactSecrets(thread || '新会话'),
   }
 }
 
+const zoneIndex = row => EPISODES.zones.indexOf(row.record.zone ?? 'episodes')
+
 // Group by recent thread activity, with stable record order across filesystem enumerations.
 export function memoryPage(rows, offset, budget) {
-  rows.sort((a, b) => a.source.index - b.source.index || a.record.id.localeCompare(b.record.id))
+  rows.sort((a, b) => zoneIndex(a) - zoneIndex(b) ||
+    (a.entry && b.entry.updatedAt.localeCompare(a.entry.updatedAt)) ||
+    a.source.index - b.source.index || a.record.id.localeCompare(b.record.id))
   const items = [], owners = new Set()
   let remaining = budget - bytes({ items, nextOffset: Number.MAX_SAFE_INTEGER })
   for (let i = offset; i < rows.length; i++) {

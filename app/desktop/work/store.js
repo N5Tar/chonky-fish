@@ -29,7 +29,7 @@ import { workIssues } from './issues.js'
 import { createMemories } from './memories/index.js'
 import { defaultAgentRoles, normalizeAgentRole } from './algorithms/agent-routing.js'
 import { createTaskStore } from './tasks/store.js'
-import { monitorCalls } from './algorithms/call-monitor.js'
+import { monitorCalls, monitorContext } from './algorithms/call-monitor.js'
 import { createWorktree, rollbackCreatedWorktree } from './git-worktrees.js'
 import { formatBranchName } from './algorithms/branch-name.js'
 import { selectTaskExecution } from './algorithms/task-execution.js'
@@ -860,7 +860,8 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
           FROM stepInfo s JOIN message m ON m.id=s.messageId
           WHERE m.status IN ('completed','failed','cancelled','unknown')`)
         const drafts = db.prepare(`SELECT turnId,text FROM message WHERE role='user' AND instr(text,?)>0`)
-        const data = monitorCalls(steps.iterate(), drafts.iterate('"skill"'))
+        const context = monitorContext(db.prepare('SELECT * FROM turnContext').iterate(), memories.projectContextMetrics())
+        const data = { ...monitorCalls(steps.iterate(), drafts.iterate('"skill"')), context }
         if (size(data) > limits.maxResponseBytes - limits.maxRequestBytes) reject('监控记录过多。')
         return { requestId, ok: true, data }
       }

@@ -36,7 +36,7 @@ rl.on('line', line => {
   const message = { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: '游过来啦' }] } }
   const settled = { type: 'agent_settled', aborted: false }
   process.stdout.write(JSON.stringify(reply) + '\\n')
-  process.stdout.write(JSON.stringify({ type: 'compaction_start', reason: 'threshold' }) + '\\n')
+  if (!msg.message.endsWith('不压缩')) process.stdout.write(JSON.stringify({ type: 'compaction_start', reason: 'threshold' }) + '\\n')
   process.stdout.write(JSON.stringify(message) + '\\n')
   process.stdout.write(JSON.stringify(settled) + '\\n')
 })
@@ -76,6 +76,36 @@ await test('一轮对话把用户的话写给进程，并读回助手文字', as
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   }
+})
+
+await test('Pi 按会话冻结常驻快照，增量只发一次，压缩后更新基线', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chonkyfish-pi-'))
+  try {
+    const fake = writeFakePi(dir)
+    const systems = []
+    const host = createPiHost({
+      command: process.execPath, argsPrefix: [fake.script], sessionDir: join(dir, 'sessions'),
+      spawnImpl(command, args, options) {
+        systems.push(args[args.indexOf('--append-system-prompt') + 1])
+        return spawn(command, args, options)
+      },
+    })
+    const send = (sessionId, text, message = '不压缩') => host.send(message, {
+      sessionId, memory: { definitions: [], residentSummary: { text, fingerprint: text } },
+    })
+    await send('a', '偏好一')
+    await send('b', '独立偏好')
+    await send('a', '偏好二')
+    await send('a', '偏好二', '压缩')
+    await send('a', '偏好三')
+    assert.match(systems[0], /偏好一/)
+    assert.match(systems[1], /独立偏好/)
+    assert.equal(systems[2], systems[0])
+    assert.equal(systems[3], systems[0])
+    assert.match(systems[4], /偏好三/)
+    assert.deepEqual(readFileSync(fake.log, 'utf8').trim().split('\n').map(line => JSON.parse(line).message),
+      ['不压缩', '不压缩', '<fish_memory_update>\n偏好二\n</fish_memory_update>\n\n不压缩', '压缩', '不压缩'])
+  } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) }
 })
 
 await test('默认全权限，没有只读开关和确认弹窗开关', () => {

@@ -1,23 +1,112 @@
 import React, { useEffect, useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight, RefreshCw, Search } from 'lucide-react'
-import { t } from '../i18n.js'
+import { t, useLocale } from '../i18n.js'
 import { Dropdown } from './dropdown.jsx'
-import { memoryView } from './algorithms/memory-list.js'
+import { MEMORY_ZONES, memoryView } from './algorithms/memory-list.js'
 
 const label = (key, params) => t('memories.list.' + key, params)
-const initial = { project: '', thread: '', query: '', source: 'all' }
+const ZONE_TABS = ['all', ...MEMORY_ZONES]
+const initial = { project: '', thread: '', query: '', source: 'all', zone: 'all' }
 
-function Entry({ item, number, source }) {
-  return <li className="memory-entry">
+function ResidentDetails({ item }) {
+  const evidence = Array.isArray(item.evidence) ? item.evidence.filter(entry => entry?.quote) : []
+  const projectLabel = item.project || item.projectId
+  const summaryParts = [
+    projectLabel,
+    evidence.length > 0 ? label('evidenceCount', { count: evidence.length }) : '',
+  ].filter(Boolean)
+  const metaRows = [
+    ['project', projectLabel],
+    ['revision', item.revision != null ? `r${item.revision}` : ''],
+    ['updatedAt', item.updatedAt],
+    ['action', item.action],
+    ['id', item.id],
+  ].filter(([, value]) => Boolean(value))
+  if (!evidence.length && !metaRows.length) return null
+  return <details>
+    <summary>{summaryParts.join(' · ') || label('evidence')}</summary>
+    <div className="memory-details-body">
+      {evidence.length > 0 && <div className="memory-evidence-section">
+        <div className="memory-evidence-heading">{label('evidence')}</div>
+        <ul className="memory-evidence">
+          {evidence.map((entry, idx) => <li key={idx}>
+            {entry.role && <span className="memory-evidence-role" data-role={entry.role}>
+              {entry.role === 'user' ? label('roleUser') : entry.role === 'assistant' ? label('roleAssistant') : entry.role}
+            </span>}
+            <span>{entry.quote}</span>
+          </li>)}
+        </ul>
+      </div>}
+      {metaRows.length > 0 && <dl>
+        {metaRows.map(([key, value]) =>
+          <React.Fragment key={key}><dt>{label(key)}</dt><dd>{value}</dd></React.Fragment>)}
+      </dl>}
+    </div>
+  </details>
+}
+
+function Entry({ item, number, source, zone }) {
+  if (zone === 'preferences') {
+    return <li className="memory-entry" data-zone="preferences">
+      <div className="memory-heading">
+        <span className="memory-zone-badge" data-zone="preferences">{label('zone.preferences')}</span>
+        <strong>{item.topic}</strong>
+        <small>#{number}</small>
+      </div>
+      {item.body && <p className="memory-body">{item.body}</p>}
+      <ResidentDetails item={item} />
+    </li>
+  }
+
+  if (zone === 'pitfalls') {
+    const hasStructured = Boolean(item.mistake || item.fix)
+    return <li className="memory-entry" data-zone="pitfalls">
+      <div className="memory-heading">
+        <span className="memory-zone-badge" data-zone="pitfalls">{label('zone.pitfalls')}</span>
+        <strong>{item.topic}</strong>
+        <small>#{number}</small>
+      </div>
+      {hasStructured ? <div className="memory-pitfall">
+        {item.mistake && <div className="memory-pitfall-row is-mistake">
+          <span className="memory-pitfall-tag">{label('mistake')}</span>
+          <p>{item.mistake}</p>
+        </div>}
+        {item.fix && <div className="memory-pitfall-row is-fix">
+          <span className="memory-pitfall-tag">{label('fix')}</span>
+          <p>{item.fix}</p>
+        </div>}
+      </div> : (item.body && <p className="memory-body">{item.body}</p>)}
+      <ResidentDetails item={item} />
+    </li>
+  }
+
+  if (zone === 'workflows') {
+    const steps = Array.isArray(item.steps) ? item.steps.filter(Boolean) : []
+    return <li className="memory-entry" data-zone="workflows">
+      <div className="memory-heading">
+        <span className="memory-zone-badge" data-zone="workflows">{label('zone.workflows')}</span>
+        <strong>{item.topic}</strong>
+        <small>#{number}</small>
+      </div>
+      {steps.length > 0 ? <ol className="memory-steps">
+        {steps.map((step, idx) => <li key={idx}>{step}</li>)}
+      </ol> : (item.body && <p className="memory-body">{item.body}</p>)}
+      <ResidentDetails item={item} />
+    </li>
+  }
+
+  const summaryParts = [item.project, item.thread].filter(Boolean)
+  return <li className="memory-entry" data-zone="episodes">
     <div className="memory-heading">
+      <span className="memory-zone-badge" data-zone="episodes">{label('zone.episodes')}</span>
       <span data-source={source}>{label(source)}</span>
       <strong>{item.topic}</strong>
       <small>#{number}</small>
     </div>
-    <p>{item.body}</p>
+    <p className="memory-body">{item.body}</p>
     {item.confirmation && <blockquote><b>{label('confirmation')}</b>{item.confirmation}</blockquote>}
     <details>
-      <summary>{item.project} · {item.thread}</summary>
+      <summary>{summaryParts.join(' · ') || item.id}</summary>
       <dl>
         {['action', 'person', 'place', 'date', 'id'].map(key => item[key] &&
           <React.Fragment key={key}><dt>{label(key)}</dt><dd>{item[key]}</dd></React.Fragment>)}
@@ -31,10 +120,22 @@ function Records({ items }) {
   const [page, setPage] = useState(0)
   const view = useMemo(() => memoryView(items, filters, page, __MEMORY_PAGE_SIZE__), [items, filters, page])
   function change(patch) {
-    setFilters({ ...filters, ...patch })
+    setFilters(prev => ({ ...prev, ...patch }))
     setPage(0)
   }
+  function selectZone(zone) {
+    const isResident = zone !== 'all' && zone !== 'episodes'
+    change({ zone, source: 'all', ...(isResident ? { thread: '' } : {}) })
+  }
   return <>
+    <div className="memory-zones" role="group" aria-label={label('zones')}>
+      {ZONE_TABS.map(key =>
+        <button key={key} type="button" aria-pressed={filters.zone === key} data-zone={key}
+          onClick={() => selectZone(key)}>
+          <span>{label('zone.' + key)}</span>
+          <b>{view.zones[key]}</b>
+        </button>)}
+    </div>
     <div className="memory-filters">
       <div className="memory-search">
         <Search size={15} aria-hidden="true" />
@@ -58,7 +159,7 @@ function Records({ items }) {
           onClick={() => change({ source: key })}>{label(key)}<b>{count}</b></button>)}
     </div>
     {view.total ? <ol className="memory-entries" key={JSON.stringify([filters, page])} tabIndex={0}>
-      {view.rows.map(row => <Entry key={row.item.id} {...row} />)}
+      {view.rows.map(row => <Entry key={row.item.id || row.number} {...row} />)}
     </ol> : <div className="memory-list-message" role="status">
       <p>{label('noMatches')}</p>
       <button type="button" className="cf-btn is-secondary is-sm" onClick={() => change(initial)}>{label('clear')}</button>
@@ -78,6 +179,7 @@ function Records({ items }) {
 
 // Read only on demand. Transport chunks are independent of local filtering and pagination.
 export function MemoryList({ workspace, count, back }) {
+  useLocale()
   const [revision, refresh] = useState(0)
   const [items, setItems] = useState(null)
   useEffect(() => {

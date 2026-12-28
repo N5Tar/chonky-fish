@@ -1,3 +1,5 @@
+import { EPISODES } from '../../../../core/contracts/spec.js'
+import { formatResidentMemory } from '../../../../core/modules/memory/algorithms/resident-format.js'
 import { sourceKey } from '../../../shared/adapters/memory/episode-events.js'
 import { createEpisodeTurn } from '../../modules/episode-memory.js'
 import { searchWorkEpisodes } from './companion-read.js'
@@ -6,7 +8,7 @@ import { ownerText } from './pending-inputs.js'
 const disabled = () => ({ ok: false, error: 'EPISODE_DISABLED' })
 
 // A command writing another stream still belongs to the turn that requested it.
-export function turnAccess({ db, directory, available, streamOf, storeFor, inputs, extraction, onChange }) {
+export function turnAccess({ db, directory, available, streamOf, storeFor, residentFor, notify, inputs, extraction, onChange }) {
   const turns = new Set(), requests = new Set()
   function beginTurn({ threadId, turnId, signal: caller }) {
     const project = available(threadId)
@@ -20,6 +22,7 @@ export function turnAccess({ db, directory, available, streamOf, storeFor, input
       const target = db.prepare('SELECT threadId FROM episodeStream WHERE id=?').get(store.ownerId)
       return !!target?.threadId && available(target.threadId)?.projectId === project.projectId
     }
+    const residentStore = residentFor(project.projectId)
     const handled = new Set()
     let execute
     function ensureStream() {
@@ -32,13 +35,15 @@ export function turnAccess({ db, directory, available, streamOf, storeFor, input
       if (!text && execute) return
       const stream = text && ensureStream()
       execute = createEpisodeTurn({
+        residentStore, onResidentChange: () => notify(project.projectId),
         signal, text, enabled: valid, sourceRole: 'user',
         sourceId: text && sourceKey({ sessionId: threadId, epoch: stream }, row),
         current: () => storeFor(stream),
         previous: (quote, role) => inputs.previous(threadId, stream, turnId, row.id, handled, quote, role),
         async lookup(args) {
           const rows = await searchWorkEpisodes(directory, args, project.projectId)
-          return rows.map(({ ownerId, generation, ...record }) => ({ record, generation, store: storeFor(ownerId) }))
+          return rows.map(({ ownerId, generation, ...record }) => EPISODES.residentZones.includes(record.zone)
+            ? { record, resident: true } : { record, generation, store: storeFor(ownerId) })
         },
         markHandled: () => handled.add(row.id),
         onChange,
@@ -60,6 +65,9 @@ export function turnAccess({ db, directory, available, streamOf, storeFor, input
     return {
       input,
       command,
+      resident() {
+        if (valid()) return formatResidentMemory(residentStore.read(), EPISODES.maxResidentChars)
+      },
       end(completed, replyIds = []) {
         const allowed = valid()
         turns.delete(turn)

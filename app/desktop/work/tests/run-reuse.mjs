@@ -23,6 +23,7 @@ async function peer() {
   const { CHONKYFISH_BROWSER_SOCKET: path, CHONKYFISH_VISUAL_DIR: directory, provider } = process.env
   const agy = provider === 'agy'
   const send = message => console.log(JSON.stringify({ ...message, ...(agy && { jsonrpc: '2.0' }) }))
+  let injected
   let selections = 0, previous = 0, opened = false, initialized = false, turnId, override
   const sessionId = 's1'
   for await (const line of createInterface({ input: process.stdin })) {
@@ -44,6 +45,9 @@ async function peer() {
     } else if (method === 'session/set_config_option' && params.configId === 'model') {
       selections++
       override = params.value
+      reply({})
+    } else if (method === 'thread/inject_items') {
+      injected = params.items.find(item => item.role === 'assistant')?.content[0].text
       reply({})
     } else if (method === 'turn/start' || method === 'session/prompt') {
       if (!opened) process.exit(5)
@@ -81,13 +85,28 @@ async function peer() {
       if (['first', 'second', 'third', 'wake-reuse', 'wake-paused', 'agent-off', 'agent-on', 'agent-warm'].includes(body)) {
         const { spawnSync } = await import('node:child_process')
         const paused = ['third', 'wake-paused', 'agent-off'].includes(body)
-        const advertised = JSON.stringify(params).includes('CHONKYFISH_MEMORY')
-        if (!process.env.CHONKYFISH_MEMORY_SOCKET || advertised === paused) process.exit(16)
+        const full = agy ? params.prompt.find(p => p.text?.startsWith('<fish_memory>'))?.text :
+          params.additionalContext?.fish_memory?.value
+        if (body === 'first' ? !full?.includes('初始偏好') : full) process.exit(16)
+        const update = agy ? params.prompt.find(p => p.text?.startsWith('<fish_memory_update>'))?.text : injected
+        if (body === 'wake-reuse' ? !update?.includes('新偏好') : update) process.exit(19)
+        injected = undefined
+        if (!process.env.CHONKYFISH_MEMORY_SOCKET) process.exit(16)
         const request = spawnSync(process.execPath, [process.env.CHONKYFISH_MEMORY, 'memory_search', '-'],
           { encoding: 'utf8', input: '{"subject":"主题"}', timeout: 8000 })
         if (paused ? request.status !== 1 || request.stdout :
           request.status !== 0 || JSON.parse(request.stdout)[0].body !== body + '主题') process.exit(16)
       }
+      if (body === 'clear-memory') {
+        const update = agy ? params.prompt.find(p => p.text?.startsWith('<fish_memory_update>'))?.text : injected
+        if (!update?.includes('常驻记忆已清空')) process.exit(20)
+        injected = undefined
+        if (agy) send({ method: 'session/update', params: { sessionId, update: {
+          sessionUpdate: 'compaction_update', compactionId: 'compact', status: 'completed',
+        } } })
+      }
+      if (body === 'after-compact' && !params.prompt.some(p => p.text?.startsWith('<fish_memory>') &&
+          p.text.includes('初始偏好'))) process.exit(21)
       if (params.additionalContext?.fish_computer) process.exit(11)
       if (body === 'idle' && override !== 'selected') process.exit(7)
       if (body === 'after-timeout' && (agy ? override !== 'selected' : override)) process.exit(8)
@@ -277,13 +296,24 @@ try {
         children.length = 0
         browserEnabled = false
       }
+      const resident = () => ({ text: '初始偏好', fingerprint: 'first' })
+      const counts = []
+      const onContext = data => counts.push(data)
       const first = await turn('first', {
+        resident, onContext,
         text: encodeDraft('test', [], undefined, undefined, { id: 24, title: '资料' }),
         checkIssue(id) { assert.equal(id, 24) },
         readIssue(id) { return { id, title: '资料', notes: [{ id: 1, text: '本轮资料' }] } },
       })
-      assert.equal(await turn('second'), first)
-      assert.equal(await turn('wake-reuse', { wake: true }), first)
+      assert.equal(await turn('second', { resident, onContext }), first)
+      assert.equal(await turn('wake-reuse', { wake: true, onContext,
+        resident: () => ({ text: '新偏好', fingerprint: 'next' }) }), first)
+      assert.deepEqual(counts.map(row => row.residentChars), [4, 0, 3])
+      assert.ok(counts[0].memoryToolChars && counts[0].workbenchChars)
+      assert.ok(counts.slice(1).every(row => !row.memoryToolChars && !row.workbenchChars))
+      assert.equal(await turn('clear-memory', { memoryCommand: assert.fail,
+        resident: () => ({ text: '', fingerprint: '' }) }), first)
+      if (provider === 'agy') assert.equal(await turn('after-compact', { resident, memoryCommand: assert.fail }), first)
       assert.equal(children.length, 1)
       assert.notEqual(await turn('other', { threadId: 'b', instanceId: provider + '.second', sessionId: null }), first)
       executor.releaseInstance(provider + '.second')

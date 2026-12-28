@@ -21,7 +21,59 @@
 .call-monitor td i { display: block; margin-top: 7px; height: 4px; border-radius: 6px; background: #5184ed; }
 .call-monitor .is-skills td i { background: #21aa90; }
 .call-monitor .is-skills td:first-child { width: 70%; }
+
+/* Context injection length observation */
+.monitor-context { display: grid; gap: 20px; margin-top: 16px; }
+.monitor-section h3 {
+  margin: 0 0 10px; font-size: 13px; font-weight: 620; color: var(--cf-ink);
+}
+.monitor-empty { margin: 4px 0; }
+.context-projects {
+  margin: 0; padding: 0; list-style: none; display: grid; gap: 10px;
+}
+.context-project {
+  padding: 12px 14px; border-radius: 11px;
+  border: 1px solid var(--cf-ring); background: var(--cf-surface-solid);
+  display: grid; gap: 8px;
+}
+.context-project-head {
+  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+}
+.context-project-head strong { font-size: 13px; font-weight: 620; color: var(--cf-ink); }
+.context-project-meta {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px;
+}
+.context-budget-text { color: var(--prefs-muted); }
+.context-ratio { font-weight: 620; color: var(--cf-ink-secondary); min-width: 34px; text-align: right; }
+.context-ratio[data-warn=true] { color: var(--cf-warn); }
+.context-warn-badge {
+  font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 5px;
+  background: var(--cf-warn-bg); color: var(--cf-warn);
+}
+.context-bar {
+  height: 6px; border-radius: 999px; overflow: hidden;
+  background: color-mix(in srgb, var(--cf-ink) 8%, transparent);
+}
+.context-bar-fill {
+  display: block; height: 100%; border-radius: 999px;
+  background: var(--cf-accent); transition: width 180ms var(--cf-ease-out);
+}
+.context-bar-fill[data-warn=true] { background: var(--cf-warn); }
+.context-zones {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 11.5px;
+}
+.context-zones span {
+  padding: 2px 8px; border-radius: 6px; background: var(--prefs-side); color: var(--prefs-muted);
+}
+.context-zones span[data-zone=preferences] { background: var(--cf-accent-soft); color: var(--cf-accent); }
+.context-zones span[data-zone=pitfalls] { background: var(--cf-warn-bg); color: var(--cf-warn); }
+.context-zones span[data-zone=workflows] { background: var(--cf-success-bg); color: var(--cf-success); }
+.call-monitor .is-context { margin-top: 4px; }
+.call-monitor .is-context td:first-child { font-family: inherit; font-weight: 540; color: var(--cf-ink); width: 34%; }
+.call-monitor .is-context td i { background: var(--cf-accent); }
+
 @media (max-width: 640px) {
   .call-monitor { padding: 12px; font-size: 12px; }
   .monitor-totals strong { font-size: 16px; }
+  .context-project { padding: 10px 12px; }
 }

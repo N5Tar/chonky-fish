@@ -1,9 +1,12 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
+import { formatResidentMemory } from '../../../../core/modules/memory/algorithms/resident-format.js'
+import { clearWorkResidents, createResidentStore, projectResidentId } from '../../../shared/storage/memory/resident.js'
 import { episodeClient } from '../../../shared/storage/memory/episode-client.js'
 import { episodePaths } from '../../../shared/resources/episodes.js'
 import { reject } from '../database.js'
+import { residentItemCount } from './algorithms/memory-page.js'
 import { memoryWorkspace } from './workspace.js'
 import { extraction } from './extraction.js'
 import { importHistory } from './history.js'
@@ -14,16 +17,20 @@ import { listWorkEpisodes, workSources } from './companion-read.js'
 export function createMemories({ db, transaction, directory, textGeneration, enabled, push, backgroundWaiting }) {
   const paths = { home: join(directory, DESKTOP.files.workDirectory) }
   const stores = new Map()
-  let closed = false, cleanupFailed = false, cleanup = Promise.resolve()
-  const notify = () => { if (!closed) push?.() }
+  let closed = false, cleanupFailed = false, residentCleanupFailed = false, cleanup = Promise.resolve()
+  const residentCounts = new Map()
+  const notify = projectId => {
+    if (projectId) residentCounts.delete(projectId)
+    if (!closed) push?.()
+  }
   const active = () => !closed && enabled() && !!db.prepare('SELECT useMemories FROM settings').get()?.useMemories
   const available = threadId => active() && db.prepare("SELECT projectId FROM thread WHERE id=? AND memoryMode='enabled'").get(threadId)
   const streamOf = threadId => db.prepare('SELECT id FROM episodeStream WHERE threadId=?').get(threadId)?.id
   const inputs = pendingInputs(db)
   const jobs = extraction({ db, transaction, textGeneration, inputs, active, available, backgroundWaiting,
-    streamOf, storeFor, count, notify })
+    streamOf, storeFor, residentFor, count, notify })
   const access = turnAccess({
-    db, directory, available, streamOf, storeFor, inputs, extraction: jobs,
+    db, directory, available, streamOf, storeFor, residentFor, notify, inputs, extraction: jobs,
     onChange(store, result) {
       if (!closed) transaction(() => count(store.ownerId, result))
       notify()
@@ -36,6 +43,33 @@ export function createMemories({ db, transaction, directory, textGeneration, ena
   function storeFor(id) {
     if (!stores.has(id)) stores.set(id, episodeClient(paths, id, { work: true }))
     return stores.get(id)
+  }
+  function residentFor(projectId) {
+    return createResidentStore({ paths, work: true }, projectResidentId(projectId), active)
+  }
+  function projectContextMetrics() {
+    const read = active()
+    return db.prepare(`SELECT p.id, coalesce(sum(s.count),0) AS episodes FROM project p
+      LEFT JOIN thread t ON t.projectId=p.id AND t.memoryMode='enabled'
+      LEFT JOIN episodeStream s ON s.threadId=t.id GROUP BY p.id`).all().map(({ id: projectId, episodes }) => {
+      const doc = read ? residentFor(projectId).read() : null
+      const { chars, budgetChars, truncated, zones } = formatResidentMemory(doc, EPISODES.maxResidentChars)
+      const counts = { episodes: { count: enabled() ? episodes : 0 } }
+      for (const zone of EPISODES.residentZones) counts[zone] = { count: zones[zone].totalCount, chars: zones[zone].chars }
+      return { projectId, residentChars: chars, budgetChars, truncated, zones: counts }
+    })
+  }
+  function residentCount() {
+    const read = active()
+    let total = 0
+    for (const { id } of db.prepare('SELECT id FROM project').all()) {
+      if (read && !residentCounts.has(id)) {
+        const doc = residentFor(id).read()
+        residentCounts.set(id, residentItemCount(doc))
+      }
+      total += residentCounts.get(id) ?? 0
+    }
+    return total
   }
   function count(id, result) {
     if (!closed) db.prepare('UPDATE episodeStream SET count=? WHERE id=? AND threadId IS NOT NULL').run(result.records.length, id)
@@ -94,8 +128,8 @@ export function createMemories({ db, transaction, directory, textGeneration, ena
     const historyCount = enabled() ? db.prepare(`SELECT count(*) n FROM thread
       WHERE memoryMode='enabled' AND memoryHistoryThrough IS NOT NULL`).get().n : 0
     return { enabled: enabled(), useMemories: active(), hasPending: !!pendingCount, pendingCount, historyCount,
-      running: jobs.running, failureReason, lastError: cleanupFailed ? 'cleanup' : failureReason ? 'extraction' : '',
-      count: enabled() ? db.prepare('SELECT coalesce(sum(count),0) n FROM episodeStream WHERE threadId IS NOT NULL').get().n : 0 }
+      running: jobs.running, failureReason, lastError: cleanupFailed || residentCleanupFailed ? 'cleanup' : failureReason ? 'extraction' : '',
+      count: enabled() ? residentCount() + db.prepare('SELECT coalesce(sum(count),0) n FROM episodeStream WHERE threadId IS NOT NULL').get().n : 0 }
   }
   function handle(input) {
     if (input.action === 'status' && Object.keys(input).length === 1) return status()
@@ -132,6 +166,12 @@ export function createMemories({ db, transaction, directory, textGeneration, ena
         db.exec('UPDATE thread SET memoryHistoryThrough=NULL WHERE memoryHistoryThrough IS NOT NULL')
         db.exec('UPDATE episodeStream SET threadId=NULL')
       })
+      pause()
+      residentCounts.clear()
+      try {
+        clearWorkResidents(paths)
+        residentCleanupFailed = false
+      } catch { residentCleanupFailed = true }
       return cleanupDetached().then(status)
     }
     reject('记忆设置无效。')
@@ -152,7 +192,7 @@ export function createMemories({ db, transaction, directory, textGeneration, ena
     onTurnStart: jobs.interrupt,
     onTurnSettled: jobs.schedule,
     discardTurn(turnId) { inputs.discardTurn(turnId) },
-    handle, status, cleanupDetached, setThreadMode, idle,
+    handle, status, projectContextMetrics, cleanupDetached, setThreadMode, idle,
     readRoleHandbook(roleId, projectId) { return handbook(roleId).readRoleHandbook(roleId, projectId) },
     rememberRolePreference(input) { return handbook(input.roleId).rememberRolePreference(input) },
     removeRoleHandbook(roleId) {

@@ -1,3 +1,4 @@
+import { contextLengths } from '../algorithms/call-monitor.js'
 import { isCompactCommand, isNativeCommand } from '../algorithms/composer.js'
 import { promptBlocks } from './attachments.js'
 // https://developers.openai.com/codex/app-server/ (v2).
@@ -183,25 +184,33 @@ export async function codex(rpc) {
   const input = []
   if (handoff && !forked) input.push({ type: 'text', text: handoff + '\n\nUser message:\n' })
   input.push(...promptBlocks(text, 'codex', rpc.options))
-  const context = {}
+  const memory = rpc.options.prepareMemory?.() ?? rpc.options
+  const blocks = {}
   if (!native && !rpc.options.sessionId && rpc.options.workbenchInstructions) {
-    context.fish_instructions = { kind: 'application', value: rpc.options.workbenchInstructions }
+    blocks.fish_instructions = rpc.options.workbenchInstructions
   }
   if (!native && rpc.options.panelInstructions) {
-    context.fish_panel = { kind: 'application', value: rpc.options.panelInstructions }
+    blocks.fish_panel = rpc.options.panelInstructions
   }
   if (!native && rpc.options.taskInstructions) {
-    context.fish_tasks = { kind: 'application', value: rpc.options.taskInstructions }
+    blocks.fish_tasks = rpc.options.taskInstructions
   }
-  if (rpc.options.waitInstructions) context.fish_wait = { kind: 'application', value: rpc.options.waitInstructions }
-  if (rpc.options.visualInstructions) context.fish_visual = { kind: 'application', value: rpc.options.visualInstructions }
-  if (rpc.options.browserInstructions) context.fish_browser = { kind: 'application', value: rpc.options.browserInstructions }
-  if (rpc.options.agentInstructions) context.fish_agents = { kind: 'application', value: rpc.options.agentInstructions }
-  if (!native && (!rpc.options.sessionId || rpc.options.injectMemory) && rpc.options.memoryInstructions) {
-    context.fish_memory = { kind: 'application', value: rpc.options.memoryInstructions }
+  if (rpc.options.waitInstructions) blocks.fish_wait = rpc.options.waitInstructions
+  if (rpc.options.visualInstructions) blocks.fish_visual = rpc.options.visualInstructions
+  if (rpc.options.browserInstructions) blocks.fish_browser = rpc.options.browserInstructions
+  if (rpc.options.agentInstructions) blocks.fish_agents = rpc.options.agentInstructions
+  if (!native && (!rpc.options.sessionId || memory.injectMemory) && memory.memoryInstructions) {
+    blocks.fish_memory = memory.memoryInstructions
   }
+  const updateText = native ? '' : memory.memoryUpdate || ''
+  if (updateText) {
+    rpc.send('thread/inject_items', { threadId, items: [{ type: 'message', role: 'assistant',
+      content: [{ type: 'output_text', text: '<fish_memory_update>\n' + updateText + '\n</fish_memory_update>' }] }] })
+  }
+  const context = Object.fromEntries(Object.entries(blocks).map(([key, value]) => [key, { kind: 'application', value }]))
   const id = compact ? rpc.start('thread/compact/start', { threadId }) : rpc.start('turn/start', { threadId, input, ...(effort && { effort }),
     ...(Object.keys(context).length && { additionalContext: context }) })
+  if (!native) rpc.options.onContext?.(contextLengths(blocks, memory, updateText))
   if (!compact && handoff && !forked) rpc.options.onHandoff?.()
   rpc.deadline(DESKTOP.work.cliStartTimeoutMs, 'Codex 未能确认开始本轮。')
   let accepted = false, compactTurn, compacted = false
@@ -295,18 +304,29 @@ export async function codex(rpc) {
       steps(msg)
       // Codex drops developer messages on compaction and sends unchanged
       // additionalContext only once. Injecting mid-turn would sample again.
-      if (compacted && Object.keys(context).length && !rpc.signal.aborted) {
-        const items = Object.entries(context).map(([key, entry]) => ({
+      let memoryFingerprint
+      if (compacted && !rpc.signal.aborted) {
+        const latest = rpc.options.restoreMemory?.()
+        if (rpc.options.restoreMemory) {
+          delete blocks.fish_memory
+          if (latest?.memoryInstructions) blocks.fish_memory = latest.memoryInstructions
+        }
+        const items = Object.entries(blocks).map(([key, value]) => ({
           type: 'message', role: 'developer',
-          content: [{ type: 'input_text', text: '<' + key + '>' + entry.value + '</' + key + '>' }],
+          content: [{ type: 'input_text', text: '<' + key + '>' + value + '</' + key + '>' }],
         }))
-        // Ordered before the next turn. A legacy server rejecting this request
-        // cannot change the outcome of an already completed turn.
-        try { rpc.send('thread/inject_items', { threadId, items }) } catch {}
+        // A failed restoration cannot change the outcome of an already completed turn.
+        if (items.length) {
+          try {
+            rpc.send('thread/inject_items', { threadId, items })
+            memoryFingerprint = latest?.fingerprint
+            if (!native) rpc.options.onContext?.(contextLengths(blocks, latest ?? memory))
+          } catch { /* Resend the baseline next turn. */ }
+        }
       }
       if (p.turn.status === 'completed') {
         if (rpc.options.background?.items.size) retainCodexWork(rpc, threadId, turnId, agents, steps)
-        return { status: 'completed' }
+        return { status: 'completed', ...((compacted || compact) && { compacted: true, memoryFingerprint }) }
       }
       if (p.turn.status === 'interrupted') return { status: 'cancelled' }
       if (p.turn.status === 'failed') return failedTurn(p.turn.error)

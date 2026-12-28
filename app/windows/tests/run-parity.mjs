@@ -124,7 +124,7 @@ try {
   const contract = tools => JSON.parse(JSON.stringify(tools, (key, value) => key === 'description' ? undefined : value))
   const common = contract(workEpisodeTools)
   for (const { function: fn } of common) {
-    if (!['memory_write', 'memory_update', 'memory_skip'].includes(fn.name)) continue
+    if (!['memory_write', 'memory_update', 'memory_skip', 'resident_upsert', 'resident_remove'].includes(fn.name)) continue
     assert.deepEqual(fn.parameters.properties.sourceRole.enum, ['user', 'assistant'])
     assert(!fn.parameters.required.includes('sourceRole'))
     delete fn.parameters.properties.sourceRole

@@ -510,6 +510,13 @@ export function openDatabase(directory) {
           AND (m.role='user' OR (m.role='assistant' AND coalesce(m.phase,'') IN ('','final_answer')))
       ) WHERE memoryMode='enabled' AND NOT EXISTS(SELECT 1 FROM episodeStream s WHERE s.threadId=thread.id)`)
     }
+    if (version < 45) {
+      db.exec(`CREATE TABLE IF NOT EXISTS turnContext(
+        turnId TEXT PRIMARY KEY REFERENCES turn(id) ON DELETE CASCADE, projectId TEXT NOT NULL,
+        residentChars INTEGER NOT NULL DEFAULT 0, memoryToolChars INTEGER NOT NULL DEFAULT 0,
+        workbenchChars INTEGER NOT NULL DEFAULT 0, otherChars INTEGER NOT NULL DEFAULT 0
+      ) STRICT;`)
+    }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // Crash recovery is a view-only transition. Replaying a prompt or old approval is unsafe.
     db.exec(`

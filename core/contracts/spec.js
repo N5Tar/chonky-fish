@@ -50,10 +50,16 @@ export const PRESET = 'chonkyfish'
 export const EPISODES = Object.freeze({
   version: 1, root: 'companion-episodes', records: 'records', index: 'lookup.sqlite',
   control: 'state.json', temporary: '.pending', extension: '.md',
+  residentRoot: 'companion-resident', workResidentRoot: 'work-resident', residentFile: 'resident.json',
+  zones: Object.freeze(['preferences', 'pitfalls', 'workflows', 'episodes']),
+  residentZones: Object.freeze(['preferences', 'pitfalls', 'workflows']),
+  maxResidentChars: 4000, maxResidentItemsPerZone: 24, maxResidentRule: 240,
+  maxResidentSteps: 8, maxResidentEvidence: 3,
   history: 2, maxBytes: 32_768, maxField: 64, maxBody: 600, shortId: 12, busyMs: 3000,
   maxQuery: 120, maxResults: 3,
   workTool: 'work_memory_search', searchTool: 'memory_search',
   workExtractionSkill: 'core/modules/memory/extract-work-memory/SKILL.md',
+  companionExtractionSkill: 'core/modules/memory/extract-companion-memory/SKILL.md',
   workRoot: 'work-episodes', cli: 'FishMemory', socket: 'episode.sock', tempPrefix: 'cf-episode-',
   maxTerms: 5, maxConditions: 4, batchChars: 6000, maxQuote: 600, maxPerMessage: 8,
   extractionTimeoutMs: 90000, titleChars: 30, aclBatchChars: 24000,
@@ -301,7 +307,7 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 44,
+    schema: 45,
     tasks: Object.freeze({
       environment: Object.freeze({
         pollMs: 3000, timeoutMs: 120000, download: 'https://cli.github.com/',

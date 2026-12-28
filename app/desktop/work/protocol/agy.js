@@ -1,3 +1,4 @@
+import { contextLengths } from '../algorithms/call-monitor.js'
 import { isCompactCommand, isNativeCommand } from '../algorithms/composer.js'
 import { promptBlocks } from './attachments.js'
 // https://antigravity.google/docs/ide/extensions/acp/ and ACP v1.
@@ -343,32 +344,39 @@ export async function agy(rpc) {
   const { sessionId } = rpc.identity
   const compact = isCompactCommand(rpc.options.text)
   const native = isNativeCommand(rpc.options.text)
-  const prompt = []
+  let compacted = compact
+  const memory = rpc.options.prepareMemory?.() ?? rpc.options
+  const blocks = {}
   // ACP has no developer context field. Leave native commands first.
   if (!native && newUnderlyingSession && rpc.options.workbenchInstructions) {
-    prompt.push({ type: 'text', text: '<fish_instructions>\n' + rpc.options.workbenchInstructions + '\n</fish_instructions>\n\n' })
+    blocks.fish_instructions = rpc.options.workbenchInstructions
   }
   if (!native && rpc.options.panelInstructions) {
-    prompt.push({ type: 'text', text: '<fish_panel>\n' + rpc.options.panelInstructions + '\n</fish_panel>\n\n' })
+    blocks.fish_panel = rpc.options.panelInstructions
   }
   if (!native && rpc.options.taskInstructions) {
-    prompt.push({ type: 'text', text: '<fish_tasks>\n' + rpc.options.taskInstructions + '\n</fish_tasks>\n\n' })
+    blocks.fish_tasks = rpc.options.taskInstructions
   }
-  if (!native && (newUnderlyingSession || rpc.options.injectMemory) && rpc.options.memoryInstructions) {
-    prompt.push({ type: 'text', text: '<fish_memory>\n' + rpc.options.memoryInstructions + '\n</fish_memory>\n\n' })
+  if (!native && (newUnderlyingSession || memory.injectMemory) && memory.memoryInstructions) {
+    blocks.fish_memory = memory.memoryInstructions
   }
   if (!native && rpc.options.waitInstructions) {
-    prompt.push({ type: 'text', text: '<fish_wait>\n' + rpc.options.waitInstructions + '\n</fish_wait>\n\n' })
+    blocks.fish_wait = rpc.options.waitInstructions
   }
   if (!native && rpc.options.visualInstructions) {
-    prompt.push({ type: 'text', text: '<fish_visual>\n' + rpc.options.visualInstructions + '\n</fish_visual>\n\n' })
+    blocks.fish_visual = rpc.options.visualInstructions
   }
   if (!native && rpc.options.browserInstructions) {
-    prompt.push({ type: 'text', text: '<fish_browser>\n' + rpc.options.browserInstructions + '\n</fish_browser>\n\n' })
+    blocks.fish_browser = rpc.options.browserInstructions
   }
   if (!native && rpc.options.agentInstructions) {
-    prompt.push({ type: 'text', text: rpc.options.agentInstructions + '\n\n' })
+    blocks.fish_agents = rpc.options.agentInstructions
   }
+  const prompt = Object.entries(blocks).map(([key, value]) => ({
+    type: 'text', text: (key === 'fish_agents' ? value : '<' + key + '>\n' + value + '\n</' + key + '>') + '\n\n',
+  }))
+  const updateText = native ? '' : memory.memoryUpdate || ''
+  if (updateText) prompt.push({ type: 'text', text: '<fish_memory_update>\n' + updateText + '\n</fish_memory_update>\n\n' })
   if (rpc.options.handoff) prompt.push({ type: 'text', text: rpc.options.handoff + '\n\nUser message:\n' })
   prompt.push(...input(rpc.options.text))
   const tools = new Map()
@@ -377,6 +385,7 @@ export async function agy(rpc) {
   const stream = agyText({ options: rpc.options, next: timeout => rpc.next(timeout), emit: display.emit })
   let plan
   const id = rpc.start('session/prompt', { sessionId, prompt })
+  if (!native) rpc.options.onContext?.(contextLengths(blocks, memory, updateText))
   if (rpc.options.handoff) rpc.options.onHandoff?.()
   // agy >= 1.5 reads another prompt on the same ACP session as a steer.
   // Both prompts get responses, in either order. Never cancel to steer.
@@ -433,7 +442,7 @@ export async function agy(rpc) {
       stream.close()
       agents.close('completed')
       if (plan?.status === 'running') rpc.emit({ ...plan, status: 'completed' })
-      return { status: 'completed' }
+      return { status: 'completed', ...(compacted && { compacted }) }
     }
     if (!msg.method && prompts.has(msg.id)) {
       const input = prompts.get(msg.id)
@@ -493,6 +502,7 @@ export async function agy(rpc) {
         agents.close(result.status)
       }
       if (plan?.status === 'running') rpc.emit({ ...plan, status: result.status === 'completed' ? 'completed' : 'failed' })
+      if (compacted && result.status === 'completed') result.compacted = true
       return result
     }
     if (msg.method && msg.id != null) {
@@ -528,6 +538,7 @@ export async function agy(rpc) {
         if (typeof event.error === 'string' && event.error) detail += '\n' + event.error
         const step = { type: 'step', id, kind: 'compaction', title: '压缩上下文', status,
           detail: detail.slice(0, DESKTOP.work.maxStepChars).toWellFormed() }
+        if (kind === 'compaction_update' && status === 'completed') compacted = true
         compactions.set(id, step)
         rpc.emit(step)
         continue

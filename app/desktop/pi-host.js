@@ -8,6 +8,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DESKTOP, EPISODES } from '../../core/contracts/spec.js'
+import { memoryUpdateBlock } from './chat-memory.js'
 import { episodeInstructions } from '../../core/modules/memory/episode-tools.js'
 import { createModulePrompt, DEFAULT_PROMPT_MODULES } from '../../core/modules/persona/modules.js'
 import { createPanelSupplement } from '../shared/storage/persona.js'
@@ -73,7 +74,8 @@ export function createPiHost({
   personaContext = {},
   spawnImpl = spawn,
 } = {}) {
-  const launchArgs = (sessionId, extractionPrompt, tools) => [
+  const baselines = new Map()
+  const launchArgs = (sessionId, extractionPrompt, tools, residentText) => [
     ...argsPrefix,
     '--mode', 'rpc',
     '--session-dir', sessionDir,
@@ -82,7 +84,7 @@ export function createPiHost({
         '--no-prompt-templates', '--system-prompt', extractionPrompt]
       : [...(sessionId ? ['--session-id', sessionId] : []),
         ...(tools?.length ? ['--extension', fileURLToPath(new URL('./pi-memory-extension.js', import.meta.url))] : []),
-        '--append-system-prompt', personaPrompt(personaContext, tools)]),
+        '--append-system-prompt', [personaPrompt(personaContext, tools), residentText].filter(Boolean).join('\n\n')]),
   ]
   return {
     command,
@@ -100,7 +102,13 @@ export function createPiHost({
       signal?.throwIfAborted()
       mkdirSync(sessionDir, { recursive: true })
       const tools = !extractionPrompt && memory?.definitions
-      const child = spawnImpl(command, launchArgs(sessionId, extractionPrompt, tools), {
+      const summary = !extractionPrompt && memory?.residentSummary
+      const previous = summary && sessionId && baselines.get(sessionId)
+      const residentText = previous?.text ?? summary?.text
+      if (previous && previous.fingerprint !== summary.fingerprint) {
+        text = memoryUpdateBlock(summary.text) + '\n\n' + text
+      }
+      const child = spawnImpl(command, launchArgs(sessionId, extractionPrompt, tools, residentText), {
         cwd: sessionDir,
         ...(tools?.length && { env: { ...process.env, CHONKYFISH_MEMORY_TOOLS: JSON.stringify(tools) } }),
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -110,7 +118,12 @@ export function createPiHost({
       let stderr = ''
       let finished = false
       child.stderr?.on('data', chunk => { stderr += chunk.toString('utf8') })
-      const settled = readAssistantText(child.stdout, onCompaction, async record => {
+      const snapshot = { text: residentText, fingerprint: summary?.fingerprint }
+      if (summary && sessionId) baselines.set(sessionId, snapshot)
+      const settled = readAssistantText(child.stdout, reason => {
+        if (!extractionPrompt) baselines.delete(sessionId)
+        onCompaction?.(reason)
+      }, async record => {
         const reply = { id: record.id, type: 'extension_ui_response', cancelled: true }
         if (record.method === 'input' && record.title === 'chonkyfish.memory' && tools?.length) {
           try {
@@ -129,7 +142,10 @@ export function createPiHost({
         })
       })
       child.stdin.write(JSON.stringify({ id: '1', type: 'prompt', message: text }) + '\n')
-      return Promise.race([settled, failed]).finally(() => {
+      return Promise.race([settled, failed]).catch(error => {
+        if (baselines.get(sessionId) === snapshot) baselines.delete(sessionId)
+        throw error
+      }).finally(() => {
         finished = true
         child.stdin.end()
         child.kill()

@@ -1449,7 +1449,9 @@ for (const supported of [false,true]) test('agy forwards compact regardless of t
   const request = await f.take('session/prompt')
   assert.deepEqual(request.params.prompt,[{type:'text',text:'/compact'}])
   f.reply(request,{stopReason:'end_turn'})
-  assert.equal((await f.done).status,'completed')
+  const result = await f.done
+  assert.equal(result.status, 'completed')
+  assert.equal(result.compacted, true)
 })
 
 test('DSH starts without a model menu and forwards a saved official model to the CLI', async t => {
@@ -1753,4 +1755,39 @@ test('Computer Use projects live titles, app references and browser corrections 
   assert.match(last('normal').detail,/1 \+ 2/)
   assert.doesNotMatch(JSON.stringify(rows), /已有文件|进行中|getState|@oai/)
   assert.doesNotMatch(JSON.stringify(rows), /PRIVATE_TEST|IMAGE_BYTES|\.\.\/private/)
+})
+
+test('Codex 先隐式追加常驻快照，再发送原文，压缩后恢复当时最新的完整记忆', async t => {
+  const measured = []
+  const f = fixture(t, 'codex', {
+    sessionId, memoryUpdate: '常驻更新', onContext: row => measured.push(row),
+    restoreMemory: () => ({ memoryInstructions: '工具\n\n最新偏好', memoryGuide: '工具', residentText: '最新偏好', fingerprint: 'latest' }),
+  })
+  f.reply(await f.take('initialize'), codexHello)
+  await f.take('initialized')
+  f.reply(await f.take('thread/resume'), codexThread)
+  const injection = await f.take('thread/inject_items')
+  assert.deepEqual(injection.params, { threadId: sessionId, items: [{ type: 'message', role: 'assistant',
+    content: [{ type: 'output_text', text: '<fish_memory_update>\n常驻更新\n</fish_memory_update>' }] }] })
+  const prompt = await f.take('turn/start')
+  assert.deepEqual(prompt.params, { threadId: sessionId, input: [{ type: 'text', text: '测试' }] })
+  f.reply(prompt, { turn: { id: turnId } })
+  f.send(codexEvent('item/completed', { item: { id: 'c', type: 'contextCompaction' } }), codexEnd('completed'))
+  const result = await f.done
+  assert.equal(result.memoryFingerprint, 'latest')
+  const restore = JSON.parse(f.sent.at(-1)).params.items[0]
+  assert.equal(restore.role, 'developer')
+  assert.equal(restore.content[0].text, '<fish_memory>工具\n\n最新偏好</fish_memory>')
+  assert.deepEqual(measured.map(m => [m.residentChars, m.memoryToolChars]), [[4, 0], [4, 2]])
+})
+
+test('ACP 仅在原文前添加更新，压缩完成后通知连接重置', async t => {
+  const hello = { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } }
+  const f = await openAgy(t, { sessionId, memoryUpdate: '新偏好' }, hello, [
+    { type: 'text', text: '<fish_memory_update>\n新偏好\n</fish_memory_update>\n\n' },
+    { type: 'text', text: '测试' },
+  ])
+  f.send(update({ sessionUpdate: 'compaction_update', compactionId: 'abc', status: 'completed' }))
+  f.reply(f.prompt, { stopReason: 'end_turn' })
+  assert.equal((await f.done).compacted, true)
 })

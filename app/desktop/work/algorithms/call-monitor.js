@@ -1,3 +1,4 @@
+import { EPISODES } from '../../../../core/contracts/spec.js'
 import { decodeDraft, fileName } from './composer.js'
 
 const kinds = new Set(['read', 'search', 'command', 'list', 'edit', 'web', 'computer', 'mcp', 'tool'])
@@ -56,5 +57,60 @@ export function monitorCalls(steps, drafts) {
     tools: Array.from(tools.values(), row => ({ ...row, total: row.timed ? row.total : null,
       average: row.timed ? row.total / row.timed : null })),
     skills: Array.from(skills, ([name, turns]) => ({ name, count: turns.size })),
+  }
+}
+
+// Count instruction bodies as sent, excluding protocol envelopes and user input.
+export function contextLengths(blocks, memory, update = '') {
+  const { fish_memory = '', fish_instructions = '', ...other } = blocks
+  return {
+    residentChars: update.length + (fish_memory && memory?.residentText ? memory.residentText.length : 0),
+    memoryToolChars: fish_memory ? (memory?.memoryGuide ?? fish_memory).length : 0,
+    workbenchChars: fish_instructions.length,
+    otherChars: Object.values(other).reduce((total, value) => total + value.length, 0),
+  }
+}
+
+const fields = {
+  residentMemory: 'residentChars', memoryTools: 'memoryToolChars',
+  workbenchInstructions: 'workbenchChars', otherTools: 'otherChars',
+}
+const average = (sum, count) => count ? sum / count : 0
+const projectKey = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
+
+export function monitorContext(rows, metrics) {
+  const projects = new Map()
+  for (const { projectId, residentChars, budgetChars, truncated, zones } of metrics) {
+    if (projectKey.test(projectId)) projects.set(projectId, {
+      projectId, residentChars, budgetChars, truncated, zones, turns: 0, injectedResidentChars: 0,
+    })
+  }
+  const blocks = Object.keys(fields).map(name => ({ name, count: 0, totalChars: 0, averageChars: 0, maxChars: 0 }))
+  let turns = 0, injectedTurns = 0, totalInjectedChars = 0, maxInjectedChars = 0
+  for (const row of rows) {
+    turns++
+    const project = projects.get(row.projectId)
+    if (project) {
+      project.turns++
+      project.injectedResidentChars += row.residentChars
+    }
+    let total = 0
+    for (const block of blocks) {
+      const chars = row[fields[block.name]]
+      if (!chars) continue
+      total += chars
+      block.count++
+      block.totalChars += chars
+      block.maxChars = Math.max(block.maxChars, chars)
+    }
+    if (total) injectedTurns++
+    totalInjectedChars += total
+    maxInjectedChars = Math.max(maxInjectedChars, total)
+  }
+  for (const block of blocks) block.averageChars = average(block.totalChars, block.count)
+  return {
+    budgetChars: EPISODES.maxResidentChars, turns, injectedTurns, totalInjectedChars,
+    averageInjectedChars: average(totalInjectedChars, injectedTurns), maxInjectedChars,
+    blocks, projects: [...projects.values()],
   }
 }

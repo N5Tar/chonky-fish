@@ -54,19 +54,26 @@ try {
   const signal = AbortSignal.timeout(45000)
   const calls = []
   const memory = turnMemory({ signal, execute(name, args) { calls.push({ name, args }); return { ok: true, id: 'privateResult-123' } }, workSearch: query => [{ excerpt: 'privateExcerpt-' + query }] })
-  const opts = { sessionId: 'episode-live-1', signal, memory }
+  const opts = { sessionId: 'episode-live-1', signal,
+    memory: { ...memory, residentSummary: { text: '偏好甲', fingerprint: 'a' } } }
   const a = await driver.send('第一轮原文', opts)
   assert.deepEqual(requests[0]?.tools?.map(t => t.function.name), memory.definitions.map(t => t.function.name))
   assert.equal(a.text, '已完成')
   assert.match(JSON.stringify(requests[1].messages), /privateExcerpt-配色/)
+  opts.memory.residentSummary = { text: '偏好乙', fingerprint: 'b' }
   await driver.send('记一下我喜欢柠檬', opts)
+  assert.match(JSON.stringify(requests[0].messages[0]), /偏好甲/)
+  assert.match(JSON.stringify(requests[2].messages[0]), /偏好甲/)
+  assert.doesNotMatch(JSON.stringify(requests[2].messages[0]), /偏好乙/)
+  assert.match(JSON.stringify(requests[2].messages.at(-1)), /fish_memory_update.*偏好乙.*记一下我喜欢柠檬/)
   assert.equal(calls[0]?.name, 'memory_write')
   assert.equal(calls[0]?.args.body, '我喜欢柠檬')
   assert.match(JSON.stringify(requests[3].messages), /privateResult-123/)
   assert.match(JSON.stringify(requests[2].messages), /第一轮原文/)
   assert.doesNotMatch(JSON.stringify(requests[2].messages), /privateExcerpt-/)
   await driver.send('新会话', { ...opts, sessionId: 'episode-live-2' })
-  assert.doesNotMatch(JSON.stringify(requests[4].messages), /第一轮原文/)
+  assert.doesNotMatch(JSON.stringify(requests[4].messages), /第一轮原文|偏好甲|fish_memory_update/)
+  assert.match(JSON.stringify(requests[4].messages[0]), /偏好乙/)
   await driver.send('提取资料', { signal, extractionPrompt: '仅整理资料' })
   assert.equal(requests[5].tools?.length || 0, 0)
   const logs = readdirSync(sessionDir, { recursive: true }).filter(name => name.endsWith('.jsonl'))
