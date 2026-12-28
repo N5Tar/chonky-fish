@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { DESKTOP } from '../../../../../core/contracts/spec.js'
+import { createWorkspace } from '../../../ui/work/workspace.js'
 import { openWorkspace } from '../../store.js'
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'fish-task-dispatch-')))
@@ -60,6 +61,7 @@ const adapter = {
   async listChanges() { return { changes: [], cursor: Date.now() } },
   async createTask() { return { externalId: 'issue-142', number: '142', url: 'https://example.invalid/142', createdAt: Date.now(), author:'task-test' } },
   async postComment(_config,_number,body) {
+    if (body.includes('Resume task')) return { externalCommentId: 'resume-comment', createdAt: Date.now() }
     if (body.includes('Same-turn')) return {externalCommentId:'same-turn-comment',createdAt:Date.now(),url:'https://example.invalid/comment'}
     throw new Error('test must not post a remote comment')
   },
@@ -103,9 +105,30 @@ try {
   assert.equal(run.project.path, task.worktreePath, 'CLI runner must receive the managed checkout as its cwd project')
   assert.match(run.taskInstructions,/Bound task: #142 \(Isolated task dispatch\) \| id=/)
   assert.match(run.taskInstructions,/dispatchLocked=true/)
-  assert.equal(workspace.handle({type:'snapshot',requestId:'snapshot-task-memory'}).state.threads.find(item=>item.id===task.threadId).memoryMode,'enabled')
+  function openTaskThread() {
+    const ui = createWorkspace({
+      prefix: 'task-page', maxDraftChars: DESKTOP.work.maxDraftChars, changed() {},
+      initialSelection: { projectId, threadId: null },
+      post: request => ui.receive(workspace.handle(request)),
+    })
+    ui.action('snapshot')
+    ui.select(projectId, task.threadId)
+    assert.equal(ui.view().thread.id, task.threadId)
+    return ui
+  }
+  const page = openTaskThread()
+  assert.equal(page.view().thread.memoryMode, 'enabled')
+  assert.match(run.text, /Run the default dispatcher\./)
+  assert.deepEqual(page.view().thread.messages.filter(m => m.role === 'user').map(m => m.text), [run.text])
+  assert.equal(page.view().draft, '', 'the dispatched message is already in history')
+  page.select(projectId)
+  page.select(projectId, task.threadId)
+  assert.equal(page.view().draft, '', 'reopening the task must not restore the sent message')
+  const unsent = '还没写完的补充说明'
+  page.editDraft(unsent)
+  page.select(projectId)
   assert.equal(typeof run.memoryCommand, 'function')
-  assert.ok(runs.length >= 1)
+  assert.equal(runs.length, 1)
   assert.ok(deliveryCalls.some(item => item.mode === 'preflight'))
   assert.ok(deliveryCalls.some(item => item.mode === 'capture' && item.path === task.worktreePath))
   assert.equal(command(repo, 'branch', '--show-current'), 'main')
@@ -130,10 +153,12 @@ try {
     if (i === 299) assert.fail('task settlement did not finish')
     await new Promise(resolve=>setTimeout(resolve,10))
   }
+  assert.equal(openTaskThread().view().draft, unsent, 'a fresh snapshot restores the user draft after settlement')
   const inspectDb = new DatabaseSync(join(workHome,DESKTOP.dataDir,DESKTOP.files.workDirectory,DESKTOP.files.workStore),{readOnly:true})
   try {
-    assert.equal(inspectDb.prepare(`SELECT count(*) n FROM episodeInput i JOIN episodeStream s ON s.id=i.stream
-      WHERE s.threadId=?`).get(task.threadId).n,1,'the completed dispatch joins the ordinary memory queue')
+    const queued = inspectDb.prepare(`SELECT m.role FROM episodeInput i JOIN episodeStream s ON s.id=i.stream
+      JOIN message m ON m.id=i.messageId WHERE s.threadId=? ORDER BY m.seq`).all(task.threadId)
+    assert.deepEqual(queued.map(m => m.role), ['user', 'assistant'], 'the task input and final reply each enter memory once')
   } finally { inspectDb.close() }
   console.log('PASS default Git task dispatch creates a managed isolated branch and starts the runner in its checkout')
 
@@ -179,6 +204,17 @@ try {
     await new Promise(resolve=>setTimeout(resolve,5))
   }
   console.log('PASS timeline wrapper preserves same-turn bind tightening and unbind tombstones')
+
+  const resume = await rpc({ action: 'comment', projectId, taskId: task.id, body: 'Resume task' }, 'resume-task')
+  assert.equal(resume.ok, true, resume.error)
+  for (let i = 0; i < 200 && runs.at(-1) === plainRun; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  const resumed = runs.at(-1)
+  assert.equal(resumed.threadId, task.threadId)
+  assert.match(resumed.text, /Resume task/)
+  assert.ok(!resumed.text.includes(unsent))
+  assert.equal(openTaskThread().view().draft, unsent, 'resuming a task preserves the unsent draft')
+  finishRun({ status: 'completed' })
+  console.log('PASS task dispatch and resumption keep sent inputs separate from composer drafts')
 } finally {
   await workspace.close()
   rmSync(root, { recursive: true, force: true })
