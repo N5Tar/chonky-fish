@@ -113,6 +113,34 @@ export function createResidentStore(resources, ownerId, active = () => true) {
       if (result.changed) writeDoc(result.doc)
       return result
     },
+    classify(ops) {
+      requireEpisode(active(), 'EPISODE_DISABLED')
+      if (!Array.isArray(ops) || !ops.length) return { doc: emptyResident(), changed: false, applied: 0 }
+      if (!exists(paths.file)) return { doc: emptyResident(), changed: false, applied: 0 }
+      let current
+      try { current = readStrict() }
+      catch (error) {
+        const malformed = error instanceof SyntaxError || error.code === 'INVALID_RESIDENT'
+        if (!malformed) throw error
+        return { doc: emptyResident(), changed: false, applied: 0 }
+      }
+      let doc = current
+      let applied = 0
+      const skippable = new Set(['MISSING_RESIDENT', 'STALE_RESIDENT', 'ALREADY_CLASSIFIED', 'INVALID_RESIDENT', 'INVALID_WORK_TOPICS'])
+      for (const op of ops) {
+        try {
+          const result = applyResidentChanges(doc, [{ ...op, op: 'classify' }], { createId: id })
+          if (result.changed) {
+            doc = result.doc
+            applied++
+          }
+        } catch (error) {
+          if (!skippable.has(error?.code)) throw error
+        }
+      }
+      if (applied > 0) writeDoc(doc)
+      return { doc, changed: applied > 0, applied }
+    },
     clear() {
       if (!exists(paths.base)) return
       inspectPrivateDirectory(paths.base)

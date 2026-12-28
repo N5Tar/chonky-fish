@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
+import '../../../../core/modules/memory/tests/run-work-topics.mjs'
 import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
 import { openDatabase } from '../database.js'
 import { openWorkspace } from '../store.js'
@@ -1289,4 +1290,320 @@ test('自动整理支持多行/制表符/CRLF 原话依据与超 32KB 常驻集�
   await f.service.idle()
   assert.equal(f.service.status().failureReason, '')
   assert.equal(f.service.status().pendingCount, 0)
+})
+
+test('粗粒度工作主题提取、列表投影、安全拆分存量条目且保留证据与修订', async t => {
+  const seenPayloads = []
+  const seenPrompts = []
+  const f = fixture(t, async (_, prompt) => {
+    seenPrompts.push(prompt)
+    const payload = JSON.parse(prompt.split('\n').at(-1))
+    seenPayloads.push(payload)
+    const evidence = [{ line: 1, quote: payload.messages[0].text }]
+    return JSON.stringify({
+      resident: [
+        { op: 'add', zone: 'preferences', scope: '沟通对齐', rule: '先说明目标与范围', workTopics: [], evidence },
+        { op: 'add', zone: 'preferences', scope: '同步总开关', rule: '关闭时暂停同步写入', workTopics: ['数据同步', ' 数据同步 '], evidence },
+        { op: 'add', zone: 'pitfalls', scenario: '同步错误提示', mistake: '只报失败', fix: '展示阶段与脱敏错误码', workTopics: ['数据同步'], evidence },
+        { op: 'add', zone: 'workflows', trigger: '角色头像核对', steps: ['检查角色标识', '复用已有图标'], workTopics: ['协作编排', '数据同步', '协作编排'], evidence },
+      ],
+      events: [
+        { line: 1, topic: '临时讨论', action: '记录', body: '零散事件无归属' },
+        { line: 1, topic: '同步拍板', action: '确认', body: '统一采用宽主题归类', workTopics: ['数据同步'] },
+      ],
+    })
+  })
+  // Seed a legacy resident entry without workTopics to simulate pre-upgrade user data.
+  const paths = { home: join(f.directory, DESKTOP.files.workDirectory) }
+  const legacyFile = residentPaths({ paths, work: true }, projectResidentId('one')).file
+  mkdirSync(join(legacyFile, '..'), { recursive: true, mode: 0o700 })
+  const legacyId = 'a'.repeat(32)
+  const legacyContent = JSON.stringify({
+    version: EPISODES.version,
+    revision: 1,
+    preferences: [{
+      id: legacyId, zone: 'preferences', revision: 1,
+      scope: '存量混杂规则', rule: '通用沟通习惯；同步开关关闭停写',
+      evidence: [{ quote: '历史原始证据', role: 'user' }],
+      updatedAt: '2026-12-27T00:00:00.000Z',
+    }],
+    pitfalls: [],
+    workflows: [],
+  }, null, 2) + '\n'
+  writeFileSync(legacyFile, legacyContent, { mode: 0o600 })
+
+  const before = (await f.service.handle({ action: 'list' })).items
+  assert.equal(before.length, 1)
+  assert.equal(Object.hasOwn(before[0], 'workTopics'), false)
+  assert.equal(readFileSync(legacyFile, 'utf8'), legacyContent)
+
+  f.turn('a', '零散事件无归属。统一采用宽主题归类，先说明目标与范围，同步开关暂停写入并显示阶段和脱敏错误码')
+  f.compact('a')
+  await f.service.idle()
+  assert.equal(f.service.status().failureReason, '')
+  assert.match(seenPrompts[0], /workTopics/)
+  assert.deepEqual(seenPayloads[0].workTopics, [])
+  assert.equal(Object.hasOwn(seenPayloads[0].resident.preferences[0], 'workTopics'), false)
+
+  const listed = (await f.service.handle({ action: 'list' })).items
+  const byTopic = title => listed.find(item => item.topic === title)
+  assert.equal(Object.hasOwn(byTopic('存量混杂规则'), 'workTopics'), false)
+  assert.deepEqual(byTopic('沟通对齐').workTopics, [])
+  assert.equal(byTopic('沟通对齐').zone, 'preferences')
+  assert.deepEqual(byTopic('同步总开关').workTopics, ['数据同步'])
+  assert.deepEqual(byTopic('同步错误提示').workTopics, ['数据同步'])
+  assert.equal(byTopic('同步错误提示').zone, 'pitfalls')
+  assert.deepEqual(byTopic('角色头像核对').workTopics, ['协作编排', '数据同步'])
+  assert.equal(byTopic('角色头像核对').zone, 'workflows')
+  assert.equal(Object.hasOwn(byTopic('临时讨论'), 'workTopics'), false)
+  assert.deepEqual(byTopic('同步拍板').workTopics, ['数据同步'])
+
+  // Safely split the legacy mixed entry via explicit resident_upsert + fromId.
+  const reorganize = f.turn('b', '把存量混杂规则拆成通用沟通和同步开关两条，同步事件改为通用')
+  const catalog = await reorganize('resident_list', { zone: 'all' })
+  assert.deepEqual(catalog.workTopics, ['协作编排', '数据同步'].sort((a, b) => a.localeCompare(b)))
+  assert.equal(catalog.preferences.every(item => !Object.hasOwn(item, 'history')), true)
+  assert.equal((await reorganize('resident_upsert', {
+    zone: 'preferences', id: legacyId, key: '存量混杂规则', content: '通用沟通习惯',
+    mistake: '', workTopics: [], quote: '拆成通用沟通',
+  })).ok, true)
+  assert.equal((await reorganize('resident_upsert', {
+    zone: 'preferences', key: '同步停写补充', content: '同步开关关闭停写',
+    mistake: '', workTopics: ['数据同步'], fromId: legacyId, quote: '同步开关两条',
+  })).ok, true)
+  assert.equal((await reorganize('resident_upsert', {
+    zone: 'preferences', key: '非法拆分', content: '失败用例',
+    mistake: '', workTopics: ['数据同步'], fromId: 'f'.repeat(32), quote: '同步开关两条',
+  })).error, 'MISSING_RESIDENT')
+  assert.equal((await reorganize('resident_upsert', {
+    zone: 'preferences', key: '泄密主题', content: '失败用例',
+    mistake: '', workTopics: ['API_KEY=fixture-secret'], quote: '同步开关两条',
+  })).error, 'EPISODE_EXCLUDED')
+  assert.equal((await reorganize('resident_upsert', {
+    zone: 'preferences', key: '非法类型', content: '失败用例',
+    mistake: '', workTopics: '数据同步', quote: '同步开关两条',
+  })).error, 'INVALID_ARGUMENTS')
+
+  // Verify revision & original evidence are retained on disk.
+  const savedDoc = JSON.parse(readFileSync(legacyFile, 'utf8'))
+  const updatedLegacy = savedDoc.preferences.find(item => item.id === legacyId)
+  assert.equal(updatedLegacy.revision, 2)
+  assert.deepEqual(updatedLegacy.workTopics, [])
+  assert.ok(updatedLegacy.evidence.some(ev => ev.quote === '历史原始证据'))
+  assert.equal(updatedLegacy.history[0].revision, 1)
+  assert.equal(Object.hasOwn(updatedLegacy.history[0], 'workTopics'), false)
+  const splitEntry = savedDoc.preferences.find(item => item.scope === '同步停写补充')
+  assert.ok(splitEntry.evidence.some(ev => ev.quote === '历史原始证据'))
+
+  // Updating an episode without workTopics preserves it; passing [] sets general.
+  const reviseEvent = f.turn('b', '修订同步拍板：统一采用宽主题归类')
+  const [taggedEvent] = await reviseEvent('memory_search', { subject: '同步拍板' })
+  assert.deepEqual(taggedEvent.workTopics, ['数据同步'])
+  assert.ok((await reviseEvent('memory_update', {
+    id: taggedEvent.id, revision: taggedEvent.revision,
+    topic: '同步拍板', action: '修订', person: '', place: '', date: '',
+    body: '统一采用宽主题归类',
+  })).ok)
+  const [afterKeep] = await reviseEvent('memory_search', { subject: '同步拍板' })
+  assert.deepEqual(afterKeep.workTopics, ['数据同步'])
+  assert.ok((await reviseEvent('memory_update', {
+    id: afterKeep.id, revision: afterKeep.revision,
+    topic: '同步拍板', action: '修订', person: '', place: '', date: '',
+    body: '统一采用宽主题归类', workTopics: [],
+  })).ok)
+  assert.deepEqual((await reviseEvent('memory_search', { subject: '同步拍板' }))[0].workTopics, [])
+
+  // Companion read-only search returns workTopics without internal IDs.
+  const [companionHit] = await f.companion('数据同步')
+  assert.ok(companionHit.workTopics.includes('数据同步'))
+  assert.equal(companionHit.id, undefined)
+  assert.equal(companionHit.revision, undefined)
+})
+
+test('跨会话同项目同主题召回、无关话题不注入、短追问衔接与切换、项目隔离及开关生效', async t => {
+  const f = fixture(t)
+  const setup = f.turn('a', '请记住：先对齐需求范围。全局同步开关关闭时停写。同步保存错误提示展示阶段和错误码。角色分工按职责派发。角色头像保持映射一致。')
+  assert.ok((await setup('resident_upsert', {
+    zone: 'preferences', key: '需求对齐', content: '先对齐需求范围', mistake: '', workTopics: [], quote: '先对齐需求范围',
+  })).ok)
+  assert.ok((await setup('resident_upsert', {
+    zone: 'preferences', key: '全局同步开关', content: '关闭时停写', mistake: '', workTopics: ['数据同步'], quote: '全局同步开关关闭时停写',
+  })).ok)
+  assert.ok((await setup('resident_upsert', {
+    zone: 'pitfalls', key: '同步保存错误提示', content: '展示阶段和错误码', mistake: '只报失败', workTopics: ['数据同步'], quote: '同步保存错误提示展示阶段和错误码',
+  })).ok)
+  assert.ok((await setup('resident_upsert', {
+    zone: 'preferences', key: '角色分工', content: '按职责派发', mistake: '', workTopics: ['协作编排'], quote: '角色分工按职责派发',
+  })).ok)
+  assert.ok((await setup('resident_upsert', {
+    zone: 'workflows', key: '角色头像', content: '保持映射一致', mistake: '', workTopics: ['协作编排'], quote: '角色头像保持映射一致',
+  })).ok)
+  f.settle()
+
+  // New session B in same project recalls general + full matching broad theme, omits unrelated theme.
+  const live1 = {}
+  f.turn('b', '检查同步保存错误提示怎么改', { live: live1 })
+  const text1 = live1.resident().text
+  assert.match(text1, /需求对齐/)
+  assert.match(text1, /全局同步开关/)
+  assert.match(text1, /同步保存错误提示/)
+  assert.doesNotMatch(text1, /角色分工|角色头像/)
+  f.settle()
+
+  // Zero-overlap ultra-short follow-up retains active theme.
+  const live2 = {}
+  f.turn('b', '继续', { live: live2 })
+  assert.match(live2.resident().text, /全局同步开关/)
+  assert.doesNotMatch(live2.resident().text, /角色分工/)
+  f.settle()
+
+  // Weak-overlap follow-up keeps active theme.
+  const live3 = {}
+  f.turn('b', '那错误码呢？', { live: live3 })
+  assert.match(live3.resident().text, /全局同步开关/)
+  assert.doesNotMatch(live3.resident().text, /角色头像/)
+  f.settle()
+
+  // Topic switch drops previous theme and recalls the new broad theme.
+  const live4 = {}
+  f.turn('b', '换个话题，看看角色头像怎么配置', { live: live4 })
+  const text4 = live4.resident().text
+  assert.match(text4, /需求对齐/)
+  assert.match(text4, /角色分工/)
+  assert.match(text4, /角色头像/)
+  assert.doesNotMatch(text4, /全局同步开关|同步保存错误提示/)
+  f.settle()
+
+  // Unrelated longer turn drops scoped theme; subsequent short follow-up does not resurrect it.
+  const live5 = {}
+  f.turn('b', '帮我整理一份对外发布的变更说明和注意事项', { live: live5 })
+  assert.match(live5.resident().text, /需求对齐/)
+  assert.doesNotMatch(live5.resident().text, /全局同步开关|角色分工|角色头像/)
+  f.settle()
+
+  const live6 = {}
+  f.turn('b', '继续', { live: live6 })
+  assert.match(live6.resident().text, /需求对齐/)
+  assert.doesNotMatch(live6.resident().text, /全局同步开关|角色分工|角色头像/)
+  f.settle()
+
+  // Project isolation: thread c belongs to project two.
+  const otherProject = {}
+  f.turn('c', '检查同步保存错误提示和角色头像', { live: otherProject })
+  assert.equal(otherProject.resident().text, '')
+  f.settle()
+
+  // Global switch off disables injection, tools, list, and companion search.
+  f.service.handle({ action: 'setSettings', useMemories: false })
+  assert.equal(f.turn('b', '检查同步保存错误提示'), undefined)
+  assert.throws(() => f.service.handle({ action: 'list' }))
+  assert.deepEqual(await f.companion('数据同步'), [])
+})
+
+test('自动提取批次安全补归属存量条目，保留原文与证据，并发变更/脏建议不误更新且不中断正常提取', async t => {
+  const idGen = '1'.repeat(32)
+  const idSync = '2'.repeat(32)
+  const idStale = '3'.repeat(32)
+  const idUnsure = '4'.repeat(32)
+  const idPreset = '5'.repeat(32)
+  let capturedSnapshot
+  let filePath
+  const f = fixture(t, async (_, prompt) => {
+    const payload = JSON.parse(prompt.split('\n').at(-1))
+    capturedSnapshot = payload
+    // Simulate a concurrent user edit to idStale while extraction is in flight.
+    const disk = JSON.parse(readFileSync(filePath, 'utf8'))
+    const staleEntry = disk.preferences.find(item => item.id === idStale)
+    staleEntry.revision = 2
+    staleEntry.rule = '并发修改后的规则'
+    staleEntry.updatedAt = '2026-12-28T02:00:00.000Z'
+    writeFileSync(filePath, JSON.stringify(disk, null, 2) + '\n', { mode: 0o600 })
+    const line1 = payload.messages[0].text
+    return JSON.stringify({
+      resident: [
+        { op: 'add', zone: 'preferences', scope: '新同步规则', rule: '同步失败保留队列', workTopics: ['数据同步'], evidence: [{ line: 1, quote: line1 }] },
+      ],
+      classifications: [
+        { zone: 'preferences', id: idGen, revision: 1, workTopics: [] },
+        { zone: 'preferences', id: idSync, revision: 1, workTopics: ['数据同步', ' 数据同步 '] },
+        { zone: 'preferences', id: idStale, revision: 1, workTopics: ['数据同步'] }, // stale vs concurrent edit
+        { zone: 'preferences', id: idPreset, revision: 1, workTopics: ['强行覆盖'] }, // already classified
+        { zone: 'preferences', id: idUnsure, revision: 1, rule: '试图篡改正文', workTopics: ['数据同步'] }, // dirty extra key
+      ],
+      events: [],
+    })
+  })
+  const workPaths = { home: join(f.directory, DESKTOP.files.workDirectory) }
+  filePath = residentPaths({ paths: workPaths, work: true }, projectResidentId('one')).file
+  mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 })
+  writeFileSync(filePath, JSON.stringify({
+    version: EPISODES.version,
+    revision: 1,
+    preferences: [
+      { id: idGen, zone: 'preferences', revision: 1, scope: '需求对齐', rule: '先确认目标范围', evidence: [{ quote: '原话-通用', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
+      { id: idSync, zone: 'preferences', revision: 1, scope: '同步错误提示', rule: '展示脱敏错误码', evidence: [{ quote: '原话-同步', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
+      { id: idStale, zone: 'preferences', revision: 1, scope: '待并发条目', rule: '旧规则', evidence: [{ quote: '原话-并发', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
+      { id: idUnsure, zone: 'preferences', revision: 1, scope: '混杂待整理', rule: '保留原状', evidence: [{ quote: '原话-待整理', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
+      { id: idPreset, zone: 'preferences', revision: 1, scope: '已归属条目', rule: '保持原归属', workTopics: ['既有宽主题'], evidence: [{ quote: '原话-既有', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
+    ],
+    pitfalls: [],
+    workflows: [],
+  }, null, 2) + '\n', { mode: 0o600 })
+
+  f.turn('a', '同步失败保留队列')
+  f.compact('a')
+  await f.service.idle()
+  assert.equal(f.service.status().failureReason, '')
+  assert.equal(capturedSnapshot.resident.preferences.find(item => item.id === idSync).revision, 1)
+  assert.deepEqual(capturedSnapshot.workTopics, ['既有宽主题'])
+
+  const saved = JSON.parse(readFileSync(filePath, 'utf8'))
+  const byId = id => saved.preferences.find(item => item.id === id)
+  // Normal resident extraction still succeeded.
+  assert.ok(saved.preferences.some(item => item.scope === '新同步规则'))
+  // Confident legacy entries got metadata-only classification with unchanged text & evidence and revision history.
+  assert.deepEqual(byId(idGen).workTopics, [])
+  assert.equal(byId(idGen).rule, '先确认目标范围')
+  assert.deepEqual(byId(idGen).evidence, [{ quote: '原话-通用', role: 'user' }])
+  assert.equal(byId(idGen).revision, 2)
+  assert.equal(byId(idGen).history[0].revision, 1)
+  assert.equal(Object.hasOwn(byId(idGen).history[0], 'workTopics'), false)
+  assert.deepEqual(byId(idSync).workTopics, ['数据同步'])
+  assert.equal(byId(idSync).rule, '展示脱敏错误码')
+  assert.deepEqual(byId(idSync).evidence, [{ quote: '原话-同步', role: 'user' }])
+  assert.equal(byId(idSync).revision, 2)
+  // Concurrent edit, existing workTopics, and dirty suggestion were all untouched.
+  assert.equal(byId(idStale).rule, '并发修改后的规则')
+  assert.equal(Object.hasOwn(byId(idStale), 'workTopics'), false)
+  assert.deepEqual(byId(idPreset).workTopics, ['既有宽主题'])
+  assert.equal(byId(idUnsure).rule, '保留原状')
+  assert.equal(Object.hasOwn(byId(idUnsure), 'workTopics'), false)
+
+  // Verify unrelated short turns drop an active topic while clear follow-ups keep it.
+  for (const unrelated of ['帮我写封邮件', '换个话题', '浏览器控制']) {
+    const activeTurn = {}
+    f.turn('b', '优化数据同步的错误提示', { live: activeTurn })
+    assert.match(activeTurn.resident().text, /同步错误提示/)
+    f.settle()
+    const live = {}
+    f.turn('b', unrelated, { live })
+    assert.doesNotMatch(live.resident().text, /同步错误提示/)
+    assert.match(live.resident().text, /需求对齐/)
+    f.settle()
+  }
+  const resume = {}
+  f.turn('b', '优化数据同步', { live: resume })
+  assert.match(resume.resident().text, /同步错误提示/)
+  f.settle()
+  for (const followUp of ['继续', '可以的，试一下', '那这个提示呢？']) {
+    const live = {}
+    f.turn('b', followUp, { live })
+    assert.match(live.resident().text, /同步错误提示/)
+    f.settle()
+  }
+  // Project two remains completely isolated.
+  const other = {}
+  f.turn('c', '优化数据同步', { live: other })
+  assert.equal(other.resident().text, '')
+  f.settle()
 })

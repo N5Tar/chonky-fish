@@ -55,6 +55,8 @@ export const EPISODES = Object.freeze({
   residentZones: Object.freeze(['preferences', 'pitfalls', 'workflows']),
   maxResidentChars: 4000, maxResidentItemsPerZone: 24, maxResidentRule: 240,
   maxResidentSteps: 8, maxResidentEvidence: 3,
+  maxWorkTopics: 4, maxWorkTopicChars: 32,
+  maxTopicHistoryMessages: 8, maxTopicFollowUpChars: 8, maxTopicBridgeChars: 36,
   // One JSON document holds all three zones, including evidence and JSON escapes for 72 full entries.
   maxResidentBytes: 2 * 1024 * 1024,
   history: 2, maxBytes: 32_768, maxField: 64, maxBody: 600, shortId: 12, busyMs: 3000,

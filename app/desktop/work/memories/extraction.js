@@ -78,6 +78,11 @@ export function extraction({ db, transaction, textGeneration, inputs, active, av
           try { residentStore.apply(batch.resident) }
           finally { notify(projectId) }
         }
+        storageStep = 'resident_classify'
+        if (batch.classifications?.length && valid()) {
+          try { residentStore.classify(batch.classifications) }
+          finally { notify(projectId) }
+        }
         storageStep = 'episode_store'
         return batch.events
       }

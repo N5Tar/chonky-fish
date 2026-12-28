@@ -106,6 +106,16 @@ async function peer() {
           sessionUpdate: 'compaction_update', compactionId: 'compact', status: 'completed',
         } } })
       }
+      if (body === 'filtered-empty-memory') {
+        const update = agy ? params.prompt.find(p => p.text?.startsWith('<fish_memory_update>'))?.text : injected
+        if (!update?.includes('主题记忆')) process.exit(22)
+        injected = undefined
+      }
+      if (body === 'filtered-empty-update') {
+        const update = agy ? params.prompt.find(p => p.text?.startsWith('<fish_memory_update>'))?.text : injected
+        if (!update?.includes('当前话题无匹配的常驻记忆') || update?.includes('常驻记忆已清空')) process.exit(23)
+        injected = undefined
+      }
       if (body === 'after-compact' && !params.prompt.some(p => p.text?.startsWith('<fish_memory>') &&
           p.text.includes('初始偏好'))) process.exit(21)
       if (params.additionalContext?.fish_computer) process.exit(11)
@@ -314,6 +324,10 @@ try {
       assert.equal(await turn('clear-memory', { memoryCommand: assert.fail,
         resident: () => ({ text: '', fingerprint: '' }) }), first)
       if (provider === 'agy') assert.equal(await turn('after-compact', { resident, memoryCommand: assert.fail }), first)
+      assert.equal(await turn('filtered-empty-memory', { memoryCommand: assert.fail,
+        resident: () => ({ text: '主题记忆', fingerprint: 'scoped' }) }), first)
+      assert.equal(await turn('filtered-empty-update', { memoryCommand: assert.fail,
+        resident: () => ({ text: '', fingerprint: '', omittedCount: 2 }) }), first)
       assert.equal(children.length, 1)
       assert.notEqual(await turn('other', { threadId: 'b', instanceId: provider + '.second', sessionId: null }), first)
       executor.releaseInstance(provider + '.second')

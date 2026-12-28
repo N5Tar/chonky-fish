@@ -1,3 +1,5 @@
+import { matchesActiveWorkTopics, workTopicKey } from './work-topics.js'
+
 const norm = value => (value ?? '').normalize('NFKC').trim().toLowerCase()
 
 const ZONE_META = Object.freeze({
@@ -46,46 +48,140 @@ export function textFingerprint(text) {
   return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0') + ':' + text.length
 }
 
-export function formatResidentMemory(doc, budgetChars = 4000) {
+function renderSections(selectedByZone, zones) {
+  const sections = []
+  let used = HEADER.length
+  for (const zone of ['preferences', 'pitfalls', 'workflows']) {
+    const lines = selectedByZone[zone]
+    if (!lines.length) {
+      zones[zone].count = 0
+      zones[zone].chars = 0
+      continue
+    }
+    const heading = ZONE_META[zone].heading
+    const section = heading + '\n' + lines.join('\n')
+    zones[zone].count = lines.length
+    zones[zone].chars = section.length
+    used += 1 + section.length
+    sections.push(section)
+  }
+  if (!sections.length) return { text: '', chars: 0 }
+  const text = HEADER + '\n' + sections.join('\n')
+  return { text, chars: used }
+}
+
+function canFit(selectedByZone, zone, line, budgetChars) {
+  let used = HEADER.length
+  for (const z of ['preferences', 'pitfalls', 'workflows']) {
+    const count = selectedByZone[z].length + (z === zone ? 1 : 0)
+    if (!count) continue
+    used += 1 + ZONE_META[z].heading.length + 1
+    for (const existing of selectedByZone[z]) used += existing.line.length
+    if (z === zone) used += line.length
+    used += count - 1
+  }
+  return used <= budgetChars
+}
+
+export function formatResidentMemory(doc, budgetChars = 4000, options = {}) {
   const zones = {
     preferences: { count: 0, totalCount: doc?.preferences?.length ?? 0, chars: 0 },
     pitfalls: { count: 0, totalCount: doc?.pitfalls?.length ?? 0, chars: 0 },
     workflows: { count: 0, totalCount: doc?.workflows?.length ?? 0, chars: 0 },
   }
+  const filtering = Array.isArray(options?.activeTopics)
+  const activeKeys = filtering ? new Set(options.activeTopics.map(workTopicKey).filter(Boolean)) : null
   if (!doc || budgetChars <= HEADER.length + 4) {
-    return { text: '', chars: 0, budgetChars, truncated: false, fingerprint: '', zones }
+    return {
+      text: '', chars: 0, budgetChars, truncated: false, fingerprint: '', zones,
+      ...(filtering && { omittedCount: 0, omittedWorkTopics: [] }),
+    }
   }
-  const sections = []
-  let used = HEADER.length
   let truncated = false
+  if (!filtering) {
+    const sections = []
+    let used = HEADER.length
+    for (const zone of ['preferences', 'pitfalls', 'workflows']) {
+      const items = Array.isArray(doc[zone]) ? doc[zone] : []
+      if (!items.length) continue
+      const heading = ZONE_META[zone].heading
+      const lines = []
+      let zoneChars = 0
+      for (const item of items) {
+        const line = formatResidentLine(zone, item)
+        const extra = (lines.length ? 1 : heading.length + 2) + line.length
+        if (used + extra > budgetChars) {
+          truncated = true
+          continue
+        }
+        lines.push(line)
+        used += extra
+        zoneChars += line.length + (lines.length > 1 ? 1 : 0)
+      }
+      if (lines.length) {
+        zones[zone].count = lines.length
+        zones[zone].chars = heading.length + 1 + zoneChars
+        sections.push(heading + '\n' + lines.join('\n'))
+      }
+    }
+    if (!sections.length) {
+      return { text: '', chars: 0, budgetChars, truncated, fingerprint: '', zones }
+    }
+    const text = HEADER + '\n' + sections.join('\n')
+    return { text, chars: text.length, budgetChars, truncated, fingerprint: textFingerprint(text), zones }
+  }
+
+  // Filter mode: keep general ([]) and legacy (undefined) entries ahead of matched topic entries.
+  const primary = []
+  const scoped = []
+  const omittedTopicMap = new Map()
+  const seenIds = new Set()
+  let omittedCount = 0
   for (const zone of ['preferences', 'pitfalls', 'workflows']) {
     const items = Array.isArray(doc[zone]) ? doc[zone] : []
-    if (!items.length) continue
-    const heading = ZONE_META[zone].heading
-    const lines = []
-    let zoneChars = 0
-    for (const item of items) {
-      const line = formatResidentLine(zone, item)
-      const extra = (lines.length ? 1 : heading.length + 2) + line.length
-      if (used + extra > budgetChars) {
-        truncated = true
-        continue
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]
+      if (item?.id) {
+        if (seenIds.has(item.id)) continue
+        seenIds.add(item.id)
       }
-      lines.push(line)
-      used += extra
-      zoneChars += line.length + (lines.length > 1 ? 1 : 0)
-    }
-    if (lines.length) {
-      zones[zone].count = lines.length
-      zones[zone].chars = heading.length + 1 + zoneChars
-      sections.push(heading + '\n' + lines.join('\n'))
+      const line = formatResidentLine(zone, item)
+      const isScoped = Array.isArray(item?.workTopics) && item.workTopics.length > 0
+      if (!isScoped) {
+        primary.push({ zone, index, line })
+      } else if (matchesActiveWorkTopics(item.workTopics, activeKeys)) {
+        scoped.push({ zone, index, line })
+      } else {
+        omittedCount++
+        for (const raw of item.workTopics) {
+          const key = workTopicKey(raw)
+          if (key && !omittedTopicMap.has(key)) omittedTopicMap.set(key, raw)
+        }
+      }
     }
   }
-  if (!sections.length) {
-    return { text: '', chars: 0, budgetChars, truncated, fingerprint: '', zones }
+  const omittedWorkTopics = [...omittedTopicMap.values()].sort((a, b) => a.localeCompare(b))
+  const chosen = { preferences: [], pitfalls: [], workflows: [] }
+  for (const entry of [...primary, ...scoped]) {
+    if (!canFit(chosen, entry.zone, entry.line, budgetChars)) {
+      truncated = true
+      continue
+    }
+    chosen[entry.zone].push(entry)
   }
-  const text = HEADER + '\n' + sections.join('\n')
-  return { text, chars: text.length, budgetChars, truncated, fingerprint: textFingerprint(text), zones }
+  const selectedByZone = {
+    preferences: chosen.preferences.sort((a, b) => a.index - b.index).map(item => item.line),
+    pitfalls: chosen.pitfalls.sort((a, b) => a.index - b.index).map(item => item.line),
+    workflows: chosen.workflows.sort((a, b) => a.index - b.index).map(item => item.line),
+  }
+  const { text, chars } = renderSections(selectedByZone, zones)
+  if (!text) {
+    return { text: '', chars: 0, budgetChars, truncated, fingerprint: '', zones, omittedCount, omittedWorkTopics }
+  }
+  return {
+    text, chars, budgetChars, truncated, fingerprint: textFingerprint(text), zones,
+    omittedCount, omittedWorkTopics,
+  }
 }
 
 export function residentSearchRecords(doc, extra = {}) {
@@ -104,6 +200,7 @@ export function residentSearchRecords(doc, extra = {}) {
         place: '',
         date: null,
         body: residentEntryBody(zone, item),
+        ...(Array.isArray(item.workTopics) && { workTopics: [...item.workTopics] }),
         ...(quote && { quote }),
         ...extra,
       })

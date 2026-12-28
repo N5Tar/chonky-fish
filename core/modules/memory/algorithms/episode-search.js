@@ -14,7 +14,7 @@ export function rankEpisodes(records, query) {
   if (!words.length) return []
   const candidates = []
   for (const doc of records) {
-    const text = norm([doc.project, doc.topic, doc.action, doc.person, doc.place, doc.date, doc.body].join(' '))
+    const text = norm([doc.project, doc.topic, ...(Array.isArray(doc.workTopics) ? doc.workTopics : []), doc.action, doc.person, doc.place, doc.date, doc.body].join(' '))
     if (!words.some(word => text.includes(word))) continue
     if (place && !contains(doc.place, place)) continue
     if (action && !contains(doc.action, action) && !contains(doc.body, action)) continue

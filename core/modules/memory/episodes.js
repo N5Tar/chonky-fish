@@ -1,6 +1,13 @@
 import { EPISODES } from '../../contracts/spec.js'
+import { normalizeWorkTopics } from './algorithms/work-topics.js'
 
 const states = new Set(['active', 'unknown', 'disputed', 'withdrawn'])
+const topicLimits = (strict = true) => ({
+  maxItems: EPISODES.maxWorkTopics,
+  maxChars: EPISODES.maxWorkTopicChars,
+  strict,
+  code: 'INVALID_EPISODE',
+})
 export function requireEpisode(condition, code = 'INVALID_EPISODE', field) {
   if (!condition) throw Object.assign(new Error(code), { code, field })
 }
@@ -12,6 +19,7 @@ export function validateEpisodeFields(doc) {
   requireEpisode(field(doc.action) && doc.action)
   requireEpisode(field(doc.topic) && doc.topic && field(doc.person) && field(doc.place))
   requireEpisode(field(doc.body, EPISODES.maxBody) && doc.body)
+  if (doc.workTopics !== undefined) normalizeWorkTopics(doc.workTopics, topicLimits(true))
   if (doc.sourceRole !== undefined) requireEpisode(['user', 'assistant'].includes(doc.sourceRole))
   if (doc.confirmation !== undefined) requireEpisode(doc.sourceRole === 'assistant' && doc.confirmation && field(doc.confirmation, EPISODES.maxQuote))
   if (doc.kind !== undefined) requireEpisode(doc.sourceRole === 'assistant' && doc.kind === 'result')
@@ -43,8 +51,10 @@ function provenance({ sourceRole, confirmation, kind }) {
 
 export function createEpisode(id, input) {
   const { sourceId, topic, action, person = '', place = '', date = null, body } = input
+  const workTopics = input.workTopics !== undefined ? normalizeWorkTopics(input.workTopics, topicLimits(false)) : undefined
   return validateEpisode({ version: EPISODES.version, id, sourceId, revision: 1, topic, action,
-    person, place, date, body, ...provenance(input), link: { status: 'unknown', basis: sourceId, prior: null }, history: [] })
+    person, place, date, body, ...(workTopics !== undefined && { workTopics }),
+    ...provenance(input), link: { status: 'unknown', basis: sourceId, prior: null }, history: [] })
 }
 
 // Relationships are explicit, revision-checked decisions made through the link tool.
@@ -61,7 +71,10 @@ export function reviseEpisode(doc, change) {
   let next, older = [link, ...history].slice(0, EPISODES.history)
   switch (type) {
     case 'correct': {
-      const nextDoc = createEpisode(doc.id, { ...change.input, sourceId: basis })
+      const nextInput = change.input.workTopics === undefined && doc.workTopics !== undefined
+        ? { ...change.input, workTopics: [...doc.workTopics] }
+        : change.input
+      const nextDoc = createEpisode(doc.id, { ...nextInput, sourceId: basis })
       return { ...nextDoc, revision: doc.revision + 1, link, history }
     }
     case 'confirm':
@@ -95,8 +108,12 @@ export function dropEpisodeReferences(doc, id) {
 
 // Retrieval and revision have different data contracts.
 export function episodeEvidence(doc, origin) {
-  const { id, revision, topic, action, date, place, person, body } = doc
-  const result = { id, revision, topic, action, date, place, person, body, ...provenance(doc), relation: doc.link.status }
+  const { id, revision, topic, action, date, place, person, body, workTopics } = doc
+  const result = {
+    id, revision, topic, action, date, place, person, body,
+    ...(Array.isArray(workTopics) && { workTopics: [...workTopics] }),
+    ...provenance(doc), relation: doc.link.status,
+  }
   if (doc.link.status === 'active' && origin?.id === doc.link.prior && compatibleOrigin(doc, origin)) {
     result.prior = { id: origin.id, topic: origin.topic, action: origin.action, date: origin.date, place: origin.place }
   }

@@ -9,7 +9,7 @@ import { DESKTOP } from '../../../../../core/contracts/spec.js'
 import { homePageHtml } from '../../../home-page.js'
 import { workWindow } from '../../../work/manifest.js'
 import { contextMonitorView, formatChars, formatDuration, monitorView } from '../algorithms/monitor.js'
-import { memoryView, zoneOf } from '../algorithms/memory-list.js'
+import { memoryView, normalizeWorkTopicFilter, workTopicFilterValue, workTopicInfoOf, workTopicKey, zoneOf } from '../algorithms/memory-list.js'
 import { projectIdentity, sidebarSections, sidebarTime } from '../algorithms/sidebar.js'
 import { buildWorkPage } from '../build.mjs'
 import { createWorkspace } from '../workspace.js'
@@ -1606,6 +1606,348 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
   assert.equal(nodes.settledRetentionFeedback.hidden, true)
   control.sync({ ready: true, busy: false, state: { supportsSettlement: false, settledRetentionDays: policy.disabledValue } })
   assert.equal(group.hidden, true)
+})
+
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { buildSync } from 'esbuild'
+import { renderToStaticMarkup } from 'react-dom/server'
+import React from 'react'
+
+test('记忆归属算法支持通用、多工作主题、未归属旧记录、去重计数、边界及异常值隔离', () => {
+  assert.deepEqual(workTopicInfoOf(null), { scope: 'unassigned', topics: [], invalid: false })
+  assert.deepEqual(workTopicInfoOf({}), { scope: 'unassigned', topics: [], invalid: false })
+  assert.deepEqual(workTopicInfoOf({ workTopics: null }), { scope: 'unassigned', topics: [], invalid: false })
+  assert.deepEqual(workTopicInfoOf({ workTopics: [] }), { scope: 'general', topics: [], invalid: false })
+  assert.deepEqual(workTopicInfoOf({ workTopics: ['记忆系统'] }), { scope: 'topics', topics: ['记忆系统'], invalid: false })
+  assert.deepEqual(workTopicInfoOf({ workTopics: [' 记忆系统 ', '记忆系统', '智能体编排'] }), {
+    scope: 'topics', topics: ['记忆系统', '智能体编排'], invalid: false,
+  })
+  // Non-array or blank/corrupt entries must fall back to unassigned, never masquerade as general.
+  for (const bad of ['记忆系统', {}, 42, true]) {
+    assert.deepEqual(workTopicInfoOf({ workTopics: bad }), { scope: 'unassigned', topics: [], invalid: true })
+  }
+  for (const badList of [['', '   '], [null, undefined, 123]]) {
+    assert.deepEqual(workTopicInfoOf({ workTopics: badList }), { scope: 'unassigned', topics: [], invalid: true })
+  }
+  assert.deepEqual(workTopicInfoOf({ workTopics: [null, 42, '', '记忆系统', '  ', '智能体编排'] }), {
+    scope: 'topics', topics: ['记忆系统', '智能体编排'], invalid: true,
+  })
+
+  // Prefixed topic keys avoid collisions with reserved scopes.
+  assert.equal(workTopicFilterValue('general'), 'topic:general')
+  assert.equal(workTopicFilterValue(' 记忆系统 '), 'topic:记忆系统')
+  assert.equal(workTopicFilterValue('   '), 'all')
+  assert.equal(normalizeWorkTopicFilter('general'), 'general')
+  assert.equal(normalizeWorkTopicFilter('unassigned'), 'unassigned')
+  assert.equal(normalizeWorkTopicFilter('topic:general'), 'topic:general')
+  assert.equal(normalizeWorkTopicFilter('topic: 记忆系统 '), 'topic:记忆系统')
+  assert.equal(normalizeWorkTopicFilter('topic:'), 'all')
+  assert.equal(normalizeWorkTopicFilter('unknown'), 'all')
+  assert.equal(normalizeWorkTopicFilter(null), 'all')
+
+  const items = [
+    { id: 'g1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '先复述对齐需求',
+      body: '先复述再动手', workTopics: [], evidence: [{ quote: '每次先复述', role: 'user' }] },
+    { id: 'm1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '全局记忆开关策略',
+      body: '统一跟随全局设置', workTopics: ['记忆系统'] },
+    { id: 'm2', zone: 'pitfalls', projectId: 'p1', project: 'ChonkyFish', topic: '记忆保存错误提示',
+      mistake: '吞掉错误', fix: '提示重试', workTopics: ['记忆系统', '记忆系统'] },
+    { id: 'a1', zone: 'workflows', projectId: 'p1', project: 'ChonkyFish', topic: '智能体分工与角色头像',
+      steps: ['按角色分配头像'], workTopics: ['智能体编排'] },
+    { id: 'ma1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '跨模块协作约定',
+      body: '编排读取记忆前先检查开关', workTopics: ['记忆系统', '智能体编排'],
+      evidence: [{ quote: '保持职责正交', role: 'user' }] },
+    { id: 'legacy-pref', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '旧常驻偏好',
+      body: '没有 workTopics 字段' },
+    { id: 'ep1', projectId: 'p1', project: 'ChonkyFish', threadId: 't1', thread: '调试会话',
+      topic: '历史事件', body: '旧事件可无归属', sourceRole: 'user' },
+  ]
+  const options = {
+    locale: 'zh-CN',
+    scopeTerms: {
+      general: ['通用'],
+      residentUnassigned: ['待整理', '未归属', '旧记录'],
+      episodeUnassigned: ['未归属'],
+    },
+  }
+
+  // Multi-topic entry counts once in unique totals and once under each topic.
+  const all = memoryView(items, { zone: 'all', workTopic: 'all' }, 0, 20, options)
+  assert.equal(all.total, 7)
+  assert.deepEqual(all.zones, { all: 7, preferences: 4, pitfalls: 1, workflows: 1, episodes: 1 })
+  assert.equal(all.workTopics.all, 7)
+  assert.equal(all.workTopics.general, 1)
+  assert.equal(all.workTopics.scoped, 4)
+  assert.equal(all.workTopics.unassigned, 2)
+  assert.equal(all.workTopics.general + all.workTopics.scoped + all.workTopics.unassigned, all.workTopics.all)
+  assert.deepEqual([...all.workTopics.topics.entries()], [['记忆系统', 3], ['智能体编排', 2]])
+  // Existing topic title and zone stay intact.
+  assert.equal(all.rows[0].item.topic, '先复述对齐需求')
+  assert.equal(all.rows[4].zone, 'preferences')
+  assert.deepEqual(all.rows[4].workTopic.topics, ['记忆系统', '智能体编排'])
+
+  // Filtering by either work topic includes the multi-topic entry without duplicating rows or totals.
+  const memTopic = memoryView(items, { workTopic: 'topic:记忆系统' }, 0, 2, options)
+  assert.equal(memTopic.total, 3)
+  assert.equal(memTopic.pages, 2)
+  assert.deepEqual(memTopic.zones, { all: 3, preferences: 2, pitfalls: 1, workflows: 0, episodes: 0 })
+  assert.deepEqual(memTopic.rows.map(r => [r.item.id, r.number]), [['m1', 2], ['m2', 3]])
+  const memPage2 = memoryView(items, { workTopic: 'topic:记忆系统' }, 1, 2, options)
+  assert.deepEqual(memPage2.rows.map(r => [r.item.id, r.number]), [['ma1', 5]])
+  assert.equal(memPage2.rows[0].item.evidence[0].quote, '保持职责正交')
+
+  const orchTopic = memoryView(items, { workTopic: 'topic:智能体编排' }, 0, 10, options)
+  assert.deepEqual(orchTopic.rows.map(r => r.item.id), ['a1', 'ma1'])
+
+  // General preferences can be viewed independently; facet counts stay consistent.
+  const generalPref = memoryView(items, { zone: 'preferences', workTopic: 'general' }, 0, 10, options)
+  assert.deepEqual(generalPref.rows.map(r => [r.item.id, r.number]), [['g1', 1]])
+  assert.deepEqual(generalPref.zones, { all: 1, preferences: 1, pitfalls: 0, workflows: 0, episodes: 0 })
+  assert.equal(generalPref.workTopics.all, 4)
+  assert.equal(generalPref.workTopics.general, 1)
+  assert.equal(generalPref.workTopics.scoped, 2)
+  assert.equal(generalPref.workTopics.unassigned, 1)
+  assert.deepEqual([...generalPref.workTopics.topics.entries()], [['记忆系统', 2], ['智能体编排', 1]])
+
+  // Unassigned filter locates both legacy resident and episode entries.
+  const unassigned = memoryView(items, { workTopic: 'unassigned' }, 0, 10, options)
+  assert.deepEqual(unassigned.rows.map(r => [r.item.id, r.number]), [['legacy-pref', 6], ['ep1', 7]])
+
+  // Search matches work topics and localized scope terms without corrupting reference lookup.
+  assert.deepEqual(memoryView(items, { query: '记忆系统' }, 0, 10, options).rows.map(r => r.item.id), ['m1', 'm2', 'ma1'])
+  assert.deepEqual(memoryView(items, { query: '记忆系统 智能体编排' }, 0, 10, options).rows.map(r => r.item.id), ['ma1'])
+  assert.deepEqual(memoryView(items, { query: '通用' }, 0, 10, options).rows.map(r => r.item.id), ['g1'])
+  assert.deepEqual(memoryView(items, { query: '待整理' }, 0, 10, options).rows.map(r => r.item.id), ['legacy-pref'])
+  assert.deepEqual(memoryView(items, { query: '未归属' }, 0, 10, options).rows.map(r => r.item.id), ['legacy-pref', 'ep1'])
+  assert.deepEqual(memoryView(items, { query: '#5' }, 0, 10, options).rows.map(r => r.item.id), ['ma1'])
+  assert.equal(memoryView(items, { workTopic: 'general', query: '#5' }, 0, 10, options).total, 0)
+
+  // Reserved / prototype topic names do not collide with scopes or Object.prototype.
+  const special = [
+    { id: 's-real-general', zone: 'preferences', topic: '通用偏好', workTopics: [] },
+    { id: 's-topic-general', zone: 'preferences', topic: '同名主题', workTopics: ['general'] },
+    { id: 's-topic-all', zone: 'preferences', topic: 'all 主题', workTopics: ['all'] },
+    { id: 's-topic-proto', zone: 'preferences', topic: '原型主题', workTopics: ['__proto__', 'constructor', 'toString'] },
+  ]
+  const specialAll = memoryView(special, {}, 0, 10, { scopeTerms: 'invalid' })
+  assert.equal(specialAll.workTopics.all, 4)
+  assert.equal(specialAll.workTopics.general, 1)
+  assert.equal(specialAll.workTopics.scoped, 3)
+  assert.equal(specialAll.workTopics.topics.get('general'), 1)
+  assert.equal(specialAll.workTopics.topics.get('__proto__'), 1)
+  assert.deepEqual(memoryView(special, { workTopic: 'general' }).rows.map(r => r.item.id), ['s-real-general'])
+  assert.deepEqual(memoryView(special, { workTopic: 'topic:general' }).rows.map(r => r.item.id), ['s-topic-general'])
+
+  // Quick topic bar caps visible topics, retains active overflow or missing topic without skewing hiddenTopicCount.
+  const many = Array.from({ length: 8 }, (_, idx) => ({
+    id: `t-${idx}`, zone: 'preferences', topic: `条目 ${idx}`, workTopics: [`主题-${idx}`],
+  }))
+  many.push({ id: 't-extra', zone: 'preferences', topic: '补充', workTopics: ['主题-0'] })
+  const capped = memoryView(many, { workTopic: 'all' }, 0, 20, { quickTopicLimit: 6, locale: 'zh-CN' })
+  assert.equal(capped.workTopics.quickTopics.length, 6)
+  assert.equal(capped.workTopics.quickTopics[0][0], '主题-0')
+  assert.equal(capped.workTopics.hiddenTopicCount, 2)
+
+  const activeOverflow = memoryView(many, { workTopic: 'topic:主题-7' }, 0, 20, { quickTopicLimit: 6, locale: 'zh-CN' })
+  assert.equal(activeOverflow.workTopics.quickTopics.length, 7)
+  assert.deepEqual(activeOverflow.workTopics.quickTopics.at(-1), ['主题-7', 1])
+  assert.equal(activeOverflow.workTopics.hiddenTopicCount, 1)
+  assert.equal(activeOverflow.workTopics.activeMissingTopic, null)
+
+  const activeMissing = memoryView(many, { zone: 'episodes', workTopic: 'topic:主题-7' }, 0, 20, { quickTopicLimit: 6 })
+  assert.equal(activeMissing.workTopics.activeMissingTopic, '主题-7')
+  assert.deepEqual(activeMissing.workTopics.quickTopics, [['主题-7', 0]])
+  assert.equal(activeMissing.workTopics.hiddenTopicCount, 0)
+
+  const zeroCap = memoryView(many, { workTopic: 'all' }, 0, 20, { quickTopicLimit: 0 })
+  assert.equal(zeroCap.workTopics.quickTopics.length, 0)
+  assert.equal(zeroCap.workTopics.hiddenTopicCount, 8)
+})
+
+test('记忆列表组件渲染通用、多工作主题、未归属旧记录、转义防护、溢出下拉与中英文切换', t => {
+  t.after(() => syncLocale({ resolvedLocale: 'zh-CN' }))
+  const bundle = buildSync({
+    stdin: {
+      contents: "export { MemoryList, MemoryRecords } from './memory-list.jsx'\nexport { syncLocale } from '../i18n.js'\n",
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+      sourcefile: 'memory-list-test-entry.js',
+    },
+    platform: 'node',
+    packages: 'external',
+    format: 'cjs',
+    bundle: true,
+    write: false,
+    define: { __MEMORY_PAGE_SIZE__: '2' },
+  }).outputFiles[0].text
+  const mod = { exports: {} }
+  vm.runInNewContext(bundle, {
+    module: mod,
+    exports: mod.exports,
+    require: createRequire(import.meta.url),
+  })
+  const { MemoryList, MemoryRecords, syncLocale: syncBundleLocale } = mod.exports
+
+  const items = [
+    { id: 'g1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '先复述对齐需求',
+      body: '通用协作规则', workTopics: [], evidence: [{ quote: '先复述再执行', role: 'user' }] },
+    { id: 'm1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '跨模块约定',
+      body: '共享状态约束', workTopics: ['记忆系统', '智能体编排'] },
+    { id: 'm2', zone: 'pitfalls', projectId: 'p1', project: 'ChonkyFish', topic: '记忆保存错误提示',
+      mistake: '未提示错误', fix: '展示重试提示', workTopics: ['记忆系统', '<b>注入</b>'] },
+    { id: 'legacy', zone: 'workflows', projectId: 'p1', project: 'ChonkyFish', topic: '旧发布流程',
+      steps: ['先跑测试'] },
+    { id: 'ep1', projectId: 'p1', project: 'ChonkyFish', threadId: 't1', thread: '调试会话',
+      topic: '历史事件', body: '事件正文', sourceRole: 'user' },
+    { id: 'x1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题三', workTopics: ['主题C'] },
+    { id: 'x2', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题四', workTopics: ['主题D'] },
+    { id: 'x3', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题五', workTopics: ['主题E'] },
+    { id: 'x4', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题六', workTopics: ['主题F'] },
+    { id: 'x5', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题七', workTopics: ['主题G'] },
+  ]
+
+  // Loading state on initial mount.
+  const loadingHtml = renderToStaticMarkup(React.createElement(MemoryList, { workspace: {}, back() {} }))
+  assert.match(loadingHtml, /正在读取记忆…/)
+
+  // Default page shows unique total (10), capped quick strip (6 topics + 2 more), full dropdown optgroup, pagination.
+  const fullHtml = renderToStaticMarkup(React.createElement(MemoryRecords, { items }))
+  assert.match(fullHtml, /aria-label="记忆归属"/)
+  assert.match(fullHtml, /data-work-scope="all"[^>]*><span>全部归属<\/span><b>10<\/b>/)
+  assert.match(fullHtml, /data-work-scope="general"[^>]*><span>通用<\/span><b>1<\/b>/)
+  assert.match(fullHtml, /data-work-scope="unassigned"[^>]*><span>未归属<\/span><b>2<\/b>/)
+  assert.match(fullHtml, /另有 2 个主题/)
+  assert.match(fullHtml, /<optgroup label="工作主题">/)
+  assert.match(fullHtml, /value="topic:主题g"/)
+  assert.match(fullHtml, /<strong>先复述对齐需求<\/strong>/)
+  assert.match(fullHtml, /data-work-scope="general"[^>]*>通用<\/button>/)
+  assert.match(fullHtml, /data-work-scope="topic"[^>]*>记忆系统<\/button>/)
+  assert.match(fullHtml, /data-work-scope="topic"[^>]*>智能体编排<\/button>/)
+  assert.match(fullHtml, /先复述再执行/)
+  assert.match(fullHtml, /1 \/ 5/)
+
+  // Escaping and legacy resident vs episode badges.
+  const pitfallHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
+    items, initialFilters: { zone: 'pitfalls' },
+  }))
+  assert.match(pitfallHtml, /&lt;b&gt;注入&lt;\/b&gt;/)
+  assert.doesNotMatch(pitfallHtml, /<b>注入<\/b>/)
+
+  const unassignedHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
+    items, initialFilters: { workTopic: 'unassigned' },
+  }))
+  assert.match(unassignedHtml, /待整理/)
+  assert.match(unassignedHtml, /待整理（旧记录）/)
+  assert.match(unassignedHtml, /未归属/)
+  assert.match(unassignedHtml, /共 2 条/)
+
+  // General preferences view & invalid filter fallback.
+  const generalPrefHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
+    items, initialFilters: { zone: 'preferences', workTopic: 'general' },
+  }))
+  assert.match(generalPrefHtml, /<strong>先复述对齐需求<\/strong>/)
+  assert.doesNotMatch(generalPrefHtml, /<strong>跨模块约定<\/strong>/)
+  assert.match(generalPrefHtml, /共 1 条/)
+
+  const invalidFilterHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
+    items, initialFilters: { workTopic: 'bogus-scope' },
+  }))
+  assert.match(invalidFilterHtml, /共 10 条/)
+
+  // Empty match state offers clear filters.
+  const emptyMatchHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
+    items, initialFilters: { zone: 'episodes', workTopic: 'general' },
+  }))
+  assert.match(emptyMatchHtml, /没有符合条件的记忆/)
+  assert.match(emptyMatchHtml, /清除筛选/)
+
+  // English locale updates scope labels and overflow text.
+  syncBundleLocale({ resolvedLocale: 'en' })
+  const enHtml = renderToStaticMarkup(React.createElement(MemoryRecords, { items }))
+  assert.match(enHtml, /aria-label="Memory scope"/)
+  assert.match(enHtml, /<span>All scopes<\/span><b>10<\/b>/)
+  assert.match(enHtml, /<span>General<\/span><b>1<\/b>/)
+  assert.match(enHtml, /Unassigned \/ Legacy/)
+  assert.match(enHtml, /2 more topics/)
+  assert.match(enHtml, /<dt>Scope<\/dt><dd>General<\/dd>/)
+})
+
+test('工作主题按 NFKC、trim、toLowerCase 与服务统一身份，保留可读显示名并避免同条目/跨条目重复分组', t => {
+  t.after(() => syncLocale({ resolvedLocale: 'zh-CN' }))
+  // Single entry deduplicates case/fullwidth/whitespace variants and preserves readable casing.
+  assert.equal(workTopicKey(' ｍａｃＯＳ '), 'macos')
+  assert.deepEqual(workTopicInfoOf({ workTopics: ['macOS', 'MacOS', ' ｍａｃＯＳ '] }), {
+    scope: 'topics', topics: ['macOS'], invalid: false,
+  })
+  assert.deepEqual(workTopicInfoOf({ workTopics: ['ｍａｃＯＳ', 'MacOS'] }), {
+    scope: 'topics', topics: ['macOS'], invalid: false,
+  })
+  assert.equal(workTopicFilterValue('MacOS'), 'topic:macos')
+  assert.equal(workTopicFilterValue('ｍａｃＯＳ'), 'topic:macos')
+  assert.equal(normalizeWorkTopicFilter('topic:MacOS'), 'topic:macos')
+  assert.equal(normalizeWorkTopicFilter('topic: ｍａｃＯＳ '), 'topic:macos')
+
+  // Cross-entry grouping merges macOS / MacOS / ｍａｃＯＳ into one canonical group.
+  const variants = [
+    { id: 'v1', zone: 'preferences', projectId: 'p1', project: 'Fish', topic: '签名规范', workTopics: ['macOS'] },
+    { id: 'v2', zone: 'pitfalls', projectId: 'p1', project: 'Fish', topic: '权限弹窗', workTopics: ['MacOS'] },
+    { id: 'v3', zone: 'workflows', projectId: 'p1', project: 'Fish', topic: '打包步骤', workTopics: ['ｍａｃＯＳ'] },
+    { id: 'v4', zone: 'preferences', projectId: 'p1', project: 'Fish', topic: '重复写法', workTopics: ['MacOS', 'ｍａｃＯＳ'] },
+  ]
+  const all = memoryView(variants, { zone: 'all', workTopic: 'all' }, 0, 20)
+  assert.equal(all.workTopics.all, 4)
+  assert.equal(all.workTopics.scoped, 4)
+  assert.deepEqual([...all.workTopics.topics.entries()], [['macOS', 4]])
+  assert.deepEqual(all.workTopics.quickTopics, [['macOS', 4]])
+  assert.deepEqual(all.rows.map(r => r.workTopic.topics), [['macOS'], ['macOS'], ['macOS'], ['macOS']])
+
+  // Selection, counts, and search match identically across macOS / MacOS / macos / ｍａｃＯＳ.
+  for (const selected of ['topic:macos', 'topic:macOS', 'topic:MacOS', 'topic:ｍａｃＯＳ']) {
+    const filtered = memoryView(variants, { workTopic: selected }, 0, 20)
+    assert.equal(filtered.total, 4, selected)
+    assert.deepEqual([...filtered.workTopics.topics.entries()], [['macOS', 4]], selected)
+    assert.deepEqual(filtered.workTopics.quickTopics, [['macOS', 4]], selected)
+    assert.equal(filtered.workTopics.activeMissingTopic, null, selected)
+  }
+  for (const query of ['macOS', 'MacOS', 'macos', 'ｍａｃＯＳ']) {
+    assert.deepEqual(memoryView(variants, { query }, 0, 20).rows.map(r => r.item.id), ['v1', 'v2', 'v3', 'v4'], query)
+  }
+  // Missing in active zone retains readable display label from dataset (not lowercased key).
+  const missingInEpisodes = memoryView(variants, { zone: 'episodes', workTopic: 'topic:ｍａｃＯＳ' }, 0, 20)
+  assert.equal(missingInEpisodes.total, 0)
+  assert.equal(missingInEpisodes.workTopics.activeMissingTopic, 'macOS')
+  assert.deepEqual(missingInEpisodes.workTopics.quickTopics, [['macOS', 0]])
+
+  // UI renders one chip group, one dropdown option, consistent labels and pressed state for any variant filter.
+  const bundle = buildSync({
+    stdin: {
+      contents: "export { MemoryRecords } from './memory-list.jsx'\n",
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+      sourcefile: 'memory-list-variant-test.js',
+    },
+    platform: 'node',
+    packages: 'external',
+    format: 'cjs',
+    bundle: true,
+    write: false,
+    define: { __MEMORY_PAGE_SIZE__: '20' },
+  }).outputFiles[0].text
+  const mod = { exports: {} }
+  vm.runInNewContext(bundle, {
+    module: mod,
+    exports: mod.exports,
+    require: createRequire(import.meta.url),
+  })
+  const html = renderToStaticMarkup(React.createElement(mod.exports.MemoryRecords, {
+    items: variants,
+    initialFilters: { workTopic: 'topic:ｍａｃＯＳ' },
+  }))
+  assert.equal((html.match(/data-work-scope="topic" data-topic=/g) || []).length, 1)
+  assert.match(html, /data-work-scope="topic" data-topic="macOS" aria-pressed="true"[^>]*><span>macOS<\/span><b>4<\/b>/)
+  assert.equal((html.match(/<option value="topic:macos"[^>]*>/g) || []).length, 1)
+  assert.match(html, /<option value="topic:macos" selected="">macOS（4）<\/option>/)
+  assert.equal((html.match(/class="memory-topic-chip" data-work-scope="topic" aria-pressed="true"[^>]*>macOS<\/button>/g) || []).length, 4)
+  assert.doesNotMatch(html, /ｍａｃＯＳ/)
 })
 
 test('子智能体形象算法优先按真实角色选独立形象，无已知角色按模型/提供方回落，不猜任务文案且兼容历史多子项', () => {

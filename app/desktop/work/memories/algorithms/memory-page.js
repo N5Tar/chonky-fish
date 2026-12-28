@@ -1,4 +1,5 @@
 import { EPISODES } from '../../../../../core/contracts/spec.js'
+import { dedupeWorkTopics } from '../../../../../core/modules/memory/algorithms/work-topics.js'
 import { redactSecrets } from '../../../../shared/adapters/memory/algorithms/redact.js'
 
 export function residentItemCount(doc) {
@@ -11,9 +12,12 @@ const bytes = value => Buffer.byteLength(JSON.stringify(value))
 function displayItem({ source, record, entry }) {
   const { projectId, project, scratch, threadId, thread } = source
   const { id, zone = 'episodes', topic, action, body, person, place, date, sourceRole, kind, confirmation } = record
+  const rawWorkTopics = entry ? entry.workTopics : record.workTopics
+  const workTopics = Array.isArray(rawWorkTopics) ? dedupeWorkTopics(rawWorkTopics.map(redactSecrets)) : undefined
   const item = {
     id, zone, topic: redactSecrets(topic), action: redactSecrets(action), body: redactSecrets(body),
     projectId, project: scratch ? '无项目' : redactSecrets(project),
+    ...(workTopics !== undefined && { workTopics }),
   }
   if (entry) {
     item.revision = entry.revision

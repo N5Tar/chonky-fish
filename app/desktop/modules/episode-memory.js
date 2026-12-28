@@ -4,6 +4,7 @@ import { companionExtractionSkill, episodePaths, workExtractionSkill } from '../
 import { isEpisodeId, requireEpisode } from '../../../core/modules/memory/episodes.js'
 import { emptyResident } from '../../../core/modules/memory/resident.js'
 import { formatResidentMemory, residentSearchRecords } from '../../../core/modules/memory/algorithms/resident-format.js'
+import { collectWorkTopics, normalizeWorkTopics } from '../../../core/modules/memory/algorithms/work-topics.js'
 import {
   companionExtractionPrompt, episodeTools, workEpisodeTools, extractionPrompt, workExtractionPrompt,
   parseExtractionBatch, isInvalidExtraction, quotedFact, searchEpisodes,
@@ -18,16 +19,17 @@ const localDate = at => new Intl.DateTimeFormat('sv-SE', { dateStyle: 'short' })
 
 function promptResidentView(doc) {
   if (!doc) return undefined
+  const topicField = item => (Array.isArray(item.workTopics) ? { workTopics: [...item.workTopics] } : {})
   return {
-    preferences: (doc.preferences ?? []).map(({ id, scope, rule }) => ({ id, scope, rule })),
-    pitfalls: (doc.pitfalls ?? []).map(({ id, scenario, mistake, fix }) => ({ id, scenario, mistake, fix })),
-    workflows: (doc.workflows ?? []).map(({ id, trigger, steps }) => ({ id, trigger, steps })),
+    preferences: (doc.preferences ?? []).map(item => ({ id: item.id, revision: item.revision, scope: item.scope, rule: item.rule, ...topicField(item) })),
+    pitfalls: (doc.pitfalls ?? []).map(item => ({ id: item.id, revision: item.revision, scenario: item.scenario, mistake: item.mistake, fix: item.fix, ...topicField(item) })),
+    workflows: (doc.workflows ?? []).map(item => ({ id: item.id, revision: item.revision, trigger: item.trigger, steps: item.steps, ...topicField(item) })),
   }
 }
 
 export async function extractZonedMemory(messages, { signal, responseRetries, resident, useCompanionSkill = false }, complete) {
   const safe = messages.filter(({ text }) => safeEpisodeText(text))
-  if (!safe.length) return { resident: [], events: [] }
+  if (!safe.length) return { resident: [], classifications: [], events: [] }
   const work = safe.some(message => message.role)
   const prompt = work
     ? workExtractionPrompt(workExtractionSkill())
@@ -35,21 +37,24 @@ export async function extractZonedMemory(messages, { signal, responseRetries, re
       ? companionExtractionPrompt(companionExtractionSkill())
       : extractionPrompt
   const payload = {
-    ...(resident !== undefined && { resident: promptResidentView(resident) }),
+    ...(resident !== undefined && {
+      resident: promptResidentView(resident),
+      ...(work && { workTopics: collectWorkTopics(resident) }),
+    }),
     messages: safe.map(({ text, at, role }, i) => work
       ? { line: i + 1, role, sentOn: localDate(at), text }
       : { line: i + 1, date: localDate(at), text }),
   }
   const input = JSON.stringify(payload)
   for (let attempt = 0; ; attempt++) {
-    const hint = attempt ? '\n上次结果格式或引文有误。请只输出合法 JSON（含 resident 或 events 数组），逐字核对原文，省略依据不足的条目。' : ''
+    const hint = attempt ? '\n上次结果格式或引文有误。请只输出合法 JSON（含 resident、classifications 或 events 数组），逐字核对原文，省略依据不足的条目。' : ''
     const raw = await complete(prompt + hint, input, signal)
     signal.throwIfAborted()
-    try { return parseExtractionBatch(raw, safe, safeEpisodeText) }
+    try { return parseExtractionBatch(raw, safe, safeEpisodeText, work ? resident : undefined) }
     catch (error) {
       // Only a received, invalid response can be skipped. Unavailable models keep their place.
       if (!raw || responseRetries == null || !isInvalidExtraction(error)) throw error
-      if (attempt >= responseRetries) return { resident: [], events: [] }
+      if (attempt >= responseRetries) return { resident: [], classifications: [], events: [] }
     }
   }
 }
@@ -161,8 +166,17 @@ export function createEpisodeTurn({
     if (name === 'resident_list') {
       requireEpisode(['all', ...EPISODES.residentZones].includes(args.zone), 'INVALID_ARGUMENTS')
       const doc = residentStore ? residentStore.read() : emptyResident()
-      if (args.zone === 'all') return { ok: true, revision: doc.revision, preferences: doc.preferences, pitfalls: doc.pitfalls, workflows: doc.workflows }
-      return { ok: true, revision: doc.revision, zone: args.zone, items: doc[args.zone] ?? [] }
+      const stripHistory = ({ history, ...rest }) => rest
+      const workTopics = collectWorkTopics(doc)
+      if (args.zone === 'all') {
+        return {
+          ok: true, revision: doc.revision, workTopics,
+          preferences: doc.preferences.map(stripHistory),
+          pitfalls: doc.pitfalls.map(stripHistory),
+          workflows: doc.workflows.map(stripHistory),
+        }
+      }
+      return { ok: true, revision: doc.revision, workTopics, zone: args.zone, items: (doc[args.zone] ?? []).map(stripHistory) }
     }
     if (name === 'resident_upsert' || name === 'resident_remove') {
       requireEpisode(!skipped, 'EPISODE_EXCLUDED')
@@ -175,22 +189,27 @@ export function createEpisodeTurn({
       const content = typeof args.content === 'string' ? args.content.trim() : ''
       const mistake = typeof args.mistake === 'string' ? args.mistake.trim() : ''
       const targetId = typeof args.id === 'string' ? args.id.trim() : ''
-      requireEpisode(key && content && (!targetId || isEpisodeId(targetId)), 'INVALID_ARGUMENTS')
-      requireEpisode([key, content, mistake].every(v => !v || safeEpisodeText(v)), 'EPISODE_EXCLUDED')
+      const fromId = args.fromId === undefined ? '' : typeof args.fromId === 'string' ? args.fromId.trim() : null
+      requireEpisode(key && content && (!targetId || isEpisodeId(targetId)) && fromId !== null && (!fromId || isEpisodeId(fromId)), 'INVALID_ARGUMENTS')
+      const workTopics = normalizeWorkTopics(args.workTopics, {
+        maxItems: EPISODES.maxWorkTopics, maxChars: EPISODES.maxWorkTopicChars, strict: false, code: 'INVALID_ARGUMENTS',
+      })
+      requireEpisode([key, content, mistake, ...(workTopics ?? [])].every(v => !v || safeEpisodeText(v)), 'EPISODE_EXCLUDED')
       const rawQuote = args.quote.trim()
       const { speaker, usedPrevious } = resolveQuotation(rawQuote, role)
       if (args.zone === 'preferences' && sourceRole) requireEpisode(speaker === 'user', 'EPISODE_QUOTE')
       const evidence = [{ ...(sourceId && !usedPrevious && { sourceId }), ...(speaker && { role: speaker }), quote: rawQuote.replace(/\r\n?/g, '\n') }]
+      const extra = { ...(workTopics !== undefined && { workTopics }), ...(fromId && { fromId }) }
       let change
       if (args.zone === 'preferences') {
-        change = { op: targetId ? 'update' : 'add', zone: 'preferences', ...(targetId && { id: targetId }), scope: key, rule: content, evidence }
+        change = { op: targetId ? 'update' : 'add', zone: 'preferences', ...(targetId && { id: targetId }), scope: key, rule: content, ...extra, evidence }
       } else if (args.zone === 'pitfalls') {
         requireEpisode(mistake, 'INVALID_ARGUMENTS')
-        change = { op: targetId ? 'update' : 'add', zone: 'pitfalls', ...(targetId && { id: targetId }), scenario: key, mistake, fix: content, evidence }
+        change = { op: targetId ? 'update' : 'add', zone: 'pitfalls', ...(targetId && { id: targetId }), scenario: key, mistake, fix: content, ...extra, evidence }
       } else {
         const steps = splitWorkflowSteps(content)
         requireEpisode(steps.length >= 1, 'INVALID_ARGUMENTS')
-        change = { op: targetId ? 'update' : 'add', zone: 'workflows', ...(targetId && { id: targetId }), trigger: key, steps, evidence }
+        change = { op: targetId ? 'update' : 'add', zone: 'workflows', ...(targetId && { id: targetId }), trigger: key, steps, ...extra, evidence }
       }
       const result = residentStore.apply([change])
       if (usedPrevious) { handledPrevious = usedPrevious; usedPrevious.markHandled() }
@@ -263,6 +282,13 @@ export function createEpisodeTurn({
       }
       const source = priorInput?.text ?? text
       const input = quotedFact(args, source, target?.record)
+      const workTopics = normalizeWorkTopics(args.workTopics, {
+        maxItems: EPISODES.maxWorkTopics, maxChars: EPISODES.maxWorkTopicChars, strict: false, code: 'INVALID_ARGUMENTS',
+      })
+      if (workTopics !== undefined) {
+        requireEpisode(workTopics.every(safeEpisodeText), 'EPISODE_EXCLUDED')
+        input.workTopics = workTopics
+      }
       if (sourceRole) input.sourceRole = priorInput?.sourceRole ?? sourceRole
       requireEpisode(safeEpisodeText(source) && safeEpisodeText(input.action), 'EPISODE_EXCLUDED')
       const basis = sourceKey({ sessionId: sourceId, epoch: id }, { id: input.body })

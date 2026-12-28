@@ -85,8 +85,8 @@ export function companionWorkSearch(directory, { enabled }) {
     return async query => {
       if (!enabled() || typeof query !== 'string' || !query.trim() || query.length > EPISODES.maxQuery) return []
       const hits = await searchWorkEpisodes(directory, { subject: query.trim() })
-      return enabled() ? hits.map(({ source, project, zone, topic, action, date, body, place, person, sourceRole, kind, confirmation }) =>
-        ({ source, project, zone, topic, action, date, place, person, excerpt: body,
+      return enabled() ? hits.map(({ source, project, zone, topic, workTopics, action, date, body, place, person, sourceRole, kind, confirmation }) =>
+        ({ source, project, zone, topic, ...(Array.isArray(workTopics) && { workTopics }), action, date, place, person, excerpt: body,
           ...(sourceRole && { sourceRole }), ...(kind && { kind }), ...(confirmation && { confirmed: true }) })) : []
     }
   }

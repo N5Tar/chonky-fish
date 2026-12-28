@@ -1,7 +1,9 @@
 import { EPISODES } from '../../../../core/contracts/spec.js'
 import { formatResidentMemory } from '../../../../core/modules/memory/algorithms/resident-format.js'
+import { resolveSessionWorkTopics } from '../../../../core/modules/memory/algorithms/work-topics.js'
 import { sourceKey } from '../../../shared/adapters/memory/episode-events.js'
 import { createEpisodeTurn } from '../../modules/episode-memory.js'
+import { isNativeCommand } from '../algorithms/composer.js'
 import { searchWorkEpisodes } from './companion-read.js'
 import { ownerText } from './pending-inputs.js'
 
@@ -10,6 +12,11 @@ const disabled = () => ({ ok: false, error: 'EPISODE_DISABLED' })
 // A command writing another stream still belongs to the turn that requested it.
 export function turnAccess({ db, directory, available, streamOf, storeFor, residentFor, notify, inputs, extraction, onChange }) {
   const turns = new Set(), requests = new Set()
+  const recentUsers = db.prepare(`SELECT m.text FROM message m
+    JOIN turn t ON t.id=m.turnId AND t.threadId=m.threadId
+    WHERE m.threadId=? AND m.turnId<>? AND m.role='user' AND m.status='completed'
+      AND t.status<>'cancelled'
+    ORDER BY m.seq DESC LIMIT ?`)
   function beginTurn({ threadId, turnId, signal: caller }) {
     const project = available(threadId)
     if (!project || caller.aborted) return
@@ -24,6 +31,8 @@ export function turnAccess({ db, directory, available, streamOf, storeFor, resid
     }
     const residentStore = residentFor(project.projectId)
     const handled = new Set()
+    const seenTexts = new Set()
+    const turnTexts = []
     let execute
     function ensureStream() {
       return turn.stream ??= inputs.ensureStream(threadId)
@@ -31,6 +40,10 @@ export function turnAccess({ db, directory, available, streamOf, storeFor, resid
     function input(row) {
       if (!valid()) return
       const text = row ? ownerText(row.text) : ''
+      if (text && !seenTexts.has(row.id)) {
+        seenTexts.add(row.id)
+        turnTexts.push(text)
+      }
       // A turn without a quote can still query. Attachments don't replace a usable quote.
       if (!text && execute) return
       const stream = text && ensureStream()
@@ -66,7 +79,22 @@ export function turnAccess({ db, directory, available, streamOf, storeFor, resid
       input,
       command,
       resident() {
-        if (valid()) return formatResidentMemory(residentStore.read(), EPISODES.maxResidentChars)
+        if (!valid()) return
+        const doc = residentStore.read()
+        const priorTexts = []
+        for (const row of recentUsers.all(threadId, turnId, EPISODES.maxTopicHistoryMessages * 2)) {
+          const text = ownerText(row.text)
+          if (!text || isNativeCommand(text)) continue
+          priorTexts.push(text)
+          if (priorTexts.length >= EPISODES.maxTopicHistoryMessages) break
+        }
+        priorTexts.reverse()
+        const activeTopics = resolveSessionWorkTopics(doc, priorTexts, turnTexts, {
+          maxActive: EPISODES.maxWorkTopics,
+          maxFollowUpChars: EPISODES.maxTopicFollowUpChars,
+          maxBridgeChars: EPISODES.maxTopicBridgeChars,
+        })
+        return formatResidentMemory(doc, EPISODES.maxResidentChars, { activeTopics })
       },
       end(completed, replyIds = []) {
         const allowed = valid()

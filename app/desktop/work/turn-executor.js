@@ -214,6 +214,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         return {
           memoryInstructions: [memoryGuide, residentText].filter(Boolean).join('\n\n'),
           memoryGuide, residentText, fingerprint: summary?.fingerprint ?? '',
+          omittedCount: summary?.omittedCount ?? 0,
         }
       }
       // Read after CLI setup. Memory may have been paused while the provider connected.
@@ -225,7 +226,11 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         entry.memoryFingerprint = snapshot.fingerprint
         if (fresh || previous == null) return { ...snapshot, injectMemory: true }
         if (previous === snapshot.fingerprint) return {}
-        return { memoryUpdate: snapshot.residentText || '常驻记忆已清空，请忽略此前的常驻记忆。' }
+        return {
+          memoryUpdate: snapshot.residentText || (snapshot.omittedCount > 0
+            ? '当前话题无匹配的常驻记忆，请忽略此前注入的主题条目。'
+            : '常驻记忆已清空，请忽略此前的常驻记忆。'),
+        }
       }
       const result = await runTurn({ ...turn, mcpServers, child: cli.child, transport, cwd, issueTool: !!issue, waitInstructions: wait?.instructions,
         attachments: !options.subagent && enabled(workAttachments), visualInstructions: visual?.instructions,
