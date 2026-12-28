@@ -107,7 +107,7 @@ internal sealed partial class Program : Application
             welcome = new Welcome(config.Welcome, home, smoke, startWorkbench && host.Has("work"),
                 () => host.Has("work"), () => host.CurrentLocale, OpenWorkspace);
             bool openWorkOnLaunch = !smoke && host.Has("work") &&
-                (startWorkbench || (welcome.Completed && welcome.LastSurface == "work"));
+                (startWorkbench || !welcome.Completed || welcome.LastSurface == "work");
             panel = new Panel(host, OpenWorkspace, appearance, welcome, smoke);
             MainWindow = panel;
             await panel.Initialize(webData, smoke, openWorkOnLaunch).WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));

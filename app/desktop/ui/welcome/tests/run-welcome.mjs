@@ -210,11 +210,13 @@ try {
   const out = join(dir, spec.resources, spec.script)
   assert.ok(existsSync(out), 'welcome bundle exists')
   const size = statSync(out).size
-  assert.ok(size > 50_000 && size < 500_000, `bundle size within bounds: ${size}`)
+  assert.ok(size > 1_000 && size < 50_000, `bundle size within bounds: ${size}`)
   const code = readFileSync(out, 'utf8')
   new Script(code)
   assert.match(code, /__TEST_BRIDGE__/)
   assert.match(code, /cf-launch-curtain/)
+  assert.match(code, /work-surf/)
+  assert.doesNotMatch(code, /dual-doors|greet-bubble|fish-sprite/)
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

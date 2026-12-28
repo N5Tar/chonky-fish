@@ -49,8 +49,13 @@ static NSDictionary *ReadWelcomeState(NSString *path, NSUInteger limit) {
 }
 - (void)drawRect:(NSRect)dirtyRect {
     (void)dirtyRect;
-    NSGradient *bg = [[NSGradient alloc] initWithStartingColor:[NSColor colorWithSRGBRed:0.953 green:0.976 blue:1.0 alpha:1.0]
-                                                   endingColor:[NSColor colorWithSRGBRed:0.918 green:0.953 blue:0.988 alpha:1.0]];
+    NSColor *sky = [NSColor colorWithSRGBRed:0x37 / 255.0 green:0x9f / 255.0 blue:1.0 alpha:1.0];
+    NSColor *horizon = [NSColor colorWithSRGBRed:0xcf / 255.0 green:0xf7 / 255.0 blue:1.0 alpha:1.0];
+    NSColor *sea = [NSColor colorWithSRGBRed:0x4c / 255.0 green:0xc1 / 255.0 blue:0xfe / 255.0 alpha:1.0];
+    CGFloat locations[] = { 0.0, 0.62, 1.0 };
+    NSGradient *bg = [[NSGradient alloc] initWithColors:@[sky, horizon, sea]
+                                            atLocations:locations
+                                             colorSpace:NSColorSpace.sRGBColorSpace];
     [bg drawInRect:self.bounds angle:-90.0];
 }
 @end
@@ -85,7 +90,7 @@ static NSDictionary *ReadWelcomeState(NSString *path, NSUInteger limit) {
         NSString *scriptPath = [WelcomeAssets() stringByAppendingPathComponent:@CHONKYFISH_WELCOME_SCRIPT];
         instance.source = [NSString stringWithContentsOfFile:scriptPath encoding:NSUTF8StringEncoding error:nil];
         [instance loadPersistedState];
-        instance.pendingMode = instance.completed ? @"loading" : @"first";
+        instance.pendingMode = @"loading";
     });
     return instance;
 }
@@ -148,17 +153,6 @@ static NSDictionary *ReadWelcomeState(NSString *path, NSUInteger limit) {
     if (!container) return;
     PanelWelcomePreStageView *stage = [[PanelWelcomePreStageView alloc] initWithFrame:container.bounds];
     stage.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    NSURL *spriteURL = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"random/waving/00.png"];
-    NSImage *sprite = spriteURL ? [[NSImage alloc] initWithContentsOfURL:spriteURL] : nil;
-    if (sprite) {
-        NSImageView *imageView = [NSImageView imageViewWithImage:sprite];
-        imageView.imageScaling = NSImageScaleProportionallyUpOrDown;
-        CGFloat w = 142.0, h = 154.0;
-        imageView.frame = NSMakeRect(round((NSWidth(stage.bounds) - w) * 0.5),
-                                     round((NSHeight(stage.bounds) - h) * 0.5 + 24.0), w, h);
-        imageView.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
-        [stage addSubview:imageView];
-    }
     [container addSubview:stage positioned:NSWindowAbove relativeTo:nil];
     host.preStageView = stage;
     [window makeKeyAndOrderFront:nil];
@@ -253,7 +247,12 @@ static NSDictionary *ReadWelcomeState(NSString *path, NSUInteger limit) {
         return;
     }
     if ([action isEqualToString:@"dismiss"]) {
-        if (![self.pendingMode isEqualToString:@"first"]) self.pendingMode = nil;
+        if (!self.completed) {
+            self.completed = YES;
+            self.lastSurface = entry.surface ?: @"companion";
+            [self savePersistedStateWithCompleted:YES surface:self.lastSurface];
+        }
+        self.pendingMode = nil;
         reply(@YES, nil);
         return;
     }

@@ -46,77 +46,24 @@ internal sealed class Welcome
         statePath = Path.Join(directory, spec.State);
         LoadState();
         if (smoke) pendingMode = null;
-        else if (forceLoading) pendingMode = "loading";
-        else pendingMode = Completed ? "loading" : "first";
+        else pendingMode = "loading";
     }
 
     public static FrameworkElement CreatePreStage()
     {
-        var root = new Grid
+        var bg = new LinearGradientBrush
+        {
+            StartPoint = new Point(0.5, 0.0),
+            EndPoint = new Point(0.5, 1.0)
+        };
+        bg.GradientStops.Add(new GradientStop(Color.FromRgb(0x37, 0x9f, 0xff), 0.0));
+        bg.GradientStops.Add(new GradientStop(Color.FromRgb(0xcf, 0xf7, 0xff), 0.62));
+        bg.GradientStops.Add(new GradientStop(Color.FromRgb(0x4c, 0xc1, 0xfe), 1.0));
+        return new Grid
         {
             IsHitTestVisible = false,
-            Background = new LinearGradientBrush(
-                Color.FromRgb(243, 249, 255),
-                Color.FromRgb(234, 243, 252),
-                new Point(0.5, 0.0),
-                new Point(0.5, 1.0))
+            Background = bg
         };
-        var center = new Grid
-        {
-            Width = 160,
-            Height = 180,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 48)
-        };
-        var halo = new System.Windows.Shapes.Ellipse
-        {
-            Width = 136,
-            Height = 136,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Fill = new RadialGradientBrush(
-                Color.FromArgb(58, 72, 168, 255),
-                Color.FromArgb(0, 72, 168, 255))
-        };
-        var waterShadow = new System.Windows.Shapes.Ellipse
-        {
-            Width = 82,
-            Height = 16,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 12),
-            Fill = new RadialGradientBrush(
-                Color.FromArgb(52, 24, 88, 168),
-                Color.FromArgb(0, 24, 88, 168))
-        };
-        center.Children.Add(halo);
-        center.Children.Add(waterShadow);
-        try
-        {
-            var spritePath = Path.Join(AppContext.BaseDirectory, "resources/assets/avatar/random/waving/00.png");
-            if (File.Exists(spritePath))
-            {
-                var bitmap = new BitmapImage();
-                bitmap.BeginInit();
-                bitmap.CacheOption = BitmapCacheOption.OnLoad;
-                bitmap.UriSource = new Uri(spritePath);
-                bitmap.EndInit();
-                bitmap.Freeze();
-                center.Children.Add(new Image
-                {
-                    Source = bitmap,
-                    Width = 142,
-                    Height = 154,
-                    Stretch = Stretch.Uniform,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { }
-        root.Children.Add(center);
-        return root;
     }
 
     public async Task Attach(WebView2 view, string[] pages, string surface)
@@ -203,7 +150,13 @@ internal sealed class Welcome
                 }
                 return true;
             case "dismiss":
-                if (pendingMode != "first") pendingMode = null;
+                if (!Completed)
+                {
+                    Completed = true;
+                    LastSurface = spec.Surfaces.Contains(pageSurface) ? pageSurface : "companion";
+                    SaveState(true, LastSurface);
+                }
+                pendingMode = null;
                 return true;
             default:
                 return new { active = false };

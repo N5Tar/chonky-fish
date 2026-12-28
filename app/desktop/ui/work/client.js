@@ -10,6 +10,7 @@ import { createNewThreadPicker } from './new-thread.js'
 import { workspacePath } from './workspace-path.js'
 import { createSidebar } from './sidebar.js'
 import { createModelPicker } from './model-picker.js'
+import { createPermissionPicker } from './permission-picker.js'
 import { createBranchToolbar } from './branch-toolbar.js'
 import { createUsage } from './usage.jsx'
 import { createWorkSettings } from './settings.js'
@@ -59,6 +60,10 @@ const composer = createComposer(workspace, {
 })
 const modelPicker = createModelPicker(workspace)
 const branchToolbar = createBranchToolbar(workspace, modelPicker)
+const permissionPicker = createPermissionPicker(workspace, () => {
+  modelPicker.close()
+  branchToolbar.close()
+})
 const details = createThreadDetails(workspace, branchToolbar, timeline)
 const sidebar = createSidebar(workspace, { select, newSession, drawer })
 const taskRequest = async (action, input = {}) => {
@@ -76,6 +81,7 @@ const beforePanel = () => {
   sidebar.close()
   modelPicker.close()
   branchToolbar.close()
+  permissionPicker.close()
   if (document.body.classList.contains('show-nav')) drawer(false)
 }
 const newThreadPicker = createNewThreadPicker(workspace, beforePanel, newSession)
@@ -216,18 +222,12 @@ function renderHealth({ state, ready, busy, thread, project, running }) {
   if (handoff) hints.push(t('health.handoff', { provider: displayName }))
   get('handoff').hidden = !hints.length
   get('handoff').textContent = hints.join(' ')
-  const picker = get('agyPermission')
-  picker.hidden = !thread || provider.split('.')[0] !== 'agy'
-  picker.disabled = !ready || busy || running || thread?.status === 'background'
-  picker.value = thread?.agyPermission ?? 'full'
-  picker.onchange = () => workspace.action('setAgyPermission', picker.value)
-  const ask = !picker.hidden && picker.value === 'ask'
-  picker.title = t(ask ? 'health.permAskTitle' : 'health.permFullTitle')
+  const { ask, title: permissionTitle } = permissionPicker.sync({ ready, busy, thread, running })
   const ownPermissions = provider.split('.')[0] === 'dsh'
   get('permission').textContent = (available || health?.checking) && ready
     ? ownPermissions ? t('health.permDsh') : t(ask ? 'health.permAsk' : 'health.permFull')
     : t('health.permDraftOnly')
-  get('permission').title = ownPermissions ? t('health.permDshTitle') : picker.title
+  get('permission').title = ownPermissions ? t('health.permDshTitle') : permissionTitle
   let reason = ''
   if (project?.scratch && (project.unavailable || thread?.worktreeUnavailable)) reason = t('health.scratchUnavailable')
   else if (project?.unavailable) reason = t('health.projectUnavailable')

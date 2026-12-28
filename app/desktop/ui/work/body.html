@@ -200,15 +200,16 @@
                 <button type="button" id="attach" class="tool-icon" aria-label="添加附件" data-i18n-aria="composer.attach" title="添加文件或文件夹，也可以拖入或粘贴文件" data-i18n-title="composer.attachTitle" hidden>
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m20 11-8.2 8.2a6 6 0 0 1-8.5-8.5l8.3-8.2a4 4 0 0 1 5.7 5.7l-8.4 8.3a2 2 0 0 1-2.8-2.8l7.6-7.6"/></svg>
                 </button>
+                <button type="button" id="agyPermission" aria-label="AGY 权限" data-i18n-aria="composer.agyPermission" aria-haspopup="menu" aria-controls="permissionMenu" aria-expanded="false" hidden>
+                  <svg class="perm-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4 5 8 8 9 3-1 8-5 8-9V6Z"/><path d="m9 12 2 2 4-4"/></svg>
+                  <span id="agyPermissionLabel" class="truncate" data-i18n="composer.full">全权限</span>
+                  <svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
                 <canvas id="voiceLevel" hidden aria-hidden="true"></canvas>
                 <button type="button" id="modelPicker" aria-label="选择模型和思考强度" data-i18n-aria="composer.modelPicker" aria-haspopup="dialog" aria-controls="modelMenu" aria-expanded="false">
                   <span id="modelIcon"></span><span id="modelLabel" class="truncate"></span>
                   <span id="effortGlyph" aria-hidden="true"></span>
                 </button>
-                <select id="agyPermission" hidden aria-label="AGY 权限" data-i18n-aria="composer.agyPermission">
-                  <option value="full" data-i18n="composer.full">全权限</option>
-                  <option value="ask" data-i18n="composer.ask">按需确认</option>
-                </select>
                 <button type="button" id="dictate" class="tool-icon" aria-label="语音输入" data-i18n-aria="composer.dictate" title="语音输入" data-i18n-title="composer.dictate" hidden>
                   <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 1 0 14 0v-2M12 19v3"/></svg>
                 </button>
@@ -431,6 +432,16 @@
 <template id="check-icon"><span class="cf-dropdown-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></span></template>
 <template id="worktree-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v3M3 7v11a1 1 0 0 0 1 1h5M14 17v-6m2 8a4 4 0 0 0 4-4"/><circle cx="14" cy="19" r="2"/><circle cx="20" cy="13" r="2"/></svg></template>
 <template id="new-worktree-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7V5a1 1 0 0 1 1-1h6l2 3h8a1 1 0 0 1 1 1v3M3 7v11a1 1 0 0 0 1 1h5m7-6v8m-4-4h8"/></svg></template>
+<section id="permissionMenu" role="menu" aria-label="AGY 权限" data-i18n-aria="composer.agyPermission" class="cf-dropdown-menu is-open is-flipped" hidden>
+  <button type="button" class="cf-dropdown-option" role="menuitemradio" data-value="full">
+    <span class="cf-dropdown-option-text" data-i18n="composer.full">全权限</span>
+    <span class="cf-dropdown-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></span>
+  </button>
+  <button type="button" class="cf-dropdown-option" role="menuitemradio" data-value="ask">
+    <span class="cf-dropdown-option-text" data-i18n="composer.ask">按需确认</span>
+    <span class="cf-dropdown-check" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg></span>
+  </button>
+</section>
 <section id="workspaceMenu" role="menu" aria-label="工作区" data-i18n-aria="workspace.title" class="cf-dropdown-menu is-open is-flipped" hidden>
   <div class="cf-sidebar-label" data-i18n="workspace.title">工作区</div>
   <button type="button" class="cf-dropdown-option" role="menuitemradio" data-mode="local"></button>

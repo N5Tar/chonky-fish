@@ -1,6 +1,5 @@
 #draftBox { position: relative; }
 #draftBox.dragging { outline: 2px dashed var(--cf-accent); outline-offset: 5px; border-radius: var(--cf-radius-md); }
-#attach { margin-right: auto; }
 #voiceLevel { color: var(--cf-accent); min-width: 0; flex: 1; height: 24px; }
 #voiceLevel:not([hidden]) ~ #modelPicker { display: none; }
 #attach, #dictate { flex: none; width: 31px; height: 31px; border-radius: 50%; }

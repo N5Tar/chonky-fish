@@ -355,10 +355,9 @@ static void OpenPanel(PanelDestination destination) {
             ShowNotice(MenuL(@"桌面宿主未启动", @"Desktop host unavailable"), MenuL(@"请从菜单栏再次打开插件管理以重试，或退出大肥鱼。", @"Reopen Plugins from the menu bar to retry, or quit ChonkyFish."));
             return;
         }
-        BOOL preferWork = ![PanelWelcome isFirstLaunch] &&
-            ([NSUserDefaults.standardUserDefaults objectForKey:LastPageIsWork]
-                ? [NSUserDefaults.standardUserDefaults boolForKey:LastPageIsWork]
-                : [[PanelWelcome preferredSurface] isEqualToString:@"work"]);
+        BOOL preferWork = [NSUserDefaults.standardUserDefaults objectForKey:LastPageIsWork]
+            ? [NSUserDefaults.standardUserDefaults boolForKey:LastPageIsWork]
+            : ([[PanelWelcome preferredSurface] isEqualToString:@"work"] || [PanelWelcome isFirstLaunch]);
         if (destination == PanelResume && preferWork && [host isPluginActive:@CHONKYFISH_PLUGIN_WORK]) {
             OpenWorkWindow();
             return;
