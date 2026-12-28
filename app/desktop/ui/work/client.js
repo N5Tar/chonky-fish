@@ -32,12 +32,14 @@ const inspector = createInspector()
 const tones = { starting: 'is-accent', running: 'is-accent', waiting: 'is-warn', completed: 'is-ok', failed: 'is-danger', unknown: 'is-warn' }
 let lastSelection = window.initialWorkSelection
 let lastThread = null, lastApprovals = '', composing = false
+const settledRetention = globalThis.__SETTLED_RETENTION__
 const workspace = createWorkspace({
   post: message => bridge.postMessage(message),
   initialSelection: lastSelection,
   prefix: Array.from(crypto.getRandomValues(new Uint32Array(2))).join('-'),
   maxDraftChars: get('draft').maxLength,
   maxTitleChars: __WORK_TITLE_CHARS__,
+  settledRetention,
   changed: render,
 })
 const timeline = createTimeline(render, workspace.readStep, workspace.readAgent, inspector.close, workspace.history, {
@@ -85,7 +87,7 @@ const beforePanel = () => {
   if (document.body.classList.contains('show-nav')) drawer(false)
 }
 const newThreadPicker = createNewThreadPicker(workspace, beforePanel, newSession)
-const settings = createWorkSettings(workspace, beforePanel)
+const settings = createWorkSettings(workspace, beforePanel, settledRetention)
 const usage = createUsage(workspace, beforePanel)
 const issues = createIssues(workspace, {
   render, drawer, jump: sidebar.reveal,

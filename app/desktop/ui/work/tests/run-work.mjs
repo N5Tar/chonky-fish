@@ -23,6 +23,10 @@ import { isWebTab, nextTerminalNumber, tabRange, moveTabs, groupSorting, afterCl
 import { inspectorFocusWidth, resolveWorkZone, stepInspectorSpring } from '../algorithms/inspector.js'
 import { extractIssueHeadings, summarizeIssueNote } from '../algorithms/issue-digest.js'
 import { foldTurns } from '../algorithms/turn-fold.js'
+import { isValidSettledRetentionDays } from '../../../work/algorithms/settled-retention.js'
+import { normalizeSettledRetentionDays, parseSettledRetentionDaysInput } from '../algorithms/settled-retention.js'
+import { mountSettledRetentionSettings } from '../settled-retention-settings.js'
+import { syncLocale } from '../../i18n.js'
 
 test('记忆列表按项目、会话、来源和证据筛选，分页保留编号，未标注记录不猜发言者', () => {
   const user = { projectId: 'p', project: 'Fish', threadId: 't', thread: '设置', topic: '颜色',
@@ -108,7 +112,10 @@ const project = { id: 'p', name: '项目', path: '/project' }
 const thread = (id, provider = 'codex') => ({ id, projectId: 'p', provider, title: id, draft: '', messages: [] })
 const fixture = (state = { projects: [project], threads: [thread('a'), thread('b', 'agy')] }, initialSelection) => {
   const sent = []
-  const model = createWorkspace({ post: command => sent.push(command), prefix: 'page', changed() {}, initialSelection, maxDraftChars: DESKTOP.work.maxDraftChars })
+  const model = createWorkspace({
+    post: command => sent.push(command), prefix: 'page', changed() {}, initialSelection,
+    maxDraftChars: DESKTOP.work.maxDraftChars, settledRetention: DESKTOP.work.settledRetention,
+  })
   const reply = (command, fields) => model.receive({ requestId: command.requestId, ok: true, state: structuredClone(state), ...fields })
   model.action('snapshot')
   reply(sent.shift())
@@ -181,7 +188,11 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.ok(html.includes(`maxlength="${DESKTOP.work.maxDraftChars}"`))
     assert.match(html, /使用本机 CLI 登录状态/)
     assert.doesNotMatch(html, /暂时不能发送或执行|执行器尚未通过|隔离登录|写入需确认|npm run|navigator\.clipboard\??\.read/)
-    for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agyPermission', 'permissionMenu']) assert.ok(html.includes('id="' + id + '"'), id)
+    for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agyPermission', 'permissionMenu', 'settledRetentionDays', 'saveSettledRetention', 'settledRetentionWarning']) assert.ok(html.includes('id="' + id + '"'), id)
+    assert.match(html, /保留天数/)
+    assert.match(html, /默认开启，开启或缩短保留天数后，已有且到期的收尾会话也会被永久删除/)
+    assert.match(html, /保留项目文件及 Git 工作树/)
+    assert.doesNotMatch(html, /__SETTLED_RETENTION__/)
     const toolsOrder = ['id="attach"', 'id="agyPermission"', 'id="voiceLevel"', 'id="modelPicker"', 'id="dictate"', 'id="send"']
       .map(marker => html.indexOf(marker))
     assert.ok(toolsOrder.every((pos, idx) => pos >= 0 && (idx === 0 || pos > toolsOrder[idx - 1])), 'composer toolbar order')
@@ -1242,4 +1253,248 @@ test('监控搜索保留总数，未计时排在末尾，技能没有耗时列',
   assert.equal(formatDuration(null), '—')
   assert.equal(formatDuration(0), '0 ms')
   assert.equal(formatDuration(62000, '分', '秒'), '1 分 2 秒')
+})
+
+test('收尾保留天数校验与规范化直接消费 DESKTOP.work.settledRetention，接受 0 和 1..3650 整数并拒绝非法输入', () => {
+  const policy = DESKTOP.work.settledRetention
+  assert.equal(normalizeSettledRetentionDays(undefined, policy), policy.defaultDays)
+  assert.equal(normalizeSettledRetentionDays(null, policy), policy.defaultDays)
+  assert.equal(normalizeSettledRetentionDays(-1, policy), policy.defaultDays)
+  assert.equal(normalizeSettledRetentionDays(policy.maxDays + 1, policy), policy.defaultDays)
+  assert.equal(normalizeSettledRetentionDays(String(policy.defaultDays), policy), policy.defaultDays)
+  assert.equal(normalizeSettledRetentionDays(policy.disabledValue, policy), policy.disabledValue)
+  assert.equal(normalizeSettledRetentionDays(policy.minDays, policy), policy.minDays)
+  assert.equal(normalizeSettledRetentionDays(policy.maxDays, policy), policy.maxDays)
+
+  for (const valid of [policy.disabledValue, policy.minDays, policy.defaultDays, policy.maxDays]) {
+    assert.equal(isValidSettledRetentionDays(valid, policy), true)
+  }
+  for (const invalid of [-1, 0.5, policy.maxDays + 1, NaN, Infinity, String(policy.defaultDays), null, undefined]) {
+    assert.equal(isValidSettledRetentionDays(invalid, policy), false)
+  }
+
+  assert.deepEqual(parseSettledRetentionDaysInput(String(policy.disabledValue), policy), { ok: true, days: policy.disabledValue })
+  assert.deepEqual(parseSettledRetentionDaysInput(` ${policy.minDays} `, policy), { ok: true, days: policy.minDays })
+  assert.deepEqual(parseSettledRetentionDaysInput(String(policy.maxDays), policy), { ok: true, days: policy.maxDays })
+  assert.deepEqual(parseSettledRetentionDaysInput('', policy), { ok: false, code: 'empty' })
+  assert.deepEqual(parseSettledRetentionDaysInput('   ', policy), { ok: false, code: 'empty' })
+  for (const bad of ['-1', '3.5', '1e2', '30d', '+7', '1 0']) {
+    assert.deepEqual(parseSettledRetentionDaysInput(bad, policy), { ok: false, code: 'invalid' })
+  }
+  assert.deepEqual(parseSettledRetentionDaysInput(String(policy.maxDays + 1), policy), { ok: false, code: 'range', min: policy.minDays, max: policy.maxDays })
+  assert.deepEqual(parseSettledRetentionDaysInput('999999999999999999', policy), { ok: false, code: 'range', min: policy.minDays, max: policy.maxDays })
+
+  // Custom policy bounds propagate without hardcoded fallbacks.
+  const custom = { defaultDays: 14, disabledValue: 0, minDays: 2, maxDays: 60 }
+  assert.equal(normalizeSettledRetentionDays(1, custom), 14)
+  assert.deepEqual(parseSettledRetentionDaysInput('1', custom), { ok: false, code: 'range', min: 2, max: 60 })
+  assert.deepEqual(parseSettledRetentionDaysInput('61', custom), { ok: false, code: 'range', min: 2, max: 60 })
+  assert.deepEqual(parseSettledRetentionDaysInput('60', custom), { ok: true, days: 60 })
+})
+
+test('工作台命令 setSettledRetentionDays 发送精确数字参数，保存后刷新快照，失败与断线返回明确错误', async () => {
+  const policy = DESKTOP.work.settledRetention
+  const expired = { ...thread('old'), status: 'completed', settledAt: '2026-01-01T00:00:00Z' }
+  const { model, sent, state } = fixture({
+    revision: 1,
+    supportsSettlement: true,
+    settledRetentionDays: policy.defaultDays,
+    projects: [project],
+    threads: [thread('a'), expired],
+  })
+
+  await assert.rejects(() => model.setSettledRetentionDays(-1), new RegExp(`${policy.disabledValue}.*${policy.minDays}.*${policy.maxDays}`))
+  await assert.rejects(() => model.setSettledRetentionDays(policy.maxDays + 1), new RegExp(`${policy.disabledValue}.*${policy.minDays}.*${policy.maxDays}`))
+  await assert.rejects(() => model.setSettledRetentionDays('7'), new RegExp(`${policy.disabledValue}.*${policy.minDays}.*${policy.maxDays}`))
+  assert.equal(sent.length, 0)
+
+  // Save with snapshot refresh removes expired settled threads and updates top-level settledRetentionDays.
+  const saving = model.setSettledRetentionDays(7)
+  const command = sent.shift()
+  assert.deepEqual(command, { type: 'setSettledRetentionDays', days: 7, requestId: 'page-2' })
+  assert.equal(typeof command.days, 'number')
+  state.revision = 2
+  state.settledRetentionDays = 7
+  state.threads = [thread('a')]
+  model.receive({ requestId: command.requestId, ok: true, state: structuredClone(state) })
+  assert.equal(await saving, 7)
+  assert.equal(model.view().state.settledRetentionDays, 7)
+  assert.deepEqual(model.view().state.threads.map(item => item.id), ['a'])
+
+  // If backend responds ok without state, workspace triggers a snapshot refresh.
+  const fallback = model.setSettledRetentionDays(policy.disabledValue)
+  const disableCmd = sent.shift()
+  assert.deepEqual(disableCmd, { type: 'setSettledRetentionDays', days: policy.disabledValue, requestId: 'page-3' })
+  model.receive({ requestId: disableCmd.requestId, ok: true })
+  assert.equal(await fallback, policy.disabledValue)
+  const refreshCmd = sent.shift()
+  assert.equal(refreshCmd.type, 'snapshot')
+  state.revision = 3
+  state.settledRetentionDays = policy.disabledValue
+  model.receive({ requestId: refreshCmd.requestId, ok: true, state: structuredClone(state) })
+  assert.equal(model.view().state.settledRetentionDays, policy.disabledValue)
+
+  // Backend error propagates without mutating snapshot.
+  const failing = model.setSettledRetentionDays(14)
+  const failCmd = sent.shift()
+  model.receive({ requestId: failCmd.requestId, ok: false, error: '写入设置失败' })
+  await assert.rejects(() => failing, /写入设置失败/)
+  assert.equal(model.view().state.settledRetentionDays, policy.disabledValue)
+
+  // action() compatibility validates days and sends identical payload.
+  model.action('setSettledRetentionDays', policy.maxDays + 1)
+  assert.equal(sent.length, 0)
+  model.action('setSettledRetentionDays', 90)
+  const actionCmd = sent.shift()
+  assert.deepEqual(actionCmd, { type: 'setSettledRetentionDays', days: 90, requestId: 'page-6' })
+  state.revision = 4
+  state.settledRetentionDays = 90
+  model.receive({ requestId: actionCmd.requestId, ok: true, state: structuredClone(state) })
+  assert.equal(model.view().state.settledRetentionDays, 90)
+
+  // Disconnect settles pending save with failure instead of hanging.
+  const pendingSave = model.setSettledRetentionDays(15)
+  sent.shift()
+  model.receive({ type: 'disconnected' })
+  await assert.rejects(() => pendingSave, /保存收尾会话清理设置失败/)
+  await assert.rejects(() => model.setSettledRetentionDays(15), /重新连接工作台/)
+})
+
+test('收尾会话清理设置面板支持校验、风险提示、保存刷新、失败重试、防覆盖与中英文切换', async t => {
+  t.after(() => syncLocale({ resolvedLocale: 'zh-CN' }))
+  const policy = DESKTOP.work.settledRetention
+  function fakeNode(id = '') {
+    const attrs = new Map()
+    const node = new EventTarget()
+    Object.assign(node, {
+      id,
+      hidden: false,
+      disabled: false,
+      value: '',
+      textContent: '',
+      className: '',
+      focused: false,
+      focus() { this.focused = true },
+      setAttribute(name, value) { attrs.set(name, String(value)) },
+      getAttribute(name) { return attrs.get(name) ?? null },
+      removeAttribute(name) { attrs.delete(name) },
+    })
+    return node
+  }
+  const ids = [
+    'settledRetentionHeading', 'settledRetentionLabel', 'settledRetentionStatus', 'settledRetentionHelp',
+    'settledRetentionDays', 'settledRetentionUnit', 'saveSettledRetention', 'settledRetentionWarning',
+    'settledRetentionFeedback',
+  ]
+  const nodes = Object.fromEntries(ids.map(id => [id, fakeNode(id)]))
+  const group = fakeNode('settledRetentionGroup')
+  group.querySelector = selector => nodes[selector.replace(/^#/, '')] ?? null
+
+  const calls = []
+  let resolver = null
+  const workspace = {
+    setSettledRetentionDays(days) {
+      calls.push(days)
+      return new Promise((resolve, reject) => { resolver = { resolve, reject } })
+    },
+  }
+
+  const control = mountSettledRetentionSettings(group, workspace, policy)
+  t.after(() => control.dispose())
+
+  // Default from policy when snapshot omits settledRetentionDays; label and risk notice match requirements.
+  control.sync({ ready: true, busy: false, state: { supportsSettlement: true } })
+  assert.equal(group.hidden, false)
+  assert.equal(nodes.settledRetentionLabel.textContent, '保留天数')
+  assert.equal(nodes.settledRetentionDays.getAttribute('aria-label'), '保留天数')
+  assert.equal(nodes.settledRetentionDays.value, String(policy.defaultDays))
+  assert.equal(nodes.saveSettledRetention.disabled, true)
+  assert.match(nodes.settledRetentionStatus.textContent, new RegExp(String(policy.defaultDays)))
+  assert.match(nodes.settledRetentionHelp.textContent, new RegExp(`${policy.disabledValue}.*${policy.minDays}–${policy.maxDays}.*${policy.defaultDays}`))
+  assert.match(nodes.settledRetentionWarning.textContent, /默认开启，开启或缩短保留天数后，已有且到期的收尾会话也会被永久删除/)
+  assert.match(nodes.settledRetentionWarning.textContent, /保留项目文件及 Git 工作树/)
+
+  // Invalid inputs fail validation client-side without calling workspace.
+  for (const [bad, pattern] of [
+    ['', /请输入保留天数/],
+    ['3.5', /有效整数/],
+    ['-2', /有效整数/],
+    [String(policy.maxDays + 1), new RegExp(`${policy.minDays} 至 ${policy.maxDays}`)],
+  ]) {
+    nodes.settledRetentionDays.value = bad
+    nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+    assert.equal(nodes.saveSettledRetention.disabled, false)
+    nodes.saveSettledRetention.dispatchEvent(new Event('click'))
+    assert.equal(calls.length, 0)
+    assert.equal(nodes.settledRetentionDays.getAttribute('aria-invalid'), 'true')
+    assert.equal(nodes.settledRetentionFeedback.hidden, false)
+    assert.equal(nodes.settledRetentionFeedback.getAttribute('role'), 'alert')
+    assert.match(nodes.settledRetentionFeedback.textContent, pattern)
+  }
+
+  // Valid input clears validation error, submits via Enter, disables controls while saving, then refreshes on resolve.
+  nodes.settledRetentionDays.value = '7'
+  nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+  assert.equal(nodes.settledRetentionFeedback.hidden, true)
+  assert.equal(nodes.settledRetentionDays.getAttribute('aria-invalid'), null)
+  const enter = new Event('keydown', { cancelable: true })
+  enter.key = 'Enter'
+  enter.isComposing = false
+  nodes.settledRetentionDays.dispatchEvent(enter)
+  assert.equal(enter.defaultPrevented, true)
+  assert.deepEqual(calls, [7])
+  assert.equal(nodes.settledRetentionDays.disabled, true)
+  assert.equal(nodes.saveSettledRetention.disabled, true)
+  assert.match(nodes.saveSettledRetention.textContent, /保存中/)
+  resolver.resolve(7)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(nodes.settledRetentionDays.disabled, false)
+  assert.equal(nodes.settledRetentionDays.value, '7')
+  assert.equal(nodes.saveSettledRetention.disabled, true)
+  assert.equal(nodes.settledRetentionFeedback.getAttribute('role'), 'status')
+  assert.match(nodes.settledRetentionFeedback.textContent, /7 天/)
+
+  // Failed save keeps user draft, displays backend error, and allows immediate retry.
+  nodes.settledRetentionDays.value = String(policy.disabledValue)
+  nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+  // Background snapshot push must not overwrite user's unsaved draft.
+  control.sync({ ready: true, busy: false, state: { supportsSettlement: true, settledRetentionDays: 7 } })
+  assert.equal(nodes.settledRetentionDays.value, String(policy.disabledValue))
+  nodes.saveSettledRetention.dispatchEvent(new Event('click'))
+  assert.deepEqual(calls, [7, policy.disabledValue])
+  resolver.reject(new Error('磁盘只读，保存失败'))
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(nodes.settledRetentionDays.value, String(policy.disabledValue))
+  assert.equal(nodes.settledRetentionDays.getAttribute('aria-invalid'), null)
+  assert.equal(nodes.saveSettledRetention.disabled, false)
+  assert.equal(nodes.settledRetentionFeedback.getAttribute('role'), 'alert')
+  assert.equal(nodes.settledRetentionFeedback.textContent, '磁盘只读，保存失败')
+
+  // Retry succeeds and reflects disabled state (0).
+  nodes.saveSettledRetention.dispatchEvent(new Event('click'))
+  assert.deepEqual(calls, [7, policy.disabledValue, policy.disabledValue])
+  resolver.resolve(policy.disabledValue)
+  await Promise.resolve()
+  await Promise.resolve()
+  assert.equal(nodes.settledRetentionStatus.textContent, '已关闭')
+  assert.match(nodes.settledRetentionFeedback.textContent, /已关闭/)
+
+  // Locale change refreshes copy including label, risk notice and status.
+  syncLocale({ resolvedLocale: 'en' })
+  assert.equal(nodes.settledRetentionHeading.textContent, 'Archived Session Cleanup')
+  assert.equal(nodes.settledRetentionLabel.textContent, 'Retention days')
+  assert.match(nodes.settledRetentionWarning.textContent, /Enabled by default.*already-expired archived sessions/)
+  assert.match(nodes.settledRetentionWarning.textContent, /Project files and Git worktrees are preserved/)
+  assert.equal(nodes.settledRetentionStatus.textContent, 'Disabled')
+
+  // Unsaved draft resets when settings dialog closes; supportsSettlement=false hides group.
+  nodes.settledRetentionDays.value = '15'
+  nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+  control.reset()
+  assert.equal(nodes.settledRetentionDays.value, String(policy.disabledValue))
+  assert.equal(nodes.settledRetentionFeedback.hidden, true)
+  control.sync({ ready: true, busy: false, state: { supportsSettlement: false, settledRetentionDays: policy.disabledValue } })
+  assert.equal(group.hidden, true)
 })

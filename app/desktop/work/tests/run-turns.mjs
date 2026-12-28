@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -41,8 +41,8 @@ function fixture(t, issuesEnabled) {
     },
   }
   let workspace
-  function open() {
-    workspace = openWorkspace({ runner, directory, protectedRoots: [], issuesEnabled })
+  function open(options = {}) {
+    workspace = openWorkspace({ runner, directory, protectedRoots: [], issuesEnabled, ...options })
     workspace.subscribe(frame => frames.push(frame))
   }
   open()
@@ -354,6 +354,166 @@ test('会话收尾独立于轮次完成，保留草稿，仅拒绝正在执行�
   await setImmediate()
   settle(true)
   assert(thread(id).settledAt)
+})
+
+function retentionFixture(t) {
+  const clock = t.mock.timers
+  clock.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: Date.parse('2026-12-28T12:00:00.000Z') })
+  const f = fixture(t)
+  const file = join(f.directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore)
+  const configure = days => f.request('setSettledRetentionDays', { days }).state
+  async function settle(project) {
+    const id = f.create(project)
+    f.request('startTurn', f.draft(id))
+    await setImmediate()
+    f.calls.at(-1).onEvent({ type: 'delta', text: '已完成' })
+    f.calls.at(-1).finish()
+    await setImmediate()
+    f.request('setSettled', { threadId: id, settled: true })
+    return id
+  }
+  return { ...f, configure, settle, clock, file }
+}
+
+test('收尾保留期校验数字、升级 v44、持久化和关闭后重新启用', async t => {
+  const { request, thread, close, open, configure, settle, clock, file } = retentionFixture(t)
+  const days = () => request('snapshot').state.settledRetentionDays
+  assert.equal(days(), 30)
+  for (const value of [-1, 3651, 1.5, '7', true, null, NaN, Infinity, [], {}]) {
+    request('setSettledRetentionDays', { days: value }, false)
+  }
+  request('setSettledRetentionDays', {}, false)
+  request('setSettledRetentionDays', { days: 1, deleteWorktree: true }, false)
+  assert.equal(days(), 30)
+  const id = await settle()
+  await close()
+  const db = new DatabaseSync(file)
+  try { db.exec('ALTER TABLE settings DROP COLUMN settledRetentionDays; PRAGMA user_version=44') }
+  finally { db.close() }
+  open()
+  assert.equal(days(), 30)
+  assert.equal(configure(3650).settledRetentionDays, 3650)
+  await close()
+  open()
+  assert.equal(days(), 3650)
+  assert.equal(configure(0).settledRetentionDays, 0)
+  clock.tick(31 * 86_400_000)
+  assert.ok(thread(id))
+  await close()
+  open()
+  assert.equal(days(), 0)
+  assert.ok(thread(id))
+  assert.equal(configure(1).settledRetentionDays, 1)
+  clock.tick(DESKTOP.work.settledRetention.intervalMs)
+  assert.equal(thread(id), undefined)
+})
+
+test('收尾保留期只按 settledAt 满整天清理，恢复、续发和异常日期保留，刷新订阅且停机释放', async t => {
+  const { request, create, calls, thread, draft, frames, close, clock, file, configure, settle } = retentionFixture(t)
+  configure(1)
+  const due = await settle(), restored = await settle(), resumed = await settle(), invalid = await settle()
+  const unsent = create()
+  request('setSettled', { threadId: restored, settled: false })
+  request('startTurn', draft(resumed))
+  await setImmediate()
+  calls.at(-1).finish()
+  await setImmediate()
+  const db = new DatabaseSync(file)
+  try {
+    db.prepare('UPDATE thread SET settledAt=? WHERE id=?').run('2026-02-30T12:00:00.000Z', invalid)
+    clock.tick(86_400_000 - 1)
+    assert.ok(thread(due))
+    const fresh = await settle()
+    request('renameThread', { threadId: due, title: '只改标题' })
+    const revision = request('snapshot').state.revision
+    clock.tick(1)
+    assert.equal(thread(due), undefined)
+    clock.tick(DESKTOP.work.pushDelayMs)
+    const update = frames.at(-1)
+    assert.equal(update.type, 'update')
+    assert.equal(update.state.revision, revision + 1)
+    assert.deepEqual(new Set(update.state.threads.map(row => row.id)), new Set([restored, resumed, invalid, fresh, unsent]))
+    await close()
+    clock.tick(2 * 86_400_000)
+    assert.ok(db.prepare('SELECT 1 FROM thread WHERE id=?').get(fresh))
+  } finally { db.close() }
+})
+
+test('收尾保留期启动补清理，级联回收且保留分叉历史、项目和工作树文件', async t => {
+  const { request, thread, runner, close, open, settle, file, project, root, clock } = retentionFixture(t)
+  const due = await settle(), source = await settle()
+  const messageId = thread(source).messages.find(m => m.role === 'assistant').id
+  const fork = request('forkThread', { threadId: source, messageId }).threadId
+  const history = thread(fork).messages
+  await close()
+  clock.tick(30 * 86_400_000)
+  const tree = join(root, 'worktree')
+  mkdirSync(tree)
+  for (const path of [project, tree]) writeFileSync(join(path, 'keep'), '保留')
+  const db = new DatabaseSync(file)
+  try {
+    const stat = statSync(tree, { bigint: true })
+    db.prepare(`INSERT OR REPLACE INTO checkout(threadId,id,mode,branch,isRemote,startFromOrigin,path,device,inode)
+      VALUES(?,?,'worktree','test',0,0,?,?,?)`).run(due, randomUUID(), tree, String(stat.dev), String(stat.ino))
+    db.prepare('INSERT INTO episodeStream(id,threadId) VALUES(?,?)').run(randomUUID().replaceAll('-', ''), due)
+    const released = [], removed = []
+    runner.release = id => { released.push(id); if (id === due) throw new Error('release failed') }
+    open({ details: () => ({ removed: ids => removed.push(...ids), close() {} }) })
+    assert.equal(thread(due), undefined)
+    assert.equal(thread(source), undefined)
+    assert.deepEqual(thread(fork).messages, history)
+    assert.deepEqual(new Set(released), new Set([due, source]))
+    assert.deepEqual(new Set(removed), new Set(released))
+    await close()
+    for (const table of ['turn', 'message', 'checkout', 'providerSession']) {
+      assert.equal(db.prepare('SELECT 1 FROM ' + table + ' WHERE threadId=?').get(due), undefined)
+    }
+    assert.equal(db.prepare('SELECT 1 FROM episodeStream WHERE threadId IS NULL').get(), undefined)
+    assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined)
+    for (const path of [project, tree]) assert.equal(readFileSync(join(path, 'keep'), 'utf8'), '保留')
+  } finally { db.close() }
+})
+
+test('收尾保留期隔离单条删除失败，跳过运行、后台、任务绑定、脚本和受保护目录，下轮重试', async t => {
+  const { close, open, thread, settle, file, root, clock, configure } = retentionFixture(t)
+  const protectedRoot = join(root, 'protected')
+  mkdirSync(protectedRoot)
+  const failed = await settle(), running = await settle(), background = await settle(), bound = await settle()
+  const script = await settle(), protectedId = await settle(protectedRoot), busy = await settle(), due = await settle()
+  const { projectId } = thread(bound)
+  await close()
+  let workspaces
+  open({ protectedRoots: [protectedRoot], details: services => {
+    workspaces = services.workspaces
+    return { hasRunningJobs: id => id === script, removed() {}, close() {} }
+  } })
+  configure(1)
+  const operation = Promise.withResolvers()
+  const updating = workspaces.withProject(projectId, () => operation.promise, { threadId: busy })
+  const db = new DatabaseSync(file)
+  try {
+    db.prepare(`INSERT INTO workTask(id,projectId,adapter,externalId,title,status,threadId,updatedAt)
+      VALUES(?,?,'github','1','test','in_review',?,0)`).run(randomUUID(), projectId, bound)
+    db.prepare("UPDATE turn SET status='running' WHERE threadId=?").run(running)
+    db.prepare("UPDATE turn SET status='background' WHERE threadId=?").run(background)
+    db.exec(`CREATE TRIGGER fail_one BEFORE DELETE ON thread WHEN OLD.id='${failed}'
+      BEGIN SELECT RAISE(ABORT, 'blocked'); END`)
+    clock.tick(86_400_000)
+    assert.equal(thread(due), undefined)
+    for (const id of [failed, running, background, bound, script, protectedId, busy]) assert.ok(thread(id))
+    db.exec('DROP TRIGGER fail_one')
+    operation.resolve()
+    await updating
+    clock.tick(DESKTOP.work.settledRetention.intervalMs)
+    assert.equal(thread(failed), undefined)
+    assert.equal(thread(busy), undefined)
+    await close()
+    open({ protectedRoots: [protectedRoot] })
+    assert.equal(thread(running).status, 'unknown')
+    assert.equal(thread(background).status, 'cancelled')
+    assert.equal(thread(running).settledAt, null)
+    assert.equal(thread(background).settledAt, null)
+  } finally { operation.resolve(); db.close() }
 })
 
 test('v11 升级后旧会话保持未收尾，重复升级保留显式选择和后续草稿', async t => {

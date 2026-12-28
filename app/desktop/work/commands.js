@@ -22,6 +22,7 @@ export const commands = new Map([
   ['renameThread', ['threadId', 'title']],
   ['markRead', ['threadId', 'turnId']],
   ['createThread', ['projectId', 'provider']], ['deleteThread', ['threadId']], ['setSettled', ['threadId', 'settled']],
+  ['setSettledRetentionDays', ['days']],
   ['saveSessionDraft', ['threadId', 'projectId', 'provider', 'draft']],
   ['moveSessionDraft', ['threadId', 'projectId', 'targetProjectId']],
   ['saveDraft', ['threadId', 'draft']], ['startTurn', ['threadId', 'inputId', 'draft']],

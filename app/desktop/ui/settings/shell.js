@@ -20,7 +20,7 @@ const paths = {
 }
 const icon = name => '<svg aria-hidden="true" viewBox="0 0 24 24">' + paths[name] + '</svg>'
 const sections = [
-  ['general', 'settings.section.general', '语言 language english 中文 鱼鱼提醒 工作通知 notifications 待我处理 结束'],
+  ['general', 'settings.section.general', '语言 language english 中文 鱼鱼提醒 工作通知 notifications 待我处理 结束 收尾 归档 清理 物理清理 保留 天数 到期 自动清理 settled archived retention cleanup purge days'],
   ['appearance', 'settings.section.appearance', '主题 theme appearance 皮肤 背景 壁纸 图片 深色 dark 浅色 light 系统 配色 透明度 玻璃 模糊 遮罩 材质 导入 导出'],
   ['chat', 'settings.section.chat', '聊天 chat 插话 steer 运行中 按键 Enter 发送 排队 queue 下一轮'],
   ['providers', 'settings.section.providers', '智能体提供方 providers Codex Antigravity agy Cursor Grok DSH DeepSeek CLI 登录 login 认证 账号 模型 model 环境变量 启动参数 运行环境 用量 配额 后台检查 CODEX_HOME API 密钥'],

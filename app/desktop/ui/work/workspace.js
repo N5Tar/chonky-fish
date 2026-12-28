@@ -1,5 +1,6 @@
 import { driverOf, effective, providerId } from '../../work/algorithms/provider-settings.js'
 import { draftSummary } from '../../work/algorithms/composer.js'
+import { isValidSettledRetentionDays } from '../../work/algorithms/settled-retention.js'
 /** 同一会话的草稿和发送按顺序处理，其他会话独立接收回执。 */
 const running = thread => ['starting', 'running', 'waiting', 'cancelling'].includes(thread?.status)
 const active = item => !!item?.turnId && running(item) && item.status !== 'cancelling'
@@ -18,7 +19,7 @@ const savingDraft = task => task?.type === 'saveDraft' || task?.type === 'saveSe
 const changingCheckout = task => task?.type === 'setWorkspace' || task?.type === 'switchBranch'
 const blocking = task => task && !savingDraft(task) && !['loadModels', 'refreshModels', 'renameThread', 'pinProject'].includes(task.type)
 
-export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitleChars, initialSelection }) {
+export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitleChars, settledRetention, initialSelection }) {
   let state = { projects: [], threads: [] }
   let projectId = null, threadId = null, selection = 0, preferred = null
   const pending = new Map()
@@ -440,6 +441,10 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     } else if (type === 'setLocale') {
       if (!['system', 'zh-CN', 'en'].includes(value)) return
       body.locale = value
+    } else if (type === 'setSettledRetentionDays') {
+      const days = typeof value === 'number' ? value : value?.days
+      if (!settledRetention || !isValidSettledRetentionDays(days, settledRetention)) return
+      body.days = days
     } else if (!['snapshot', 'chooseProject'].includes(type)) return
     if (!['startTurn', 'followUp'].includes(type) && !validControl(type, body)) return
     save()
@@ -822,6 +827,28 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
       })
       if (!reply?.ok) throw new Error(reply?.error || '工作台连接已断开。')
       return reply.data
+    },
+    async setSettledRetentionDays(days) {
+      if (!ready) throw new Error('请重新连接工作台。')
+      if (!settledRetention) throw new Error('收尾会话清理配置不可用。')
+      if (!isValidSettledRetentionDays(days, settledRetention)) {
+        const { disabledValue, minDays, maxDays } = settledRetention
+        throw new Error(`保留天数须为 ${disabledValue}（关闭）或 ${minDays} 至 ${maxDays} 之间的整数。`)
+      }
+      const requestId = prefix + '-' + ++serial
+      const reply = await new Promise(resolve => {
+        reads.set(requestId, { resolve })
+        try { post({ type: 'setSettledRetentionDays', days, requestId }) }
+        catch { reads.delete(requestId); resolve(null) }
+      })
+      if (!reply?.ok) throw new Error(reply?.error || '保存收尾会话清理设置失败，请重试。')
+      if (validState(reply.state)) {
+        apply(reply.state)
+        changed()
+      } else {
+        action('snapshot')
+      }
+      return reply.state?.settledRetentionDays ?? days
     },
     async setThreadMemoryMode(id, mode) {
       const current = thread()
