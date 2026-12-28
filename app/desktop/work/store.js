@@ -327,7 +327,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         remaining -= line.length + 2
       }
       const taskComments = included.map(item => item.line).join('\n\n')
-      const draft = prefix + (taskComments ? '\n\n' + commentHeader + taskComments : '')
+      const taskInput = prefix + (taskComments ? '\n\n' + commentHeader + taskComments : '')
       const handledCommentId = included.at(-1)?.id || cursor
       let started
       transaction(() => {
@@ -340,9 +340,9 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
           !latestConfig?.authenticatedUser || latestConfig.authenticatedUser !== latestConfig.assignee ||
           taskService?.isApprovalLocked(projectId,task.id)) reject('任务派发期间状态、连接、认证或验收锁已变化。','TASK_CONFLICT')
       if (!thread) {
-        db.prepare('INSERT INTO thread(id,projectId,provider,instanceId,model,effort,draft,updatedAt) VALUES(?,?,?,?,?,?,?,?)')
+        db.prepare('INSERT INTO thread(id,projectId,provider,instanceId,model,effort,updatedAt) VALUES(?,?,?,?,?,?,?)')
           .run(threadId,projectId,driverOf(execution.provider),execution.provider.includes('.') ? execution.provider : null,
-            execution.model,execution.effort,draft,now())
+            execution.model,execution.effort,now())
       }
       if (binding) db.prepare(`INSERT INTO checkout(threadId,id,mode,branch,isRemote,startFromOrigin,path,device,inode,cleaned)
         VALUES(?,?,'local',?,0,0,?,?,?,0) ON CONFLICT(threadId) DO UPDATE SET id=excluded.id,mode='local',branch=excluded.branch,
@@ -352,7 +352,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         .run(threadId,branch || '',handledCommentId,Date.now(),task.id,projectId,latest.status)
       if (!changed.changes) reject('任务派发状态已变化。','TASK_CONFLICT')
       if (baseline?.baseline) db.prepare('UPDATE workTask SET deliveryBaseline=? WHERE id=?').run(baseline.baseline,task.id)
-      started = turns.start({threadId,inputId:randomUUID(),draft,expectedProjectId:projectId},true)
+      started = turns.start({threadId,inputId:randomUUID(),draft:taskInput,expectedProjectId:projectId},true)
       db.prepare('UPDATE workTask SET activeTurnId=? WHERE id=?').run(started.turnId,task.id)
       })
       started?.afterCommit?.()
