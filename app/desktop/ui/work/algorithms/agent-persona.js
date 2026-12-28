@@ -9,6 +9,17 @@ export const AGENT_AVATAR_IDS = Object.freeze([
   'puffer',
 ])
 
+// Dedicated frozen list decoupled from AGENT_AVATAR_IDS so reordering or
+// expanding the general avatar pool never drifts existing thread bindings.
+const THREAD_AVATAR_POOL = Object.freeze([
+  'starfish',
+  'headphones',
+  'whale',
+  'shell',
+  'shark',
+  'puffer',
+])
+
 const ROLE_CANONICAL = Object.freeze({
   ui: 'ui',
   coding: 'coding',
@@ -70,6 +81,29 @@ function fnv1a(text) {
     hash = Math.imul(hash, 16777619)
   }
   return hash >>> 0
+}
+
+// Rendezvous hashing over the frozen 6-avatar set keeps the mapping stable
+// regardless of array order, pool expansion, message/model changes, or reloads.
+export function resolveThreadAvatar(threadId = '') {
+  const seed = clean(threadId).toLowerCase()
+  if (!seed) return 'puffer'
+  let bestId = THREAD_AVATAR_POOL[0]
+  let bestScore = -1
+  for (const id of THREAD_AVATAR_POOL) {
+    let hash = fnv1a(id + '\0' + seed)
+    hash ^= hash >>> 16
+    hash = Math.imul(hash, 0x7feb352d) >>> 0
+    hash ^= hash >>> 15
+    hash = Math.imul(hash, 0x846ca68b) >>> 0
+    hash ^= hash >>> 16
+    const score = hash >>> 0
+    if (score > bestScore || (score === bestScore && id < bestId)) {
+      bestScore = score
+      bestId = id
+    }
+  }
+  return bestId
 }
 
 function canonicalRole(raw) {

@@ -75,9 +75,41 @@ h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
 .timeline-selection::selection,
 .timeline-selection :not(input, textarea, [contenteditable])::selection { background-color: transparent; }
 .timeline-selection ::highlight(work-text) { background-color: Highlight; }
+#messages { --msg-avatar-size: 26px; --msg-avatar-gap: 10px; }
+#agentFeed { --msg-avatar-size: 24px; --msg-avatar-gap: 8px; }
 .message { margin: 0 0 22px; }
 .message.user { display: flex; flex-direction: column; align-items: flex-end; width: fit-content; max-width: 90%; margin-left: auto; }
-.message.user > .body { width: fit-content; max-width: 100%; padding: 7px 14px; border-radius: 15px 15px 4px 15px; background: #deedff; color: #143660; }
+.message.has-avatar { display: flex; align-items: flex-start; gap: var(--msg-avatar-gap); }
+.message.has-avatar.is-continued { margin-top: -4px; }
+.message.user.has-avatar { flex-direction: row-reverse; align-items: flex-start; width: fit-content; max-width: 90%; margin-left: auto; }
+.message.has-avatar > .msg-main { flex: 1 1 0; min-width: 0; }
+.message.user.has-avatar > .msg-main { flex: 0 1 auto; display: flex; flex-direction: column; align-items: flex-end; min-width: 0; max-width: 100%; }
+.message.user > .body, .message.user > .msg-main > .body { width: fit-content; max-width: 100%; padding: 7px 14px; border-radius: 15px 15px 4px 15px; background: #deedff; color: #143660; }
+.msg-avatar {
+  position: relative; flex: 0 0 var(--msg-avatar-size); width: var(--msg-avatar-size); height: var(--msg-avatar-size);
+  display: grid; place-items: center; border-radius: 50%; overflow: hidden; margin-top: var(--msg-avatar-top, -1px);
+  user-select: none; -webkit-user-select: none; pointer-events: none;
+}
+.message.user.has-avatar > .msg-avatar { margin-top: var(--msg-user-avatar-top, 5px); }
+.message.has-avatar.is-continued > .msg-avatar { height: 0; margin-top: 0; visibility: hidden; }
+.msg-avatar.is-owner {
+  background: color-mix(in srgb, var(--cf-accent) 11%, var(--cf-surface-solid));
+  color: color-mix(in srgb, var(--cf-accent) 82%, var(--cf-ink));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cf-accent) 22%, var(--cf-ring-strong));
+}
+.msg-avatar.is-owner svg {
+  width: 58%; height: 58%; fill: none; stroke: currentColor; stroke-width: 1.9;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.msg-avatar.is-main,
+.msg-avatar.is-agent {
+  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--agent-accent-2, #fff) 24%, var(--cf-surface-solid)) 0%, color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 14%, var(--cf-surface-solid)) 100%);
+  box-shadow: inset 0 0 0 1.15px color-mix(in srgb, var(--agent-role-color, var(--agent-accent, var(--cf-accent))) 40%, var(--cf-ring));
+}
+:is(.msg-avatar.is-main, .msg-avatar.is-agent) .agent-avatar-art {
+  width: 96%; height: 96%;
+  background-size: contain; background-position: center bottom;
+}
 .message.system { color: var(--cf-ink-secondary); font-size: 13px; text-align: center; white-space: pre-wrap; overflow-wrap: anywhere; }
 .message pre { margin: 6px 0; padding: 10px 14px; max-height: 46vh; overflow: auto; background: var(--cf-surface-subtle); font: 12.5px/1.7 var(--cf-mono); tab-size: 4; border-radius: var(--cf-radius-sm); }
 .message > details { font-size: 13px; overflow-wrap: anywhere; }
@@ -218,6 +250,7 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
 #reason { max-height: 8vh; overflow-y: auto; }
 @container (max-width: 480px) {
   #messages, #threadNow, .composer { --gutter: 16px; }
+  #messages { --msg-avatar-size: 22px; --msg-avatar-gap: 8px; --msg-avatar-top: 0px; --msg-user-avatar-top: 7px; }
   #saveStatus:not(.problem) { display: none; }
   .note { font-size: 11px; }
 }
@@ -231,6 +264,7 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
   body.show-nav #scrim { position: absolute; inset: 0; background: rgba(16, 32, 57, .28); z-index: 1; border: none; }
   body.show-nav #sidebar { position: absolute; inset: 0 auto 0 0; display: flex; width: min(300px, 88vw); background: var(--cf-bg-canvas); }
   #messages, #threadNow, .composer { --gutter: 16px; }
+  #messages, #agentFeed { --msg-avatar-size: 22px; --msg-avatar-gap: 8px; --msg-avatar-top: 0px; --msg-user-avatar-top: 7px; }
   .composer { padding-block: 6px 12px; }
 }
 @container thread (max-width: 620px) {

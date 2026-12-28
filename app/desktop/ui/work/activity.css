@@ -875,7 +875,7 @@ html[data-fish=dark] .agent-mood.is-sparkle {
 #agentFeed .message.user { margin-inline-start: auto; }
 #agentFeed .message { font-size: 13px; }
 @media (max-width: 1040px) {
-  #agentPane { position: absolute; inset: 0 0 0 auto; width: min(90%, 440px); z-index: 1; box-shadow: -6px 0 22px #132f5210; }
+  #agentPane { position: absolute; inset: 0 0 0 auto; width: min(90%, 440px); z-index: 5; box-shadow: -6px 0 22px #132f5210; }
 }
 
 /* ViewedImagesTimelineRow remains visible under the tool-group disclosure. */

@@ -26,7 +26,8 @@ import { foldTurns } from '../algorithms/turn-fold.js'
 import { isValidSettledRetentionDays } from '../../../work/algorithms/settled-retention.js'
 import { normalizeSettledRetentionDays, parseSettledRetentionDaysInput } from '../algorithms/settled-retention.js'
 import { mountSettledRetentionSettings } from '../settled-retention-settings.js'
-import { AGENT_AVATAR_IDS, resolveAgentGroupRoster, resolveAgentPersona } from '../algorithms/agent-persona.js'
+import { AGENT_AVATAR_IDS, resolveAgentGroupRoster, resolveAgentPersona, resolveThreadAvatar } from '../algorithms/agent-persona.js'
+import { messageSpeaker, messageSpeakerSignature } from '../algorithms/message-speaker.js'
 import { syncLocale } from '../../i18n.js'
 
 test('记忆列表按项目、会话、来源和证据筛选，分页保留编号，未标注记录不猜发言者', () => {
@@ -190,9 +191,21 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.match(html, /使用本机 CLI 登录状态/)
     assert.doesNotMatch(html, /暂时不能发送或执行|执行器尚未通过|隔离登录|写入需确认|npm run|navigator\.clipboard\??\.read/)
     for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agyPermission', 'permissionMenu', 'settledRetentionDays', 'saveSettledRetention', 'settledRetentionWarning', 'agentAvatar']) assert.ok(html.includes('id="' + id + '"'), id)
+    assert.doesNotMatch(html, /--cf-main-avatar/)
+    assert.doesNotMatch(html, /\.msg-avatar-art/)
+    assert.match(html, /id="companion"[\s\S]*?<img src="data:image\/(?:webp|png);base64,[A-Za-z0-9+/=]+"/)
     for (const avatarId of AGENT_AVATAR_IDS) {
       assert.match(html, new RegExp(`--agent-avatar-${avatarId}:url\\("data:image/webp;base64,[A-Za-z0-9+/=]+"\\)`), 'missing embedded avatar ' + avatarId)
     }
+    assert.match(html, /\.message\.user\s*>\s*\.body,\s*\.message\.user\s*>\s*\.msg-main\s*>\s*\.body/)
+    assert.match(html, /\.msg-avatar\.is-owner/)
+    assert.match(html, /\.msg-avatar\.is-main/)
+    assert.match(html, /\.msg-avatar\.is-agent/)
+    assert.match(html, /@media\s*\(max-width:\s*1040px\)\s*\{\s*#agentPane\s*\{[^}]*z-index:\s*5;/)
+    const personaSource = readFileSync(new URL('../algorithms/agent-persona.js', import.meta.url), 'utf8')
+    const threadFnBody = personaSource.slice(personaSource.indexOf('export function resolveThreadAvatar'))
+    assert.doesNotMatch(threadFnBody, /AGENT_AVATAR_IDS/)
+    assert.doesNotMatch(readFileSync(new URL('../timeline.js', import.meta.url), 'utf8'), /Math\.random/)
     assert.match(html, /保留天数/)
     assert.match(html, /默认开启，开启或缩短保留天数后，已有且到期的收尾会话也会被永久删除/)
     assert.match(html, /保留项目文件及 Git 工作树/)
@@ -2054,4 +2067,123 @@ test('子智能体形象算法优先按真实角色选独立形象，无已知�
   assert.equal(sameProviderRoles.sameCharacter, false)
   assert.equal(sameProviderRoles.overflow, 1)
   assert.deepEqual(sameProviderRoles.stack.map(item => item.persona.character), ['starfish', 'headphones', 'shark'])
+})
+
+test('对话消息头像按真实协议区分主人、会话绑定主智能体与子智能体，连续同发言人合并且复用既有角色解析', () => {
+  const speakersOf = (rows, context) => rows.map((item, i) => messageSpeaker(item, i > 0 ? rows[i - 1] : null, context))
+
+  // 会话 UUID 稳定映射到原有 6 款头像（不受头像池顺序变更或扩充影响），大小写归一且覆盖全部 6 款。
+  const golden = [
+    ['11111111-1111-4111-8111-111111111111', 'shark'],
+    ['33333333-3333-4333-8333-333333333333', 'shell'],
+    ['55555555-5555-4555-8555-555555555555', 'headphones'],
+    ['7f3c8e2a-4b91-4d6f-a012-9c8b7a6d5e4f', 'starfish'],
+    ['d92a4c10-8e33-4f19-b702-1a2b3c4d5e6f', 'puffer'],
+  ]
+  for (const [uuid, expected] of golden) {
+    assert.equal(resolveThreadAvatar(uuid), expected)
+    assert.equal(resolveThreadAvatar(uuid.toUpperCase()), expected)
+  }
+  const seen = new Set()
+  for (let i = 0; i < 64; i++) seen.add(resolveThreadAvatar(`00000000-0000-4000-8000-${String(i).padStart(12, '0')}`))
+  assert.deepEqual([...seen].sort(), [...AGENT_AVATAR_IDS].sort())
+  assert.equal(resolveThreadAvatar(''), 'puffer')
+
+  // 主时间线：主人与主智能体各自连续发言仅首条展示头像；主智能体使用所属会话绑定头像，不随消息/模型变动。
+  const threadAvatar = resolveThreadAvatar('33333333-3333-4333-8333-333333333333')
+  const mainRows = [
+    { id: 'u1', role: 'user', text: '第一条' },
+    { id: 'u2', role: 'user', text: '连续第二条' },
+    { id: 'a1', role: 'assistant', provider: 'agy', model: 'gemini-2.5-pro', text: '主回复 1' },
+    { id: 'a2', role: 'assistant', provider: 'agy', model: 'claude-sonnet-4-5', text: '主回复 2' },
+    { id: 'act1', role: 'activity', steps: [] },
+    { id: 'a3', role: 'assistant', provider: 'agy', text: '工具后回复' },
+    { id: 'ag1', role: 'agents', agents: [] },
+    { id: 'a4', role: 'assistant', provider: 'agy', text: '分派后回复' },
+    { id: 'a5', role: 'assistant', provider: 'codex', text: '切换执行器后回复' },
+    { id: 'fold1', role: 'turn-fold', text: '工作了 2 秒' },
+    { id: 'a6', role: 'assistant', provider: 'codex', text: '折叠后回复' },
+    { id: 'sys1', role: 'system', text: '提示' },
+    { id: 'u3', role: 'user', text: '提示后追问' },
+  ]
+  const mainSpeakers = speakersOf(mainRows, { threadAvatar })
+  assert.deepEqual(mainSpeakers.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
+    ['owner', '', true, false],
+    ['owner', '', false, true],
+    ['main', threadAvatar, true, false],
+    ['main', threadAvatar, false, true],
+    null,
+    ['main', threadAvatar, true, false],
+    null,
+    ['main', threadAvatar, true, false],
+    ['main', threadAvatar, true, false],
+    null,
+    ['main', threadAvatar, true, false],
+    null,
+    ['owner', '', true, false],
+  ])
+
+  // 切换到另一会话时主智能体头像随会话 UUID 改变，切回原会话恢复同一款。
+  const otherAvatar = resolveThreadAvatar('55555555-5555-4555-8555-555555555555')
+  assert.notEqual(threadAvatar, otherAvatar)
+  const otherMain = messageSpeaker(mainRows[2], null, { threadAvatar: otherAvatar })
+  assert.equal(otherMain.character, otherAvatar)
+  assert.notEqual(messageSpeakerSignature(mainSpeakers[2]), messageSpeakerSignature(otherMain))
+  assert.equal(messageSpeaker(mainRows[2], null, { threadAvatar }).character, threadAvatar)
+
+  // 当首条被折叠移除时，第二条签名会变化以便 reconcile 恢复其头像显示。
+  const afterFold = speakersOf([mainRows[1], mainRows[3]], { threadAvatar })
+  assert.equal(afterFold[0].showAvatar, true)
+  assert.equal(afterFold[1].showAvatar, true)
+  assert.notEqual(messageSpeakerSignature(mainSpeakers[1]), messageSpeakerSignature(afterFold[0]))
+  assert.notEqual(messageSpeakerSignature(mainSpeakers[3]), messageSpeakerSignature(afterFold[1]))
+
+  // 子智能体侧栏（单子对话协议）：委派任务使用所属主会话绑定头像，子回复沿用真实角色 persona。
+  const roleExpect = [
+    ['ui', 'starfish'],
+    ['coding', 'headphones'],
+    ['review', 'shark'],
+    ['research', 'whale'],
+    ['test', 'puffer'],
+    ['ops', 'shell'],
+  ]
+  for (const [agentRole, expectedChar] of roleExpect) {
+    const persona = resolveAgentPersona({
+      id: 'parent-' + agentRole, role: 'agent', provider: 'agy',
+      agentInstanceId: 'agy', agentModel: 'gemini-2.5-pro', agentRole, title: '任务',
+    }, { fallbackProvider: 'agy' })
+    const subRows = [
+      { id: 'd1', role: 'user', text: '委派 1' },
+      { id: 'd2', role: 'user', text: '委派 2' },
+      { id: 'r1', role: 'assistant', text: '回复 1' },
+      { id: 'r2', role: 'assistant', text: '回复 2' },
+      { id: 's1', role: 'activity', steps: [] },
+      { id: 'r3', role: 'assistant', text: '步骤后回复' },
+    ]
+    const subSpeakers = speakersOf(subRows, { persona, threadAvatar })
+    assert.deepEqual(subSpeakers.map(s => s ? [s.kind, s.character, s.persona?.character ?? null, s.showAvatar, s.continued] : null), [
+      ['main', threadAvatar, null, true, false],
+      ['main', threadAvatar, null, false, true],
+      ['agent', expectedChar, expectedChar, true, false],
+      ['agent', expectedChar, expectedChar, false, true],
+      null,
+      ['agent', expectedChar, expectedChar, true, false],
+    ])
+  }
+
+  // 历史子智能体通过既有 resolveAgentPersona 解析 /root/review，传入后与侧栏头部头像及签名更新保持一致。
+  const initialPersona = resolveAgentPersona(
+    { id: 'legacy-1', role: 'agent', provider: 'codex', agentHistory: true },
+    { fallbackProvider: 'codex' },
+  )
+  const resolvedPersona = resolveAgentPersona(
+    { id: 'legacy-1', role: 'agent', provider: 'codex', agentHistory: true },
+    { fallbackProvider: 'codex', resolved: { name: '/root/review' } },
+  )
+  const beforeResolve = messageSpeaker({ id: 'lr1', role: 'assistant', text: '审查结论' }, null, { persona: initialPersona, threadAvatar })
+  const afterResolve = messageSpeaker({ id: 'lr1', role: 'assistant', text: '审查结论' }, null, { persona: resolvedPersona, threadAvatar })
+  assert.equal(initialPersona.character, 'headphones')
+  assert.equal(afterResolve.character, 'shark')
+  assert.equal(afterResolve.persona.role, 'review')
+  assert.notEqual(messageSpeakerSignature(beforeResolve), messageSpeakerSignature(afterResolve))
 })

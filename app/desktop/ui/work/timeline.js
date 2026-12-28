@@ -11,6 +11,8 @@ import { activityRows } from './algorithms/activity.js'
 import { minimapViewport } from './algorithms/timeline-minimap.ts'
 import { foldTurns } from './algorithms/turn-fold.js'
 import { forkRows } from './algorithms/fork-rows.js'
+import { resolveThreadAvatar } from './algorithms/agent-persona.js'
+import { messageSpeaker, messageSpeakerSignature } from './algorithms/message-speaker.js'
 import { forkDivider } from './fork-divider.jsx'
 import { createActivity, compactionRow, diffHeading, turnFoldRow, workingRow, thinkingRow } from './activity.js'
 export { element, patch } from './elements.js'
@@ -28,7 +30,39 @@ export const statusLabel = new Proxy({}, {
   },
 })
 
-function createRow(message, position, review) {
+function ownerAvatarIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  const path = document.createElementNS(svg.namespaceURI, 'path')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  path.setAttribute('d', 'M15.8 7.5a3.8 3.8 0 1 1-7.6 0 3.8 3.8 0 0 1 7.6 0ZM4.8 19.6a7.2 6.2 0 0 1 14.4 0')
+  svg.append(path)
+  return svg
+}
+
+function applyMessageAvatar(row, slot, speaker) {
+  row.classList.add('has-avatar')
+  row.classList.toggle('is-continued', Boolean(speaker.continued))
+  row.dataset.speaker = speaker.kind
+  slot.className = 'msg-avatar is-' + speaker.kind
+  slot.setAttribute('aria-hidden', 'true')
+  for (const attr of ['data-character', 'data-role', 'data-variant']) {
+    slot.removeAttribute(attr)
+  }
+  if (speaker.character) slot.dataset.character = speaker.character
+  if (speaker.kind === 'agent' && speaker.persona) {
+    slot.dataset.variant = String(speaker.persona.variant)
+    if (speaker.persona.role) slot.dataset.role = speaker.persona.role
+  }
+  if (!speaker.showAvatar) {
+    slot.replaceChildren()
+    return
+  }
+  if (speaker.kind === 'owner') slot.replaceChildren(ownerAvatarIcon())
+  else slot.replaceChildren(element('span', '', 'agent-avatar-art'))
+}
+
+function createRow(message, position, review, speaker) {
   if (message.role === 'fork' || message.role === 'fork-handoff') return forkDivider(position.responses.openThread)
   if (message.role === 'turn-fold') return turnFoldRow(message.id, position.toggleFold)
   if (message.role === 'agents') return position.agentCard(position)
@@ -67,9 +101,19 @@ function createRow(message, position, review) {
     } }
   }
   if (!user) row.setAttribute('aria-label', position.item ? t('timeline.subagentReply') : t('timeline.assistantReply'))
-  const mounted = mountMessage(row, { actions: position.responses })
+  const hasAvatar = Boolean(speaker)
+  let avatarSlot, contentHost = row
+  if (hasAvatar) {
+    avatarSlot = element('span', '', 'msg-avatar')
+    contentHost = element('div', '', 'msg-main')
+    row.append(avatarSlot, contentHost)
+    applyMessageAvatar(row, avatarSlot, speaker)
+  }
+  const mounted = mountMessage(contentHost, { actions: position.responses })
   return {
     row,
+    hasAvatar,
+    updateAvatar: hasAvatar ? next => applyMessageAvatar(row, avatarSlot, next) : null,
     update(item, streaming, cwd) {
       row.setAttribute('aria-label', user
         ? (position.item ? t('timeline.delegatedTask') : t('timeline.me'))
@@ -81,7 +125,7 @@ function createRow(message, position, review) {
 }
 
 // 只更新变化的行。工作进程回放完整快照时，阅读位置、文本选区和折叠状态保持不变。
-function reconcile(container, entries, thread, messages, position, review, cwd) {
+function reconcile(container, entries, thread, messages, position, review, cwd, threadId = thread?.id) {
   // Remove folded rows first so the final reply and its frames stay attached.
   const ids = new Set(messages.map(item => item.id))
   for (const [id, entry] of entries) {
@@ -93,16 +137,25 @@ function reconcile(container, entries, thread, messages, position, review, cwd) 
   let node = container.firstChild
   const locale = currentLocale()
   const live = ['starting', 'running', 'cancelling'].includes(thread?.status)
-  for (const item of messages) {
+  const threadAvatar = threadId ? resolveThreadAvatar(threadId) : ''
+  const speakerContext = position?.persona ? { persona: position.persona, threadAvatar } : { threadAvatar }
+  for (let index = 0; index < messages.length; index++) {
+    const item = messages[index]
+    const speaker = messageSpeaker(item, index > 0 ? messages[index - 1] : null, speakerContext)
+    const speakerSignature = messageSpeakerSignature(speaker)
     let entry = entries.get(item.id)
     const last = entry?.message
-    const streaming = live && item.role === 'assistant' && item === messages.at(-1)
-    if (!last || item.role !== last.role) {
+    const streaming = live && item.role === 'assistant' && index === messages.length - 1
+    if (!last || item.role !== last.role || Boolean(entry.hasAvatar) !== Boolean(speaker)) {
       if (entry?.row === node) node = node.nextSibling
       entry?.dispose?.()
       entry?.row.remove()
-      entry = createRow(item, position, review)
+      entry = createRow(item, position, review, speaker)
+      entry.avatarSignature = speakerSignature
       entries.set(item.id, entry)
+    } else if (entry.hasAvatar && entry.avatarSignature !== speakerSignature) {
+      entry.updateAvatar(speaker)
+      entry.avatarSignature = speakerSignature
     }
     if (entry.row !== node) container.insertBefore(entry.row, node)
     node = entry.row.nextSibling
@@ -153,7 +206,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
   let current, position, cwd, visible = [], restored = false
 
   const agents = createAgentView(readAgent, (feed, view, items) => {
-    reconcile(feed, view.entries, view.item, activityRows(items), view, false, cwd)
+    reconcile(feed, view.entries, view.item, activityRows(items), view, false, cwd, current)
   }, providerLabel, () => {
     closeInspector()
     if (position.layout !== 'inline') { position.layout = 'inline'; render() }

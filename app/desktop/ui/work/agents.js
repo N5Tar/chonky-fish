@@ -183,6 +183,7 @@ export function createAgentView(read, renderChild, providers, onOpen) {
       fallbackProvider: view.item.agentInstanceId || view.item.provider,
       resolved: agent,
     })
+    view.persona = persona
     syncPaneAvatar(persona, status)
     byId('agentName').textContent = display(agent?.name || nameOf(view.item))
     byId('agentState').textContent = statusOf(agent || view.item)
