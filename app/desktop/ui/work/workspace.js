@@ -32,15 +32,13 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
   const waiters = new Set()
   // 空白会话只在窗口中预留 ID。保存草稿或设置后由宿主快照接管，首发沿用同一 ID。
   const local = new Map()
-  const changingDraftMemory = new Set()
   let openedPreview = ''
   const project = () => state.projects.find(item => item.id === projectId)
   const stored = id => state.threads.find(item => item.id === id)
   const findThread = id => stored(id) || local.get(id)
   const textOf = item => edits.get(item?.id)?.draft ?? item?.draft ?? ''
   const outstanding = () => [...pending.values(), ...queue]
-  const busy = () => changingDraftMemory.has(threadId) ||
-    outstanding().some(task => blocking(task) && (task.body.threadId ?? task.movingDraftId ?? null) === threadId)
+  const busy = () => outstanding().some(task => blocking(task) && (task.body.threadId ?? task.movingDraftId ?? null) === threadId)
   const waitingSend = id => outstanding().find(item => submitting(item) && item.body.threadId === id)
 
   function thread() {
@@ -525,18 +523,6 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     })
   }
 
-  // Project data requests share the workspace request lifecycle so disconnect
-  // settles them with the history and detail reads above.
-  function readData(input) {
-    if (disconnected) return Promise.resolve(null)
-    return new Promise(resolve => {
-      const requestId = prefix + '-' + ++serial
-      reads.set(requestId, { resolve })
-      try { post({ requestId, type: 'tasks', input }) }
-      catch { reads.delete(requestId); resolve(null) }
-    })
-  }
-
   // Use the history cursor without blocking the composer or redrawing every
   // intermediate page. A later navigation invalidates an outstanding jump.
   async function loadThrough(messageId, signal) {
@@ -724,7 +710,7 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
   }
 
   return {
-    select, action, editDraft, save, flush, receive, loadRefs, data: readData,
+    select, action, editDraft, save, flush, receive, loadRefs,
     retryInitialSnapshot() {
       if (ready || disconnected) return
       // A user-requested retry supersedes only the unanswered startup read.
@@ -849,30 +835,6 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
         action('snapshot')
       }
       return reply.state?.settledRetentionDays ?? days
-    },
-    async setThreadMemoryMode(id, mode) {
-      const current = thread()
-      if (!ready || !current || current.id !== id || !['enabled', 'disabled'].includes(mode)) throw new Error('当前会话已不可用。')
-      // The first send must wait until the host has applied the draft's setting.
-      if (current.isDraft) {
-        changingDraftMemory.add(id)
-        changed('status')
-      }
-      try {
-        if (local.has(id)) await persistSelectedDraft(id)
-        const requestId = prefix + '-' + ++serial
-        const reply = await new Promise(resolve => {
-          reads.set(requestId, { resolve })
-          try { post({ type: 'setThreadMemoryMode', threadId: id, mode, requestId }) }
-          catch { reads.delete(requestId); resolve(null) }
-        })
-        if (!reply?.ok) throw new Error(reply?.error || '工作台连接已断开。')
-        if (validState(reply.state)) apply(reply.state)
-        return reply.data
-      } finally {
-        changingDraftMemory.delete(id)
-        changed()
-      }
     },
     async issues(input, sourceId) {
       if (!ready || !state.issues) throw new Error('议题插件不可用。')

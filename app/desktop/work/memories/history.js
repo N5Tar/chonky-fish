@@ -6,7 +6,7 @@ import { ownerText } from './pending-inputs.js'
 // Read each thread's own rows, not the inherited history visible in its forks.
 export function importHistory(db, inputs) {
   const threads = db.prepare(`SELECT id, memoryHistoryThrough FROM thread
-    WHERE memoryMode='enabled' AND memoryHistoryThrough IS NOT NULL ORDER BY updatedAt DESC`).all()
+    WHERE memoryHistoryThrough IS NOT NULL ORDER BY updatedAt DESC`).all()
   const messages = db.prepare(`SELECT m.id,m.turnId,m.role,m.status,m.phase,
       CASE WHEN m.role='user' THEN m.text END AS draft, length(trim(m.text)) AS bytes
     FROM message m JOIN turn t ON t.id=m.turnId AND t.threadId=m.threadId

@@ -28,7 +28,7 @@ export function readResidentSnapshot(resources, ownerId) {
     const acl = verifyPrivatePaths(targets)
     inspectPrivateDirectory(paths.base, {}, acl)
     inspectPrivateDirectory(paths.root, {}, acl)
-    const raw = readPrivateFile(paths.file, spec.maxBytes, acl)
+    const raw = readPrivateFile(paths.file, spec.maxResidentBytes, acl)
     return validateResidentDocument(JSON.parse(raw))
   } catch {
     return emptyResident()
@@ -76,13 +76,13 @@ export function createResidentStore(resources, ownerId, active = () => true) {
     const targets = [...dirs, paths.file]
     const acl = verifyPrivatePaths(targets)
     for (const dir of dirs) inspectPrivateDirectory(dir, {}, acl)
-    const raw = readPrivateFile(paths.file, spec.maxBytes, acl)
+    const raw = readPrivateFile(paths.file, spec.maxResidentBytes, acl)
     return validateResidentDocument(JSON.parse(raw))
   }
 
   function writeDoc(doc) {
     const text = JSON.stringify(validateResidentDocument(doc), null, 2) + '\n'
-    requireEpisode(Buffer.byteLength(text) <= spec.maxBytes, 'INVALID_RESIDENT')
+    requireEpisode(Buffer.byteLength(text) <= spec.maxResidentBytes, 'RESIDENT_TOO_LARGE')
     ensureDirs()
     if (exists(paths.temporary)) {
       inspectPrivateFile(paths.temporary)

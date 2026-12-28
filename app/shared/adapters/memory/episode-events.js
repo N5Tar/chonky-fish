@@ -29,7 +29,7 @@ function parts(event, message) {
 
 // Each host selects the new conversation messages and supplies its own extractor.
 // An empty list is a successful pass. Failure leaves the cursor unchanged for the next event.
-export async function consumeEpisodeEvent(event, { signal, enabled, store, extract, onCommit }) {
+export async function consumeEpisodeEvent(event, { signal, enabled, store, extract, onCommit, onInterruptedWrite }) {
   await setImmediate()
   const active = () => !signal.aborted && enabled()
   if (!active() || !event.messages.length) return
@@ -54,6 +54,7 @@ export async function consumeEpisodeEvent(event, { signal, enabled, store, extra
     if (!active()) return
     const result = await store.form(generation, last, inputs, cursor, signal)
     if (active()) onCommit?.(result, batch.filter(item => !item.partial))
+    else onInterruptedWrite?.(result)
     cursor = last
   }
 }

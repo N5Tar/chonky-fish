@@ -17,7 +17,7 @@ export function pendingInputs(db) {
     JOIN message m ON m.id=i.messageId AND m.threadId=s.threadId
     JOIN turn t ON t.id=m.turnId AND t.threadId=s.threadId
     WHERE i.stream=? AND m.role IN ('user','assistant') AND m.seq<=? ORDER BY m.seq`)
-  // A disabled thread is detached before its reply snapshot, but cleanup deletes the inputs later.
+  // A deleted or reset stream is detached before its reply snapshot, but cleanup deletes the inputs later.
   const remaining = db.prepare(`SELECT 1 FROM episodeInput i JOIN episodeStream s ON s.id=i.stream
     WHERE i.stream=? AND s.threadId IS NOT NULL LIMIT 1`)
   const drop = db.prepare('DELETE FROM episodeInput WHERE messageId=? AND stream=?')

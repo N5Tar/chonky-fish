@@ -6,7 +6,8 @@ import { fileManagerLabel, shortcutLabel } from '../algorithms/shortcut.js'
 import { createRoot } from 'react-dom/client'
 import { Copy, Laptop, Folder, FolderGit2, ChevronDown, Check, Plus, GitBranch, GitPullRequest, FileDiff,
   Pin, PinOff, ChevronRight, Globe, Square, Play, Hammer, Bug, Wrench, FlaskConical, ListChecks, Terminal, Pencil, Trash2,
-  FileDown, Bot, Gauge, ChartPie, RefreshCw, ExternalLink } from 'lucide-react'
+  FileDown, Gauge, ChartPie, RefreshCw, ExternalLink } from 'lucide-react'
+import { resolveAgentPersona } from '../algorithms/agent-persona.js'
 import { contextMeter } from '../algorithms/context.js'
 import { cardLayout, gitOptions, groupAgents, keyChord } from '../algorithms/details.js'
 import { actions, Counts, DetailsDialog } from './dialogs.jsx'
@@ -28,12 +29,13 @@ const agentLabel = item=>{
   const name = item.agentHistory ? item.summary || fallback : item.title || item.summary || fallback
   return name.replace(/^\/root\//,'') || name
 }
-const agentEditor = item=>{
-  const provider = item.agentInstanceId || ''
-  const driver = provider.split('.')[0]
-  const image = driver && document.getElementById('sidebar-'+driver)?.content?.querySelector('img')
-  return image?.src ? { icon: image.src } : null
-}
+const agentAvatar = (item, persona, peerSame)=>(
+  <span className="dt-agent-avatar" data-character={persona.character} data-status={item.status || ''}
+    data-variant={String(persona.variant)} data-role={persona.role || undefined}
+    data-peer={peerSame ? 'same' : undefined} aria-hidden="true">
+    <span className="agent-avatar-art"/>
+  </span>
+)
 const ports = window.webkit?.messageHandlers
 const native = body=>ports.workDetails.postMessage(body)
 const asset = editor=><img src={editor.icon} alt="" width="16" height="16"/>
@@ -59,10 +61,10 @@ function Menu({menu,dismiss,children}) {
   }} onClick={e=>{if (e.target.closest('button') && menu.type!=='custom') dismiss()}}>{children}</div>,document.body)
 }
 
-function Row({icon:Icon,label,editor,onClick,title,disabled,extra,children,hint}) {
-  return <div className="dt-row">
+function Row({icon:Icon,leading,label,editor,onClick,title,disabled,extra,children,hint,character}) {
+  return <div className="dt-row" data-character={character || undefined}>
     <button title={title} disabled={disabled} onClick={onClick}>
-      {editor ? asset(editor) : <Icon/>}
+      {leading || (editor ? asset(editor) : <Icon/>)}
       {hint ? <span className="dt-server">{cut(label)}{cut(hint)}</span> : cut(label)}
       {children}
     </button>{extra}
@@ -105,19 +107,22 @@ function Agents({items,open}) {
           <small>{group.items.length}</small>
         </button>
         {isOpen && <div className="dt-agent-list">
-          {group.items.map(m=>{
-            const label = agentLabel(m)
-            const editor = agentEditor(m)
-            const model = m.agentModel || ''
-            const title = [label,m.agentInstanceId,model].filter(Boolean).join(' · ')
-            return <Row icon={Bot} editor={editor} key={m.id} label={label} title={title}
-              onClick={e=>open(e.currentTarget,m)}>
-              {model && <small>{model}</small>}
-              {m.status==='running'
-                ? <span className="dt-agent-dot" aria-hidden="true"/>
-                : agentStatusKeys[m.status] && <small>{t(agentStatusKeys[m.status])}</small>}
-            </Row>
-          })}
+          {(()=>{
+            const entries = group.items.map(item=>({ item, persona: resolveAgentPersona(item) }))
+            const peerSame = entries.length > 1 && new Set(entries.map(e=>e.persona.character)).size === 1
+            return entries.map(({ item: m, persona })=>{
+              const label = agentLabel(m)
+              const model = m.agentModel || ''
+              const title = [label,m.agentInstanceId,model].filter(Boolean).join(' · ')
+              return <Row leading={agentAvatar(m, persona, peerSame)} character={persona.character} key={m.id} label={label} title={title}
+                onClick={e=>open(e.currentTarget,m)}>
+                {model && <small>{model}</small>}
+                {m.status==='running'
+                  ? <span className="dt-agent-dot" aria-hidden="true"/>
+                  : agentStatusKeys[m.status] && <small>{t(agentStatusKeys[m.status])}</small>}
+              </Row>
+            })
+          })()}
         </div>}
       </div>
     })}
@@ -170,8 +175,6 @@ function ThreadDetails({view,workspace,branches,timeline,prefs,button,terminalOn
   const [runtime,update] = useState(empty)
   const [error,fail] = useState('')
   const [busy,lock] = useState(false)
-  const [memoryBusy,setMemoryBusy] = useState(false)
-  const [memoryError,setMemoryError] = useState('')
   const [revision,refresh] = useState(0)
   const root = useRef()
   const live = useRef(true)
@@ -193,7 +196,6 @@ function ThreadDetails({view,workspace,branches,timeline,prefs,button,terminalOn
   const cwd = terminalOnly ? project.path : thread.worktreePath || project.path
   const base = thread.envMode==='worktree' && !thread.worktreePath
   const changes = git?.repo && has('changes')
-  const memoryEnabled = !!state.memoryStatus?.enabled
   const active = !terminalOnly && (visible || !!modal)
   useEffect(()=>{
     const resume = ()=>{ if (!document.hidden && active) refresh(x=>x+1) }
@@ -204,14 +206,6 @@ function ThreadDetails({view,workspace,branches,timeline,prefs,button,terminalOn
     const current = workspace.view().thread
     if (!live.current || current?.id!==thread.id || current?.workspaceId!==thread.workspaceId) return Promise.reject(new Error(t('details.threadSwitched')))
     return workspace.details(input)
-  }
-  async function toggleMemory(enabled) {
-    if (memoryBusy) return
-    setMemoryBusy(true)
-    setMemoryError('')
-    try { await workspace.setThreadMemoryMode(thread.id, enabled ? 'enabled' : 'disabled') }
-    catch (cause) { setMemoryError(cause.message || t('details.memoryModeFailed')) }
-    finally { setMemoryBusy(false) }
   }
   function save(key,value) {
     prefs.settings = {...prefs.settings,[key]:value}
@@ -411,15 +405,6 @@ function ThreadDetails({view,workspace,branches,timeline,prefs,button,terminalOn
       {has('servers') && runtime.servers.length>0 && <Servers items={runtime.servers} open={open} execute={execute}/>}
       {has('agents') && agents.length>0 && <Agents items={agents}
         open={(trigger,m)=>{timeline.openAgent(trigger,m);show(false)}}/>}
-      {memoryEnabled && <section className="dt-memory-section">
-        <h4>{t('details.memory')}</h4>
-        <label className="dt-memory-toggle">
-          <span><strong>{t('details.memoryMode')}</strong><small>{t('details.memoryModeHelp')}</small></span>
-          <input type="checkbox" role="switch" checked={thread.memoryMode !== 'disabled'} disabled={memoryBusy}
-            onChange={event=>toggleMemory(event.target.checked)}/>
-        </label>
-        {memoryError && <p role="alert" className="dt-error">{memoryError}</p>}
-      </section>}
       {(usage || meter) && <section className="dt-stats">
         {has('context') && meter && <div className="dt-context" title={meter.title} data-tone={meter.tone}>
           <ChartPie size={16}/>{t('details.context')}
@@ -490,10 +475,10 @@ export function createThreadDetails(workspace,branches,timeline) {
     // A removed checkout can retain its old path. Only Terminal falls back
     // to the project root. Never redirect Git actions or scripts there.
     const terminalOnly = !!(t.worktreeUnavailable || t.worktreeCleaned)
-    const next = JSON.stringify([currentLocale(),view.project.id,view.project.path,t.id,t.workspaceId,terminalOnly,t.contextUsage,t.envMode,t.worktreePath,t.status,t.turnId,t.isDraft,t.memoryMode,
-      view.persisted,view.state.panelRevision,view.state.deviceName,view.state.memoryStatus?.enabled,view.git?.currentBranch,get('branchLabel').textContent,
+    const next = JSON.stringify([currentLocale(),view.project.id,view.project.path,t.id,t.workspaceId,terminalOnly,t.contextUsage,t.envMode,t.worktreePath,t.status,t.turnId,t.isDraft,
+      view.persisted,view.state.panelRevision,view.state.deviceName,view.git?.currentBranch,get('branchLabel').textContent,
       get('branchToolbar').hidden,get('branchPicker').disabled,get('workspacePicker').disabled,
-      t.messages?.filter(m=>m.role==='agent').map(m=>[m.id,m.title,m.summary,m.status,m.agentRevision])])
+      t.messages?.filter(m=>m.role==='agent').map(m=>[m.id,m.title,m.summary,m.status,m.agentRevision,m.provider,m.agentInstanceId,m.agentModel,m.agentRole])])
     if (signature===next) return
     signature=next
     root.render(<ThreadDetails key={view.project.id+t.id+t.workspaceId+terminalOnly}

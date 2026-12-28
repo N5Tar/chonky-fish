@@ -17,7 +17,6 @@ import { createWorkSettings } from './settings.js'
 import { createFollowUpControls } from './follow-ups.js'
 import { createWorkspace } from './workspace.js'
 import { workLaunchState } from '../welcome/algorithms/choreography.js'
-import { createTasks } from './project/tasks.js'
 import { createInspector } from './inspector.jsx'
 import { installLinkTooltip } from './link-tooltip.js'
 import { createTimeline, element, get, patch, providerLabel, statusLabel } from './timeline.js'
@@ -68,17 +67,6 @@ const permissionPicker = createPermissionPicker(workspace, () => {
 })
 const details = createThreadDetails(workspace, branchToolbar, timeline)
 const sidebar = createSidebar(workspace, { select, newSession, drawer })
-const taskRequest = async (action, input = {}) => {
-  const reply = await workspace.data({ action, ...input })
-  if (!reply) throw new Error(t('tasks.hostClosed'))
-  if (reply.ok !== true) {
-    const error = new Error(typeof reply.error === 'string' ? reply.error : t('tasks.actionFailed'))
-    error.code = reply.code
-    throw error
-  }
-  return reply.data
-}
-const tasks = createTasks(workspace, taskRequest)
 const beforePanel = () => {
   sidebar.close()
   modelPicker.close()
@@ -323,7 +311,6 @@ function render(reason) {
   branchToolbar.sync(view)
   issues.sync(view)
   sidebar.sync(view)
-  tasks.sync(view)
   newThreadPicker.sync(view)
   settings.sync(view)
   usage.sync(view)

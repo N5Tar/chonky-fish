@@ -478,9 +478,9 @@ test('收尾保留期隔离单条删除失败，跳过运行、后台、任务�
   const { close, open, thread, settle, file, root, clock, configure } = retentionFixture(t)
   const protectedRoot = join(root, 'protected')
   mkdirSync(protectedRoot)
-  const failed = await settle(), running = await settle(), background = await settle(), bound = await settle()
+  const failed = await settle(), running = await settle(), background = await settle()
   const script = await settle(), protectedId = await settle(protectedRoot), busy = await settle(), due = await settle()
-  const { projectId } = thread(bound)
+  const { projectId } = thread(busy)
   await close()
   let workspaces
   open({ protectedRoots: [protectedRoot], details: services => {
@@ -492,15 +492,13 @@ test('收尾保留期隔离单条删除失败，跳过运行、后台、任务�
   const updating = workspaces.withProject(projectId, () => operation.promise, { threadId: busy })
   const db = new DatabaseSync(file)
   try {
-    db.prepare(`INSERT INTO workTask(id,projectId,adapter,externalId,title,status,threadId,updatedAt)
-      VALUES(?,?,'github','1','test','in_review',?,0)`).run(randomUUID(), projectId, bound)
     db.prepare("UPDATE turn SET status='running' WHERE threadId=?").run(running)
     db.prepare("UPDATE turn SET status='background' WHERE threadId=?").run(background)
     db.exec(`CREATE TRIGGER fail_one BEFORE DELETE ON thread WHEN OLD.id='${failed}'
       BEGIN SELECT RAISE(ABORT, 'blocked'); END`)
     clock.tick(86_400_000)
     assert.equal(thread(due), undefined)
-    for (const id of [failed, running, background, bound, script, protectedId, busy]) assert.ok(thread(id))
+    for (const id of [failed, running, background, script, protectedId, busy]) assert.ok(thread(id))
     db.exec('DROP TRIGGER fail_one')
     operation.resolve()
     await updating
@@ -2055,12 +2053,7 @@ test('纯附件草稿重启后可发，排队时保留文件，工作提醒不�
 test('按指定回答分叉，分叉之间共享历史，独立续聊和删除，原生标识仅留在工作宿主', async t => {
   const { request, thread, calls, draft, create, close, open, handle, directory } = fixture(t)
   const source = create()
-  assert.equal(thread(source).memoryMode, 'enabled')
-  const database = new DatabaseSync(join(directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore))
-  database.prepare("UPDATE thread SET memoryMode='disabled' WHERE id=?").run(source)
-  database.close()
-  assert.equal(thread(create()).memoryMode, 'enabled', 'ordinary new sessions keep memory participation enabled')
-  assert.equal(thread(source).memoryMode, 'disabled')
+  assert.equal(thread(source).memoryMode, undefined)
   const fork = (threadId, messageId, ok = true) => request('forkThread', { threadId, messageId }, ok).threadId
   request('startTurn', draft(source, '第一问'))
   await setImmediate()
@@ -2086,7 +2079,7 @@ test('按指定回答分叉，分叉之间共享历史，独立续聊和删除�
   const id = fork(source, answer.id)
   const child = thread(id)
   assert.deepEqual(child.forkedFrom, { threadId: source, turnId: answer.turnId })
-  assert.equal(child.memoryMode, 'disabled', 'a fork inherits its source memory mode')
+  assert.equal(child.memoryMode, undefined)
   assert.equal(thread(source).forkedFrom, undefined)
   assert.deepEqual(child.messages, first.messages)
   assert.deepEqual(child.completedTurns, first.completedTurns)
@@ -2100,7 +2093,6 @@ test('按指定回答分叉，分叉之间共享历史，独立续聊和删除�
   assert.doesNotMatch(JSON.stringify(child), /private-native-turn|private-agent|cli-|后续/)
   const grandchild = fork(id, answer.id)
   assert.deepEqual(thread(grandchild).forkedFrom, { threadId: id, turnId: answer.turnId })
-  assert.equal(thread(grandchild).memoryMode, 'disabled', 'nested forks preserve the inherited memory mode')
   request('deleteThread', { threadId: source })
   request('deleteThread', { threadId: id })
   await close()
@@ -2778,9 +2770,6 @@ test('同轮复用同一子智能体携带新 invocationId 时在最新步骤位
 test('用户消息纠错：首条新建草稿，后续消息从前序已完成轮次分叉并回填（含附件、引用与重绑）', async t => {
   const { request, thread, calls, draft, create, project, directory } = fixture(t)
   const source = create()
-  const database = new DatabaseSync(join(directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore))
-  database.prepare("UPDATE thread SET memoryMode='disabled' WHERE id=?").run(source)
-  database.close()
   const file = join(project, 'notes.md')
   writeFileSync(file, 'hello')
   const firstDraft = encodeDraft('第一问写错了 @notes.md', [{ path: file, kind: 'file', mention: '@notes.md' }])
@@ -2796,7 +2785,7 @@ test('用户消息纠错：首条新建草稿，后续消息从前序已完成�
   assert.equal(fresh.turnId, null)
   assert.deepEqual(fresh.messages, [])
   assert.equal(fresh.draft, firstDraft)
-  assert.equal(fresh.memoryMode, 'disabled', 'a correction draft inherits its source memory mode')
+  assert.equal(fresh.memoryMode, undefined)
   assert.equal(fresh.forkedFrom, undefined)
   // Reject non-user messages and cross-thread ids.
   request('correctMessage', { threadId: source, messageId: firstAnswer.id }, false)
@@ -2818,7 +2807,7 @@ test('用户消息纠错：首条新建草稿，后续消息从前序已完成�
   const correctedId = request('correctMessage', { threadId: source, messageId: secondUser.id }).threadId
   const corrected = thread(correctedId)
   assert.equal(corrected.isDraft, false)
-  assert.equal(corrected.memoryMode, 'disabled', 'a correction fork inherits its source memory mode')
+  assert.equal(corrected.memoryMode, undefined)
   assert.deepEqual(corrected.forkedFrom, { threadId: source, turnId: firstAnswer.turnId })
   assert.deepEqual(corrected.messages.map(m => m.id), [firstUser.id, firstAnswer.id])
   const decoded = decodeDraft(corrected.draft)
@@ -2934,4 +2923,37 @@ test('注入计量按轮持久化，压缩恢复累加，空轮不拉低均值�
   assert.equal(c.projects[0].projectId, calls[0].project.id)
   assert.equal(c.projects[0].turns, 3)
   assert.equal(c.projects[0].injectedResidentChars, 12)
+})
+
+test('子智能体持久化 roleId 经 store 投影为 agentRole，空角色不透传，并稳定联通工作台角色形象识别', async t => {
+  const { resolveAgentPersona } = await import('../../ui/work/algorithms/agent-persona.js')
+  const { request, thread, create, project, draft, calls, close, open } = fixture(t)
+  const threadId = create(project, 'agy')
+  request('startTurn', draft(threadId, '并行分派'))
+  await setImmediate()
+  calls[0].onEvent({
+    type: 'agent', agentId: 'child-ui', name: '调整卡片视觉', status: 'running',
+    instanceId: 'agy', model: 'gemini-2.5-pro', roleId: 'ui',
+  })
+  calls[0].onEvent({
+    type: 'agent', agentId: 'child-coding', name: '实现存储投影', status: 'running',
+    instanceId: 'agy', model: 'gemini-2.5-pro', roleId: 'coding',
+  })
+  calls[0].onEvent({
+    type: 'agent', agentId: 'child-review', name: '核对边界条件', status: 'completed',
+    instanceId: 'agy', model: 'gemini-2.5-pro', roleId: 'review',
+  })
+  calls[0].onEvent({
+    type: 'agent', agentId: 'child-plain', name: '无角色普通子任务', status: 'completed',
+  })
+  calls[0].finish()
+  await setImmediate()
+  await close()
+  open()
+  const projected = thread(threadId).messages.filter(m => m.role === 'agent')
+  assert.equal(projected.length, 4)
+  assert.deepEqual(projected.slice(0, 3).map(m => m.agentRole), ['ui', 'coding', 'review'])
+  assert.equal(Object.hasOwn(projected[3], 'agentRole'), false)
+  assert.deepEqual(projected.map(m => resolveAgentPersona(m).character), ['starfish', 'headphones', 'shark', 'starfish'])
+  assert.equal(resolveAgentPersona(projected[3]).role, null)
 })

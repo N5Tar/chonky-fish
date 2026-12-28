@@ -130,11 +130,6 @@ static dispatch_group_t ClosingHosts(void) {
         NSURL *tool = [NSBundle.mainBundle URLForAuxiliaryExecutable:@CHONKYFISH_WORK_PANEL_TOOL];
         if (tool) environment[@"CHONKYFISH_WORK_PANEL"] = tool.path;
     }
-    if ([plugins containsObject:@CHONKYFISH_PLUGIN_WORK_TASKS]) {
-        if (parent[@"GITHUB_TOKEN"]) environment[@"GITHUB_TOKEN"] = parent[@"GITHUB_TOKEN"];
-        NSURL *tool = [NSBundle.mainBundle URLForAuxiliaryExecutable:@CHONKYFISH_WORK_TASK_TOOL];
-        if (tool) environment[@"CHONKYFISH_WORK_TASK"] = tool.path;
-    }
     if ([plugins containsObject:@CHONKYFISH_PLUGIN_WORK_BACKGROUND]) {
         NSURL *tool = [NSBundle.mainBundle URLForAuxiliaryExecutable:@CHONKYFISH_WORK_WAIT_TOOL];
         if (tool) environment[@"CHONKYFISH_WORK_WAIT"] = tool.path;

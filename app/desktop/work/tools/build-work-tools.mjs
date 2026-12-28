@@ -4,10 +4,8 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
 
-export function buildWorkTask(directory) {
-  buildTurnTool(directory, EPISODES.cli, './episode-cli.js')
-  buildTurnTool(directory, DESKTOP.files.workEnv, './env-cli.js')
-  return buildTurnTool(directory, DESKTOP.files.workTask, './task-cli.js')
+export function buildWorkMemory(directory) {
+  return buildTurnTool(directory, EPISODES.cli, './episode-cli.js')
 }
 
 export function buildWorkPanel(directory) {

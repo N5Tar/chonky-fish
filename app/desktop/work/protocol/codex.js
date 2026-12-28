@@ -192,9 +192,6 @@ export async function codex(rpc) {
   if (!native && rpc.options.panelInstructions) {
     blocks.fish_panel = rpc.options.panelInstructions
   }
-  if (!native && rpc.options.taskInstructions) {
-    blocks.fish_tasks = rpc.options.taskInstructions
-  }
   if (rpc.options.waitInstructions) blocks.fish_wait = rpc.options.waitInstructions
   if (rpc.options.visualInstructions) blocks.fish_visual = rpc.options.visualInstructions
   if (rpc.options.browserInstructions) blocks.fish_browser = rpc.options.browserInstructions

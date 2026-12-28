@@ -18,9 +18,9 @@ test('文档和空变更免业务测试，对等清单和运行时 Markdown 仍�
 test('跨层改动合并套件，PR 涉及多个业务模块才升级到 npm test', () => {
   const diary = ['core/modules/diary/date.js', 'app/shared/storage/diary.js']
   assert.deepEqual(selectTests(diary, pr).scripts, [...guards, 'test:diary'])
-  const paths = [...diary, 'app/dsh/adapters/event-engine/index.js', 'app/shared/task-adapters/github.js']
-  assert.deepEqual(selectTests(paths).scripts, [...guards, 'test:diary', 'test:event-engine:all', 'test:work-tasks'])
-  assert.deepEqual(selectTests(paths, pr).scripts.sort(), ['test', 'test:work-tasks'])
+  const paths = [...diary, 'app/dsh/adapters/event-engine/index.js']
+  assert.deepEqual(selectTests(paths).scripts, [...guards, 'test:diary', 'test:event-engine:all'])
+  assert.deepEqual(selectTests(paths, pr).scripts.sort(), ['test'])
 })
 
 test('仅构建真实客户端输入和生成物，不为测试文件触发构建', () => {
@@ -34,12 +34,12 @@ test('仅构建真实客户端输入和生成物，不为测试文件触发构�
   assert.equal(buildClient, false)
 })
 
-test('桌面增量按功能选测，PR 通过聚合脚本去重并保留独立任务测试', () => {
-  const files = ['app/desktop/ui/work/monitor.jsx', 'app/desktop/work/tasks/delivery.js']
-  assert.deepEqual(selectTests(files).scripts, [...guards, 'test:parity', 'test:jev', 'test:work-ui', 'test:work-tasks'])
-  assert.deepEqual(selectTests(files, pr).scripts, [...guards, 'test:desktop:work', 'test:work-tasks'])
+test('桌面增量按功能选测，PR 通过聚合脚本去重', () => {
+  const files = ['app/desktop/ui/work/monitor.jsx', 'app/desktop/work/details/index.js']
+  assert.deepEqual(selectTests(files).scripts, [...guards, 'test:desktop:work'])
+  assert.deepEqual(selectTests(files, pr).scripts, [...guards, 'test:desktop:work'])
   const all = selectTests([...files, 'app/desktop/fish-runtime.js', 'app/desktop/ui/welcome/client.js'], pr)
-  assert.deepEqual(all.scripts.sort(), [...guards, 'test:desktop', 'test:work-tasks'].sort())
+  assert.deepEqual(all.scripts.sort(), [...guards, 'test:desktop'].sort())
   assert.match(all.manual.join(' '), /macOS/)
   assert.deepEqual(selectTests(['app/desktop/work/jev/manager.js'], pr).scripts, [...guards, 'test:parity', 'test:jev'])
 })

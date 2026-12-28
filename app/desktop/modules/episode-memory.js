@@ -177,9 +177,10 @@ export function createEpisodeTurn({
       const targetId = typeof args.id === 'string' ? args.id.trim() : ''
       requireEpisode(key && content && (!targetId || isEpisodeId(targetId)), 'INVALID_ARGUMENTS')
       requireEpisode([key, content, mistake].every(v => !v || safeEpisodeText(v)), 'EPISODE_EXCLUDED')
-      const { speaker, usedPrevious } = resolveQuotation(args.quote.trim(), role)
+      const rawQuote = args.quote.trim()
+      const { speaker, usedPrevious } = resolveQuotation(rawQuote, role)
       if (args.zone === 'preferences' && sourceRole) requireEpisode(speaker === 'user', 'EPISODE_QUOTE')
-      const evidence = [{ ...(sourceId && !usedPrevious && { sourceId }), ...(speaker && { role: speaker }), quote: args.quote.trim() }]
+      const evidence = [{ ...(sourceId && !usedPrevious && { sourceId }), ...(speaker && { role: speaker }), quote: rawQuote.replace(/\r\n?/g, '\n') }]
       let change
       if (args.zone === 'preferences') {
         change = { op: targetId ? 'update' : 'add', zone: 'preferences', ...(targetId && { id: targetId }), scope: key, rule: content, evidence }
@@ -202,10 +203,11 @@ export function createEpisodeTurn({
       requireEpisode(EPISODES.residentZones.includes(args.zone) && isEpisodeId(args.id), 'INVALID_ARGUMENTS')
       requireEpisode(!role || role === 'user', 'EPISODE_QUOTE')
       requireEpisode(text && safeEpisodeText(text), 'EPISODE_EXCLUDED')
-      requireEpisode(args.quote.trim() && text.includes(args.quote.trim()), 'EPISODE_QUOTE')
+      const rawQuote = args.quote.trim()
+      requireEpisode(rawQuote && text.includes(rawQuote), 'EPISODE_QUOTE')
       const result = residentStore.apply([{
         op: 'remove', zone: args.zone, id: args.id,
-        evidence: [{ ...(sourceId && { sourceId }), ...(sourceRole && { role: 'user' }), quote: args.quote.trim() }],
+        evidence: [{ ...(sourceId && { sourceId }), ...(sourceRole && { role: 'user' }), quote: rawQuote.replace(/\r\n?/g, '\n') }],
       }])
       markHandled()
       onResidentChange?.(result.doc)
@@ -286,6 +288,7 @@ export function createEpisodeTurn({
       }
       result = await store.change(generation, id, revision, change, signal)
     }
+    onChange?.(store, result)
     check(store)
     // One user message can contain multiple facts saved by separate tool calls.
     if (priorInput && priorInput !== handledPrevious) {
@@ -293,7 +296,6 @@ export function createEpisodeTurn({
       handledPrevious = priorInput
     }
     markHandled()
-    onChange?.(store, result)
     for (const [key, item] of seen) {
       if (item.store !== store) continue
       if (result.records.some(doc => doc.id === key && doc.revision === item.record.revision)) item.generation = result.generation

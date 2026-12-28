@@ -4,23 +4,36 @@ import { extractZonedMemory } from '../../modules/episode-memory.js'
 import { locked } from '../database.js'
 import { idleExtraction } from './idle-extraction.js'
 
+function safeErrorCode(error) {
+  const code = error?.code
+  if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)) return code
+  if (typeof error?.message === 'string' && /^(EPISODE|RESIDENT|INVALID|MISSING|STALE|CYCLIC|PRIVATE)_[A-Z0-9_]{0,48}$/.test(error.message)) {
+    return error.message
+  }
+  if (typeof error?.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,31}$/.test(error.name)) return error.name
+  return 'UNKNOWN'
+}
+
 // Compaction and idle drain the same stream in message order. The generator
 // chooses the model for this run, independently of how each message arrived.
 export function extraction({ db, transaction, textGeneration, inputs, active, available, backgroundWaiting,
-  streamOf, storeFor, residentFor, count, notify }) {
+  streamOf, storeFor, residentFor, count, recordCount, notify }) {
   const ready = new Map()
   const setFailure = db.prepare('UPDATE episodeStream SET failureReason=? WHERE id=? AND threadId IS NOT NULL')
   const failed = db.prepare(`SELECT failureReason FROM episodeStream s WHERE s.threadId IS NOT NULL
     AND failureReason IN ('model','storage') AND EXISTS (SELECT 1 FROM episodeInput WHERE stream=s.id) LIMIT 1`)
-  function recordFailure(stream, reason) {
-    // Store only the stage. Neither model output nor provider errors belong in settings.
+  let lastStorageError = null
+  function recordFailure(stream, reason, step = '', error) {
+    // Store only the stage in SQLite and keep only allowlisted { step, code } diagnostics in memory.
+    if (reason === 'storage') lastStorageError = { stream, step: step || 'unknown', code: safeErrorCode(error) }
+    else if (lastStorageError?.stream === stream) lastStorageError = null
     try { transaction(() => setFailure.run(reason, stream)) }
     catch { /* The work database itself may be unavailable. Never block the next stream. */ }
   }
   const busy = db.prepare(`SELECT threadId,status FROM turn WHERE status IN ${locked}`)
   let current
   const scheduler = textGeneration?.runPrompt && idleExtraction({
-    db, active, enqueue, onError(stream) { recordFailure(stream, 'storage'); notify() },
+    db, active, enqueue, onError(stream, error) { recordFailure(stream, 'storage', 'idle_schedule', error); notify() },
   })
 
   // Capture only a sequence number. Later turns keep their own idle delay and
@@ -47,7 +60,7 @@ export function extraction({ db, transaction, textGeneration, inputs, active, av
     const projectId = available(threadId)?.projectId
     const valid = () => !signal.aborted && !!projectId && streamOf(threadId) === stream &&
       available(threadId)?.projectId === projectId
-    let stage = 'storage'
+    let stage = 'storage', storageStep = 'inputs_read'
     const done = Promise.resolve().then(async () => {
       if (!valid()) return
       const messages = inputs.read(stream, through)
@@ -60,24 +73,34 @@ export function extraction({ db, transaction, textGeneration, inputs, active, av
         const batch = await extractZonedMemory(messages, { resident, signal, responseRetries: DESKTOP.work.memories.responseRetries },
           (prompt, input) => textGeneration.runPrompt('memory', prompt + '\n' + input, { signal, projectId }))
         stage = 'storage'
+        storageStep = 'resident_apply'
         if (batch.resident.length && valid()) {
-          residentStore.apply(batch.resident)
-          notify(projectId)
+          try { residentStore.apply(batch.resident) }
+          finally { notify(projectId) }
         }
+        storageStep = 'episode_store'
         return batch.events
       }
+      storageStep = 'episode_store'
       await consumeEpisodeEvent({ sessionId: threadId, epoch: stream, messages }, {
         signal, enabled: valid, store: storeFor(stream), extract,
+        onInterruptedWrite(result) {
+          storageStep = 'db_commit'
+          recordCount?.(stream, result)
+        },
         onCommit(result, batch) {
+          storageStep = 'db_commit'
           transaction(() => {
             count(stream, result)
             inputs.commit(stream, batch)
             setFailure.run(null, stream)
           })
+          if (lastStorageError?.stream === stream) lastStorageError = null
+          storageStep = 'episode_store'
         },
       })
-    }).catch(() => {
-      if (!signal.aborted) recordFailure(stream, stage)
+    }).catch(error => {
+      if (!signal.aborted) recordFailure(stream, stage, stage === 'storage' ? storageStep : '', error)
     }).finally(() => {
       // An interrupted request stays at the head. If an idle timer extended
       // this stream while it ran, the newer request still needs a turn.
@@ -96,6 +119,7 @@ export function extraction({ db, transaction, textGeneration, inputs, active, av
     detach(stream) {
       scheduler?.cancel(stream)
       ready.delete(stream)
+      if (lastStorageError?.stream === stream) lastStorageError = null
       if (current?.stream === stream) {
         current.controller.abort()
         return current.done
@@ -126,6 +150,11 @@ export function extraction({ db, transaction, textGeneration, inputs, active, av
     },
     get running() { return !!current },
     get failureReason() { return failed.get()?.failureReason ?? '' },
+    get storageError() {
+      return lastStorageError && failed.get()?.failureReason === 'storage'
+        ? { step: lastStorageError.step, code: lastStorageError.code }
+        : null
+    },
     async idle() { while (current) await current.done },
   }
 }

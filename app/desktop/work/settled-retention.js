@@ -15,18 +15,17 @@ export function startSettledRetention({ db, transaction, active, remove, onRemov
       if (days === policy.disabledValue) return
       const now = Date.now()
       const candidates = db.prepare('SELECT id,settledAt FROM thread WHERE settledAt IS NOT NULL AND turnId IS NOT NULL').all()
-      // Recheck under the write lock. A restored or re-settled thread, changed
-      // preference or task binding must invalidate the original candidate.
+      // Recheck under the write lock. A restored or re-settled thread or changed
+      // preference must invalidate the original candidate.
       const current = db.prepare(`SELECT projectId FROM thread
         WHERE id=? AND settledAt=? AND turnId IS NOT NULL
-        AND (SELECT settledRetentionDays FROM settings)=?
-        AND NOT EXISTS(SELECT 1 FROM workTask WHERE threadId=thread.id)`)
+        AND (SELECT settledRetentionDays FROM settings)=?`)
       for (const { id, settledAt } of candidates) {
         if (!expiredSettlement(settledAt, days, now, policy)) continue
         try {
           transaction(() => {
             const row = current.get(id, settledAt, days)
-            if (!row) reject('会话已变化或绑定任务。')
+            if (!row) reject('会话已变化。')
             remove(id, row.projectId)
           })
           removed.push(id)

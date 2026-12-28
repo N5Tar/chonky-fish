@@ -11,6 +11,8 @@ import { openWorkspace } from '../store.js'
 import { createMemories } from '../memories/index.js'
 import { companionWorkSearch, searchWorkEpisodes } from '../memories/companion-read.js'
 import { memoryPage } from '../memories/algorithms/memory-page.js'
+import { consumeEpisodeEvent } from '../../../shared/adapters/memory/episode-events.js'
+import { createEpisodeTurn } from '../../modules/episode-memory.js'
 import { projectResidentId } from '../../../shared/storage/memory/resident.js'
 import { episodePaths, residentPaths } from '../../../shared/resources/episodes.js'
 import { encodeDraft, isNativeCommand } from '../algorithms/composer.js'
@@ -96,7 +98,6 @@ function fixture(t, generate, push) {
     },
     companion: companionWorkSearch(directory, { enabled: () => enabled })(),
     setEnabled(value) { enabled = value },
-    mode(threadId, mode) { return database.transaction(() => service.setThreadMode(threadId, mode))?.afterCommit?.() },
   }
 }
 
@@ -120,7 +121,7 @@ test('查看记忆按 IPC 字节续读，常规库一次读完，跨批记录顺
   assert.equal(second.nextOffset, null)
 })
 
-test('查看记忆只投影各项目已保存记录，停用、删除、暂停和撤权后不可读', async t => {
+test('查看记忆只投影各项目已保存记录，删除、暂停和撤权后不可读', async t => {
   const f = fixture(t)
   for (const [thread, color] of [['a', '蓝'], ['b', '紫'], ['c', '黄']]) {
     assert.ok((await f.turn(thread, '对话原文，' + fact(color).body)('memory_write', fact(color))).ok)
@@ -139,8 +140,8 @@ test('查看记忆只投影各项目已保存记录，停用、删除、暂停�
   })
   assert.deepEqual(await list({ offset: 2 }), { items: items.slice(2), nextOffset: null })
   // The files still exist before cleanup. Only currently authorized streams may be returned.
-  f.db.exec(`UPDATE thread SET memoryMode='disabled' WHERE id='a'; DELETE FROM thread WHERE id='b'`)
-  assert.deepEqual(await list(), { items: items.slice(2), nextOffset: null })
+  f.db.exec(`DELETE FROM thread WHERE id='b'`)
+  assert.deepEqual(await list(), { items: [items[0], items[2]], nextOffset: null })
   const pending = list()
   f.setEnabled(false)
   await assert.rejects(pending)
@@ -210,11 +211,11 @@ test('项目内跨会话读改，桌宠跨项目只读，重启、关闭、清�
   assert.equal((await shared('memory_search', query)).error, 'EPISODE_DISABLED')
   const later = f.turn('b', '清理徽标')
   const [next] = await later('memory_search', query)
-  await f.mode('a', 'disabled')
+  f.db.prepare("DELETE FROM thread WHERE id='a'").run()
+  await f.service.cleanupDetached()
   assert.equal((await later('memory_forget', { id: next.id, revision: next.revision, quote: '清理徽标' })).error, 'EPISODE_DISABLED')
   assert.deepEqual(await f.companion('徽标'), [])
   assert.deepEqual(readdirSync(paths.records), [])
-  await f.mode('a', 'enabled')
   assert.deepEqual(await f.turn('b', '查一下')('memory_search', query), [])
   assert.equal((await f.turn('c', '徽标采用金色')('memory_write', fact('金色'))).ok, true)
   const second = f.paths('c')
@@ -246,7 +247,7 @@ test('重置时一个会话的状态文件无法解析，其他会话仍清理�
   assert.deepEqual(readdirSync(a.records), [])
 })
 
-test('停用会话后推送异步清理失败，重试成功后清除提示并保持全局暂停', async t => {
+test('删除会话后推送异步清理失败，重试成功后清除提示并保持全局暂停', async t => {
   const updates = []
   const f = fixture(t, undefined, () => updates.push(f.service.status().lastError))
   assert.ok((await f.turn('a', fact().body)('memory_write', fact())).ok)
@@ -255,7 +256,8 @@ test('停用会话后推送异步清理失败，重试成功后清除提示并�
   const original = readFileSync(control)
   writeFileSync(control, 'invalid')
   updates.length = 0
-  await f.mode('a', 'disabled')
+  f.db.prepare("DELETE FROM thread WHERE id='a'").run()
+  await f.service.cleanupDetached()
   assert.deepEqual(updates, ['cleanup'])
   f.service.handle({ action: 'setSettings', useMemories: false })
   writeFileSync(control, original)
@@ -572,29 +574,6 @@ test('闲置按会话计时，新一轮重置五分钟，压缩和闲置共享�
   assert.equal(hit.body, fact().body)
 })
 
-test('任务绑定和解绑不改变会话队列，重启后照常闲置整理和检索', async t => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
-  const batches = []
-  const f = fixture(t, async (_, prompt) => {
-    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
-    return JSON.stringify({ events: [{ line: 1, ...fact() }] })
-  })
-  f.turn('a', fact().body)
-  f.settle()
-  f.db.prepare(`INSERT INTO workTask(id,projectId,adapter,externalId,title,status,threadId,updatedAt)
-    VALUES('task','one','github','1','测试','inbox','a',?)`).run(Date.now())
-  f.turn('a', '继续讨论徽标', { reply: ['已采用墨绿'] })
-  f.settle()
-  f.db.prepare('UPDATE workTask SET threadId=NULL WHERE id=?').run('task')
-  f.turn('a', '补充尺寸')
-  await f.restart()
-  t.mock.timers.tick(idleMs)
-  await f.service.idle()
-  assert.deepEqual(batches, [[fact().body, '继续讨论徽标', '已采用墨绿', '补充尺寸']])
-  assert.equal(f.service.status().hasPending, false)
-  assert.equal((await f.companion('徽标'))[0].excerpt, fact().body)
-})
-
 test('重启和重新启用保留剩余等待时间，整理请求不携带会话的模型选择', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
   const calls = []
@@ -625,7 +604,7 @@ test('重启和重新启用保留剩余等待时间，整理请求不携带会�
   assert.equal(f.service.status().hasPending, false)
 })
 
-test('发起会话关闭时，中止已提交给存储进程的跨会话更正', async t => {
+test('全局暂停记忆时，中止已提交给存储进程的跨会话更正', async t => {
   const f = fixture(t)
   const saved = await f.turn('a', '徽标采用墨绿')('memory_write', fact())
   assert.ok(saved.ok)
@@ -633,8 +612,10 @@ test('发起会话关闭时，中止已提交给存储进程的跨会话更正',
   const change = f.turn('b', '徽标采用浅黄')
   const [hit] = await change('memory_search', query)
   const updating = change('memory_update', { id: hit.id, revision: hit.revision, ...fact('浅黄') })
-  await f.mode('b', 'disabled')
+  f.service.handle({ action: 'setSettings', useMemories: false })
   assert.equal((await updating).error, 'EPISODE_DISABLED')
+  assert.deepEqual(await f.companion('徽标'), [])
+  f.service.handle({ action: 'setSettings', useMemories: true })
   const [original] = await f.companion('徽标')
   assert.equal(original.excerpt, fact().body)
 })
@@ -804,7 +785,8 @@ test('闲置提取时继续聊天会中止，撤权、清空与压缩抢先时�
   f.turn('b', '徽标采用墨绿')
   f.turn('c', '徽标采用墨绿')
   f.settle()
-  await f.mode('c', 'disabled')
+  f.db.prepare("DELETE FROM thread WHERE id='c'").run()
+  await f.service.cleanupDetached()
   t.mock.timers.tick(idleMs)
   f.compact('b')
   await f.service.idle()
@@ -853,7 +835,7 @@ test('压缩任务在重置、删除会话和中途撤权后不能回写，新�
     await finish.promise
     return JSON.stringify({ events: [{ line: 1, ...fact() }] })
   })
-  for (const mode of ['reset', 'disable', 'delete']) {
+  for (const mode of ['reset', 'pause', 'delete']) {
     started = Promise.withResolvers()
     finish = Promise.withResolvers()
     f.turn('a', '徽标采用墨绿')
@@ -861,7 +843,7 @@ test('压缩任务在重置、删除会话和中途撤权后不能回写，新�
     const signal = await started.promise
     const dir = f.paths('a').records
     if (mode === 'reset') f.service.handle({ action: 'reset' })
-    if (mode === 'disable') f.mode('a', 'disabled')
+    if (mode === 'pause') f.service.handle({ action: 'setSettings', useMemories: false })
     if (mode === 'delete') {
       f.db.prepare("DELETE FROM thread WHERE id='a'").run()
       f.service.cleanupDetached()
@@ -871,7 +853,10 @@ test('压缩任务在重置、删除会话和中途撤权后不能回写，新�
     await f.service.idle()
     assert.equal(f.service.status().count, 0)
     assert.deepEqual(readdirSync(dir), [])
-    if (mode === 'disable') await f.mode('a', 'enabled')
+    if (mode === 'pause') {
+      await f.service.handle({ action: 'reset' })
+      f.service.handle({ action: 'setSettings', useMemories: true })
+    }
   }
 })
 
@@ -1046,18 +1031,28 @@ test('工作区整理使用全局默认、标题或专用模型，切换配置�
     await send('/compact', {}, id)
     await expectExtractionFailure()
   }
-  const disable = async id => (await request('setThreadMemoryMode', { threadId: id, mode: 'disabled' })).state.memoryStatus
-  const first = await disable(threadId)
+  // Retired per-thread RPC must be rejected without touching queued inputs, errors, or existing memories.
+  const rejected = await workspace.handle({ type: 'setThreadMemoryMode', requestId: randomUUID(), threadId, mode: 'disabled' })
+  assert.equal(rejected.ok, false)
+  const afterReject = await status()
+  assert.equal(afterReject.hasPending, true)
+  assert.equal(afterReject.lastError, 'extraction')
+  assert.equal(afterReject.count, 2)
+  assert.equal((await workspace.handle({ type: 'memories', requestId: randomUUID(), input: { action: 'setSettings', useMemories: false } })).data.useMemories, false)
+  assert.equal((await request('snapshot')).state.memoryStatus.count, 2)
+  assert.equal((await workspace.handle({ type: 'memories', requestId: randomUUID(), input: { action: 'setSettings', useMemories: true } })).data.useMemories, true)
+  const first = (await request('deleteThread', { threadId })).state.memoryStatus
   assert.equal(first.hasPending, true)
   assert.equal(first.lastError, 'extraction')
-  const last = await disable(other)
+  const last = (await request('deleteThread', { threadId: other })).state.memoryStatus
   assert.equal(last.hasPending, false)
   assert.equal(last.lastError, '')
-  await send('普通聊天')
-  assert.equal(calls.at(-1).memoryCommand, undefined)
+  const freshThread = (await request('createThread', { projectId, provider: 'codex' })).threadId
+  await send('普通聊天', {}, freshThread)
+  assert.equal(typeof calls.at(-1).memoryCommand, 'function')
 })
 
-test('项目常驻三区与会话事件共同整理、检索、计数，更新去重且关闭会话只移除事件', async t => {
+test('项目常驻三区与会话事件共同整理、检索、计数，更新去重且删除会话只移除事件', async t => {
   const prompts = []
   const f = fixture(t, async (_, prompt) => {
     const { resident, messages } = JSON.parse(prompt.split('\n').at(-1))
@@ -1104,8 +1099,9 @@ test('项目常驻三区与会话事件共同整理、检索、计数，更新�
   await f.service.idle()
   assert.equal(prompts[1].preferences[0].id, items[0].id)
   assert.equal(f.service.status().count, 3)
-  await f.mode('a', 'disabled')
-  assert.equal(f.turn('a', '不能读'), undefined)
+  f.db.prepare("DELETE FROM thread WHERE id='a'").run()
+  await f.service.cleanupDetached()
+  assert.equal(f.service.beginTurn({ threadId: 'a', turnId: 'after-delete', signal: new AbortController().signal }), undefined)
   await f.restart()
   const saved = (await list()).items
   assert.deepEqual(saved.map(item => item.zone), ['preferences', 'workflows'])
@@ -1158,4 +1154,139 @@ test('常驻文件拒绝额外硬链接，清空只删除受管文件，项目�
   assert.equal((await f.service.handle({ action: 'reset' })).lastError, '')
   assert.ok(!existsSync(file))
   assert.equal(readFileSync(link, 'utf8'), 'keep')
+})
+
+test('提交后立即中止仍同步事件计数，常驻缓存会在异常或重新启用时失效，删除会话不计入总数', async t => {
+  const abortedEvent = new AbortController()
+  let committed = false, counted = 0
+  await consumeEpisodeEvent(
+    { sessionId: 's', epoch: 'e', messages: [{ id: 'm1', role: 'user', text: '徽标采用蓝色', at: '2026-12-28T00:00:00Z' }] },
+    {
+      signal: abortedEvent.signal,
+      enabled: () => true,
+      store: {
+        async snapshot() { return { generation: '1'.repeat(32), through: null, records: [] } },
+        async form() {
+          abortedEvent.abort()
+          return { generation: '1'.repeat(32), through: '2'.repeat(32), records: [{ id: 'e1' }], value: ['e1'] }
+        },
+      },
+      extract: async msgs => [{ sourceId: msgs[0].sourceId, ...fact('蓝色') }],
+      onCommit() { committed = true },
+      onInterruptedWrite(result) { counted = result.records.length },
+    },
+  )
+  assert.equal(committed, false)
+  assert.equal(counted, 1)
+
+  const abortedTurn = new AbortController()
+  let turnCounted = 0
+  const write = createEpisodeTurn({
+    text: '徽标采用蓝色', sourceId: '3'.repeat(32), sourceRole: 'user', signal: abortedTurn.signal,
+    enabled: () => true,
+    current: () => ({
+      ownerId: '1'.repeat(32),
+      async snapshot() { return { generation: '1'.repeat(32), through: null, records: [] } },
+      async form() {
+        abortedTurn.abort()
+        return { generation: '1'.repeat(32), through: null, records: [{ id: 'e2', revision: 1 }], value: ['e2'] }
+      },
+    }),
+    markHandled() {},
+    onChange(_, result) { turnCounted = result.records.length },
+  })
+  await assert.rejects(() => write('memory_write', fact('蓝色')))
+  assert.equal(turnCounted, 1)
+
+  const f = fixture(t, async (_, prompt) => {
+    const { messages } = JSON.parse(prompt.split('\n').at(-1))
+    return JSON.stringify({
+      resident: [{ op: 'add', zone: 'preferences', scope: '答复', rule: '简洁', evidence: [{ line: 1, quote: messages[0].text }] }],
+      events: [],
+    })
+  })
+  const command = f.turn('a', '请记住偏好中文')
+  assert.ok((await command('resident_upsert', { zone: 'preferences', key: '答复', content: '中文', quote: '偏好中文' })).ok)
+  assert.equal(f.service.status().count, 1)
+  const paths = { home: join(f.directory, DESKTOP.files.workDirectory) }
+  const { file, root } = residentPaths({ paths, work: true }, projectResidentId('one'))
+  const link = join(root, 'unmanaged')
+  linkSync(file, link)
+  f.turn('a', '偏好改成简洁')
+  f.compact('a')
+  await f.service.idle()
+  const failed = f.service.status()
+  assert.equal(failed.count, 0)
+  assert.equal(failed.failureReason, 'storage')
+  assert.equal(failed.pendingCount, 1)
+  assert.equal(failed.storageError?.step, 'resident_apply')
+  assert.match(failed.storageError?.code ?? '', /^[A-Z][A-Za-z0-9_]*$/)
+  assert.doesNotMatch(JSON.stringify(failed.storageError), new RegExp(f.directory.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  assert.equal((await f.service.handle({ action: 'list' })).items.length, 0)
+  rmSync(link)
+  f.service.handle({ action: 'setSettings', useMemories: false })
+  assert.equal(f.service.handle({ action: 'setSettings', useMemories: true }).count, 1)
+  assert.equal((await f.service.handle({ action: 'list' })).items.length, 1)
+  f.compact('a')
+  await f.service.idle()
+  assert.equal(f.service.status().failureReason, '')
+  assert.equal(f.service.status().storageError, undefined)
+  assert.equal(f.service.status().pendingCount, 0)
+
+  f.db.prepare("UPDATE episodeStream SET count=2 WHERE threadId='a'").run()
+  assert.equal(f.service.status().count, 3)
+  f.db.prepare("DELETE FROM thread WHERE id='a'").run()
+  assert.equal(f.service.status().count, 1)
+  assert.equal((await f.service.handle({ action: 'list' })).items.length, 1)
+})
+
+test('自动整理支持多行/制表符/CRLF 原话依据与超 32KB 常驻集，控制字符依据在解析阶段拦截不卡死存储', async t => {
+  const f = fixture(t, async (_, prompt) => {
+    const { messages } = JSON.parse(prompt.split('\n').at(-1))
+    const text = messages[0].text
+    if (text.includes('控制字符')) {
+      return JSON.stringify({
+        resident: [{ op: 'add', zone: 'preferences', scope: '异常依据', rule: '不应进入存储失败',
+          evidence: [{ line: 1, quote: text }] }],
+        events: [],
+      })
+    }
+    if (text.length > 500) {
+      return JSON.stringify({
+        resident: Array.from({ length: 16 }, (_, i) => ({
+          op: 'add', zone: 'workflows', trigger: '流程' + (i + 1),
+          steps: ['第一步'.repeat(40), '第二步'.repeat(40)],
+          evidence: [{ line: 1, quote: text }],
+        })),
+        events: [],
+      })
+    }
+    return JSON.stringify({
+      resident: [{ op: 'add', zone: 'preferences', scope: '提交规范', rule: '改动保持最小',
+        evidence: [{ line: 1, quote: text }] }],
+      events: [],
+    })
+  })
+  f.turn('a', '规则：\r\n1.\t改动保持最小\n2. 不要直接提交')
+  f.compact('a')
+  await f.service.idle()
+  assert.equal(f.service.status().failureReason, '')
+  assert.equal(f.service.status().pendingCount, 0)
+  const first = (await f.service.handle({ action: 'list' })).items
+  assert.equal(first.length, 1)
+  assert.equal(first[0].evidence[0].quote, '规则：\n1.\t改动保持最小\n2. 不要直接提交')
+
+  f.turn('b', '记'.repeat(580))
+  f.compact('b')
+  await f.service.idle()
+  assert.equal(f.service.status().failureReason, '')
+  assert.equal(f.service.status().pendingCount, 0)
+  assert.equal(f.service.status().count, 17)
+  assert.equal((await f.service.handle({ action: 'list' })).items.length, 17)
+
+  f.turn('c', '控制字符\u0000测试')
+  f.compact('c')
+  await f.service.idle()
+  assert.equal(f.service.status().failureReason, '')
+  assert.equal(f.service.status().pendingCount, 0)
 })

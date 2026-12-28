@@ -327,14 +327,12 @@ function spawnCli(provider, cwd, signal, tools, runtime, args) {
   const path = verifiedPath(provider, runtime?.binaryPath)
   signal?.throwIfAborted()
   const env = environment(provider, runtime)
-  // GitHub task credentials stay in the work host for the native task adapter.
-  // They are never inherited by a coding CLI, even through custom runtime env.
+  // Never inherit GitHub credentials into a coding CLI, even through custom runtime env.
   delete env.GITHUB_TOKEN
   delete env.CHONKYFISH_MEMORY
   delete env.CHONKYFISH_MEMORY_SOCKET
   delete env.CHONKYFISH_PANEL
   delete env.CHONKYFISH_PANEL_SOCKET
-  delete env.CHONKYFISH_ENV
   if (runtime?.subagent) {
     delete env.CHONKYFISH_AGENT
     delete env.CHONKYFISH_AGENT_SOCKET
@@ -342,7 +340,7 @@ function spawnCli(provider, cwd, signal, tools, runtime, args) {
   for (const key of ['CHONKYFISH_VISUAL', 'CHONKYFISH_VISUAL_DIR', 'CHONKYFISH_BROWSER', 'CHONKYFISH_BROWSER_SOCKET',
     'CHONKYFISH_WORK_THREAD', 'CHONKYFISH_WAIT', 'CHONKYFISH_WAIT_SOCKET', 'CHONKYFISH_ISSUE', 'CHONKYFISH_ISSUE_SOCKET',
     'CHONKYFISH_PANEL', 'CHONKYFISH_PANEL_SOCKET', 'CHONKYFISH_MEMORY', 'CHONKYFISH_MEMORY_SOCKET',
-    'CHONKYFISH_AGENT', 'CHONKYFISH_AGENT_SOCKET', 'CHONKYFISH_TASK', 'CHONKYFISH_TASK_SOCKET', 'CHONKYFISH_ENV']) {
+    'CHONKYFISH_AGENT', 'CHONKYFISH_AGENT_SOCKET']) {
     if (tools?.[key]) env[key] = tools[key]
   }
   if (process.platform === 'win32' && tools) env.CHONKYFISH_NODE = process.execPath

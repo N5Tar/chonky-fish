@@ -141,14 +141,6 @@ static BOOL ValidIssueMessage(NSDictionary *body) {
     return input.count == 2 && [@[@"read", @"delete"] containsObject:action];
 }
 
-static BOOL ValidTaskMessage(NSDictionary *body) {
-    if (body.count != 3 || ![body[@"input"] isKindOfClass:NSDictionary.class]) return NO;
-    NSDictionary *input = body[@"input"];
-    NSString *action = input[@"action"];
-    if (![action isKindOfClass:NSString.class] || ![@[@"list", @"read", @"detect", @"environment", @"installGh", @"openGhDownload", @"testConnection", @"configure", @"login", @"sync", @"create", @"dispatch", @"retry", @"retryComment", @"cancel", @"comment", @"approve"] containsObject:action]) return NO;
-    return input.count >= 1 && input.count <= 12;
-}
-
 static BOOL ValidStorageInput(NSDictionary *input) {
     NSString *action = input[@"action"];
     if (![action isKindOfClass:NSString.class]) return NO;
@@ -165,15 +157,12 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
     if ([type isEqual:@"openCompanion"] && body.count == 1) return YES;
     if (!ValidIdentifier(body[@"requestId"])) return NO;
     if ([type isEqual:@"issues"]) return ValidIssueMessage(body);
-    if ([type isEqual:@"tasks"]) return ValidTaskMessage(body);
     if ([type isEqual:@"memories"]) return body.count == 3 && [body[@"input"] isKindOfClass:NSDictionary.class] &&
         ValidMemoriesInput(body[@"input"]);
     if ([type isEqual:@"agentRoles"]) return body.count == 3 && [body[@"input"] isKindOfClass:NSDictionary.class] &&
         ValidAgentRolesInput(body[@"input"]);
     if ([type isEqual:@"storage"]) return body.count == 3 && [body[@"input"] isKindOfClass:NSDictionary.class] &&
         ValidStorageInput(body[@"input"]);
-    if ([type isEqual:@"setThreadMemoryMode"]) return body.count == 4 && ValidWorkUUID(body[@"threadId"]) &&
-        [@[@"enabled", @"disabled"] containsObject:body[@"mode"]];
     if (body.count == 2) return [@[@"snapshot", @"callMonitor", @"loadModels", @"refreshModels", @"chooseProject", @"openScratch", @"openCompanion", @"listWorktrees"] containsObject:type];
     if ([type isEqual:@"pinProject"]) return body.count == 4 && ValidWorkUUID(body[@"projectId"]) && ValidWorkFlag(body[@"pinned"]);
     if ([type isEqual:@"cleanWorktrees"]) {
@@ -972,23 +961,9 @@ static void (^NoticeHandler)(WorkNoticeKind);
             return;
         }
     }
-    BOOL readTasks = NO;
-    if ([type isEqual:@"tasks"]) {
-        NSString *action = [body[@"input"] isKindOfClass:NSDictionary.class] ? body[@"input"][ @"action" ] : nil;
-        readTasks = [@[@"list", @"read"] containsObject:action];
-        if (![PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_TASKS] || (!readTasks && !self.isForeground)) {
-            [self respond:@{@"requestId":identifier, @"ok":@NO, @"error":@"任务中心未启用，或工作台未处于前台。"}];
-            return;
-        }
-    }
     NSDictionary *input = [body[@"input"] isKindOfClass:NSDictionary.class] ? body[@"input"] : nil;
     BOOL memoryStatus = [type isEqual:@"memories"] && [input[@"action"] isEqual:@"status"];
     if ([type isEqual:@"memories"] && !memoryStatus &&
-        ![PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_MEMORIES]) {
-        [self respond:@{@"requestId":identifier, @"ok":@NO, @"error":@"工作台记忆插件未启用。"}];
-        return;
-    }
-    if ([type isEqual:@"setThreadMemoryMode"] &&
         ![PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_MEMORIES]) {
         [self respond:@{@"requestId":identifier, @"ok":@NO, @"error":@"工作台记忆插件未启用。"}];
         return;
@@ -1024,7 +999,7 @@ static void (^NoticeHandler)(WorkNoticeKind);
     BOOL starting = [type isEqual:@"startTurn"] || [type isEqual:@"retryTurn"];
     BOOL delivery = starting || [@[@"followUp", @"cancel", @"stopBackground"] containsObject:type];
     BOOL readAgentRoles = [type isEqual:@"agentRoles"] && [input[@"action"] isEqual:@"read"];
-    BOOL passive = readTasks || readProviders || readStorage || readDetails || scan || [type isEqual:@"callMonitor"] || memoryStatus || readAgentRoles || [type isEqual:@"snapshot"] || [type isEqual:@"loadRefs"] || [type isEqual:@"loadModels"] || [type isEqual:@"refreshModels"] || [type isEqual:@"saveSessionDraft"] ||
+    BOOL passive = readProviders || readStorage || readDetails || scan || [type isEqual:@"callMonitor"] || memoryStatus || readAgentRoles || [type isEqual:@"snapshot"] || [type isEqual:@"loadRefs"] || [type isEqual:@"loadModels"] || [type isEqual:@"refreshModels"] || [type isEqual:@"saveSessionDraft"] ||
         [type isEqual:@"saveDraft"] || [type isEqual:@"history"] || [type isEqual:@"stepOutput"] || [type isEqual:@"agentThread"];
     if ((_disconnected && ![type isEqual:@"snapshot"]) || (!passive && (_quitting || (!delivery && !self.isForeground)))) {
         [self respond:@{@"requestId":identifier, @"ok":@NO, @"error":_disconnected ? @"请先重新连接工作台。" : @"请在工作台前台操作。"}];

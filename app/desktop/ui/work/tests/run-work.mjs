@@ -26,6 +26,7 @@ import { foldTurns } from '../algorithms/turn-fold.js'
 import { isValidSettledRetentionDays } from '../../../work/algorithms/settled-retention.js'
 import { normalizeSettledRetentionDays, parseSettledRetentionDaysInput } from '../algorithms/settled-retention.js'
 import { mountSettledRetentionSettings } from '../settled-retention-settings.js'
+import { AGENT_AVATAR_IDS, resolveAgentGroupRoster, resolveAgentPersona } from '../algorithms/agent-persona.js'
 import { syncLocale } from '../../i18n.js'
 
 test('记忆列表按项目、会话、来源和证据筛选，分页保留编号，未标注记录不猜发言者', () => {
@@ -188,7 +189,10 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.ok(html.includes(`maxlength="${DESKTOP.work.maxDraftChars}"`))
     assert.match(html, /使用本机 CLI 登录状态/)
     assert.doesNotMatch(html, /暂时不能发送或执行|执行器尚未通过|隔离登录|写入需确认|npm run|navigator\.clipboard\??\.read/)
-    for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agyPermission', 'permissionMenu', 'settledRetentionDays', 'saveSettledRetention', 'settledRetentionWarning']) assert.ok(html.includes('id="' + id + '"'), id)
+    for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agyPermission', 'permissionMenu', 'settledRetentionDays', 'saveSettledRetention', 'settledRetentionWarning', 'agentAvatar']) assert.ok(html.includes('id="' + id + '"'), id)
+    for (const avatarId of AGENT_AVATAR_IDS) {
+      assert.match(html, new RegExp(`--agent-avatar-${avatarId}:url\\("data:image/webp;base64,[A-Za-z0-9+/=]+"\\)`), 'missing embedded avatar ' + avatarId)
+    }
     assert.match(html, /保留天数/)
     assert.match(html, /默认开启，开启或缩短保留天数后，已有且到期的收尾会话也会被永久删除/)
     assert.match(html, /保留项目文件及 Git 工作树/)
@@ -402,56 +406,16 @@ test('添加项目即进入空白输入，可切换执行器，反复新建不�
   assert.equal(restored.thread.provider, 'agy')
 })
 
-test('空白会话可在首发前关闭记忆，沿用草稿 ID 并等设置回执后再允许发送', async () => {
-  const { model, sent, state, reply } = fixture({ projects: [project], threads: [], providers })
+test('新建会话不再提供单会话记忆模式开关，直接沿用全局记忆设置', () => {
+  const { model, sent } = fixture({ projects: [project], threads: [], providers })
   const id = model.view().thread.id
-  assert.deepEqual(sent, [])
-  const change = model.setThreadMemoryMode(id, 'disabled')
-  const save = sent.shift()
-  assert.equal(save.type, 'saveSessionDraft')
-  assert.equal(save.threadId, id)
-  assert.equal(save.draft, '')
-  assert.deepEqual(sent, [])
-  const item = savedDraft(save)
-  state.threads.push(item)
-  reply(save)
-  await new Promise(resolve => setImmediate(resolve))
-  const mode = sent.shift()
-  assert.equal(mode.type, 'setThreadMemoryMode')
-  assert.equal(mode.threadId, id)
-  assert.equal(mode.mode, 'disabled')
+  assert.equal(model.setThreadMemoryMode, undefined)
+  assert.equal(model.view().thread.memoryMode, undefined)
   model.editDraft('第一条')
-  assert.equal(model.view().canSend, false)
-  model.action('startTurn')
-  assert.deepEqual(sent, [])
-  item.memoryMode = 'disabled'
-  reply(mode)
-  await change
-  assert.equal(model.view().thread.memoryMode, 'disabled')
   assert.equal(model.view().canSend, true)
   model.action('startTurn')
-  const update = sent.shift()
-  item.draft = update.draft
-  reply(update)
-  assert.equal(sent[0].type, 'startTurn')
+  assert.equal(sent[0].type, 'saveSessionDraft')
   assert.equal(sent[0].threadId, id)
-})
-
-test('关闭记忆时切换会话，迟到的草稿回执不能修改任何会话的开关', async () => {
-  const { model, sent, state, reply } = fixture({ projects: [project], threads: [thread('a')], providers })
-  model.action('newSession')
-  model.editDraft('保留尚未发送的输入')
-  const change = model.setThreadMemoryMode(model.view().thread.id, 'disabled')
-  const save = sent.shift()
-  assert.equal(save.draft, '保留尚未发送的输入')
-  model.select('p', 'a')
-  state.threads.push(savedDraft(save))
-  reply(save)
-  await assert.rejects(change, /会话已变更/)
-  assert.equal(model.view().thread.id, 'a')
-  assert.deepEqual(sent, [])
-  model.select('p', save.threadId)
-  assert.equal(model.view().busy, false)
 })
 
 test('从标题切换项目移动当前草稿，从侧栏重选已有项目恢复最近正式会话', () => {
@@ -1642,4 +1606,110 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
   assert.equal(nodes.settledRetentionFeedback.hidden, true)
   control.sync({ ready: true, busy: false, state: { supportsSettlement: false, settledRetentionDays: policy.disabledValue } })
   assert.equal(group.hidden, true)
+})
+
+test('子智能体形象算法优先按真实角色选独立形象，无已知角色按模型/提供方回落，不猜任务文案且兼容历史多子项', () => {
+  // 截图主场景：agy 无角色运行任务稳定映射紫发海星，不凭任务文案猜角色徽标。
+  const hero = resolveAgentPersona({
+    id: 'a-hero', role: 'agent', provider: 'agy', status: 'running',
+    title: '移除会话级记忆读写开关，所有会话跟随全局设置',
+  })
+  assert.equal(hero.character, 'starfish')
+  assert.equal(hero.source, 'provider')
+  assert.equal(hero.role, null)
+
+  // 同提供方、同模型下不同真实 agentRole 优先映射各自独立形象，同时保留提供方和模型信息。
+  const roleCases = [
+    ['ui', 'starfish', 'ui'],
+    ['coding', 'headphones', 'coding'],
+    ['review', 'shark', 'review'],
+    ['research', 'whale', 'research'],
+    ['fast', 'whale', 'research'],
+    ['test', 'puffer', 'test'],
+    ['ops', 'shell', 'ops'],
+  ]
+  for (const [agentRole, expectedChar, expectedRole] of roleCases) {
+    const persona = resolveAgentPersona({
+      id: 'role-' + agentRole,
+      provider: 'agy',
+      agentInstanceId: 'agy',
+      agentModel: 'gemini-2.5-pro',
+      agentRole,
+      title: '普通任务描述',
+      status: 'running',
+    })
+    assert.equal(persona.character, expectedChar, agentRole)
+    assert.equal(persona.source, 'role', agentRole)
+    assert.equal(persona.role, expectedRole, agentRole)
+    assert.equal(persona.provider, 'agy', agentRole)
+    assert.equal(persona.model, 'gemini-2.5-pro', agentRole)
+  }
+
+  // 无已知角色时按模型/提供方识别，不凭任务描述关键词猜分工导致角色徽标错误或换脸。
+  const dshTask = resolveAgentPersona({ provider: 'dsh', title: '梳理历史记忆索引与检索性能报告' })
+  assert.equal(dshTask.character, 'whale')
+  assert.equal(dshTask.role, null)
+  const claudeTask = resolveAgentPersona({ provider: 'agy', agentInstanceId: 'agy', agentModel: 'claude-sonnet-4-5', title: 'UI 与前端重构' })
+  assert.equal(claudeTask.character, 'shell')
+  assert.equal(claudeTask.source, 'model')
+  assert.equal(claudeTask.role, null)
+  const grokTask = resolveAgentPersona({ provider: 'grok', title: '独立审查 · 核对并发边界回归' })
+  assert.equal(grokTask.character, 'shark')
+  assert.equal(grokTask.role, null)
+  assert.equal(resolveAgentPersona({ provider: 'codex.lab', agentModel: 'gpt-5.4' }).character, 'headphones')
+  assert.equal(resolveAgentPersona({ provider: 'cursor', title: '微调' }).character, 'puffer')
+  const fallback = resolveAgentPersona({ provider: 'unknown-local', title: '实验任务' })
+  assert.equal(fallback.character, 'puffer')
+  assert.equal(fallback.source, 'fallback')
+
+  // agentInstanceId 未识别时回落到 provider 与 fallbackProvider。
+  const instanceFallback = resolveAgentPersona({
+    provider: 'agy', agentInstanceId: 'custom-proxy', title: '常规任务',
+  })
+  assert.equal(instanceFallback.character, 'starfish')
+  assert.equal(instanceFallback.source, 'provider')
+  const fallbackProviderHit = resolveAgentPersona(
+    { agentInstanceId: 'custom-proxy', name: '子任务' },
+    { fallbackProvider: 'dsh' },
+  )
+  assert.equal(fallbackProviderHit.character, 'whale')
+  assert.equal(fallbackProviderHit.source, 'provider')
+
+  // item.name 直接生效，且兼顾历史明确 /root/<角色名>，非已知角色 /root/helper 不误判。
+  assert.equal(resolveAgentPersona({ name: '/root/review' }, { fallbackProvider: 'agy' }).character, 'shark')
+  assert.equal(resolveAgentPersona({ name: '/root/review' }, { fallbackProvider: 'agy' }).role, 'review')
+  assert.equal(resolveAgentPersona({ name: '/root/coding' }, { fallbackProvider: 'agy' }).character, 'headphones')
+  assert.equal(resolveAgentPersona({ name: '/root/helper' }, { fallbackProvider: 'codex' }).character, 'headphones')
+  assert.equal(resolveAgentPersona({ name: '/root/helper' }, { fallbackProvider: 'codex' }).role, null)
+
+  // 历史多子项列表（known）与侧栏详情（resolved）解析完全一致，不泄漏父项 summary。
+  const legacyParent = {
+    id: 'child-0', role: 'agent', agentHistory: true, provider: 'codex', summary: '/root/review', status: 'completed',
+  }
+  const known = [
+    { id: 'k1', name: '/root/ui', status: 'completed' },
+    { id: 'k2', name: '旧任务二', status: 'completed' },
+  ]
+  const legacyRoster = resolveAgentGroupRoster(known, { fallbackProvider: 'codex' })
+  assert.deepEqual(
+    legacyRoster.members.map(m => [m.persona.character, m.persona.role, m.persona.variant]),
+    known.map(child => {
+      const panePersona = resolveAgentPersona(legacyParent, { fallbackProvider: 'codex', resolved: child })
+      return [panePersona.character, panePersona.role, panePersona.variant]
+    }),
+  )
+  assert.equal(legacyRoster.members[0].persona.character, 'starfish')
+  assert.equal(legacyRoster.members[1].persona.character, 'headphones')
+  assert.equal(legacyRoster.members[1].persona.role, null)
+
+  // 同 agy 同模型多角色编排折叠头像展示各自不同形象，不出现重复海星脸。
+  const sameProviderRoles = resolveAgentGroupRoster([
+    { id: 'r1', provider: 'agy', agentInstanceId: 'agy', agentModel: 'gemini-2.5-pro', agentRole: 'ui', title: '调整卡片布局', status: 'running' },
+    { id: 'r2', provider: 'agy', agentInstanceId: 'agy', agentModel: 'gemini-2.5-pro', agentRole: 'coding', title: '投影角色字段', status: 'running' },
+    { id: 'r3', provider: 'agy', agentInstanceId: 'agy', agentModel: 'gemini-2.5-pro', agentRole: 'review', title: '核对边界回归', status: 'completed' },
+    { id: 'r4', provider: 'agy', agentInstanceId: 'agy', agentModel: 'gemini-2.5-pro', agentRole: 'fast', title: '收集调用路径', status: 'completed' },
+  ])
+  assert.equal(sameProviderRoles.sameCharacter, false)
+  assert.equal(sameProviderRoles.overflow, 1)
+  assert.deepEqual(sameProviderRoles.stack.map(item => item.persona.character), ['starfish', 'headphones', 'shark'])
 })

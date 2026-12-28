@@ -356,14 +356,8 @@ export function openDatabase(directory) {
       db.exec('ALTER TABLE agentThread ADD COLUMN nativeSessionId TEXT')
     }
     if (version < 31) {
-      const memoryColumns = [
-        ['settings', 'useMemories', 'INTEGER NOT NULL DEFAULT 1 CHECK(useMemories IN (0,1))'],
-        ['thread', 'memoryMode', "TEXT NOT NULL DEFAULT 'enabled' CHECK(memoryMode IN ('enabled','disabled'))"],
-      ]
-      for (const [table, name, definition] of memoryColumns) {
-        if (!db.prepare('PRAGMA table_info(' + table + ')').all().some(column => column.name === name)) {
-          db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition)
-        }
+      if (!db.prepare('PRAGMA table_info(settings)').all().some(column => column.name === 'useMemories')) {
+        db.exec('ALTER TABLE settings ADD COLUMN useMemories INTEGER NOT NULL DEFAULT 1 CHECK(useMemories IN (0,1))')
       }
     }
     if (version < 32) {
@@ -390,64 +384,6 @@ export function openDatabase(directory) {
     if (version < 33 && db.prepare('PRAGMA table_info(agentRole)').all().some(column => column.name === 'locked')) {
       db.exec('ALTER TABLE agentRole DROP COLUMN locked')
     }
-    if (version < 34) db.exec(`
-      CREATE TABLE IF NOT EXISTS projectTaskConfig(
-        projectId TEXT PRIMARY KEY REFERENCES project(id) ON DELETE CASCADE,
-        adapter TEXT NOT NULL DEFAULT '', remoteHost TEXT NOT NULL DEFAULT 'github.com', remoteRef TEXT NOT NULL DEFAULT '', assignee TEXT NOT NULL DEFAULT '',
-        authenticatedUser TEXT NOT NULL DEFAULT '', autoDispatch INTEGER NOT NULL DEFAULT 0 CHECK(autoDispatch IN (0,1)),
-        initialized INTEGER NOT NULL DEFAULT 0 CHECK(initialized IN (0,1)), defaultProvider TEXT NOT NULL DEFAULT '',
-        defaultModel TEXT NOT NULL DEFAULT '', defaultEffort TEXT NOT NULL DEFAULT '',
-        defaultBranch TEXT NOT NULL DEFAULT '',
-        syncCursor INTEGER NOT NULL DEFAULT 0, syncHighWater INTEGER NOT NULL DEFAULT 0, syncPage INTEGER NOT NULL DEFAULT 1,
-        lastSyncAt INTEGER, lastSyncError TEXT NOT NULL DEFAULT '', updatedAt INTEGER NOT NULL
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS workTask(
-        id TEXT PRIMARY KEY, projectId TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
-        adapter TEXT NOT NULL, remoteHost TEXT NOT NULL DEFAULT 'github.com', remoteRef TEXT NOT NULL DEFAULT '',
-        externalId TEXT NOT NULL, number TEXT NOT NULL DEFAULT '', url TEXT NOT NULL DEFAULT '',
-        title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', remoteState TEXT NOT NULL DEFAULT 'open' CHECK(remoteState IN ('open','closed')),
-        status TEXT NOT NULL CHECK(status IN ('inbox','running','needs_human','in_review','done','failed')),
-        threadId TEXT REFERENCES thread(id) ON DELETE SET NULL, activeTurnId TEXT NOT NULL DEFAULT '', branch TEXT NOT NULL DEFAULT '',
-        prNumber TEXT NOT NULL DEFAULT '', prUrl TEXT NOT NULL DEFAULT '', lastHandledCommentId TEXT NOT NULL DEFAULT '',
-        lastError TEXT NOT NULL DEFAULT '', deliveryBaseline TEXT NOT NULL DEFAULT '',
-        remoteUpdatedAt INTEGER NOT NULL DEFAULT 0, updatedAt INTEGER NOT NULL,
-        UNIQUE(projectId,adapter,externalId)
-      ) STRICT;
-      CREATE INDEX IF NOT EXISTS work_task_project_status ON workTask(projectId,status,updatedAt DESC);
-      CREATE TABLE IF NOT EXISTS workTaskComment(
-        id TEXT PRIMARY KEY, taskId TEXT NOT NULL REFERENCES workTask(id) ON DELETE CASCADE,
-        externalCommentId TEXT, author TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('agent','human')),
-        meta TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,
-        syncState TEXT NOT NULL DEFAULT 'synced' CHECK(syncState IN ('synced','pending','failed')),
-        createdAt INTEGER NOT NULL, UNIQUE(taskId,externalCommentId)
-      ) STRICT;
-      CREATE INDEX IF NOT EXISTS work_task_comment_order ON workTaskComment(taskId,createdAt,id);
-      CREATE TABLE IF NOT EXISTS projectTaskCommentSync(
-        projectId TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE, adapter TEXT NOT NULL,
-        issueNumber TEXT NOT NULL, nextPage INTEGER NOT NULL CHECK(nextPage >= 0), updatedAt INTEGER NOT NULL,
-        PRIMARY KEY(projectId,adapter,issueNumber)
-      ) STRICT;
-    `)
-    if (version >= 34 && version < 35) db.exec(`ALTER TABLE projectTaskConfig ADD COLUMN syncPage INTEGER NOT NULL DEFAULT 1;
-      ALTER TABLE projectTaskConfig ADD COLUMN syncHighWater INTEGER NOT NULL DEFAULT 0;
-      CREATE TABLE IF NOT EXISTS projectTaskCommentSync(
-        projectId TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE, adapter TEXT NOT NULL,
-        issueNumber TEXT NOT NULL, nextPage INTEGER NOT NULL CHECK(nextPage >= 0), updatedAt INTEGER NOT NULL,
-        PRIMARY KEY(projectId,adapter,issueNumber)
-      ) STRICT`)
-    if (version < 37) {
-      const taskConfigColumns = new Set(db.prepare('PRAGMA table_info(projectTaskConfig)').all().map(column => column.name))
-      if (!taskConfigColumns.has('defaultModel')) db.exec("ALTER TABLE projectTaskConfig ADD COLUMN defaultModel TEXT NOT NULL DEFAULT ''")
-      if (!taskConfigColumns.has('defaultEffort')) db.exec("ALTER TABLE projectTaskConfig ADD COLUMN defaultEffort TEXT NOT NULL DEFAULT ''")
-    }
-    if (version < 39) db.exec(`
-      UPDATE workTask SET threadId=NULL
-        WHERE threadId IS NOT NULL AND rowid NOT IN (
-          SELECT max(rowid) FROM workTask WHERE threadId IS NOT NULL GROUP BY threadId
-        );
-      CREATE UNIQUE INDEX IF NOT EXISTS work_task_unique_thread
-        ON workTask(threadId) WHERE threadId IS NOT NULL;
-    `)
     if (version < 36 && !db.prepare('PRAGMA table_info(agentThread)').all().some(column => column.name === 'roleId')) {
       db.exec('ALTER TABLE agentThread ADD COLUMN roleId TEXT')
     }
@@ -504,11 +440,13 @@ export function openDatabase(directory) {
       if (!db.prepare('PRAGMA table_info(episodeStream)').all().some(c => c.name === 'failureReason')) {
         db.exec('ALTER TABLE episodeStream ADD COLUMN failureReason TEXT')
       }
+      const hasMemoryMode = db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode')
+      const modeFilter = hasMemoryMode ? "memoryMode='enabled' AND " : ''
       db.exec(`UPDATE thread SET memoryHistoryThrough=(
         SELECT max(m.seq) FROM message m JOIN turn t ON t.id=m.turnId
         WHERE m.threadId=thread.id AND t.threadId=thread.id AND t.status='completed' AND t.retrySuggested=0
           AND (m.role='user' OR (m.role='assistant' AND coalesce(m.phase,'') IN ('','final_answer')))
-      ) WHERE memoryMode='enabled' AND NOT EXISTS(SELECT 1 FROM episodeStream s WHERE s.threadId=thread.id)`)
+      ) WHERE ${modeFilter}NOT EXISTS(SELECT 1 FROM episodeStream s WHERE s.threadId=thread.id)`)
     }
     if (version < 46) {
       db.exec(`CREATE TABLE IF NOT EXISTS turnContext(
@@ -521,6 +459,32 @@ export function openDatabase(directory) {
         db.exec(`ALTER TABLE settings ADD COLUMN settledRetentionDays INTEGER NOT NULL DEFAULT ${defaultDays}
           CHECK(settledRetentionDays=${disabledValue} OR settledRetentionDays BETWEEN ${minDays} AND ${maxDays})`)
       }
+    }
+    // Task Hub (work.tasks) is retired. Drop its tables in dependency order on
+    // upgraded databases; SQLite drops attached indexes automatically and
+    // secure_delete zeroes freed pages without rewriting the whole database.
+    if (version > 0 && version < 47) {
+      db.exec(`
+        DROP TABLE IF EXISTS projectTaskCommentSync;
+        DROP TABLE IF EXISTS workTaskComment;
+        DROP TABLE IF EXISTS workTask;
+        DROP TABLE IF EXISTS projectTaskConfig;
+      `)
+      if (db.prepare('PRAGMA foreign_key_check').get()) reject('工作库迁移后引用异常。')
+    }
+    // Per-thread memory disablement is retired. Clear any stale disabled-period
+    // history authorization and queued inputs before dropping the column so
+    // upgrading never retroactively processes previously disabled chats or
+    // restores detached streams.
+    if (version > 0 && version < 48 && db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode')) {
+      db.exec(`
+        UPDATE thread SET memoryHistoryThrough=NULL WHERE memoryMode='disabled' AND memoryHistoryThrough IS NOT NULL;
+        DELETE FROM episodeInput WHERE stream IN (
+          SELECT s.id FROM episodeStream s JOIN thread t ON t.id=s.threadId WHERE t.memoryMode='disabled'
+        );
+        ALTER TABLE thread DROP COLUMN memoryMode;
+      `)
+      if (db.prepare('PRAGMA foreign_key_check').get()) reject('工作库迁移后引用异常。')
     }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // Crash recovery is a view-only transition. Replaying a prompt or old approval is unsafe.

@@ -3,7 +3,7 @@ import manifest from '../../../package.json' with { type: 'json' }
 // 只允许从仓库维护的映射选择套件，不能将文件名直接拼成 npm 命令。
 const modules = new Map([
   'abs', 'avatar', 'cua', 'diary', 'hello', 'memory', 'migration', 'perception',
-  'persona', 'proactive', 'schedule', 'skills', 'social', 'tasks', 'voice', 'work-tasks',
+  'persona', 'proactive', 'schedule', 'skills', 'social', 'tasks', 'voice',
 ].map(name => [name, 'test:' + name]))
 modules.set('event-engine', 'test:event-engine:all')
 modules.set('skills-file', 'test:skills')
@@ -40,7 +40,6 @@ const pathSuites = [
   [/^app\/shared\/(?:voice|audio|platform\/voice)\//, 'test:voice'],
   [/^app\/shared\/cua\//, 'test:cua'],
   [/^app\/shared\/i18n\//, 'test:i18n'],
-  [/^app\/shared\/(?:task-adapters\/|platform\/(?:task-environment|github-login)\.js)/, 'test:work-tasks'],
   [/^core\/contracts\/spec\.js$/, 'test:parity'],
 ]
 
@@ -57,13 +56,12 @@ function desktopTests(path, suites, pr) {
   suites.add('test:parity')
   if (/^app\/desktop\/(?:ui\/work|work|storage)\//.test(path)) {
     suites.add('test:jev')
-    if (/\/(?:tasks\/|task-bridge\.|tests\/run-task-schema\.|project\/tasks\.)/.test(path)) suites.add('test:work-tasks')
     if (/\/work\/cua[.-]/.test(path)) suites.add('test:cua')
     if (path.startsWith('app/desktop/work/jev/')) return
     if (pr) suites.add('test:desktop:work')
     else if (path.startsWith('app/desktop/ui/work/')) suites.add('test:work-ui')
     else if (path.startsWith('app/desktop/work/memories/')) suites.add('test:memory-pipeline')
-    else if (!path.startsWith('app/desktop/work/tasks/')) suites.add('test:desktop:work')
+    else suites.add('test:desktop:work')
   } else if (/^app\/desktop\/(?:ui\/(?:welcome|appearance|tests)\/|plugin-host\.|tests\/run-(?:hello-)?plugins\.)/.test(path)) {
     suites.add('test:desktop:plugins')
   } else suites.add(pr ? 'test:desktop' : 'test:desktop:local')

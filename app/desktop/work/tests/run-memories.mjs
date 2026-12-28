@@ -153,6 +153,7 @@ test('v43 仅在确认后串行补录未接入的旧会话，处理用户消息�
     old.db.exec(`
       ALTER TABLE thread DROP COLUMN memoryHistoryThrough;
       ALTER TABLE episodeStream DROP COLUMN failureReason;
+      ALTER TABLE thread ADD COLUMN memoryMode TEXT NOT NULL DEFAULT 'enabled' CHECK(memoryMode IN ('enabled','disabled'));
       INSERT INTO message(id,threadId,turnId,role,title,text,status,phase)
         SELECT 'process',threadId,id,'assistant','','过程','start','commentary' FROM turn;
       INSERT INTO message(id,threadId,turnId,role,title,text,status)
@@ -190,13 +191,12 @@ test('v43 仅在确认后串行补录未接入的旧会话，处理用户消息�
   let service = start(database)
   try {
     const { db } = database
+    assert.equal(db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode'), false)
+    assert.equal(db.prepare('SELECT memoryHistoryThrough FROM thread WHERE id=?').get('off').memoryHistoryThrough, null)
     assert.equal(service.status().historyCount, 3)
     assert.equal(service.status().pendingCount, 0)
+    assert.equal(service.setThreadMode, undefined)
     assert.equal(calls.length, 0)
-    const disabled = database.transaction(() => service.setThreadMode('disabledLater', 'disabled'))
-    await disabled.afterCommit()
-    database.transaction(() => service.setThreadMode('disabledLater', 'enabled'))
-    assert.equal(service.status().historyCount, 2)
     service.handle({ action: 'setSettings', useMemories: false })
     assert.throws(() => service.handle({ action: 'importHistory' }))
     db.exec(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
@@ -205,14 +205,14 @@ test('v43 仅在确认后串行补录未接入的旧会话，处理用户消息�
     assert.throws(() => service.handle({ action: 'importHistory', extra: true }))
     const status = service.handle({ action: 'importHistory' })
     assert.equal(status.historyCount, 0)
-    assert.equal(status.pendingCount, 3)
+    assert.equal(status.pendingCount, 4)
     db.prepare("UPDATE episodeStream SET failureReason='response' WHERE threadId=?").run(uuidA)
     assert.equal(service.status().lastError, '')
     service.handle({ action: 'importHistory' })
     await service.idle()
     assert.equal(maximum, 1)
-    assert.deepEqual(calls.sort((a,b) => a.length-b.length), [
-      [['user','other']], [['user','preserve this message'],['assistant','最终答复']],
+    assert.deepEqual(calls.sort((a, b) => a.length - b.length || a[0][1].localeCompare(b[0][1])), [
+      [['user','disabledLater']], [['user','other']], [['user','preserve this message'],['assistant','最终答复']],
     ])
     assert.equal(service.status().failureReason, 'model')
     assert.equal(service.status().pendingCount, 2)
@@ -225,8 +225,8 @@ test('v43 仅在确认后串行补录未接入的旧会话，处理用户消息�
     assert.equal(service.status().failureReason, 'model')
     service.onCompaction({ threadId: uuidA })
     await service.idle()
-    assert.equal(calls.length, 3)
-    assert.deepEqual(calls[2], calls[1])
+    assert.equal(calls.length, 4)
+    assert.deepEqual(calls[3], calls[2])
     assert.equal(service.status().failureReason, '')
     assert.equal(service.status().pendingCount, 0)
     await service.handle({ action: 'reset' })
@@ -244,7 +244,6 @@ test('schema 30 preserves conversations without replaying history or creating re
   const legacy = new DatabaseSync(databasePath)
   legacy.exec(`
     ALTER TABLE settings DROP COLUMN useMemories;
-    ALTER TABLE thread DROP COLUMN memoryMode;
     DROP TABLE episodeInput;
     DROP TABLE episodeStream;
     PRAGMA user_version = 30;
@@ -255,7 +254,7 @@ test('schema 30 preserves conversations without replaying history or creating re
   assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
   assert.equal(migrated.db.prepare('SELECT draft FROM thread WHERE id=?').get(threadId).draft, 'preserve this draft')
   assert.equal(migrated.db.prepare('SELECT text FROM message WHERE id=?').get('message-memory-test').text, 'preserve this message')
-  assert.equal(migrated.db.prepare('SELECT memoryMode FROM thread WHERE id=?').get(threadId).memoryMode, 'enabled')
+  assert.equal(migrated.db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode'), false)
   assert.equal(migrated.db.prepare('SELECT useMemories FROM settings').get().useMemories, 1)
   assert.equal(migrated.db.prepare('SELECT count(*) n FROM episodeInput').get().n, 0)
   assert.equal(migrated.db.prepare('SELECT count(*) n FROM episodeStream').get().n, 0)
@@ -381,4 +380,91 @@ test('v44 升级创建严格的注入计量表，历史轮次不补造数据，�
   assert.deepEqual(Object.values(db.prepare('SELECT residentChars,memoryToolChars,workbenchChars,otherChars FROM turnContext').get()), [0, 0, 0, 0])
   db.exec('DELETE FROM turn')
   assert.equal(db.prepare('SELECT count(*) n FROM turnContext').get().n, 0)
+})
+
+test('v48 新库无 memoryMode 列；v47 旧库移除该列、不回溯禁用期历史或恢复已分离记忆，且原禁用会话参与后续读写', async t => {
+  const freshDir = tempDirectory(t, 'cf-memory-v48-fresh-')
+  const fresh = openDatabase(freshDir)
+  try {
+    assert.equal(DESKTOP.work.schema, 48)
+    assert.equal(fresh.db.prepare('PRAGMA user_version').get().user_version, 48)
+    const cols = new Set(fresh.db.prepare('PRAGMA table_info(thread)').all().map(c => c.name))
+    assert.equal(cols.has('memoryMode'), false)
+    assert.equal(cols.has('memoryHistoryThrough'), true)
+    assert.equal(fresh.db.prepare('SELECT useMemories FROM settings').get().useMemories, 1)
+  } finally { fresh.close() }
+
+  const directory = tempDirectory(t, 'cf-memory-v47-upgrade-')
+  const legacy = openDatabase(directory)
+  try {
+    const enabledId = seedConversation(legacy.db, directory)
+    legacy.db.exec(`
+      ALTER TABLE thread ADD COLUMN memoryMode TEXT NOT NULL DEFAULT 'enabled' CHECK(memoryMode IN ('enabled','disabled'));
+      UPDATE thread SET memoryHistoryThrough=(SELECT seq FROM message WHERE id='message-memory-test') WHERE id='${enabledId}';
+      INSERT INTO episodeStream(id,threadId,count) VALUES('s-enabled','${enabledId}',1);
+      INSERT INTO episodeInput(messageId,stream) VALUES('message-memory-test','s-enabled');
+
+      INSERT INTO thread(id,projectId,provider,draft,updatedAt,title,memoryMode)
+        VALUES('disabled-stale','project-memory-test','codex','keep stale draft','2026-12-22T10:01:00.000Z','Disabled stale','disabled');
+      INSERT INTO turn(id,threadId,inputId,status,error,updatedAt)
+        VALUES('turn-disabled-stale','disabled-stale','in-stale','completed','','2026-12-22T10:01:00.000Z');
+      INSERT INTO message(id,threadId,turnId,role,title,text,status)
+        VALUES('msg-disabled-stale','disabled-stale','turn-disabled-stale','user','','old disabled text','completed');
+      UPDATE thread SET memoryHistoryThrough=(SELECT seq FROM message WHERE id='msg-disabled-stale') WHERE id='disabled-stale';
+      INSERT INTO episodeStream(id,threadId,count) VALUES('s-disabled-stale','disabled-stale',2);
+      INSERT INTO episodeInput(messageId,stream) VALUES('msg-disabled-stale','s-disabled-stale');
+
+      INSERT INTO thread(id,projectId,provider,draft,updatedAt,title,memoryMode)
+        VALUES('disabled-detached','project-memory-test','codex','keep detached draft','2026-12-22T10:02:00.000Z','Disabled detached','disabled');
+      INSERT INTO turn(id,threadId,inputId,status,error,updatedAt)
+        VALUES('turn-disabled-detached','disabled-detached','in-detached','completed','','2026-12-22T10:02:00.000Z');
+      INSERT INTO message(id,threadId,turnId,role,title,text,status)
+        VALUES('msg-disabled-detached','disabled-detached','turn-disabled-detached','user','','detached period chat','completed');
+      INSERT INTO episodeStream(id,threadId,count) VALUES('s-detached',NULL,5);
+
+      PRAGMA user_version = 47;
+    `)
+  } finally { legacy.close() }
+
+  for (let i = 0; i < 2; i++) {
+    const opened = openDatabase(directory)
+    try {
+      const { db } = opened
+      assert.equal(db.prepare('PRAGMA user_version').get().user_version, 48)
+      assert.equal(db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode'), false)
+      assert.equal(db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryHistoryThrough'), true)
+      assert.equal(db.prepare('PRAGMA foreign_key_check').get(), undefined)
+      assert.ok(db.prepare('SELECT memoryHistoryThrough FROM thread WHERE id=?').get(uuidA).memoryHistoryThrough > 0)
+      assert.equal(db.prepare("SELECT memoryHistoryThrough FROM thread WHERE id='disabled-stale'").get().memoryHistoryThrough, null)
+      assert.equal(db.prepare("SELECT draft FROM thread WHERE id='disabled-stale'").get().draft, 'keep stale draft')
+      assert.equal(db.prepare("SELECT text FROM message WHERE id='msg-disabled-stale'").get().text, 'old disabled text')
+      assert.equal(db.prepare("SELECT draft FROM thread WHERE id='disabled-detached'").get().draft, 'keep detached draft')
+      assert.equal(db.prepare("SELECT text FROM message WHERE id='msg-disabled-detached'").get().text, 'detached period chat')
+      assert.equal(db.prepare("SELECT threadId FROM episodeStream WHERE id='s-detached'").get().threadId, null)
+      assert.deepEqual(db.prepare('SELECT messageId, stream FROM episodeInput').all().map(r => ({ ...r })), [
+        { messageId: 'message-memory-test', stream: 's-enabled' },
+      ])
+    } finally { opened.close() }
+  }
+
+  const database = openDatabase(directory)
+  const service = createMemories({ ...database, directory, enabled: () => true })
+  try {
+    assert.equal(service.setThreadMode, undefined)
+    assert.equal(service.status().historyCount, 1)
+    assert.equal(service.status().pendingCount, 1)
+    const activeTurn = service.beginTurn({ threadId: 'disabled-stale', turnId: 'turn-disabled-stale', signal: new AbortController().signal })
+    assert.ok(activeTurn, 'formerly disabled session participates once memories are enabled')
+    activeTurn.end(false)
+    const detachedTurn = service.beginTurn({ threadId: 'disabled-detached', turnId: 'turn-disabled-detached', signal: new AbortController().signal })
+    assert.ok(detachedTurn, 'formerly disabled detached session participates in subsequent turns')
+    detachedTurn.end(false)
+    service.handle({ action: 'setSettings', useMemories: false })
+    assert.equal(service.beginTurn({ threadId: uuidA, turnId: 'turn-memory-test', signal: new AbortController().signal }), undefined)
+    assert.equal(service.beginTurn({ threadId: 'disabled-stale', turnId: 'turn-disabled-stale', signal: new AbortController().signal }), undefined)
+    service.handle({ action: 'setSettings', useMemories: true })
+    const resumedTurn = service.beginTurn({ threadId: 'disabled-stale', turnId: 'turn-disabled-stale', signal: new AbortController().signal })
+    assert.ok(resumedTurn)
+    resumedTurn.end(false)
+  } finally { await service.close(); database.close() }
 })

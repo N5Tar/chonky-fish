@@ -14,7 +14,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { buildWorkWait } from '../tools/build-work-wait.mjs'
-import { buildWorkTask } from '../tools/build-work-task.mjs'
+import { buildWorkMemory } from '../tools/build-work-tools.mjs'
 import { createTurnExecutor } from '../turn-executor.js'
 import { workMemories } from '../manifest.js'
 import { openWorkspace } from '../store.js'
@@ -23,7 +23,7 @@ import { backgroundGroup, backgroundQueue } from '../background.js'
 import { evaluateWaitHealth, formatSilentHint } from '../algorithms/background.js'
 import { waitBridge } from '../wait-bridge.js'
 import { connectTool } from '../tool-socket.js'
-import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.js'
 
 async function until(test) {
   for (let n = 0; n < 300; n++) {
@@ -43,8 +43,7 @@ function fixture(t, provider = 'codex', enabled = true, memory = false) {
   const tool = buildWorkWait(root)
   if (tool) process.env.CHONKYFISH_WORK_WAIT = tool
   if (memory) {
-    buildWorkTask(root)
-    process.env.CHONKYFISH_WORK_MEMORY = join(root, EPISODES.cli)
+    process.env.CHONKYFISH_WORK_MEMORY = buildWorkMemory(root)
   }
   const codex = provider === 'codex'
   const prompts = [], children = [], requests = [], batches = []
@@ -168,8 +167,13 @@ for (const [before, after] of [[false, false], [false, true], [true, false], [tr
   test('Codex 后台命令跨记忆开关复用同一连接并只续跑一次 ' + before + ' → ' + after, async t => {
     const f = fixture(t, 'codex', true, true)
     const setMemory = useMemories => f.request('memories', { input: { action: 'setSettings', useMemories } })
+    let memoryInjected = false
     const checkMemory = async enabled => {
-      assert.equal(Boolean(f.prompts.at(-1).params.additionalContext?.fish_memory), enabled)
+      // Initial instructions enter once per CLI session when memory is active;
+      // unchanged subsequent turns reuse the session context without resending.
+      const expectInject = enabled && !memoryInjected
+      assert.equal(Boolean(f.prompts.at(-1).params.additionalContext?.fish_memory), expectInject)
+      if (enabled) memoryInjected = true
       const endpoint = f.env().CHONKYFISH_MEMORY_SOCKET
       if (!enabled && !endpoint) return
       assert.ok(endpoint)

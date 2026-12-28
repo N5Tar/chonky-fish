@@ -145,7 +145,7 @@
 .memory-steps li::marker { color: var(--cf-success); font-weight: 650; }
 
 /* Collapsible evidence & metadata */
-.memory-entry details, .memory-paging, .memory-list-message, .memory-list-note { font-size: 12px; color: var(--prefs-muted); }
+.memory-entry details, .memory-paging, .memory-list-message { font-size: 12px; color: var(--prefs-muted); }
 .memory-entry details { margin-top: 6px; }
 .memory-entry summary { cursor: pointer; width: fit-content; max-width: 100%; }
 .memory-entry summary:hover { color: var(--cf-accent); }

@@ -34,7 +34,7 @@ function MemorySettings({ status, workspace }) {
     catch { setRequestFailed(true) }
     finally { setBusy(false) }
   }
-  if (viewing && active) return <MemoryList workspace={workspace} count={status.count} back={() => setViewing(false)} />
+  if (viewing && active) return <MemoryList workspace={workspace} back={() => setViewing(false)} />
   return <div className="prefs-group memory-settings">
     <h2>{t('memories.title')}</h2>
     <p className="memory-intro">{t('memories.description')}</p>

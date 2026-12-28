@@ -13,8 +13,8 @@ import { workAutomation, workMemories } from '../manifest.js'
 import { encodeDraft } from '../algorithms/composer.js'
 import { buildWorkAgent } from '../tools/build-work-agent.mjs'
 import { buildWorkIssue } from '../tools/build-work-issue.mjs'
-import { buildWorkTask } from '../tools/build-work-task.mjs'
-import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
+import { buildWorkMemory } from '../tools/build-work-tools.mjs'
+import { DESKTOP } from '../../../../core/contracts/spec.js'
 
 async function peer() {
   const { createInterface } = await import('node:readline')
@@ -87,7 +87,8 @@ async function peer() {
         const paused = ['third', 'wake-paused', 'agent-off'].includes(body)
         const full = agy ? params.prompt.find(p => p.text?.startsWith('<fish_memory>'))?.text :
           params.additionalContext?.fish_memory?.value
-        if (body === 'first' ? !full?.includes('初始偏好') : full) process.exit(16)
+        if (body === 'first' ? !full?.includes('初始偏好') :
+          body === 'agent-on' ? !full?.includes('CHONKYFISH_MEMORY') : full) process.exit(16)
         const update = agy ? params.prompt.find(p => p.text?.startsWith('<fish_memory_update>'))?.text : injected
         if (body === 'wake-reuse' ? !update?.includes('新偏好') : update) process.exit(19)
         injected = undefined
@@ -221,8 +222,7 @@ try {
   console.log('Bounded setup retries, cancellation and single prompt delivery passed')
   process.env.CHONKYFISH_WORK_AGENT = buildWorkAgent(root)
   process.env.CHONKYFISH_WORK_ISSUE = buildWorkIssue(root)
-  buildWorkTask(root)
-  process.env.CHONKYFISH_WORK_MEMORY = join(root, EPISODES.cli)
+  process.env.CHONKYFISH_WORK_MEMORY = buildWorkMemory(root)
   for (const tool of ['visual', 'browser']) {
     const path = join(root, DESKTOP.files[tool === 'visual' ? 'workVisual' : 'workBrowser'])
     writeFileSync(path, '')

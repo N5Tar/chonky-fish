@@ -8,7 +8,7 @@
     projects: [{ id: 'p', name: '项目', path: '/tmp/memory-ui' }],
     providers: { codex: { driver: 'codex', enabled: true, available: true, name: 'Codex', models: [{ id: 'gpt-5' }] } },
     memoryStatus: { enabled: true, useMemories: true, running: false, count: 12, lastError: '', pendingCount: 7, historyCount: 3 },
-    threads: [{ id: 'a', projectId: 'p', title: '记忆测试', provider: 'codex', status: 'completed', memoryMode: 'enabled', draft: '',
+    threads: [{ id: 'a', projectId: 'p', title: '记忆测试', provider: 'codex', status: 'completed', draft: '',
       messages: [
         { id: 'q', role: 'user', text: '请继续' },
         { id: 'answer', role: 'assistant', turnId: 'turn', completedAt: '2026-12-21T10:30:00Z', text: '已参考历史记忆。',
@@ -21,7 +21,7 @@
   }
   function answerOthers() {
     for (const msg of [...window.calls]) {
-      if (msg.type === 'memories' || msg.type === 'setThreadMemoryMode') continue
+      if (msg.type === 'memories') continue
       const index = window.calls.indexOf(msg)
       if (index >= 0) window.calls.splice(index, 1)
       seen.push(msg)
@@ -100,12 +100,31 @@
   await listChunk(undefined, [{ ...user, id: 'one' }], 1)
   await listChunk(1, [{ ...user, id: 'two', sourceRole: 'assistant', body: '采用蓝色', confirmation: '可以' },
     ...Array.from({ length: 10 }, (_, i) => ({ ...user, id: String(i), sourceRole: 'assistant', kind: 'result' }))], null)
-  check(document.querySelectorAll('.memory-entry').length === 12 && find('.memory-entry p').textContent === user.body,
-    'expected both chunks with literal text')
+  check(document.querySelectorAll('.memory-entry').length === 12 && find('.memory-entry p').textContent === user.body &&
+    !find('.memory-list-note'), 'expected both chunks with literal text and no mismatch warning')
   await click('.memory-sources [data-source=confirmed]')
   check(document.querySelectorAll('.memory-entry').length === 1 && find('.memory-entry blockquote')?.textContent.includes('可以'),
     'user confirmation missing from filtered results')
   check(!window.calls.some(m => m.type === 'memories'), 'filtering reloaded from disk')
+  await updateMemory({ count: 13 })
+  check(document.querySelectorAll('.memory-entry').length === 1 && !find('.memory-list-note'),
+    'count addition while viewing must not show a mismatch warning')
+  await click('.memory-toolbar .cf-btn')
+  await listChunk(undefined, [], null)
+  check(find('.memory-list-message')?.textContent === '还没有保存的记忆' && !find('.memory-list-note'),
+    'refresh empty state missing')
+  await click('.memory-toolbar .cf-btn')
+  const failIndex = window.calls.findIndex(m => m.type === 'memories' && m.input.action === 'list')
+  check(failIndex >= 0, 'missing list refresh request')
+  const [failMsg] = window.calls.splice(failIndex, 1)
+  window.receiveWork({ requestId: failMsg.requestId, ok: false, error: '读取失败' })
+  await settle()
+  check(find('.memory-list-message')?.textContent === '读取记忆失败，请刷新重试。' && !find('.memory-list-note'),
+    'refresh error state missing')
+  await click('.memory-toolbar .cf-btn')
+  await listChunk(undefined, [{ ...user, id: 'fresh' }], null)
+  check(document.querySelectorAll('.memory-entry').length === 1 && !find('.memory-list-note'),
+    'list must render loaded items regardless of status.count')
   await click('.memory-toolbar .tool-icon')
   check(!find('.memory-entry'), 'retained records on return')
   await click('.memory-toggle input')
@@ -115,10 +134,10 @@
   await click('.memory-toggle input')
   await respondMemory('setSettings')
   check(state.memoryStatus.useMemories && find('.memory-toggle input').checked, 'enable failed')
-  await updateMemory({ count: 13, enabled: false })
+  await updateMemory({ count: 14, enabled: false })
   check(find(history).disabled, 'history import enabled with plugin off')
   await updateMemory({ enabled: true })
-  check(find('.memory-plugin-state').textContent.includes('13'), 'no live count update')
+  check(find('.memory-plugin-state').textContent.includes('14'), 'no live count update')
   await click(history)
   const help = find('#memoryHistoryHelp')?.textContent
   check(['所有项目', '3', '逐个', '你的消息', '最终回复', '记忆整理模型', '暂停记忆'].every(text => help?.includes(text)),
@@ -158,22 +177,19 @@
       [document.documentElement.lang, find('[data-setting="memories"]')?.textContent, find('.memory-settings > h2')?.textContent,
         find('.memory-toggle')?.textContent].join(' / '))
 
-  // The per-thread switch is independent of the global switch.
+  // Per-thread memory toggle is removed; the rest of the details panel remains usable.
   find('#closeSettings').click()
   await settle()
   if (!find('.dt-card')) await click('#toggleDetails')
-  const memorySwitch = find('.dt-memory-toggle input')
-  check(memorySwitch, 'per-thread memory switch missing')
-  memorySwitch.click()
-  await settle()
-  const mode = window.calls.find(msg => msg.type === 'setThreadMemoryMode')
-  check(mode?.threadId === 'a' && mode.mode === 'disabled', 'wrong per-thread command')
-  window.calls.splice(window.calls.indexOf(mode), 1)
-  state.threads[0].memoryMode = 'disabled'
-  state.revision++
-  reply(mode)
-  await settle()
-  check(!find('.dt-memory-toggle input').checked, 'per-thread setting did not update')
+  check(!!find('.dt-card'), 'details panel missing')
+  check(!find('.dt-memory-section') && !find('.dt-memory-toggle') && !find('.dt-memory-toggle input'),
+    'per-thread memory UI must be removed')
+  check(!find('.dt-card').textContent.includes('参与记忆读写') &&
+    !find('.dt-card').textContent.includes('Include in memory read and write'),
+    'per-thread memory copy must be removed')
+  check(!window.calls.some(msg => msg.type === 'setThreadMemoryMode') &&
+    !seen.some(msg => msg.type === 'setThreadMemoryMode'),
+    'retired setThreadMemoryMode IPC must not be sent')
   return true
 
 })()

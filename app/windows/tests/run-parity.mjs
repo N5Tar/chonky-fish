@@ -13,7 +13,7 @@ import { buildWorkPage } from '../../desktop/ui/work/build.mjs'
 import { buildWelcome } from '../../desktop/ui/welcome/build.mjs'
 import { buildWindowsWorkPage } from '../build-work.mjs'
 import { buildWorkAgent } from '../../desktop/work/tools/build-work-agent.mjs'
-import { buildWorkTask, buildWorkPanel } from '../../desktop/work/tools/build-work-task.mjs'
+import { buildWorkMemory, buildWorkPanel } from '../../desktop/work/tools/build-work-tools.mjs'
 import { shellInstructions } from '../../desktop/work/tool-socket.js'
 
 // Every desktop plugin needs an explicit Windows status, including omissions.
@@ -86,22 +86,18 @@ try {
 
   const taskDir = join(root, 'task')
   mkdirSync(taskDir)
-  const taskPath = buildWorkTask(taskDir)
-  const envPath = join(taskDir, DESKTOP.files.workEnv)
-  assert.match(execFileSync(process.execPath, [envPath, 'guide'], { encoding:'utf8' }), /install gh/)
-  assert.equal(taskPath, join(taskDir, DESKTOP.files.workTask))
-  if (process.platform !== 'win32') assert.ok(statSync(taskPath).mode & 0o111, 'FishTask must be executable in the app bundle')
-  assert.match(execFileSync(process.execPath, [taskPath, 'help'], { encoding: 'utf8' }), /list[\s\S]*read[\s\S]*create[\s\S]*comment[\s\S]*report/)
+  const builtMemoryPath = buildWorkMemory(taskDir)
+  assert.equal(builtMemoryPath, join(taskDir, EPISODES.cli))
   const macNative = readFileSync(new URL('../../macos/Sources/Pet/WorkWindow.m', import.meta.url), 'utf8')
   const winNative = readFileSync(new URL('../native/Workspace.cs', import.meta.url), 'utf8')
   const macHost = readFileSync(new URL('../../macos/Sources/Pet/WorkHostProcess.m', import.meta.url), 'utf8')
-  assert.match(macBuild, /buildWorkTask\(macos\)/)
-  assert.match(winBuild, /buildWorkTask/)
-  assert.match(macNative, /CHONKYFISH_PLUGIN_WORK_TASKS/)
-  assert.match(winNative, /"tasks" => grants\.Contains\("work\.tasks"\)/)
-  assert.match(macHost, /CHONKYFISH_WORK_TASK_TOOL/)
-  assert.match(macHost, /parent\[@"GITHUB_TOKEN"\]/)
-  console.log('PASS FishTask 工具构建、双端授权门禁及宿主侧凭据边界')
+  assert.match(macBuild, /buildWorkMemory\(macos\)/)
+  assert.match(winBuild, /buildWorkMemory,/)
+  assert.doesNotMatch(macBuild + winBuild + macNative + winNative + macHost, /work\.tasks|WORK_TASKS|WORK_TASK_TOOL|buildWorkTask|GITHUB_TOKEN|FishTask|FishEnv/)
+  assert.ok(!workPlugins.some(item => item.id === 'work.tasks'))
+  assert.ok(!windowsWorkPlugins.some(item => item.id === 'work.tasks'))
+  assert.ok(!windowsPlugins.some(item => item.id === 'work.tasks'))
+  console.log('PASS work.tasks 已从双端插件登记、构建、原生桥与环境变量边界退役')
 
   const panelPath = buildWorkPanel(taskDir)
   assert.equal(panelPath, join(taskDir, DESKTOP.files.workPanel))
@@ -143,6 +139,8 @@ try {
   assert.match(macNative, /CHONKYFISH_PLUGIN_WORK_MEMORIES/)
   assert.match(winHost, /includes\('work\.memories'\)[\s\S]*CHONKYFISH_WORK_MEMORY = tool/)
   assert.match(winNative, /"memories" => [^\n]+grants\.Contains\("work\.memories"\)/)
+  assert.doesNotMatch(macNative + winNative + readFileSync(new URL('../../desktop/work/commands.js', import.meta.url), 'utf8'),
+    /setThreadMemoryMode|ValidThreadMemoryMode/)
   assert.equal(workPlugins.find(item => item.id === 'work.memories').defaultEnabled, true)
   console.log('PASS FishMemory 共享工具契约、默认启用与双端授权')
 

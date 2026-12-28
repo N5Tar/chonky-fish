@@ -178,7 +178,7 @@ function Records({ items }) {
 }
 
 // Read only on demand. Transport chunks are independent of local filtering and pagination.
-export function MemoryList({ workspace, count, back }) {
+export function MemoryList({ workspace, back }) {
   useLocale()
   const [revision, refresh] = useState(0)
   const [items, setItems] = useState(null)
@@ -208,10 +208,7 @@ export function MemoryList({ workspace, count, back }) {
     </div>
     {!items
       ? <div className="memory-list-message" role="status">{label(items === null ? 'loading' : 'error')}</div>
-      : <>
-        {count !== items.length && <div className="memory-list-note" role="status">{label('changed')}</div>}
-        {items.length > 0 ? <Records items={items} />
-          : <div className="memory-list-message" role="status">{label('empty')}</div>}
-      </>}
+      : items.length > 0 ? <Records items={items} />
+        : <div className="memory-list-message" role="status">{label('empty')}</div>}
   </div>
 }

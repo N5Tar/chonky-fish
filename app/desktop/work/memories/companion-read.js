@@ -16,7 +16,7 @@ export function workSources(db, projectId = null) {
     WHERE (? IS NULL OR id=?) AND (SELECT useMemories FROM settings)=1 ORDER BY id`).all(projectId, projectId)
   const streams = db.prepare(`SELECT s.id, t.projectId, p.name AS project, p.scratch, t.id AS threadId, t.title AS thread FROM episodeStream s
     JOIN thread t ON t.id=s.threadId JOIN project p ON p.id=t.projectId
-    WHERE t.memoryMode='enabled' AND (? IS NULL OR t.projectId=?)
+    WHERE (? IS NULL OR t.projectId=?)
     AND (SELECT useMemories FROM settings)=1 ORDER BY t.updatedAt DESC, t.id`).all(projectId, projectId)
   return [...streams, ...projects.map(row => ({ ...row, id: projectResidentId(row.projectId) }))]
 }

@@ -56,8 +56,8 @@ async function bridgeFixture(t, agent, { forked = false } = {}) {
   const now = new Date().toISOString()
   db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)')
     .run('agent-project', 'Agent project', root, 'agent-device', 'agent-inode')
-  db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,turnId,memoryMode)
-    VALUES(?,?,?,?,?,?,'enabled')`).run(sourceThreadId, 'agent-project', 'codex', '', now, turnId)
+  db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,turnId)
+    VALUES(?,?,?,?,?,?)`).run(sourceThreadId, 'agent-project', 'codex', '', now, turnId)
   db.prepare(`INSERT INTO turn(id,threadId,inputId,provider,status,error,updatedAt,startedAt,selectedModel,selectedEffort)
     VALUES(?,?,?,'codex','background','',?,?,?,?)`).run(turnId, threadId, 'agent-input', now, now, 'gpt-5.4', 'high')
   const transaction = callback => database.transaction(callback)
@@ -68,8 +68,8 @@ async function bridgeFixture(t, agent, { forked = false } = {}) {
     const forkId = '8f11d1b4-1b72-4ac0-8d9d-bccb7cd403b6'
     const childId = 'agt_' + '1'.repeat(32)
     const messageId = 'c31bde7f-10d0-4f9c-a5c7-e96673e331f1'
-    db.prepare(`INSERT INTO thread(id,projectId,provider,instanceId,model,effort,draft,updatedAt,turnId,memoryMode)
-      VALUES(?,?,?,?,?,?,?,?,?,'enabled')`).run(forkId, 'agent-project', 'codex', 'codex', 'gpt-5.4', 'high', '', now, turnId)
+    db.prepare(`INSERT INTO thread(id,projectId,provider,instanceId,model,effort,draft,updatedAt,turnId)
+      VALUES(?,?,?,?,?,?,?,?,?)`).run(forkId, 'agent-project', 'codex', 'codex', 'gpt-5.4', 'high', '', now, turnId)
     db.prepare('INSERT INTO threadFork(threadId,sourceThreadId,rootThreadId,turnId) VALUES(?,?,?,?)').run(forkId, sourceThreadId, sourceThreadId, turnId)
     db.prepare('INSERT INTO forkHistory(threadId,turnId) VALUES(?,?)').run(forkId, turnId)
     db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,'agent','Ancestor child','', 'completed')")

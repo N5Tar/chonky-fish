@@ -1,6 +1,7 @@
 import { EPISODES as limits } from '../../contracts/spec.js'
 import { rankEpisodes } from './algorithms/episode-search.js'
 import { requireEpisode, validateEpisodeFields } from './episodes.js'
+import { validateResidentEvidence } from './resident.js'
 
 const span = (description, maxLength = limits.maxField) => ({ type: 'string', description, maxLength })
 const list = (description, maxItems = limits.maxConditions) => ({
@@ -196,13 +197,13 @@ function extractedResident(item, messages, safeText) {
   requireEpisode(['add', 'update', 'remove'].includes(op), 'INVALID_RESIDENT')
   requireEpisode(Array.isArray(item.evidence) && item.evidence.length >= 1 && item.evidence.length <= limits.maxResidentEvidence, 'EPISODE_QUOTE')
   const hasRoles = messages.some(m => m.role)
-  const evidence = item.evidence.map(ev => {
+  const evidence = validateResidentEvidence(item.evidence.map(ev => {
     const source = Number.isSafeInteger(ev?.line) && messages[ev.line - 1]
     requireEpisode(source, 'EPISODE_LINE')
-    const q = typeof ev.quote === 'string' ? ev.quote.trim() : ''
-    requireEpisode(q && q.length <= limits.maxQuote && source.text.includes(q), 'EPISODE_QUOTE')
-    return { sourceId: source.sourceId, ...(source.role && { role: source.role }), quote: q }
-  })
+    const rawQuote = typeof ev.quote === 'string' ? ev.quote.trim() : ''
+    requireEpisode(rawQuote && rawQuote.length <= limits.maxQuote && source.text.includes(rawQuote), 'EPISODE_QUOTE')
+    return { sourceId: source.sourceId, ...(source.role && { role: source.role }), quote: rawQuote.replace(/\r\n?/g, '\n') }
+  }))
   // Unconfirmed assistant proposals cannot establish preferences or delete rules.
   if (hasRoles && (op === 'remove' || item.zone === 'preferences') && !evidence.some(ev => ev.role === 'user')) {
     return null

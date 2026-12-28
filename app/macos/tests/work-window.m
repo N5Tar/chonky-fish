@@ -557,7 +557,7 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK(worker.standardInput != pet.standardInput && worker.standardOutput != pet.standardOutput);
     CHECK(!worker.environment[@"COMPANION_TEST_ONLY"] && [worker.environment[@"PATH"] isEqual:@"/usr/bin:/bin"]);
     CHECK([worker.environment[@"CODEX_HOME"] isEqual:[worker.environment[@"HOME"] stringByAppendingPathComponent:@"custom-codex"]]);
-    CHECK([worker.environment[@"CHONKYFISH_WORK_PLUGINS"] isEqual:@"work.workspace,work.visual,work.inspector,work.files,work.browser,work.browser.automation,work.background,work.usage,work.codex,work.agy,work.dsh,work.grok,work.cursor,work.attachments,work.dictation,work.details,work.terminal,work.issues,work.tasks"]);
+    CHECK([worker.environment[@"CHONKYFISH_WORK_PLUGINS"] isEqual:@"work.workspace,work.memories,work.visual,work.inspector,work.files,work.browser,work.browser.automation,work.background,work.usage,work.codex,work.agy,work.dsh,work.grok,work.cursor,work.attachments,work.dictation,work.details,work.terminal,work.issues"]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_BROWSER"] hasSuffix:@"/" CHONKYFISH_WORK_BROWSER_TOOL]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_VISUAL"] hasSuffix:@"/" CHONKYFISH_WORK_VISUAL_TOOL]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_ISSUE"] hasSuffix:@"/" CHONKYFISH_WORK_ISSUE_TOOL]);
@@ -584,9 +584,11 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK([response[@"ok"] boolValue] && [response[@"state"][@"locale"] isEqual:@"system"] && [response[@"state"][@"resolvedLocale"] isEqual:@"zh-CN"]);
     NSUInteger memoryPrompts = prompts;
     response = request(work,@{@"type":@"memories", @"input":@{@"action":@"status"}});
-    CHECK([response[@"ok"] boolValue] && ![response[@"data"][@"enabled"] boolValue] && prompts == memoryPrompts);
+    CHECK([response[@"ok"] boolValue] && [response[@"data"][@"enabled"] boolValue] && prompts == memoryPrompts);
     response = request(work,@{@"type":@"memories", @"input":@{@"action":@"reset"}});
-    CHECK(![response[@"ok"] boolValue] && prompts == memoryPrompts);
+    CHECK(![response[@"ok"] boolValue] && [response[@"cancelled"] boolValue] && prompts == memoryPrompts + 1);
+    response = request(work,@{@"type":@"setThreadMemoryMode", @"threadId":NSUUID.UUID.UUIDString.lowercaseString, @"mode":@"disabled"});
+    CHECK([response[@"ok"] isEqual:@NO] && [response[@"error"] isEqual:@"工作台请求无效。"] && prompts == memoryPrompts + 1);
     testWindowKey = NO;
     response = request(work,@{@"type":@"refreshModels"});
     CHECK([response[@"ok"] boolValue] && ![response[@"state"][@"threads"] count]);
@@ -946,7 +948,7 @@ static int runBridge(BOOL muted) {
     NSTask *worker = [CurrentWork.host valueForKey:@"task"];
     CHECK([worker.environment[@"CHONKYFISH_WORK_MUTE"] boolValue] == muted);
     CHECK(!worker.environment[@"FIXTURE_MODE"] && !worker.environment[@"COMPANION_TEST_ONLY"]);
-    CHECK([worker.environment[@"CHONKYFISH_WORK_PLUGINS"] isEqual:@"work.workspace,work.memories,work.visual,work.inspector,work.files,work.browser,work.browser.automation,work.background,work.usage,work.codex,work.agy,work.dsh,work.grok,work.cursor,work.notice,work.attachments,work.dictation,work.details,work.terminal,work.issues,work.tasks"]);
+    CHECK([worker.environment[@"CHONKYFISH_WORK_PLUGINS"] isEqual:@"work.workspace,work.memories,work.visual,work.inspector,work.files,work.browser,work.browser.automation,work.background,work.usage,work.codex,work.agy,work.dsh,work.grok,work.cursor,work.notice,work.attachments,work.dictation,work.details,work.terminal,work.issues"]);
 
     __block NSUInteger count = 0;
     __block WorkNoticeKind received;
@@ -1246,6 +1248,8 @@ static int runMemories(void) {
     NSUInteger baseline = prompts;
     response = request(web,@{@"type":@"memories", @"input":@{@"action":@"reset"}, @"nativeConfirmedReset":@YES});
     CHECK(![response[@"ok"] boolValue] && prompts == baseline);
+    response = request(web,@{@"type":@"setThreadMemoryMode", @"threadId":NSUUID.UUID.UUIDString.lowercaseString, @"mode":@"disabled"});
+    CHECK([response[@"ok"] isEqual:@NO] && [response[@"error"] isEqual:@"工作台请求无效。"] && prompts == baseline);
     confirm = NO;
     response = request(web,@{@"type":@"memories", @"input":@{@"action":@"reset"}});
     CHECK(prompts == baseline + 1 && [promptTitle isEqual:@"重置全部工作台记忆？"] &&

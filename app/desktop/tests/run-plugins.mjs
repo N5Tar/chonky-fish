@@ -126,6 +126,7 @@ async function verifyWorkGrants() {
   const issues = { ...byId('work.issues'), start() {} }
   assert.deepEqual(issues.requires, [owner])
   assert.deepEqual(issues.permissions, ['work.issues'])
+  let issuesGrant
   for (const patch of [{}, { [issues.id]: false }, { [owner]: false }]) {
     writeFileSync(file, JSON.stringify({ schema: DESKTOP.plugins.preIssuesSchema, revision: 'previous',
       selection: { ...original.selection, ...patch } }))
@@ -133,6 +134,7 @@ async function verifyWorkGrants() {
     host = await launch(entries)
     assert.equal(active(host, issues.id), active(host, owner) && patch[issues.id] !== false)
     if (active(host, issues.id)) {
+      issuesGrant = JSON.parse(readFileSync(file, 'utf8')).selection[issues.id]
       const granted = reader(entries, [...ids, issues.id])
       assert.ok(granted(issues))
       set(host, issues.id, false)
@@ -196,20 +198,26 @@ async function verifyWorkGrants() {
     assert.equal(JSON.parse(readFileSync(file, 'utf8')).schema, DESKTOP.plugins.schema)
     await host.close()
   }
-  const taskHub = { ...byId('work.tasks'), start() {} }
-  assert.equal(taskHub.defaultWith, owner)
-  for (const patch of [{}, { [taskHub.id]: false }, { [owner]: false }, { [browser]: false }]) {
-    writeFileSync(file, JSON.stringify({ schema: DESKTOP.plugins.preTasksSchema, revision: 'schema-13',
-      selection: { ...original.selection, ...patch } }))
-    host = await launch([...definitions, taskHub])
-    assert.equal(active(host, taskHub.id), active(host, owner) && patch[taskHub.id] !== false)
-    assert.equal(active(host, browser), active(host, owner) && patch[browser] !== false)
-    const upgraded = JSON.parse(readFileSync(file, 'utf8'))
-    assert.equal(upgraded.schema, DESKTOP.plugins.schema)
-    assert.equal(upgraded.selection[taskHub.id] === false, patch[taskHub.id] === false)
-    assert.equal(typeof upgraded.selection[taskHub.id] === 'string', active(host, taskHub.id))
-    assert.equal(upgraded.selection[browser] === false, patch[browser] === false)
-    await host.close()
+  assert.equal(byId('work.tasks'), undefined)
+  for (const schema of [DESKTOP.plugins.preTasksSchema, DESKTOP.plugins.schema]) {
+    for (const value of ['b'.repeat(64), false]) {
+      writeFileSync(file, JSON.stringify({ schema, revision: 'retire-tasks-' + schema,
+        selection: { ...original.selection, [issues.id]: issuesGrant, 'work.tasks': value } }))
+      host = await launch([...definitions, episodes, issues])
+      assert.equal(active(host, owner), true)
+      assert.equal(active(host, issues.id), true)
+      assert.equal(active(host, browser), true)
+      const upgraded = JSON.parse(readFileSync(file, 'utf8'))
+      assert.equal(upgraded.schema, DESKTOP.plugins.schema)
+      assert.equal(Object.hasOwn(upgraded.selection, 'work.tasks'), false)
+      assert.equal(upgraded.selection[owner], original.selection[owner])
+      assert.equal(upgraded.selection[issues.id], issuesGrant)
+      await host.close()
+      host = await launch([...definitions, episodes, issues])
+      assert.equal(host.catalog.revision, upgraded.revision)
+      assert.equal(Object.hasOwn(JSON.parse(readFileSync(file, 'utf8')).selection, 'work.tasks'), false)
+      await host.close()
+    }
   }
   const usage = { ...byId('work.usage'), start() {} }
   for (const patch of [{}, { [usage.id]: false }, { [owner]: false }]) {

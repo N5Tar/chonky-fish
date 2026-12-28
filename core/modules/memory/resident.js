@@ -5,6 +5,9 @@ import { residentEntryKey } from './algorithms/resident-format.js'
 const RESIDENT_ZONES = new Set(EPISODES.residentZones)
 const clean = (s, limit) => typeof s === 'string' && s.length > 0 && s.length <= limit &&
   s === s.trim() && !/[\u0000-\u001f\u007f]/u.test(s)
+// Quotes live in JSON (not line-delimited frontmatter) and routinely span lines or contain tabs.
+const cleanQuote = (s, limit) => typeof s === 'string' && s.length > 0 && s.length <= limit &&
+  s === s.trim() && !/[\u0000-\u0008\u000b-\u001f\u007f]/u.test(s)
 
 export function emptyResident() {
   return { version: EPISODES.version, revision: 0, preferences: [], pitfalls: [], workflows: [] }
@@ -13,7 +16,7 @@ export function emptyResident() {
 export function validateResidentEvidence(list) {
   requireEpisode(Array.isArray(list) && list.length > 0 && list.length <= EPISODES.maxResidentEvidence, 'INVALID_RESIDENT')
   return list.map(item => {
-    requireEpisode(item && clean(item.quote, EPISODES.maxQuote), 'INVALID_RESIDENT')
+    requireEpisode(item && cleanQuote(item.quote, EPISODES.maxQuote), 'INVALID_RESIDENT')
     const out = { quote: item.quote }
     if (item.sourceId !== undefined) {
       requireEpisode(isEpisodeId(item.sourceId), 'INVALID_RESIDENT')

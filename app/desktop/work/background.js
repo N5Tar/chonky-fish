@@ -95,13 +95,13 @@ export function backgroundGroup(changed) {
 
 // Delivery is serialized with user prompts. A completion arriving while a
 // different turn is active stays here until that turn has settled.
-export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onDiscard, onWakeTurn }) {
+export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onDiscard }) {
   const waiting = new Map()
   const finishedTurns = new Set()
   function rememberFinished(turnId) {
     if (finishedTurns.has(turnId)) return false
     finishedTurns.add(turnId)
-    if (finishedTurns.size > DESKTOP.work.tasks.maxSettledTurns) finishedTurns.delete(finishedTurns.values().next().value)
+    if (finishedTurns.size > limits.maxSettledTurns) finishedTurns.delete(finishedTurns.values().next().value)
     return true
   }
   let closed = false, scheduled
@@ -159,7 +159,6 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
                 inputId: randomUUID(), draft: continuation(results, limits),
               }, true, source.identity)
               if (!wake?.turnId || typeof wake.afterCommit !== 'function') throw new Error()
-              onWakeTurn?.({ threadId:id,fromTurnIds:tasks.map(task=>task.turnId),toTurnId:wake.turnId })
               return wake
             })
             for (const task of tasks) task.settlementTurnId = next.turnId
@@ -193,12 +192,6 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
     waiting.set(task.turnId, task)
     group.verify?.()
     return true
-  }
-  function recordSettlement(threadId, turnId, finalAnswer) {
-    for (const task of forThread(threadId)) {
-      task.settlementTurnId = turnId
-      task.finalAnswer = finalAnswer
-    }
   }
   function stop({ threadId, turnId }) {
     const tasks = forThread(threadId)
@@ -239,6 +232,6 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
       finish(task, 'cancelled')
     }
   }
-  return { retain, recordSettlement, schedule, stop, discard, snapshot, shutdown, has: id => waiting.has(id),
+  return { retain, schedule, stop, discard, snapshot, shutdown, has: id => waiting.has(id),
     thread: forThread }
 }

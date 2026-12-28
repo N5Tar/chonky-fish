@@ -55,6 +55,8 @@ export const EPISODES = Object.freeze({
   residentZones: Object.freeze(['preferences', 'pitfalls', 'workflows']),
   maxResidentChars: 4000, maxResidentItemsPerZone: 24, maxResidentRule: 240,
   maxResidentSteps: 8, maxResidentEvidence: 3,
+  // One JSON document holds all three zones, including evidence and JSON escapes for 72 full entries.
+  maxResidentBytes: 2 * 1024 * 1024,
   history: 2, maxBytes: 32_768, maxField: 64, maxBody: 600, shortId: 12, busyMs: 3000,
   maxQuery: 120, maxResults: 3,
   workTool: 'work_memory_search', searchTool: 'memory_search',
@@ -266,8 +268,6 @@ export const DESKTOP = Object.freeze({
     workWait: 'FishWait', waitTempPrefix: 'fish-wait-', waitSocket: 'wait.sock',
     workIssue: 'FishIssue', issueTempPrefix: 'fish-issue-', issueSocket: 'i.sock',
     workPanel: 'FishPanel', panelTempPrefix: 'fish-panel-', panelSocket: 'panel.sock',
-    workEnv: 'FishEnv',
-    workTask: 'FishTask', taskTempPrefix: 'fish-task-', taskSocket: 'task.sock',
     browserTempPrefix: 'fish-browser-',
     browserSocket: 'control.sock',
     visualTempPrefix: 'fish-visual-',
@@ -307,25 +307,9 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 46,
+    schema: 48,
     settledRetention: Object.freeze({
       defaultDays: 30, disabledValue: 0, minDays: 1, maxDays: 3650, intervalMs: 3_600_000,
-    }),
-    tasks: Object.freeze({
-      environment: Object.freeze({
-        pollMs: 3000, timeoutMs: 120000, download: 'https://cli.github.com/',
-        winget: 'Microsoft/WindowsApps/winget.exe',
-        installArgs: Object.freeze(['install','--id','GitHub.cli','--exact','--source','winget']),
-      }),
-      statuses: Object.freeze(['inbox', 'running', 'needs_human', 'in_review', 'done', 'failed']),
-      remoteStates: Object.freeze(['open', 'closed']),
-      commentRoles: Object.freeze(['agent', 'human']),
-      commentSyncStates: Object.freeze(['synced', 'pending', 'failed']),
-      defaultConcurrency: 1, pollIntervalMs: 60_000, signatureVersion: 1,
-      maxSettledTurns: 2048,
-      maxTitleChars: 512, maxBodyChars: 65_536, maxCommentChars: 32_768,
-      maxAuthorChars: 128, maxIdChars: 256, maxUrlChars: 2048,
-      maxChanges: 500, maxCommentsPerTask: 500, maxPages: 10, requestTimeoutMs: 15_000,
     }),
     crossAgents: Object.freeze({
       maxRoles: 8,
@@ -364,7 +348,7 @@ export const DESKTOP = Object.freeze({
     providerSettings: Object.freeze({ instances: 10, variables: 64, name: 64, variableChars: 8192, args: 4096,
       authMs: 180000, refreshMs: 60000, minCheckSeconds: 60, maxCheckSeconds: 86400, accent: '#5377de' }),
     background: Object.freeze({ maxTasks: 20, previewChars: 160, tailChars: 4096, commandChars: 8192,
-      maxFrameBytes: 65536, maxContinuationChars: 16384, maxPages: 50, stopTimeoutMs: 10000,
+      maxFrameBytes: 65536, maxContinuationChars: 16384, maxPages: 50, stopTimeoutMs: 10000, maxSettledTurns: 2048,
       postExitDrainMs: 800, heartbeatIntervalMs: 15000, heartbeatTimeoutMs: 60000, silentWarnMs: 60000,
       acpCommandIdleMs: 1800000, acpReplyIdleMs: 120000, acpSettleMs: 3000 }),
     details: Object.freeze({
@@ -533,7 +517,7 @@ export const DESKTOP = Object.freeze({
     preMcpSchema: 11,
     preIssuesSchema: 10,
     preCleanupSchema: 9,
-    retiredIds: Object.freeze(['work.computer']),
+    retiredIds: Object.freeze(['work.computer', 'work.tasks']),
     preBackgroundSchema: 8,
     preProvidersSchema: 7,
     preUsageSchema: 6,

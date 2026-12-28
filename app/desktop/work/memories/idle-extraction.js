@@ -23,7 +23,7 @@ export function idleExtraction({ db, active, enqueue, onError }) {
       timers.delete(stream)
       try {
         if (active() && !busy.get(threadId)) enqueue(threadId, stream)
-      } catch { onError(stream) }
+      } catch (error) { onError(stream, error) }
     }, ms)
     timer.unref()
     timers.set(stream, timer)
@@ -31,8 +31,8 @@ export function idleExtraction({ db, active, enqueue, onError }) {
   function restore() {
     if (!active()) return
     const rows = db.prepare(`SELECT s.id,s.threadId, (SELECT max(updatedAt) FROM turn WHERE threadId=s.threadId) updatedAt
-      FROM episodeStream s JOIN thread h ON h.id=s.threadId
-      WHERE h.memoryMode='enabled' AND EXISTS(SELECT 1 FROM episodeInput WHERE stream=s.id)`).all()
+      FROM episodeStream s
+      WHERE s.threadId IS NOT NULL AND EXISTS(SELECT 1 FROM episodeInput WHERE stream=s.id)`).all()
     for (const row of rows) schedule(row.threadId, row.id, remainingIdleMs(row.updatedAt, Date.now(), delay))
   }
   return { schedule, restore, cancel, clear }

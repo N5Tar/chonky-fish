@@ -354,9 +354,6 @@ export async function agy(rpc) {
   if (!native && rpc.options.panelInstructions) {
     blocks.fish_panel = rpc.options.panelInstructions
   }
-  if (!native && rpc.options.taskInstructions) {
-    blocks.fish_tasks = rpc.options.taskInstructions
-  }
   if (!native && (newUnderlyingSession || memory.injectMemory) && memory.memoryInstructions) {
     blocks.fish_memory = memory.memoryInstructions
   }

@@ -11,7 +11,6 @@ import { stepContent } from './algorithms/step.js'
 import { followUps } from './follow-ups.js'
 import { backgroundGroup, backgroundQueue } from './background.js'
 import { recordAgents } from './agent-threads.js'
-import { finalAnswer } from './tasks/algorithms/final-answer.js'
 
 const limits = DESKTOP.work
 const terminal = new Set(['completed', 'cancelled', 'failed', 'unknown'])
@@ -19,8 +18,7 @@ export const titleOf = draft => Array.from(draftSummary(draft).split(/\r?\n/, 1)
 
 // Only the current, live driver can attach a callback to a persisted pending item.
 // Replies and cancellation are dispatched after COMMIT, never while rolling back.
-export function timeline({ db, transaction, available, runner, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories,
-  onTurnSettled, onTurnWaiting, onTurnResumed, onWakeTurn, taskContext, taskCommand, taskInstructions = '' }) {
+export function timeline({ db, transaction, available, runner, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories }) {
   const live = new Map()
   const follow = followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue })
   const message = db.prepare('INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,?,?,?,?)')
@@ -30,10 +28,9 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
   const setStatus = db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?')
   const background = backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus,
     onDiscard: turnId => memories?.discardTurn(turnId),
-    onFinish(task, status) {
+    onFinish(task) {
       memories?.onTurnSettled(task.threadId)
-      return onTurnSettled?.({threadId:task.threadId,turnId:task.settlementTurnId || task.turnId,status,finalAnswer:task.finalAnswer})
-    }, onWakeTurn })
+    } })
   const pending = db.prepare('SELECT 1 FROM pending WHERE turnId=? LIMIT 1')
   const running = turnId => pending.get(turnId) ? 'waiting' : 'running'
   // The system marker separates pre-v4, view-only history from local CLI work.
@@ -374,8 +371,7 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
       })
       questions.set(id, { ...pending, resolve: promise.resolve })
       if (first) notice('needs_attention')
-      onTurnWaiting?.({threadId,turnId})
-      return promise.promise.finally(() => onTurnResumed?.({threadId,turnId}))
+      return promise.promise
     }
     const abandon = () => {
       for (const item of questions.values()) item.resolve(undefined)
@@ -406,7 +402,6 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
             provider: task.instanceId, projectId: task.projectId, signal,
           }).catch(() => {})
         }
-        let taskCtx = taskContext?.({ threadId,turnId,projectId:task.projectId,cwd:project.path,signal,wake:task.wake }) ?? null
         const native = isNativeCommand(text)
         if (!native) memory = memories?.beginTurn({ threadId, turnId, signal })
         result = await runner.run({
@@ -427,15 +422,8 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
               workbenchChars=workbenchChars+excluded.workbenchChars, otherChars=otherChars+excluded.otherChars`)
               .run(turnId, task.projectId, residentChars, memoryToolChars, workbenchChars, otherChars))
           },
-          taskContext: taskCtx,
           ...(workspaces.details?.command && { panelCommand: (command, args) =>
             workspaces.details.command({ threadId, projectId: task.projectId, cwd: project.path, signal }, command, args) }),
-          ...(taskCtx && taskCommand && { taskCommand: (command,args,ctx) => {
-            if (ctx && typeof ctx === 'object' && ctx !== taskCtx) taskCtx = Object.assign(ctx,taskCtx)
-            Object.assign(taskCtx,{threadId,turnId,projectId:task.projectId})
-            return taskCommand({command,args},taskCtx,approve)
-          } }),
-          ...(taskCtx && taskInstructions && !native && { taskInstructions: taskInstructions(taskCtx) }),
           canApprove: () => !signal.aborted && inspect(task.instanceId, task.projectId).available,
           fork: task.fork, handoffError: task.handoffError,
           onNativeFork: () => { task.deferHistory = false },
@@ -494,13 +482,8 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     abandon()
     const advance = result.status === 'completed' && !signal.aborted
     const retained = advance && background.retain(task, result)
-    const answers = [...allReplies]
-    const settledAnswer = finalAnswer(answers)
     // Replacements and continuation rows belong to the same logical answer.
-    const final = finalReply(answers.filter(reply => reply.body.trim()))
-    const waitingBehindBackground = !retained && background.snapshot(threadId).backgroundWaiting
-    if (retained) task.finalAnswer = settledAnswer
-    else if (waitingBehindBackground) background.recordSettlement(threadId,turnId,settledAnswer)
+    const final = finalReply([...allReplies].filter(reply => reply.body.trim()))
     let continued = false
     try {
       transaction(() => {
@@ -537,12 +520,7 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     }
     push()
     background.schedule()
-    let taskNotice = ''
-    if (!retained && !waitingBehindBackground) {
-      try { taskNotice = await onTurnSettled?.({ threadId, turnId, status:result.status, result, finalAnswer:settledAnswer }) || '' }
-      catch { /* Task mirror failures never change the settled turn. */ }
-    }
-    const noticeKind = taskNotice || (result.status === 'completed' || result.status === 'failed' ? result.status : '')
+    const noticeKind = result.status === 'completed' || result.status === 'failed' ? result.status : ''
     const backgroundWaiting = background.snapshot(threadId).backgroundWaiting
     if (!continued && !backgroundWaiting && noticeKind) notice(noticeKind)
   }

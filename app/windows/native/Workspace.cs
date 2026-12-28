@@ -161,7 +161,6 @@ internal sealed partial class Workspace : Grid, IDisposable
                 ["CHONKYFISH_WORK_PLUGINS"] = string.Join(',', grants),
                 ["CHONKYFISH_SYSTEM_LOCALE"] = Environment.GetEnvironmentVariable("CHONKYFISH_SYSTEM_LOCALE")
                     ?? System.Globalization.CultureInfo.CurrentUICulture.Name,
-                ["GITHUB_TOKEN"] = grants.Contains("work.tasks") ? Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? "" : "",
             });
         outgoing = Channel.CreateUnbounded<string>(new UnboundedChannelOptions
         {
@@ -311,27 +310,6 @@ internal sealed partial class Workspace : Grid, IDisposable
         return false;
     }
 
-    private static bool ValidTasksRequest(JsonElement message)
-    {
-        if (message.ValueKind != JsonValueKind.Object || message.EnumerateObject().Count() != 3 ||
-            !message.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Object ||
-            !input.TryGetProperty("action", out var actionValue) || actionValue.ValueKind != JsonValueKind.String) return false;
-        string? action = actionValue.GetString();
-        return (action is "list" or "read" or "detect" or "environment" or "installGh" or "openGhDownload" or "testConnection" or "configure" or "login" or "sync" or "create" or
-            "dispatch" or "retry" or "retryComment" or "cancel" or "comment" or "approve") && input.EnumerateObject().Count() is >= 1 and <= 12;
-    }
-
-    private static bool ValidThreadMemoryMode(JsonElement message)
-    {
-        if (message.ValueKind != JsonValueKind.Object || message.EnumerateObject().Count() != 4 ||
-            !message.TryGetProperty("threadId", out var id) || id.ValueKind != JsonValueKind.String ||
-            !Guid.TryParseExact(id.GetString(), "D", out var parsed) ||
-            parsed.ToString("D").ToLowerInvariant() != id.GetString() ||
-            !message.TryGetProperty("mode", out var mode) || mode.ValueKind != JsonValueKind.String)
-            return false;
-        return mode.GetString() is "enabled" or "disabled";
-    }
-
     private string L(string zh, string en) => locale == "en" ? en : zh;
 
     private void ConfirmMemoryReset(string requestId, string json)
@@ -400,8 +378,7 @@ internal sealed partial class Workspace : Grid, IDisposable
             if (string.IsNullOrEmpty(requestId) || requestId.Length > limits.GetProperty("maxRequestIdChars").GetInt32()
                 || requestId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or ':' or '.'))) return;
             if ((type == "memories" && !ValidMemoriesRequest(msg)) ||
-                (type == "agentRoles" && !ValidAgentRolesRequest(msg)) ||
-                (type == "setThreadMemoryMode" && !ValidThreadMemoryMode(msg)))
+                (type == "agentRoles" && !ValidAgentRolesRequest(msg)))
             {
                 Reply(new { requestId, ok = false, error = type == "agentRoles" ? "子智能体分工请求无效。" : "工作台记忆请求无效。" });
                 return;
@@ -409,11 +386,6 @@ internal sealed partial class Workspace : Grid, IDisposable
             if (type == "storage" && !ValidStorageRequest(msg))
             {
                 Reply(new { requestId, ok = false, error = "存储空间请求无效。" });
-                return;
-            }
-            if (type == "tasks" && !ValidTasksRequest(msg))
-            {
-                Reply(new { requestId, ok = false, error = "任务请求无效。" });
                 return;
             }
             if (type == "dictation" && grants.Contains("work.dictation"))
@@ -480,10 +452,8 @@ internal sealed partial class Workspace : Grid, IDisposable
                 "memories" => msg.GetProperty("input").GetProperty("action").GetString() == "status" || grants.Contains("work.memories"),
                 "agentRoles" => msg.GetProperty("input").GetProperty("action").GetString() == "read" || CanPrompt,
                 "storage" => shutdown == null && (msg.GetProperty("input").GetProperty("action").GetString() != "clearCache" || CanPrompt),
-                "setThreadMemoryMode" => grants.Contains("work.memories"),
                 "setNotice" => grants.Contains("work.notice"),
                 "issues" => grants.Contains("work.issues"),
-                "tasks" => grants.Contains("work.tasks"),
                 "suggestFiles" => grants.Contains("work.attachments"),
                 "listFiles" or "readFile" => grants.Contains("work.files"),
                 "loadRefs" or "listWorktrees" or "cleanWorktrees" or "setWorkspace" or "switchBranch" or "threadDetails" or "gitPreview" => grants.Contains("work.details"),
@@ -493,15 +463,6 @@ internal sealed partial class Workspace : Grid, IDisposable
             {
                 Reply(new { requestId, ok = false, error = "Windows 尚未启用此项能力。" });
                 return;
-            }
-            if (type == "tasks")
-            {
-                string? action = msg.GetProperty("input").GetProperty("action").GetString();
-                if (action is not ("list" or "read") && !CanPrompt)
-                {
-                    Reply(new { requestId, ok = false, error = "任务写入需要工作台处于前台。" });
-                    return;
-                }
             }
             if (type is "removeProject" or "deleteThread")
             {
