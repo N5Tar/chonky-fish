@@ -62,18 +62,30 @@
   thread.messages.push(command)
   push({ turnId: 't7', status: 'running', startedAt: new Date(Date.now() - 18600).toISOString() })
   const timer = document.querySelector('.work-timer'), progress = document.querySelector('.work-progress')
+  const timerAvatar = timer.querySelector('.msg-avatar .agent-avatar-art')
   check(timer.textContent === '已工作 18 秒' && timer.previousSibling.classList.contains('user') &&
     timer.nextSibling.textContent.includes('首先检查'), 'timer not at response boundary')
+  check(timer.getAttribute('role') === 'timer' && timer.classList.contains('has-avatar') &&
+    timer.dataset.speaker === 'main' && timerAvatar &&
+    timer.querySelector('.msg-avatar')?.getAttribute('aria-hidden') === 'true', 'working timer missing main avatar')
+  check(timer.nextSibling.classList.contains('is-continued') &&
+    !timer.nextSibling.querySelector('.msg-avatar .agent-avatar-art') &&
+    !progress.closest('.activity')?.querySelector('.msg-avatar'), 'duplicate avatar during running turn')
   check(progress.querySelector('.work-action')?.textContent === '正在运行' &&
     progress.querySelector('.work-subject')?.textContent === 'pwd', 'live program label')
   await wait(650)
   check(timer.textContent === '已工作 19 秒', 'timer did not tick without a snapshot')
+  check(timer.querySelector('.msg-avatar .agent-avatar-art') === timerAvatar && timerAvatar.isConnected,
+    'timer tick cleared or recreated avatar')
   command.status = 'completed'
   push()
   check(progress.isConnected && progress.textContent.includes('pwd') && !get('messages').textContent.includes('正在处理'), 'lost last tool')
   thread.messages.push(turn(7)[2])
   push({ status: 'completed', completedTurns: { t7: { startedAt: thread.startedAt, completedAt: new Date().toISOString() } } })
-  check(!timer.isConnected && document.querySelector('.turn-fold-toggle') && strips().length === 8, 'timer survived completion')
+  const fold = document.querySelector('.turn-fold')
+  check(!timer.isConnected && fold?.querySelector('.turn-fold-toggle') && strips().length === 8, 'timer survived completion')
+  check(fold.classList.contains('has-avatar') && fold.querySelector('.msg-avatar .agent-avatar-art') &&
+    fold.nextSibling?.classList.contains('is-continued'), 'completed turn-fold avatar handoff')
   push({ messages: turn(0) })
   check(root.hidden && preview.hidden, 'stale minimap')
   push({ messages: turn(4), historyTruncated: true })

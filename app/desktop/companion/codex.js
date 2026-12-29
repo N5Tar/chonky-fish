@@ -4,8 +4,8 @@
  * 约束：
  * - 绝不调用 work/protocol/codex.js 的 danger-full-access 工作台启动配置。
  * - 仅复用 work/cli.js 的签名校验、二进制钉扎、最小环境与受限子进程取消能力。
- * - 不传工程目录、自定义参数、模型覆盖、MCP 或用户配置（--ignore-user-config）。
- * - 每轮为短生命周期隔离进程，使用 CLI 默认模型与受限结构化输出。
+ * - 不传工程目录、自定义启动参数、MCP 或用户配置（--ignore-user-config）。
+ * - 每轮为短生命周期隔离进程，使用已选账号、模型、档位与受限结构化输出。
  * - 只允许调用宿主传入并再次确认的授权工具，禁止把过程当成最终回复。
  * - 无法确认签名或隔离能力时保持不可用，绝不发送 prompt 或退回其他模型。
  */
@@ -14,6 +14,7 @@ import { constants } from 'node:fs'
 import { mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { isEffort, isModelId } from '../work/models.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import {
   cliEnvironment,
@@ -167,8 +168,8 @@ function truncateText(text, limit) {
   return value.slice(0, limit) + `\n…（已截断，共 ${value.length} 字）`
 }
 
-function companionCodexEnv() {
-  const env = cliEnvironment('codex')
+function companionCodexEnv(runtime) {
+  const env = cliEnvironment('codex', { homePath: runtime.homePath })
   delete env.GITHUB_TOKEN
   delete env.OPENAI_API_KEY
   for (const key of Object.keys(env)) {
@@ -404,7 +405,9 @@ function validateStepPayload(payload, allowTools) {
   throw new Error('Codex 返回了未知的响应类型。')
 }
 
-export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {}) {
+export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs, binaryPath = '', homePath = '' } = {}) {
+  // Deliberately accept no work argv, environment, project or MCP overrides.
+  const runtime = { binaryPath, homePath }
   const monitor = createInstallationMonitor()
   const lifetime = new AbortController()
   const activeRuns = new Set()
@@ -421,9 +424,9 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
     let probeDir
     try {
       probeDir = await mkdtemp(join(tmpdir(), codex.tempPrefix + 'probe-'))
-      const env = companionCodexEnv()
+      const env = companionCodexEnv(runtime)
       const run = (step, args) => runPinnedCodexStep({
-        path: target.path,
+        runtime, path: target.path,
         key: target.key,
         cwd: probeDir,
         env,
@@ -482,11 +485,11 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
     }
     let target
     try {
-      target = resolveExecutable('codex')
+      target = resolveExecutable('codex', binaryPath)
     } catch {
       return { ok: false, reason: '未找到可用的官方签名 Codex CLI，请检查本机安装。' }
     }
-    const verified = await monitor.ready('codex')
+    const verified = await monitor.ready('codex', binaryPath)
     if (!verified) {
       return { ok: false, reason: '未找到可用的官方签名 Codex CLI，请检查本机安装。' }
     }
@@ -506,8 +509,9 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
     return probing.promise
   }
 
-  async function available() {
+  async function available({ refresh = false } = {}) {
     if (closed || lifetime.signal.aborted) return false
+    if (refresh) { capabilityCache = null; monitor.retryHealth() }
     try {
       const result = await ensureCapability()
       return result.ok === true
@@ -517,7 +521,7 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
   }
 
   async function runTurn({
-    messages,
+    messages, model, effort, validateTarget,
     tools = [],
     refreshTools,
     executeTool,
@@ -532,6 +536,8 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
     if (closed || lifetime.signal.aborted) throw new Error('Codex 执行器已关闭。')
     if (signal?.aborted) throw abortError()
 
+    if ((model && !isModelId(model)) || (effort && (!model || !isEffort(effort)))) throw new Error('Codex 模型或档位无效。')
+    validateTarget?.()
     const combinedSignal = withAbort(signal)
     const capability = await ensureCapability(combinedSignal)
     if (!capability.ok) {
@@ -544,13 +550,13 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
       throw new Error('缺少当前用户输入，未调用 Codex CLI。')
     }
 
-    const target = resolveExecutable('codex')
+    const target = resolveExecutable('codex', binaryPath)
     if (target.key !== capability.key) {
       capabilityCache = null
       throw new Error('Codex CLI 在启动前发生变化，请重试。')
     }
 
-    const env = companionCodexEnv()
+    const env = companionCodexEnv(runtime)
     const maxAllowedSteps = Number.isInteger(maxSteps) && maxSteps > 0 ? maxSteps : DESKTOP.chat.maxToolSteps
     let activeDefs = normalizeToolDefs(tools)
     const toolTrace = []
@@ -589,6 +595,8 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
           'exec',
           ...STATIC_EXEC_FLAGS,
           ...capability.overrides,
+          ...(model ? ['--model', model] : []),
+          ...(model && effort ? ['-c', 'model_reasoning_effort=' + JSON.stringify(effort)] : []),
           '--output-schema', schemaPath,
           '--output-last-message', outputPath,
           '-',
@@ -596,8 +604,9 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
 
         let stdout = ''
         try {
+          validateTarget?.()
           stdout = await runPinnedCodexStep({
-            path: target.path,
+            runtime, path: target.path,
             key: target.key,
             cwd: tempDir,
             env,
@@ -732,4 +741,24 @@ export function createCompanionCodex({ stepTimeoutMs = codex.stepTimeoutMs } = {
   }
 
   return { available, run, close }
+}
+
+// Probe results contain account-specific MCP exclusions. Never share them
+// across homes, even for the same signed executable.
+export function companionCodexPool() {
+  const adapters = new Map()
+  return {
+    adapter({ provider, generation, binaryPath, homePath }) {
+      const current = adapters.get(provider)
+      if (current?.generation === generation) return current.adapter
+      void current?.adapter.close()
+      const adapter = createCompanionCodex({ binaryPath, homePath })
+      adapters.set(provider, { generation, adapter })
+      return adapter
+    },
+    async close() {
+      await Promise.allSettled([...adapters.values()].map(item => item.adapter.close()))
+      adapters.clear()
+    },
+  }
 }

@@ -2,6 +2,8 @@
 #import "WorkNotice.h"
 
 void OpenWorkWindow(void);
+void OpenWorkSettingsOverlay(NSString *section);
+void CloseWorkSettingsOverlay(void);
 void CloseWorkWindow(void);
 BOOL ConfirmWorkQuit(void);
 void CancelWorkQuit(void);

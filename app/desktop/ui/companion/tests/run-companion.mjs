@@ -368,86 +368,73 @@ test('createCompanionChat 保留原始可见快照与 sourceRef，send/stop/rese
   assert.deepEqual(voiceSeen, [null, { id: 'v1' }, null])
 })
 
-test('createModelSelector 默认直连 Pi，仅 executors 含 codex 时提供 CLI 选项且失败不静默替换', async () => {
+const choice = (provider, model = '', effort = '') => ({ provider, model, effort, generation: 'v1' })
+const ds = choice('ds', 'deepseek-chat'), glm = choice('glm', 'glm-4'), codex = choice('codex')
+const modelValue = ({ provider, model }) => JSON.stringify([provider, model])
+function selectorData(selection = ds, authorized = true) {
+  return { ok: true, selection, unavailable: selection?.provider === 'codex' && !authorized, providers: [
+    { id: 'ds', name: 'DeepSeek', generation: 'v1', executor: 'pi', models: [{ id: ds.model, name: ds.model }] },
+    { id: 'glm', name: 'GLM', generation: 'v1', executor: 'pi', models: [{ id: glm.model, name: glm.model }] },
+    ...(authorized ? [{ id: 'codex', name: 'Codex', generation: 'v1', executor: 'codex',
+      models: [{ id: 'test', name: 'Test', efforts: ['low', 'high'], defaultEffort: 'low' }] }] : []),
+  ] }
+}
+
+test('createModelSelector 按实例分组，持久化模型和档位，撤权和切换失败都不静默改选', async () => {
   const prevDoc = globalThis.document
   globalThis.document = { createElement: tag => createFakeNode(tag) }
   try {
-    const select = createFakeNode('select')
-    let executors = []
-    let failPut = false
-    const calls = []
-    const navigated = []
-    const errors = []
+    const select = createFakeNode('select'), effortSelect = createFakeNode('select')
+    let authorized = false, current = ds, failPut = false
+    const writes = [], errors = []
     const fetcher = async (url, init = {}) => {
-      calls.push([init.method || 'GET', url, init.body ? JSON.parse(init.body) : null])
-      if ((init.method || 'GET') === 'GET') {
-        return {
-          ok: true,
-          json: async () => ({
-            activeId: 'ds',
-            providers: [
-              { id: 'ds', name: 'DeepSeek', model: 'deepseek-chat' },
-              { id: 'glm', name: 'GLM', model: 'glm-4' },
-            ],
-          }),
-        }
+      assert.equal(url, ROUTES_TEST.models)
+      if (init.method === 'PUT') {
+        if (failPut) return { ok: false, status: 500, json: async () => ({ ok: false, error: '切换失败' }) }
+        current = JSON.parse(init.body).selection
+        writes.push(current)
       }
-      if (failPut) return { ok: false, status: 500, json: async () => ({ ok: false, error: '切换失败' }) }
-      return { ok: true, json: async () => ({ ok: true }) }
+      return { ok: true, json: async () => selectorData(current, authorized) }
     }
-    const selector = createModelSelector({
-      select,
-      routes: ROUTES_TEST,
-      getExecutors: () => executors,
-      onChange: next => calls.push(['onChange', next]),
-      onError: msg => errors.push(msg),
-      t,
-      fetcher,
-      navigate: url => navigated.push(url),
-    })
+    const selector = createModelSelector({ select, effortSelect, routes: ROUTES_TEST, onError: msg => errors.push(msg), t, fetcher })
+    const pick = async (node, value) => {
+      node.value = value
+      node.dispatchEvent({ type: 'change' })
+      await new Promise(r => setImmediate(r))
+    }
     await new Promise(r => setImmediate(r))
-    assert.deepEqual(select.children.map(o => o.textContent), ['直连 · DeepSeek · deepseek-chat', '直连 · GLM · glm-4', '管理模型厂商…'])
+    assert.deepEqual(select.children.map(o => o.label), ['DeepSeek', 'GLM'])
     assert.equal(selector.getExecutor(), 'pi')
-
-    executors = ['codex']
-    selector.syncExecutors()
-    assert.deepEqual(select.children.map(o => o.textContent), ['直连 · DeepSeek · deepseek-chat', '直连 · GLM · glm-4', 'CLI · Codex', '管理模型厂商…'])
-
-    const putCountBefore = calls.filter(c => c[0] === 'PUT').length
-    select.value = '__executor:codex__'
-    select.dispatchEvent({ type: 'change' })
-    await new Promise(r => setImmediate(r))
+    assert.equal(effortSelect.hidden, true)
+    authorized = true
+    await selector.refresh()
+    assert.deepEqual(select.children.map(o => o.label), ['DeepSeek', 'GLM', 'Codex'])
+    assert.equal(select.children.at(-1).children.length, 2)
+    await pick(select, modelValue(codex))
     assert.equal(selector.getExecutor(), 'codex')
-    assert.equal(calls.filter(c => c[0] === 'PUT').length, putCountBefore)
-    assert.ok(calls.some(c => c[0] === 'onChange' && c[1] === 'codex'))
-
-    // When Codex disappears while selected, keep it honestly marked unavailable instead of silently swapping.
-    executors = []
-    selector.syncExecutors()
+    assert.deepEqual(writes.at(-1), codex)
+    await pick(select, modelValue(choice('codex', 'test')))
+    assert.equal(effortSelect.hidden, false)
+    assert.equal(effortSelect.value, 'low')
+    await pick(effortSelect, 'high')
+    assert.deepEqual(writes.at(-1), choice('codex', 'test', 'high'))
+    authorized = false
+    await selector.refresh()
     assert.equal(selector.getExecutor(), 'codex')
     assert.equal(selector.isExecutorAvailable(), false)
-    assert.equal(select.value, '__executor:codex__')
-    assert.match(select.children.find(o => o.value === '__executor:codex__').textContent, /不可用/)
-    executors = ['codex']
-    selector.syncExecutors()
+    assert.equal(select.value, '')
+    assert.match(select.children[0].textContent, /不可用/)
+    authorized = true
+    await selector.refresh()
     assert.equal(selector.isExecutorAvailable(), true)
-
     failPut = true
-    select.value = 'glm'
-    select.dispatchEvent({ type: 'change' })
-    await new Promise(r => setImmediate(r))
-    assert.equal(selector.getExecutor(), 'codex')
+    await pick(select, modelValue(glm))
+    assert.deepEqual(selector.getSelection(), choice('codex', 'test', 'high'))
     assert.equal(errors.at(-1), '切换失败')
-
     failPut = false
-    select.value = 'glm'
-    select.dispatchEvent({ type: 'change' })
-    await new Promise(r => setImmediate(r))
+    await pick(select, modelValue(glm))
     assert.equal(selector.getExecutor(), 'pi')
-
-    select.value = '__manage__'
-    select.dispatchEvent({ type: 'change' })
-    assert.deepEqual(navigated, [ROUTES_TEST.modelsPage])
+    assert.equal(effortSelect.hidden, true)
     selector.dispose()
   } finally {
     if (prevDoc === undefined) delete globalThis.document
@@ -490,7 +477,7 @@ test('桌宠页集成：86 条历史不截断、同长流式原位更新、IME/�
       }
     }
     if (url === ROUTES_TEST.models && method === 'GET') {
-      return { ok: true, status: 200, json: async () => ({ activeId: 'ds', providers: [{ id: 'ds', name: 'DeepSeek', model: 'deepseek-chat' }] }) }
+      return { ok: true, status: 200, json: async () => selectorData() }
     }
     if (url === ROUTES_TEST.state) {
       return { ok: true, status: 200, json: async () => ({ ok: true, state: { name: '小鲸鱼', balance: 200, ledger: [] }, stateRevision: 1 }) }
@@ -859,7 +846,7 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
   const calls = []
   let resolvePut = null
   let failNextPut = false
-  let activeProvider = 'ds'
+  let activeProvider = ds, authorized = true
   const fetcher = async (url, init = {}) => {
     const method = init.method || 'GET'
     const body = init.body ? JSON.parse(init.body) : null
@@ -883,23 +870,17 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
       return {
         ok: true,
         status: 200,
-        json: async () => ({
-          activeId: activeProvider,
-          providers: [
-            { id: 'ds', name: 'DeepSeek', model: 'deepseek-chat' },
-            { id: 'glm', name: 'GLM', model: 'glm-4' },
-          ],
-        }),
+        json: async () => selectorData(activeProvider, authorized),
       }
     }
     if (url === ROUTES_TEST.models && method === 'PUT') {
-      await new Promise(resolve => { resolvePut = resolve })
+      if (body.selection.provider !== 'codex') await new Promise(resolve => { resolvePut = resolve })
       if (failNextPut) {
         failNextPut = false
         return { ok: false, status: 500, json: async () => ({ ok: false, error: 'SWITCH_FAIL', message: '厂商切换失败' }) }
       }
-      activeProvider = body.activeId
-      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      activeProvider = body.selection
+      return { ok: true, status: 200, json: async () => selectorData(activeProvider, authorized) }
     }
     if (url === ROUTES_TEST.chatSend) {
       return {
@@ -948,7 +929,8 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
       fetcher,
     })
     await new Promise(r => setImmediate(r))
-    rawSelect.value = 'glm'
+    events.length = 0
+    rawSelect.value = modelValue(glm)
     rawSelect.dispatchEvent({ type: 'change' })
     await new Promise(r => setImmediate(r))
     assert.deepEqual(events[0], ['switching', true, true])
@@ -958,14 +940,15 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
     assert.deepEqual(events.at(-1), ['switching', false, false])
 
     // Switch failure while Codex disappeared must NOT fall back to pi or emit onChange.
-    rawSelect.value = '__executor:codex__'
+    rawSelect.value = modelValue(codex)
     rawSelect.dispatchEvent({ type: 'change' })
     await new Promise(r => setImmediate(r))
     rawExecs = []
-    sel.syncExecutors()
+    authorized = false
+    await sel.refresh()
     events.length = 0
     failNextPut = true
-    rawSelect.value = 'ds'
+    rawSelect.value = modelValue(ds)
     rawSelect.dispatchEvent({ type: 'change' })
     await new Promise(r => setImmediate(r))
     resolvePut()
@@ -982,7 +965,8 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
   }
 
   // Page-level integration: switching disables send during PUT, re-enables after success/failure, keeps draft.
-  activeProvider = 'ds'
+  activeProvider = ds
+  authorized = true
   resolvePut = null
   const { page } = await installPageHarness({
     config: {
@@ -1001,7 +985,7 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
   assert.equal(page.composer.sendButton.disabled, false)
 
   // Switch to Codex -> keyboard send & voice send both pass executor: 'codex'.
-  select.value = '__executor:codex__'
+  select.value = modelValue(codex)
   select.dispatchEvent({ type: 'change' })
   await new Promise(r => setImmediate(r))
   assert.equal(page.modelSelector.getExecutor(), 'codex')
@@ -1010,19 +994,19 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
   await attachedChat.send('语音 codex 测试')
   assert.equal(page.composer.textarea.value, '待发送手写稿')
   assert.deepEqual(calls.filter(c => c[1] === ROUTES_TEST.chatSend).at(-1)[2], {
-    text: '语音 codex 测试', sessionId: 'desktop', epoch: 'ep1', executor: 'codex',
+    text: '语音 codex 测试', sessionId: 'desktop', epoch: 'ep1', executor: 'codex', selection: codex,
   })
 
   page.composer.textarea.dispatchEvent({ type: 'keydown', key: 'Enter' })
   await new Promise(r => setImmediate(r))
   assert.deepEqual(calls.filter(c => c[1] === ROUTES_TEST.chatSend).at(-1)[2], {
-    text: '待发送手写稿', sessionId: 'desktop', epoch: 'ep1', executor: 'codex',
+    text: '待发送手写稿', sessionId: 'desktop', epoch: 'ep1', executor: 'codex', selection: codex,
   })
 
   // Switch back to Pi vendor 'glm': while switching, send is disabled & draft kept; after done, send is enabled.
   page.composer.textarea.value = '切回 Pi 草稿'
   page.composer.textarea.dispatchEvent({ type: 'input' })
-  select.value = 'glm'
+  select.value = modelValue(glm)
   select.dispatchEvent({ type: 'change' })
   await new Promise(r => setImmediate(r))
   assert.equal(page.modelSelector.isSwitching(), true)
@@ -1035,11 +1019,11 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
   assert.equal(page.modelSelector.getExecutor(), 'pi')
   assert.equal(page.composer.sendButton.disabled, false)
   assert.equal(page.composer.textarea.value, '切回 Pi 草稿')
-  assert.equal(calls.filter(c => c[0] === 'PUT' && c[1] === ROUTES_TEST.models).at(-1)[2].activeId, 'glm')
+  assert.equal(calls.filter(c => c[0] === 'PUT' && c[1] === ROUTES_TEST.models).at(-1)[2].selection.provider, 'glm')
 
   // Failure during switch also unlocks send button and keeps draft.
   failNextPut = true
-  select.value = 'ds'
+  select.value = modelValue(ds)
   select.dispatchEvent({ type: 'change' })
   await new Promise(r => setImmediate(r))
   assert.equal(page.composer.sendButton.disabled, true)
@@ -1055,7 +1039,7 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
   page.composer.textarea.dispatchEvent({ type: 'keydown', key: 'Enter' })
   await new Promise(r => setImmediate(r))
   assert.deepEqual(calls.filter(c => c[1] === ROUTES_TEST.chatSend).at(-1)[2], {
-    text: '切回 Pi 草稿', sessionId: 'desktop', epoch: 'ep1', executor: 'pi',
+    text: '切回 Pi 草稿', sessionId: 'desktop', epoch: 'ep1', executor: 'pi', selection: glm,
   })
 
   assert.ok(sse)

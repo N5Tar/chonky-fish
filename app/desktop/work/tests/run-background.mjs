@@ -14,6 +14,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { buildWorkWait } from '../tools/build-work-wait.mjs'
+import { buildWorkAgent } from '../tools/build-work-agent.mjs'
 import { buildWorkMemory } from '../tools/build-work-tools.mjs'
 import { createTurnExecutor } from '../turn-executor.js'
 import { workMemories } from '../manifest.js'
@@ -35,12 +36,20 @@ async function until(test) {
 
 const win = process.platform === 'win32'
 
-function fixture(t, provider = 'codex', enabled = true, memory = false) {
+function fixture(t, provider = 'codex', enabled = true, memory = false, launchAgent) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'fish-wait-test-')))
   const path = join(root, 'tree'), directory = join(root, 'private')
   mkdirSync(path)
   mkdirSync(directory)
   const tool = buildWorkWait(root)
+  if (launchAgent) {
+    const prior = process.env.CHONKYFISH_WORK_AGENT
+    process.env.CHONKYFISH_WORK_AGENT = buildWorkAgent(root)
+    t.after(() => {
+      if (prior === undefined) delete process.env.CHONKYFISH_WORK_AGENT
+      else process.env.CHONKYFISH_WORK_AGENT = prior
+    })
+  }
   if (tool) process.env.CHONKYFISH_WORK_WAIT = tool
   if (memory) {
     process.env.CHONKYFISH_WORK_MEMORY = buildWorkMemory(root)
@@ -60,7 +69,8 @@ function fixture(t, provider = 'codex', enabled = true, memory = false) {
     if (codex) event('turn/completed', { turn: { id, status: 'completed' } }, id)
     else send({ id: prompts[n-1].id, result: { stopReason: 'end_turn' } })
   }
-  const executor = createTurnExecutor(plugin => memory && plugin === workMemories, null, (_provider, _cwd, _signal, env) => {
+  const executor = createTurnExecutor(plugin => memory && plugin === workMemories, null, (_provider, _cwd, _signal, env, runtime) => {
+    if (runtime?.subagent) return launchAgent(env)
     environment = env
     child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
       stderr: new PassThrough(), pid: process.pid })
@@ -90,6 +100,7 @@ function fixture(t, provider = 'codex', enabled = true, memory = false) {
   })
   const workspace = openWorkspace({ directory, protectedRoots: [], memoriesEnabled: () => memory, runner: {
     ...executor, inspect: () => ({ available: true }), notices: () => true, background: () => enabled,
+    ...(launchAgent && { agentEnabled: () => true, registerAgentStop: () => () => {}, runtime: () => ({}) }),
     ...(memory && { configure() {}, status: () => ({}), inspect: () => ({ available: true, models: [] }),
       generateText({ memory, prompt }) {
         if (!memory) return '标题'
@@ -129,6 +140,65 @@ function fixture(t, provider = 'codex', enabled = true, memory = false) {
     threadId, thread, start, save, event, send, end, request, run, command, requests, session,
     prompts, children, notices, batches, env: () => environment }
 }
+
+test('FishAgent send 跨主轮次追加到原 Codex 子轮次，只在子任务完成时自动唤醒一次', async t => {
+  const requests = []
+  let launches = 0, send
+  const f = fixture(t, 'codex', true, false, env => {
+    launches++
+    assert.equal(env.CHONKYFISH_AGENT_SOCKET, undefined)
+    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), pid: process.pid })
+    send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
+    createInterface({ input: child.stdin }).on('line', line => {
+      const req = JSON.parse(line)
+      requests.push(req)
+      const reply = result => send({ id: req.id, result })
+      if (req.method === 'initialize') reply({ userAgent: 'test' })
+      if (req.method === 'thread/start') reply({ thread: { id: 'child-session' }, model: 'm' })
+      if (req.method === 'turn/start') reply({ turn: { id: 'child-turn' } })
+      if (req.method === 'turn/steer') reply({ turnId: 'child-turn' })
+    })
+    return { child, async close() { child.stdin.end(); child.stdout.end() } }
+  })
+  const call = async (command, payload) => JSON.parse((await promisify(execFile)(process.execPath,
+    [f.env().CHONKYFISH_AGENT, command, JSON.stringify(payload)], { env: f.env() })).stdout)
+  await f.start('检查')
+  const { agentId } = await call('spawn', { provider: 'codex', prompt: '检查指定文件' })
+  await until(() => requests.some(r => r.method === 'turn/start'))
+  f.end()
+  await until(() => f.thread().status === 'background')
+  await f.start('让同事收尾')
+  const prompt = '不要扩大范围，立即收尾'
+  const sent = call('send', { agentId, prompt })
+  await until(() => requests.some(r => r.method === 'turn/steer'))
+  const { params } = requests.find(r => r.method === 'turn/steer')
+  assert.equal(params.threadId, 'child-session')
+  assert.equal(params.expectedTurnId, 'child-turn')
+  assert.deepEqual(params.input, [{ type: 'text', text: prompt }])
+  const event = (method, data) => send({ method, params: { threadId: 'child-session', turnId: 'child-turn', ...data } })
+  const item = { type: 'userMessage', clientId: params.clientUserMessageId }
+  event('item/started', { item, turnId: 'other' })
+  assert.equal((await call('read', { agentId })).messages.at(-1).status, 'running', 'ACK and foreign receipts do not prove delivery')
+  event('item/started', { item })
+  event('item/completed', { item })
+  assert.equal((await sent).status, 'steered')
+  const read = await call('read', { agentId })
+  assert.equal(read.status, 'running')
+  assert.deepEqual(read.messages.filter(m => m.kind === 'steer').map(m => [m.text, m.summary]), [[prompt, '已送达']])
+  f.end(2)
+  await until(() => f.thread().status === 'completed')
+  assert.equal(f.prompts.length, 2)
+  event('item/completed', { item: { type: 'agentMessage', id: 'reply', text: '已收尾' } })
+  event('turn/completed', { turn: { id: 'child-turn', status: 'completed' } })
+  await until(() => f.prompts.length === 3)
+  assert.match(f.prompts[2].params.input[0].text, /已收尾/)
+  f.end(3)
+  await until(() => f.thread().status === 'completed' && !f.thread().background)
+  assert.equal(launches, 1)
+  assert.deepEqual(requests.filter(r => r.method.startsWith('turn/')).map(r => r.method), ['turn/start', 'turn/steer'])
+  assert.equal(f.children.length, 1)
+  assert.equal(f.prompts.length, 3)
+})
 
 test('Codex 轮次结束后保留命令、继续输出、原会话自动续跑一次，不伪造主人消息或消费新草稿', async t => {
   const f = fixture(t)

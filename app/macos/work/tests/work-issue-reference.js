@@ -78,10 +78,7 @@
     dialog.querySelector('.visual-frame iframe')?.title === '性能看板' && dialog.textContent.includes('来源项目') &&
     !dialog.querySelector('script') && !window.leaked, 'safe Markdown, chart and origin in reference preview')
   dialog.close()
-  const saved = window.flushWorkDrafts()
-  const draft = reply('saveDraft').draft
-  check(await saved && !draft.includes('只预览') && !draft.includes('性能看板') &&
-    draft.includes('"issue":{"id":24,"title":"搜索提速"}'), 'metadata-only draft')
+  check(await window.flushWorkDrafts() === true && !calls.length, 'flush must not save composer draft')
   available([])
   key('Enter')
   check(!calls.length && send.disabled && !chip.hidden && chip.textContent.includes('已删除'), 'deleted issue blocks send')
@@ -124,10 +121,7 @@
   check(!chip.hidden && chip.textContent.includes('#24 搜索提速') && !calls.length, 'queued draft restores only the reference')
   available(undefined)
   cancel()
-  const flushed = window.flushWorkDrafts()
-  const without = reply('saveDraft').draft
-  check(await flushed && !get('replyBanner').hidden && get('citedDraft').textContent.includes('原文') &&
-    !without.includes('"issue"') && without.includes('"citations"') && without.includes('"replyTo"') &&
-    without.startsWith('\uFFFC 追问'), 'keep reply and citation after removal')
+  check(await window.flushWorkDrafts() === true && !calls.length && !get('replyBanner').hidden &&
+    get('citedDraft').textContent.includes('原文') && chip.hidden, 'keep reply and citation after removal')
   return true
 })()

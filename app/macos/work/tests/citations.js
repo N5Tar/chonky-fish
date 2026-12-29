@@ -3,7 +3,7 @@
   const get = id => document.getElementById(id)
   const later = (ms = 65) => new Promise(resolve => setTimeout(resolve, ms))
   const key = (node, name, extra) => node.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...extra }))
-  const thread = { id: 'a', projectId: 'p', title: '引用', provider: 'codex', status: 'completed', draft: '前后', turnId: 'turn',
+  const thread = { id: 'a', projectId: 'p', title: '引用', provider: 'codex', status: 'completed', draft: '', turnId: 'turn',
     messages: [
       { id: 'q', role: 'user', text: '问题' },
       { id: 'answer', role: 'assistant', turnId: 'turn', text: '开头 **相同文字**。\n\n后段 **相同文字** 加上 `SQL`。' },
@@ -20,6 +20,8 @@
   }
   ack('snapshot')
   const editor = get('draft'), button = get('citeSelection'), popup = get('citationComment'), input = popup.querySelector('textarea')
+  editor.value = '前后'
+  editor.dispatchEvent(new Event('input', { bubbles: true }))
   const source = () => document.querySelector('[data-assistant-citation-source=answer]')
   const first = source().querySelector('strong').firstChild, second = source().querySelectorAll('strong')[1].firstChild
   async function select(a, b = a, backwards = false, pointerOnly = false) {
@@ -46,9 +48,7 @@
   check(!popup.hidden && document.activeElement === input && get('citedDraft').querySelector('.citation-chip'), 'insert, then ask for comment')
   check(get('citedDraft').textContent.includes('相同文字。 后段 相同文字'), 'selected rendered text')
   document.execCommand('insertText', false, '退出前的批注')
-  const flushed = window.flushWorkDrafts()
-  while (window.calls[0]?.type === 'saveDraft') ack('saveDraft')
-  check(await flushed && thread.draft.includes('退出前的批注') && !popup.hidden, 'flush while editing a new quote')
+  check(await window.flushWorkDrafts() === true && !window.calls.length && !popup.hidden, 'flush does not save draft while editing a new quote')
   key(input, 'Escape')
   check(popup.hidden && editor.value === '前后' && !document.querySelector('.citation-chip'), 'cancel restores original text and spacing')
   await select(second)
@@ -128,11 +128,14 @@
   }
   refresh()
   switchTo('另一个')
-  check(!get('citedDraft') && editor.value === '其他草稿' && popup.hidden, 'no citations in other thread')
+  check(!get('citedDraft') && editor.value === '' && popup.hidden, 'no citations or legacy draft in other thread')
   switchTo('引用')
-  check(get('citedDraft')?.querySelectorAll('.citation-chip').length === 2 && editor.value.includes('追问'), 'restore quote draft and text')
-  const chip = get('citedDraft').querySelector('.citation-chip')
-  chip.querySelector('.citation-edit').click()
+  check(!get('citedDraft') && editor.value === '', 'no auto-restored draft when switching back')
+  const secondNode = source().querySelectorAll('strong')[1].firstChild
+  secondNode.parentElement.scrollIntoView({ block: 'center' })
+  await later()
+  await select(secondNode)
+  button.click()
   input.value = '外部点击保存'
   document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true }))
   check(popup.hidden && get('citedDraft').textContent.includes('外部点击保存'), 'click outside commits comment')
@@ -145,11 +148,13 @@
   for (let i = 0; i < 10 && get('composerMenu').hidden; i++) await later()
   check(!get('composerMenu').hidden, 'file completion still opens')
   key(get('citedDraft'), 'Enter')
-  check(editor.value.startsWith('@doc.md ') && get('citedDraft').querySelectorAll('.citation-chip').length === 2,
-    'keep both quotes when inserting a reference before them')
+  check(editor.value.startsWith('@doc.md ') && get('citedDraft').querySelectorAll('.citation-chip').length === 1,
+    'keep quote when inserting a reference before it')
   thread.messages.push({ id: 'long-answer', role: 'assistant', turnId: 'new', text: '长'.repeat(8001) })
   refresh()
   const long = document.querySelector('[data-assistant-citation-source=long-answer] p').firstChild
+  long.parentElement.scrollIntoView({ block: 'start' })
+  await later()
   await select(long)
   await later(180)
   check(!button.hidden && button.disabled && button.textContent.includes('缩短选区'), 'length limit')

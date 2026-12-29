@@ -135,10 +135,19 @@ static NSString *PageIdentifier(NSURL *url, NSInteger port) {
     return nil;
 }
 
-static NSString *EntryPath(BOOL plugins) {
+static NSString *EntryPathFor(BOOL plugins, BOOL preferChat) {
     if (plugins) return @CHONKYFISH_ROUTE_PLUGINS;
+    if (preferChat) {
+        return ActivePagePath(@"chat")
+            ?: ActivePagePath([NSUserDefaults.standardUserDefaults stringForKey:LastCompanionPage])
+            ?: ActivePagePath(@"home") ?: @CHONKYFISH_ROUTE_PLUGINS;
+    }
     return ActivePagePath([NSUserDefaults.standardUserDefaults stringForKey:LastCompanionPage])
         ?: ActivePagePath(@"chat") ?: ActivePagePath(@"home") ?: @CHONKYFISH_ROUTE_PLUGINS;
+}
+
+static NSString *EntryPath(BOOL plugins) {
+    return EntryPathFor(plugins, NO);
 }
 
 static void ShowNotice(NSString *title, NSString *message) {
@@ -208,7 +217,10 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
 // A same-origin client-side history update does not authorize a different document.
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
     self.committedDocument = nil;
-    if (webView == CompanionWeb) [PetCompanionVoice stop];
+    if (webView == CompanionWeb) {
+        [PetCompanionVoice stop];
+        CloseWorkSettingsOverlay();
+    }
 }
 
 - (void)webView:(WKWebView *)webView didCommitNavigation:(WKNavigation *)navigation {
@@ -235,8 +247,9 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
     PetHostProcess *host = PetHostProcess.shared;
     NSInteger port = host.currentPort;
     BOOL openWork = [message.name isEqual:@"openWork"];
+    BOOL openSettings = [message.name isEqual:@"openSettings"];
     BOOL voiceCall = [message.name isEqual:@"companionVoice"];
-    NSURL *expected = (openWork || voiceCall) ? self.committedDocument : PageURL(port, @CHONKYFISH_ROUTE_PLUGINS);
+    NSURL *expected = (openWork || openSettings || voiceCall) ? self.committedDocument : PageURL(port, @CHONKYFISH_ROUTE_PLUGINS);
     WKWebView *web = message.webView;
     WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
     BOOL requireKey = !(voiceCall && [message.body isKindOfClass:NSDictionary.class] &&
@@ -248,6 +261,14 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
         ![message.frameInfo.request.URL isEqual:expected] || ![web.URL isEqual:expected]) return;
 
     NSDictionary *body = message.body;
+    if (openSettings) {
+        if (!PageIdentifier(expected, port) || ![host isPluginActive:@CHONKYFISH_PLUGIN_WORK] ||
+            ![body isKindOfClass:NSDictionary.class] || ![body[@"action"] isEqual:@"open"]) return;
+        NSString *section = [body[@"section"] isKindOfClass:NSString.class] ? body[@"section"] : nil;
+        if (section.length && section.length > 48) section = nil;
+        OpenWorkSettingsOverlay(section);
+        return;
+    }
     if (voiceCall) {
         if (![host isPluginActive:@"companion.voice"] || ![body isKindOfClass:NSDictionary.class]) return;
         BOOL isChat = [PageIdentifier(expected, port) isEqual:@"chat"];
@@ -325,6 +346,7 @@ void PetClosePages(void) {
     PetCompanionVoice = nil;
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"desktopPlugins"];
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"openWork"];
+    [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"openSettings"];
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"companionVoice"];
     [PanelWelcome detach:CompanionWeb.configuration.userContentController];
     [PanelWelcome clearPreStageForWindow:HomeWindow];
@@ -335,7 +357,7 @@ void PetClosePages(void) {
     HomeWindow = nil;
 }
 
-static void openHome(NSInteger port, BOOL plugins, BOOL preferChat) {
+static void openHome(NSInteger port, BOOL plugins, BOOL preferChat, BOOL forceChat) {
     if (!CompanionWeb) {
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
         PetPluginBridge *bridge = [PetPluginBridge new];
@@ -344,6 +366,7 @@ static void openHome(NSInteger port, BOOL plugins, BOOL preferChat) {
         }
         if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK]) {
             [config.userContentController addScriptMessageHandler:bridge name:@"openWork"];
+            [config.userContentController addScriptMessageHandler:bridge name:@"openSettings"];
         }
         if ([PetHostProcess.shared isPluginActive:@"companion.voice"]) {
             PetCompanionVoice = [CompanionVoice new];
@@ -371,16 +394,19 @@ static void openHome(NSInteger port, BOOL plugins, BOOL preferChat) {
         if (![current isEqual:@"plugins"]) {
             [CompanionWeb loadRequest:[NSURLRequest requestWithURL:PageURL(port, EntryPath(YES))]];
         }
-    } else if (chatPath && [current isEqual:@"home"]) {
-        [CompanionWeb loadRequest:[NSURLRequest requestWithURL:PageURL(port, chatPath)]];
+    } else if (chatPath && (forceChat ? ![current isEqual:@"chat"] : [current isEqual:@"home"])) {
+        NSURL *chatURL = PageURL(port, chatPath);
+        if (!forceChat || !CompanionWeb.loading || ![CompanionWeb.URL isEqual:chatURL]) {
+            [CompanionWeb loadRequest:[NSURLRequest requestWithURL:chatURL]];
+        }
     } else if (!current && !CompanionWeb.loading) {
-        [CompanionWeb loadRequest:[NSURLRequest requestWithURL:PageURL(port, EntryPath(NO))]];
+        [CompanionWeb loadRequest:[NSURLRequest requestWithURL:PageURL(port, EntryPathFor(NO, forceChat))]];
     }
     PetShowPanelPage(CompanionWeb, NO);
 }
 
 typedef NS_ENUM(NSInteger, PanelDestination) {
-    PanelResume, PanelCompanion, PanelPlugins
+    PanelResume, PanelCompanion, PanelCompanionChat, PanelPlugins
 };
 
 static void OpenPanel(PanelDestination destination) {
@@ -397,7 +423,8 @@ static void OpenPanel(PanelDestination destination) {
             OpenWorkWindow();
             return;
         }
-        openHome(port, destination == PanelPlugins, destination == PanelCompanion);
+        BOOL preferChat = destination == PanelCompanion || destination == PanelCompanionChat;
+        openHome(port, destination == PanelPlugins, preferChat, destination == PanelCompanionChat);
     };
     NSInteger port = host.currentPort;
     if (port > 0) show(port);
@@ -415,4 +442,14 @@ void PetOpenPlugins(void) {
 
 void PetBringCompanionForward(void) {
     OpenPanel(PanelCompanion);
+}
+
+void PetOpenCompanionChat(void) {
+    OpenPanel(PanelCompanionChat);
+}
+
+void PetRestoreCompanionSettingsFocus(void) {
+    if (!HomeWindow || !CompanionWeb || HomeWindow.contentView != CompanionWeb) return;
+    [HomeWindow makeFirstResponder:CompanionWeb];
+    [CompanionWeb evaluateJavaScript:@"globalThis.__cfFocusSettingsEntry?.()" completionHandler:nil];
 }

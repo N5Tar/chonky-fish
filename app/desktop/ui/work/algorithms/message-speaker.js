@@ -2,9 +2,9 @@ export { messageSpeakerSignature, resolveMessageAvatarLayout } from '../../conve
 
 const SEGMENT_BREAK_ROLES = new Set(['user', 'turn-fold', 'fork', 'fork-handoff', 'system', 'notice'])
 
-function foldTurnId(item) {
+function headerTurnId(item) {
   if (item?.turnId) return item.turnId
-  if (typeof item?.id === 'string' && item.id.startsWith('turn-fold/')) {
+  if (typeof item?.id === 'string' && (item.id.startsWith('turn-fold/') || item.id.startsWith('working/'))) {
     return item.id.split('/')[1] || ''
   }
   return ''
@@ -42,10 +42,19 @@ export function resolveMessageSpeakers(messages = [], context) {
       continue
     }
 
-    if (role === 'turn-fold') {
+    if (role === 'turn-fold' || role === 'working') {
       foldIndex = i
-      foldTurn = foldTurnId(item)
+      foldTurn = headerTurnId(item)
       foldMatched = false
+      if (role === 'working') {
+        result[i] = {
+          kind: 'main',
+          character: threadAvatar,
+          persona: null,
+          continued: false,
+          showAvatar: true,
+        }
+      }
       continue
     }
 

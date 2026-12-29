@@ -226,6 +226,7 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
     for (NSString *plugin in CHONKYFISH_WORK_FACTORIES) {
         if ([host isPluginActive:plugin]) [plugins addObject:plugin];
     }
+    if ([host isPluginActive:@CHONKYFISH_PLUGIN_MODELS]) [plugins addObject:@CHONKYFISH_PLUGIN_MODELS];
     environment[@"CHONKYFISH_WORK_PLUGINS"] = [plugins componentsJoinedByString:@","];
     if ([plugins containsObject:@CHONKYFISH_PLUGIN_WORK_MEMORIES]) {
         NSURL *tool = [NSBundle.mainBundle URLForAuxiliaryExecutable:@CHONKYFISH_WORK_MEMORY_TOOL];

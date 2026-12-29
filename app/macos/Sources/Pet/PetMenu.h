@@ -9,6 +9,8 @@ void PetOpenMenu(NSView * _Nullable view);
 
 void PetOpenPlugins(void);
 void PetBringCompanionForward(void);
+void PetOpenCompanionChat(void);
+void PetRestoreCompanionSettingsFocus(void);
 BOOL PetShouldRestorePanelOnLaunch(void);
 void PetClosePages(void);
 void PetPluginResult(NSDictionary *result);

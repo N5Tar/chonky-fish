@@ -26,13 +26,12 @@ export function updateClock(node, now) {
   if (node.textContent !== value) node.textContent = value
 }
 
-function timestamp({ item, section, time }, failed) {
+function timestamp({ item, section, time }) {
   const stamp = element('span', '', 'thread-stamp')
   const running = section === 'running'
   const waiting = item.status === 'waiting'
   let label = ''
-  if (failed) label = t('composer.unsaved')
-  else if (item.preparingWorktree) label = t('sidebar.preparingWorktree')
+  if (item.preparingWorktree) label = t('sidebar.preparingWorktree')
   else if (item.backgroundStopping) label = t('status.stopping')
   else if (item.backgroundWaiting && (!item.startedAt || item.backgroundHolding && item.status === 'running')) label = t('status.waitingBg')
   else if (running) label = item.status === 'cancelling' ? t('status.stopping') : t('sidebar.group.running')
@@ -44,7 +43,7 @@ function timestamp({ item, section, time }, failed) {
   } else if ((section === 'attention' || section === 'active') && ['failed', 'unknown', 'cancelled'].includes(item.status)) label = statusLabel[item.status]
   if (label) {
     stamp.append(element('span', label))
-    stamp.dataset.tone = failed ? 'failed' : running ? 'running' : item.status
+    stamp.dataset.tone = running ? 'running' : item.status
   }
   if (time && (!label || running)) {
     const node = element('time')
@@ -61,7 +60,7 @@ export function threadItem(entry, view, open, settle, issue) {
   const selected = view.thread?.id === item.id && get('issuePage').hidden
   const draft = section === 'drafts'
   const settled = section === 'settled'
-  const pending = draft || (!selected && !!item.draft?.trim())
+  const pending = draft
   const row = element('div', '', 'inbox-entry')
   const button = element('button', '', draft ? 'draft-row' : 'thread')
   button.dataset.threadId = item.id
@@ -89,7 +88,7 @@ export function threadItem(entry, view, open, settle, issue) {
     mark.title = issue.title
     top.append(mark)
   }
-  top.append(timestamp(entry, view.failed.includes(item.id)))
+  top.append(timestamp(entry))
   button.append(threadAvatar(item.id), top)
   if (!settled) button.append(name)
   button.addEventListener('click', () => open(project.id, item.id))

@@ -111,6 +111,7 @@ export function providerRuntime(directory, enabled) {
     if (tasks.has(id)) {
       reject('请等待当前操作完成。')
     }
+    const finish = ['login', 'logout'].includes(operation) && registry.beginAccountChange?.(id)
     const controller = new AbortController()
     const task = { controller, operation }
     tasks.set(id, task)
@@ -147,6 +148,7 @@ export function providerRuntime(directory, enabled) {
       })
     }).finally(() => {
       if (tasks.get(id) === task) tasks.delete(id)
+      if (finish) finish()
       if (!closed) changed?.()
     })
   }

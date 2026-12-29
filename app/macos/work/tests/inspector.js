@@ -251,7 +251,7 @@
   get('showBrowser').click()
   await wait(() => calls.at(-1).action==='show' && calls.at(-1).tab===frame.tab, 'resume same browser')
   q('[aria-label="关闭侧栏"]').click()
-  check(panel.hidden && get('draft').value===a.draft, 'close lost draft')
+  check(panel.hidden && get('draft').value === '', 'close must not backfill legacy draft')
   window.openWorkPreview('http://localhost:8173/')
   await wait(() => q('.web-tools input'), 'reopen link')
   check(tabs().length === 3, 'duplicate browser tab')

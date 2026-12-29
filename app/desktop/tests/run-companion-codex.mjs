@@ -17,7 +17,12 @@ import os from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { DESKTOP } from '../../../core/contracts/spec.js'
-import { CODEX_COMPANION_ISOLATION, createCompanionCodex } from '../companion/codex.js'
+import { companionModels } from '../providers/companion.js'
+import { openDatabase } from '../work/database.js'
+import { providerSettings } from '../work/provider-settings.js'
+import { defaults } from '../work/algorithms/provider-settings.js'
+import { writeModelCache } from '../work/model-cache.js'
+import { CODEX_COMPANION_ISOLATION, createCompanionCodex, companionCodexPool } from '../companion/codex.js'
 import { createFishRuntime } from '../fish-runtime.js'
 import { resolveExecutable } from '../work/cli.js'
 
@@ -551,6 +556,85 @@ await test('原生工具事件越界拦截、错误分类无重放、取消与�
     await assert.rejects(adapter.run({ messages: [{ role: 'user', content: 'after close' }] }), /已关闭/)
   } finally {
     await adapter.close()
+    fx.restore()
+  }
+})
+
+await test('共享 Codex 两个账号各用自己的目录、档位和受限进程，项目覆盖不越界，停用撤权不改投', async () => {
+  const fx = makeStubEnv()
+  const pool = companionCodexPool()
+  const database = openDatabase(fx.root)
+  const settings = providerSettings({ ...database, directory: fx.root },
+    { configure() {}, status: () => ({}), reconfigure() {} })
+  const { db } = database
+  let granted = false
+  const models = companionModels({ directory: fx.root, enabled: () => true, codex: () => granted && pool })
+  const runtime = createFishRuntime({ sessionFile: join(fx.root, 'chat.json'),
+    lockSelection: models.lock, getCodex: models.selectedAdapter, getProvider: () => assert.fail('unexpected API fallback') })
+  try {
+    const personal = 'codex.personal', team = 'codex.team'
+    const add = (id, extra = {}) => settings.handle({ action: 'add', id,
+      config: { ...defaults(id), name: '同名', binaryPath: fx.exe, homePath: join(fx.root, id), ...extra } })
+    add(personal)
+    add(team)
+    add('codex.custom', { launchArgs: '--dangerously-bypass-approvals-and-sandbox' })
+    add('codex.env', { environment: [{ name: 'TEST_TOKEN', value: 'work-only' }] })
+    const all = settings.handle({ action: 'read' })
+    const config = id => all.find(c => c.id === id)
+    const change = (id, patch) => settings.handle({ action: 'save', id, config: { ...config(id), ...patch } })
+    const target = (id, effort) => ({ provider: id, model: 'same-model', generation: config(id).generation, effort })
+    const cache = [{ id: 'same-model', name: '共享名字', efforts: ['medium','high'], defaultEffort: 'medium' }]
+    for (const id of [personal, team]) writeModelCache(fx.root, id, cache, config(id).generation)
+    assert.deepEqual((await models.menu()).providers, [])
+    await assert.rejects(models.select(target(team, 'high')))
+    assert.equal(fx.calls.length, 0)
+    granted = true
+    db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)').run('p','p',fx.root,'1','2')
+    settings.handle({ action: 'scope', id: team, enabled: false, projects: ['p'] })
+    const menu = await models.menu()
+    assert.deepEqual(menu.providers.map(p => p.id), ['codex', personal, team])
+    assert.deepEqual(menu.providers.at(-1).models, cache)
+    await assert.rejects(models.select(target(team, 'low')))
+    await assert.rejects(models.select({ provider: 'agy', model: '', generation: '' }))
+    fx.state.execHandler = () => ({ output: { text: '收到' } })
+    for (const [id, effort] of [[personal, 'medium'], [team, 'high']]) {
+      const ref = target(id, effort)
+      await models.select(ref)
+      const result = await runtime.send('测试-' + id, id === team ? { executor: 'codex', selection: ref } : {})
+      assert.equal(result.ok, true, result.error)
+      const call = fx.calls.filter(c => c.input).at(-1)
+      assert.equal(call.cmd, fx.exe)
+      assert.equal(call.options.env.CODEX_HOME, join(fx.root, id))
+      assert.equal(call.options.env.OPENAI_API_KEY, undefined)
+      assert.equal(call.options.env.CHONKYFISH_WORK_THREAD, undefined)
+      assert.equal(call.options.env.TEST_TOKEN, undefined)
+      assert.notEqual(call.options.cwd, fx.root)
+      assert.equal(call.args[call.args.indexOf('--model') + 1], ref.model)
+      assert.ok(call.args.includes('model_reasoning_effort=' + JSON.stringify(effort)))
+      assert.equal(call.args[call.args.indexOf('--sandbox') + 1], 'read-only')
+      assert.doesNotMatch(call.args.join(' '), /danger|app-server/)
+    }
+    const ref = target(team, 'high'), locked = models.lock('codex', ref)
+    change(team, { enabled: false })
+    settings.handle({ action: 'scope', id: team, enabled: true, projects: ['p'] })
+    assert.throws(locked.validateTarget)
+    assert.equal((await runtime.send('不能投给个人')).ok, false)
+    assert.equal((await models.menu()).unavailable, true)
+    change(team, { enabled: true })
+    assert.equal((await models.menu()).unavailable, false)
+    granted = false
+    assert.equal((await runtime.send('撤权')).ok, false)
+    assert.throws(locked.validateTarget)
+    granted = true
+    change(team, { homePath: join(fx.root, 'other') })
+    assert.equal((await models.menu()).unavailable, true)
+    await assert.rejects(models.select(ref))
+    assert.equal((await runtime.send('失效账号')).ok, false)
+    assert.equal(fx.calls.filter(c => c.input).length, 2)
+  } finally {
+    await runtime.close()
+    await pool.close()
+    database.close()
     fx.restore()
   }
 })

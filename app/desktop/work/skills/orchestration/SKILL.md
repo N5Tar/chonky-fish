@@ -63,8 +63,8 @@ Windows PowerShell：长任务 JSON 先写到 `$env:TEMP\fish-agents.json`，用
   - `model` 可选，须使用 `models` 返回的该提供方可用模型 ID（省略时用角色绑定模型或提供方默认模型）。
   - `effort` 可选，仅 `codex` 生效（`minimal` / `low` / `medium` / `high` / `xhigh`）。
 - `spawn`（并行批量）：`{"tasks":[ ... ]}`，最多 4 项，每项字段同单任务。
-- `send`（追问 / 修复 / 复审）：`{"agentId":"agt_...", "prompt":"..."}`
-- `read`（补读截断输出）：`{"agentId":"agt_..."}`
+- `send`（运行中追加指令，结束后追问 / 修复 / 复审）：`{"agentId":"agt_...", "prompt":"..."}`
+- `read`（核对追加指令回执、补读截断输出）：`{"agentId":"agt_..."}`
 - `stop`（中止运行中任务）：`{"agentId":"agt_..."}`
 
 单任务示例（按已绑定角色或直接指定提供方与模型；角色可和主会话使用同一 CLI / 模型）：
@@ -79,6 +79,14 @@ Windows PowerShell：长任务 JSON 先写到 `$env:TEMP\fish-agents.json`，用
 ```sh
 "$CHONKYFISH_AGENT" spawn '{"tasks":[{"provider":"codex","title":"后端实现","prompt":"..."},{"provider":"agy","model":"...","title":"前端实现","prompt":"..."}]}'
 ```
+
+同一主会话后续轮次也能给运行中的同事纠偏，直接用原 `agentId`，无需停止或重新派发。
+
+```sh
+"$CHONKYFISH_AGENT" send '{"agentId":"agt_...","prompt":"停止扩大排查，立即汇总已有证据并收尾。"}'
+```
+
+`steered` 表示原生子轮次已确认收到指令，任务仍需验收。`pending` 表示尚未确认，可用 `read` 查看“追加指令”的结果。未就绪、不支持、拒绝或送达不明时不会自动排队或重试。不要重复发送，子任务结束后再调用 `send` 会启动新一轮追问。
 
 长简报和多行内容写入临时 JSON 文件，再用 `spawn --file <path>` 发送；也可通过 stdin 传入 JSON。不要使用 heredoc 或 here-string。
 

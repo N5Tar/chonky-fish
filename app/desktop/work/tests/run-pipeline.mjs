@@ -440,8 +440,7 @@ for (const [first, second] of [['codex', 'agy'], ['agy', 'codex']]) {
       ui.editDraft(prompt)
       ui.action('setModel', { provider, model: models[provider], effort })
       if (index === 2) {
-        // Saving the first cross-CLI choice must not send or reattribute history.
-        assert.equal(await ui.flush(), true)
+        // Selecting another CLI must not send or reattribute history before submitting.
         assert.equal(ui.view().thread.lastProvider, first)
         assert(ui.view().thread.messages.every(message => message.provider === first))
       }

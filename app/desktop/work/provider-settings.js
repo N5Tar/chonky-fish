@@ -1,19 +1,28 @@
+import { rejectModel } from '../providers/errors.js'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, openSync, readFileSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { requireWindowsPrivateDirectory, requireWindowsPrivateFile } from '../../shared/platform/windows-work-security.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { argumentsOf, authMethods, defaults, driverOf, providerId, runtimeEnvironment } from './algorithms/provider-settings.js'
 import { isModelId, isEffort } from './models.js'
 import { providers } from './manifest.js'
+import { impact, invalidateBindings, removedModels, updateCustomModels } from '../providers/references.js'
 import { locked, reject } from './database.js'
 
 const { work, files } = DESKTOP
 const limits = work.providerSettings
 const reserved = /^(?:HOME|PATH|CODEX_HOME|GEMINI_HOME|CHONKYFISH_.*|DYLD_.*|LD_.*|NODE_OPTIONS|BASH_ENV|ENV|__proto__|apiKey)$/i
 const string = (s, length) => typeof s === 'string' && s.length <= length && s.isWellFormed() && !/[\x00-\x1f\x7f]/.test(s)
-const expand = path => path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
+export const expand = path => path.startsWith('~/') ? join(homedir(), path.slice(2)) : path
+
+function accountHome(config) {
+  if (config.driver !== 'codex') return config.driver
+  const fallback = isAbsolute(process.env.CODEX_HOME || '') ? process.env.CODEX_HOME : join(homedir(), files.codexHome)
+  const path = resolve(expand(config.homePath) || fallback)
+  try { return realpathSync.native(path) } catch { return path }
+}
 function key(directory, create) {
   const path = join(directory, files.workDirectory, files.workProviderKey)
   if (process.platform === 'win32') requireWindowsPrivateDirectory(dirname(path))
@@ -21,7 +30,12 @@ function key(directory, create) {
     try { writeFileSync(path, randomBytes(32), { flag: 'wx', mode: 0o600 }) }
     catch (error) { if (error.code !== 'EEXIST') throw error }
   }
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  let fd
+  try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
+  catch (error) {
+    if (error.code === 'ENOENT' && !create) rejectModel('restoreKey')
+    throw error
+  }
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.nlink !== 1 || stat.size !== 32) throw new Error()
@@ -30,17 +44,29 @@ function key(directory, create) {
     return readFileSync(fd)
   } finally { closeSync(fd) }
 }
-export function encrypt(directory, id, values) {
+export function encrypt(directory, id, values, db) {
   if (!Object.keys(values).length) return null
+  // Do not split an existing store across keys after a partial restore. One
+  // authenticated row suffices, so an isolated corrupt entry stays isolated.
+  const records = db?.prepare(`SELECT 'generator:' || id AS aad,secret FROM textGenerator WHERE secret IS NOT NULL
+    UNION ALL SELECT id,secrets FROM workProvider WHERE secrets IS NOT NULL`).all() || []
+  const material = key(directory, !records.length)
+  if (records.length && !records.some(record => {
+    try { unseal(material, record.aad, record.secret); return true }
+    catch { return false }
+  })) rejectModel('restoreKey')
   const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', key(directory, true), iv)
+  const cipher = createCipheriv('aes-256-gcm', material, iv)
   cipher.setAAD(Buffer.from(id))
   const data = Buffer.concat([cipher.update(JSON.stringify(values)), cipher.final()])
   return Buffer.concat([iv, cipher.getAuthTag(), data])
 }
 export function decrypt(directory, id, data) {
   if (!data) return Object.create(null)
-  const cipher = createDecipheriv('aes-256-gcm', key(directory, false), data.subarray(0, 12))
+  return unseal(key(directory, false), id, data)
+}
+function unseal(material, id, data) {
+  const cipher = createDecipheriv('aes-256-gcm', material, data.subarray(0, 12))
   cipher.setAAD(Buffer.from(id))
   cipher.setAuthTag(data.subarray(12, 28))
   return Object.assign(Object.create(null), JSON.parse(Buffer.concat([cipher.update(data.subarray(28)), cipher.final()])))
@@ -109,7 +135,7 @@ function normalize(id, input, previous, stored) {
       if (!isModelId(id) || ids.has(id) || /claude[\s_.:/-]*code/i.test(id)) reject('模型 ID 无效或重复。')
       ids.add(id)
       if (field !== 'customModels') { config[field].push(id); continue }
-      if (!string(row.name, work.maxModelNameChars) || /claude[\s_.:/-]*code/i.test(row.name)) reject('模型名称无效。')
+      if (!string(row.name, work.maxModelNameChars) || /claude[\s_.:/-]*code/i.test(row.name)) rejectModel('badName')
       const model = { id, name: row.name.trim() || id }
       if (codex && row.efforts?.length) {
         if (!Array.isArray(row.efforts) || !row.efforts.every(isEffort) || !row.efforts.includes(row.defaultEffort)) reject('思考强度无效。')
@@ -119,6 +145,11 @@ function normalize(id, input, previous, stored) {
       config.customModels.push(model)
     }
   }
+  const labels = Object.entries(input.labels ?? {})
+  if (labels.length > work.maxModelsPerProvider || labels.some(([id, label]) =>
+    !isModelId(id) || !string(label, work.maxModelNameChars) || !label.trim() ||
+    /claude[\s_.:/-]*code/i.test(id) || /claude[\s_.:/-]*code/i.test(label))) reject('模型显示名称无效。')
+  config.labels = Object.fromEntries(labels)
   // Loading display settings never decrypts credentials or changes the cache generation.
   if (!stored) return { config: { ...config, generation: input.generation } }
   const runtime = (c, s) => JSON.stringify([c.binaryPath,c.homePath,c.launchArgs,c.authMethod,runtimeEnvironment(c,s)])
@@ -128,7 +159,7 @@ function normalize(id, input, previous, stored) {
   return { config, secrets, changed }
 }
 
-export function providerSettings({ db, transaction, directory }, runner, drivers = Object.keys(providers)) {
+export function providerEntries(db, drivers = Object.keys(providers)) {
   const entries = new Map(drivers.map(id => [id, defaults(id)]))
   for (const row of db.prepare('SELECT id,config FROM workProvider ORDER BY rowid').all()) {
     if (!providerId(row.id) || !drivers.includes(driverOf(row.id))) continue // Keep records owned by unavailable drivers intact.
@@ -141,6 +172,46 @@ export function providerSettings({ db, transaction, directory }, runner, drivers
       entries.set(row.id, { ...defaults(row.id), enabled: false, invalid: true })
     }
   }
+  return entries
+}
+
+export function providerSettings({ db, transaction, directory }, runner, drivers = Object.keys(providers)) {
+  const entries = providerEntries(db, drivers)
+  const active = id => db.prepare(`SELECT 1 FROM turn WHERE coalesce(instanceId,provider)=?
+    AND status IN ${locked}`).get(id)
+  const changing = id => db.prepare("SELECT 1 FROM modelReconfirm WHERE scope='account' AND target=?").get(id)
+  function invalidate(id) {
+    invalidateBindings(db, id)
+    db.prepare('DELETE FROM providerSession WHERE provider=?').run(id)
+    db.prepare('DELETE FROM contextUsage WHERE provider=?').run(id)
+  }
+  // Account commands may replace credentials on disk even if the command
+  // later fails or is cancelled. Lock all aliases before launching the CLI.
+  function beginAccountChange(id) {
+    const home = accountHome(entries.get(id))
+    const aliases = [...entries.values()].filter(c => !c.invalid && accountHome(c) === home)
+    for (const c of aliases) {
+      const operation = runner.status(c.id).operation
+      if (active(c.id) || changing(c.id) || (operation && operation !== 'check')) rejectModel('otherAccount')
+    }
+    const updated = aliases.map(c => ({ ...c, generation: randomUUID() }))
+    transaction(() => {
+      for (const c of updated) {
+        invalidate(c.id)
+        db.prepare("INSERT INTO modelReconfirm VALUES('account',?)").run(c.id)
+        db.prepare(`INSERT INTO workProvider VALUES(?,?,NULL) ON CONFLICT(id) DO UPDATE
+          SET config=excluded.config`).run(c.id, JSON.stringify(c))
+      }
+    })
+    for (const c of updated) {
+      entries.set(c.id, c)
+      runner.releaseInstance?.(c.id)
+      runner.reconfigure(c.id, true)
+    }
+    return () => transaction(() => {
+      for (const c of updated) db.prepare("DELETE FROM modelReconfirm WHERE scope='account' AND target=?").run(c.id)
+    })
+  }
   const overrides = () => {
     const result = new Map()
     for (const row of db.prepare('SELECT * FROM providerOverride').all()) {
@@ -150,8 +221,8 @@ export function providerSettings({ db, transaction, directory }, runner, drivers
     return result
   }
   const readSecrets = id => decrypt(directory, id, db.prepare('SELECT secrets FROM workProvider WHERE id=?').get(id)?.secrets)
-  runner.configure({
-    entries, refreshSeconds: db.prepare('SELECT providerRefreshSeconds FROM settings').get().providerRefreshSeconds,
+  runner?.configure({
+    entries, beginAccountChange, refreshSeconds: db.prepare('SELECT providerRefreshSeconds FROM settings').get().providerRefreshSeconds,
     inUse: id => !!db.prepare('SELECT 1 FROM providerOverride WHERE provider=? AND enabled=1').get(id),
     runtime(id) {
       const config = entries.get(id)
@@ -166,18 +237,24 @@ export function providerSettings({ db, transaction, directory }, runner, drivers
     if (config.invalid) return { available: false, enabled: false, models: [], reason: '提供方配置损坏，请重置此实例。' }
     const info = runner.inspect(id)
     const projects = scope.get(id) ?? {}
+    if (changing(id)) return { ...info, enabled: false, available: false, reason: '账号操作尚未完成。' }
     if (projectId && !(projects[projectId] ?? config.enabled)) return { ...info, available: false, reason: '此项目已停用该提供方。' }
-    return { ...info, driver: config.driver, enabled: config.enabled, name: config.name, color: config.color, overrides: projects }
+    const removed = removedModels(db, id, info.models)
+    return { ...info, ...(removed.length && { removed }), driver: config.driver, generation: config.generation || '',
+      enabled: config.enabled, name: config.name, color: config.color, overrides: projects }
   }
   function read() {
     const scope = overrides()
-    return [...entries].map(([id, c]) => ({ ...c, overrides: scope.get(id) ?? {}, ...(c.invalid
+    return [...entries].map(([id, c]) => ({ ...c, impact: impact(db, id), overrides: scope.get(id) ?? {}, ...(c.invalid
       ? { plugin: false, available: false, reason: '提供方配置损坏，请重置此实例。' }
-      : runner.status(id)) }))
+      : runner?.status(id)) }))
   }
   function handle(input) {
     const { action, id } = input
     if (action === 'read') return read()
+    // The independent companion can edit safe Codex connection records only.
+    // It never installs a work runner or invokes account/project commands.
+    if (!runner && !['add','save','delete'].includes(action)) reject('请在工作台管理该操作。')
     if (action === 'interval') {
       const seconds = input.seconds
       if (!Number.isInteger(seconds) || (seconds !== 0 && (seconds < limits.minCheckSeconds || seconds > limits.maxCheckSeconds))) {
@@ -190,8 +267,10 @@ export function providerSettings({ db, transaction, directory }, runner, drivers
     if (action === 'refresh') { runner.checkProviders(); return read() }
     if (!providerId(id) || !drivers.includes(driverOf(id)) || id.length > limits.name || /claude/i.test(id)) reject('实例 ID 只能使用字母、数字、短横线和下划线。')
     const current = entries.get(id)
+    if (input.generation !== undefined && input.generation !== (current?.generation || '')) rejectModel('reopen')
     if (current?.invalid && !['reset', 'delete'].includes(action)) reject('提供方配置损坏，请重置此实例。')
     if (action === 'add') {
+      if (db.prepare('SELECT 1 FROM agentRole WHERE providerId=?').get(id)) reject('请先在子智能体分工中更改原账号引用。')
       if (current || entries.size >= limits.instances) reject('实例 ID 已存在或实例数达到上限。')
     } else if (!current) reject('提供方不存在。')
     if (action === 'scope') {
@@ -206,11 +285,10 @@ export function providerSettings({ db, transaction, directory }, runner, drivers
       })
       return read()
     }
-    const active = () => db.prepare(`SELECT 1 FROM turn WHERE coalesce(instanceId,provider)=?
-      AND status IN ${locked}`).get(id)
+    if (action !== 'cancel' && changing(id)) rejectModel('pending')
     if (['login','logout','update','cancel'].includes(action)) {
-      if (action !== 'cancel' && active()) reject('请等待此 CLI 的任务结束。')
-      if (action !== 'cancel') runner.releaseInstance?.(id)
+      if (action !== 'cancel' && active(id)) reject('请等待此 CLI 的任务结束。')
+      if (action === 'update') runner.releaseInstance?.(id)
       runner.manageProvider(id, action)
       return read()
     }
@@ -221,29 +299,27 @@ export function providerSettings({ db, transaction, directory }, runner, drivers
       reset ? {} : readSecrets(id))
     if (action === 'add' || reset) config.generation = randomUUID()
     const restart = changed || reset
-    const operation = current && runner.status(id).operation
-    if (restart && (active() || (operation && operation !== 'check'))) reject('请等待此 CLI 的任务或账号操作结束。')
+    const operation = current && runner?.status(id).operation
+    if (restart && (active(id) || (operation && operation !== 'check'))) reject('请等待此 CLI 的任务或账号操作结束。')
     transaction(() => {
       if (reset) db.prepare('DELETE FROM providerOverride WHERE provider=?').run(id)
-      if (restart) {
-        db.prepare('DELETE FROM providerSession WHERE provider=?').run(id)
-        db.prepare('DELETE FROM contextUsage WHERE provider=?').run(id)
-      }
+      updateCustomModels(db, id, current?.customModels || [], reset ? null : config.customModels)
+      if (restart) invalidate(id)
       if (action === 'delete') {
-        db.prepare('DELETE FROM textTask WHERE provider=?').run(id)
+        // Keep the existing work-only role lifecycle. An unbound role cannot
+        // dispatch. Thread and purpose references remain visible but unusable.
         db.prepare("UPDATE agentRole SET providerId='',model='',effort='',updatedAt=? WHERE providerId=?").run(new Date().toISOString(), id)
-        db.prepare("UPDATE thread SET instanceId=NULL,model='',effort='' WHERE instanceId=?").run(id)
         db.prepare('DELETE FROM workProvider WHERE id=?').run(id)
       } else {
         db.prepare(`INSERT INTO workProvider VALUES(?,?,?) ON CONFLICT(id) DO UPDATE
-          SET config=excluded.config,secrets=excluded.secrets`).run(id, JSON.stringify(config), encrypt(directory,id,secrets))
+          SET config=excluded.config,secrets=excluded.secrets`).run(id, JSON.stringify(config), encrypt(directory,id,secrets,db))
       }
     })
-    if (restart) runner.releaseInstance?.(id)
+    if (restart) runner?.releaseInstance?.(id)
     if (action === 'delete') entries.delete(id)
     else entries.set(id, config)
     if (restart || config.usageAccess !== current?.usageAccess || config.enabled !== current?.enabled) {
-      runner.reconfigure(id, restart)
+      runner?.reconfigure(id, restart)
     }
     return read()
   }

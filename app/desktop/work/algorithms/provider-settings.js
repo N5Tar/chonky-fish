@@ -1,4 +1,5 @@
 import { drivers } from '../drivers.js'
+import { modelDisplayNames } from '../../providers/algorithms/display-names.js'
 export { providerNames } from '../drivers.js'
 
 // The instance is a picker/session identity, never an executable name.
@@ -12,7 +13,7 @@ export const authMethods = {
 export function defaults(id) {
   const driver = driverOf(id)
   return { id, driver, enabled: true, usageAccess: false, name: '', color: '', binaryPath: '', homePath: '', launchArgs: '',
-    authMethod: 'oauth-personal', gcpProject: '', gcpLocation: '', environment: [], customModels: [], hidden: [], favorites: [], modelOrder: [] }
+    authMethod: 'oauth-personal', gcpProject: '', gcpLocation: '', environment: [], customModels: [], labels: {}, hidden: [], favorites: [], modelOrder: [] }
 }
 export function suggestInstance(driver, name, existing, limit) {
   const base = name.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || driver
@@ -49,8 +50,9 @@ export function providerModels(config, reported) {
   const favorite = new Set(config.favorites)
   const rank = new Map(config.modelOrder.map((id, i) => [id, i]))
   const group = row => row.favorite ? 0 : row.hidden ? 2 : 1
-  return rows.map(row => ({ ...row, ...(favorite.has(row.id) && { favorite: true }),
-    ...(!row.custom && config.hidden.includes(row.id) && { hidden: true }) }))
+  return modelDisplayNames(rows.map(row => ({ ...row, ...(!row.custom && Object.hasOwn(config.labels || {}, row.id) && { name: config.labels[row.id] }),
+    ...(favorite.has(row.id) && { favorite: true }),
+    ...(!row.custom && config.hidden.includes(row.id) && { hidden: true }) })))
     .sort((a, b) => group(a) - group(b) || (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
 }
 

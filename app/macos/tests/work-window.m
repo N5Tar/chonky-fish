@@ -38,6 +38,10 @@ static NSUInteger prompts;
     return pickedFolder ? NSModalResponseOK : NSModalResponseCancel;
 }
 - (NSURL *)URL { return pickedFolder; }
+- (void)beginSheetModalForWindow:(NSWindow *)window completionHandler:(void (^)(NSModalResponse))completion {
+    (void)window;
+    completion(NSModalResponseCancel);
+}
 @end
 
 @interface TestAlert : NSAlert
@@ -506,10 +510,38 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK([script(home,@"!!document.getElementById('open-work')") boolValue] == enabled);
     CHECK(![script(home,@"!!window.webkit.messageHandlers.work") boolValue]);
     if (!enabled) {
-        CHECK(![script(home,@"!!document.querySelector('.companion-preferences')") boolValue]);
+        CHECK([script(home,@"(()=>{const r=document.querySelector('.activity-rail')?.getBoundingClientRect();"
+            "const a=document.querySelector('.page-switch .rail-btn.is-active');"
+            "return !!r && r.width===44 && a?.getAttribute('aria-current')==='page' && a?.getAttribute('aria-label')==='宠物陪伴'})()") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(home, @"!!document.querySelector('.rail-bottom .companion-preferences')") boolValue]; }, 4));
+        CHECK([script(home,@"(()=>{const gears=document.querySelectorAll('.companion-preferences, #settings');const b=gears[0],r=b?.getBoundingClientRect(),svg=b?.querySelector('svg')?.getBoundingClientRect();"
+            "return gears.length===1 && !!b.closest('.rail-bottom') && Math.abs(r.width-32)<=1 && Math.abs(r.height-32)<=1 && !!svg && Math.abs(svg.width-17)<=1 && Math.abs(svg.height-17)<=1})()") boolValue]);
+        CHECK(![script(home,@"!!window.webkit.messageHandlers.openSettings || !!window.webkit.messageHandlers.workCompanionSettings") boolValue]);
+        CHECK([script(home,@"document.querySelector('.companion-preferences').click();true") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(home, @"!!document.getElementById('companionSettings')?.open") boolValue]; }, 3));
+        CHECK([script(home,@"document.querySelectorAll('dialog').length===1") boolValue]);
+        CHECK([script(home,@"(()=>{const groups=Array.from(document.querySelectorAll('#companionSettings nav small:not([hidden])')).map(n=>n.textContent);"
+            "const app=document.querySelector('#companionSettings [data-panel=appearance]');"
+            "return groups.includes('公共配置') && !groups.includes('工作台配置') && app?.dataset.available!=='true'})()") boolValue]);
+        if ([companion isPluginActive:@CHONKYFISH_PLUGIN_MODELS]) {
+            CHECK([script(home,@"document.querySelector('[data-setting=providers]').click();true") boolValue]);
+            CHECK(waitUntil(^BOOL { return [script(home,@"!!document.querySelector('.tg-form button.pr-primary:enabled')") boolValue]; }, 4));
+            CHECK([script(home,@"!document.querySelector('.pr-add') && document.querySelectorAll('.pr-seg [role=tab]').length===2") boolValue]);
+            CHECK([script(home,@"window.fillModel=(k,v)=>{const n=document.querySelector('.tg-form input[name='+k+']');"
+                "Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(n,v);"
+                "n.dispatchEvent(new Event('input',{bubbles:true}));return true};fillModel('name','本机接口')") boolValue]);
+            CHECK([script(home,@"fillModel('endpoint','https://fixture.invalid/v1')") boolValue]);
+            CHECK([script(home,@"fillModel('model','fixture/mini@1')") boolValue]);
+            CHECK([script(home,@"fillModel('key','offline-fixture-key');document.querySelector('.tg-form').requestSubmit();true") boolValue]);
+            CHECK(waitUntil(^BOOL { return [script(home, @"document.querySelector('.pr-detail h2')?.textContent==='本机接口' && !document.querySelector('.tg-form input[type=password]')?.value") boolValue]; }, 4));
+            CHECK(!CurrentWork);
+            NSLog(@"PASS standalone model editor saved a manual API without starting a work host");
+        }
+        CHECK([script(home,@"document.getElementById('closeSettings').click();true") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(home, @"!document.getElementById('companionSettings')?.open && document.activeElement===document.querySelector('.companion-preferences')") boolValue]; }, 3));
         OpenWorkWindow();
         CHECK(!CurrentWork);
-        NSLog(@"PASS disabled plugin has no window, button or bridge");
+        NSLog(@"PASS disabled work/appearance keeps safe companion settings modal with no work window or bridge");
         return 0;
     }
     CHECK(!CurrentWork);
@@ -557,7 +589,7 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK(worker.standardInput != pet.standardInput && worker.standardOutput != pet.standardOutput);
     CHECK(!worker.environment[@"COMPANION_TEST_ONLY"] && [worker.environment[@"PATH"] isEqual:@"/usr/bin:/bin"]);
     CHECK([worker.environment[@"CODEX_HOME"] isEqual:[worker.environment[@"HOME"] stringByAppendingPathComponent:@"custom-codex"]]);
-    CHECK([worker.environment[@"CHONKYFISH_WORK_PLUGINS"] isEqual:@"work.workspace,work.memories,work.visual,work.inspector,work.files,work.browser,work.browser.automation,work.background,work.usage,work.codex,work.agy,work.dsh,work.grok,work.cursor,work.attachments,work.dictation,work.details,work.terminal,work.issues"]);
+    CHECK([worker.environment[@"CHONKYFISH_WORK_PLUGINS"] isEqual:@"work.workspace,work.memories,work.visual,work.inspector,work.files,work.browser,work.browser.automation,work.background,work.usage,work.codex,work.agy,work.dsh,work.grok,work.cursor,work.attachments,work.dictation,work.details,work.terminal,work.issues,connections.models"]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_BROWSER"] hasSuffix:@"/" CHONKYFISH_WORK_BROWSER_TOOL]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_VISUAL"] hasSuffix:@"/" CHONKYFISH_WORK_VISUAL_TOOL]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_ISSUE"] hasSuffix:@"/" CHONKYFISH_WORK_ISSUE_TOOL]);
@@ -662,16 +694,19 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK([response[@"cancelled"] boolValue]);
     CHECK([promptDetail containsString:@"本机 CLI 登录状态不受影响"]);
     CHECK([script(work,@"document.getElementById('new').click();true") boolValue]);
+    CHECK([script(work,@"(()=>{const b=document.querySelector('#modelPicker');b.click();"
+        "const tab=[...document.querySelectorAll('#modelGroups [data-cli]')].find(n=>n.dataset.cli.startsWith('api.'));"
+        "if(!tab||!tab.textContent.includes('本机接口'))return false;tab.click();"
+        "const row=[...document.querySelectorAll('#modelList [data-model]')].find(n=>n.dataset.model==='fixture/mini@1');"
+        "if(!row)return false;row.click();b.click();return b.dataset.provider===tab.dataset.cli&&b.dataset.model==='fixture/mini@1'})()") boolValue]);
+    NSLog(@"PASS work picker selected the API saved in standalone Companion");
     CHECK(selectDefaultModel(work, @"agy"));
     CHECK(![request(work,@{@"type":@"snapshot"})[@"state"][@"threads"] count]);
     CHECK([script(work,@"const field=document.getElementById('draft');field.value='本机草稿';field.dispatchEvent(new Event('input'));true") boolValue]);
     testWindowKey = NO;
-    CHECK(waitUntil(^BOOL {return CurrentWork.threads.count == 1;}, 4));
+    CHECK(!waitUntil(^BOOL {return CurrentWork.threads.count == 1;}, 0.6));
     testWindowKey = YES;
-    response = request(work,@{@"type":@"snapshot"});
-    CHECK([response[@"state"][@"threads"] count] == 1);
-    NSDictionary *saved = response[@"state"][@"threads"][0];
-    CHECK([saved[@"provider"] isEqual:@"agy"] && [saved[@"draft"] isEqual:@"本机草稿"]);
+    CHECK(![request(work,@{@"type":@"snapshot"})[@"state"][@"threads"] count]);
     CHECK(waitUntil(^BOOL { return [script(work,@"!!document.querySelector('#issuePanel button[aria-label=关联议题]')") boolValue]; }, 4));
     CHECK([script(work,@"document.querySelector('#issuePanel button').click();true") boolValue]);
     CHECK(waitUntil(^BOOL { return [script(work,@"!!document.querySelector('.issue-popover button')") boolValue]; }, 3));
@@ -680,6 +715,9 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK([script(work,@"document.querySelector('.issue-dialog input').value='同一测试'; document.querySelector('.issue-dialog form').requestSubmit();true") boolValue]);
     CHECK(waitUntil(^BOOL {return [script(work,@"!!document.querySelector('#issuePanel .issue-number')") boolValue];}, 4));
     response = request(work,@{@"type":@"snapshot"});
+    CHECK([response[@"state"][@"threads"] count] == 1);
+    NSDictionary *saved = response[@"state"][@"threads"][0];
+    CHECK([saved[@"provider"] isEqual:@"agy"] && [saved[@"draft"] isEqual:@""]);
     NSDictionary *issue = [response[@"state"][@"issues"] firstObject];
     CHECK([issue[@"title"] isEqual:@"同一测试"] && [issue[@"threadIds"] isEqual:@[saved[@"id"]]]);
     NSDictionary *issueQuery = @{@"type":@"issues", @"input":@{@"action":@"read", @"issueId":issue[@"id"]}};
@@ -697,16 +735,10 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK(checkWorkLinks(work, project, response[@"state"]) == 0);
     CHECK([saved[@"isDraft"] isEqual:@YES] && ![saved[@"messages"] count] && !CurrentWork.hasLiveWork);
     CHECK(selectDefaultModel(work, @"codex"));
-    CHECK(waitUntil(^BOOL {return [[CurrentWork thread:saved[@"id"]][@"provider"] isEqual:@"codex"];}, 4));
-    CHECK([script(work,@"field.value==='本机草稿'") boolValue]);
+    CHECK([script(work,@"document.getElementById('modelPicker').dataset.provider==='codex' && field.value==='本机草稿'") boolValue]);
+    CHECK(![[CurrentWork thread:saved[@"id"]][@"provider"] isEqual:@"codex"]);
     CHECK(selectDefaultModel(work, @"agy"));
-    CHECK(waitUntil(^BOOL {return [[CurrentWork thread:saved[@"id"]][@"provider"] isEqual:@"agy"];}, 4));
-    CHECK([script(work, @"!field.dispatchEvent(new KeyboardEvent('keydown',{key:'n',metaKey:true,bubbles:true,cancelable:true})) && "
-        @"document.activeElement===field && !field.value && !document.querySelector('#projects .thread') && "
-        @"document.querySelectorAll('#projects .draft-row').length===1") boolValue]);
-    CHECK([script(work, @"document.querySelector('#projects .draft-row').click();field.value==='本机草稿' && "
-        @"document.getElementById('modelPicker').dataset.provider==='agy' && "
-        @"document.getElementById('modelPicker').dataset.model===''") boolValue]);
+    CHECK([script(work,@"document.getElementById('modelPicker').dataset.provider==='agy' && field.value==='本机草稿'") boolValue]);
     CHECK([request(work,@{@"type":@"snapshot"})[@"state"][@"threads"] count] == 1);
 
     // Explicit moves can only reference IDs returned by the native folder picker.
@@ -719,7 +751,7 @@ static int run(BOOL enabled, NSURL *project) {
     }, 4));
     NSString *second = [CurrentWork thread:saved[@"id"]][@"projectId"];
     CHECK(second && ![second isEqual:projectID] && [script(work,@"picker.value") isEqual:second]);
-    CHECK([[CurrentWork thread:saved[@"id"]][@"draft"] isEqual:@"本机草稿"]);
+    CHECK([[CurrentWork thread:saved[@"id"]][@"draft"] isEqual:@""] && [script(work,@"field.value==='本机草稿'") boolValue]);
     NSMutableDictionary *move = [@{@"type":@"moveSessionDraft", @"projectId":second,
         @"threadId":saved[@"id"], @"targetProjectId":pickedFolder.path} mutableCopy];
     CHECK([request(work,move)[@"error"] isEqual:@"工作台请求无效。"]);
@@ -750,6 +782,9 @@ static int run(BOOL enabled, NSURL *project) {
     PetOpenMenu(nil);
     CHECK([defaults boolForKey:LastPanelOpen] && PetShouldRestorePanelOnLaunch());
     CHECK(HomeWindow == panel && panel.contentView == work && [script(work,@"field.value") isEqual:@"本机草稿"]);
+    CHECK([script(work, @"!field.dispatchEvent(new KeyboardEvent('keydown',{key:'n',metaKey:true,shiftKey:true,bubbles:true,cancelable:true})) && "
+        @"document.activeElement===field && !field.value && !document.querySelector('#projects .thread') && "
+        @"!document.querySelector('#projects .draft-row')") boolValue]);
     CHECK([script(work,@"document.getElementById('companion').click();true") boolValue]);
     CHECK(waitUntil(^BOOL {return panel.contentView == home && !home.loading && [home.URL isEqual:PageURL(port,@CHONKYFISH_ROUTE_PAGE)];}, 5));
     CHECK(![defaults boolForKey:LastPageIsWork]);
@@ -1167,11 +1202,27 @@ static int runRestore(void) {
     PetOpenMenu(nil);
     CHECK(CurrentWork && HomeWindow.contentView == CurrentWork.web && !CompanionWeb);
     CHECK(waitUntil(^BOOL {return CurrentWork.threads.count == 1;}, 6));
-    CHECK([script(CurrentWork.web,@"window.initialWorkSelection?.threadId") isEqual:CurrentWork.threads.firstObject[@"id"]]);
-    CHECK(waitUntil(^BOOL {return [script(CurrentWork.web,@"document.getElementById('draft').value") isEqual:@"仅存本机 · 退出前保存"];}, 4));
+    CHECK([script(CurrentWork.web,@"window.initialWorkSelection?.projectId") isEqual:CurrentWork.threads.firstObject[@"projectId"]]);
+    CHECK([script(CurrentWork.web,@"window.initialWorkSelection?.threadId == null") boolValue]);
+    CHECK([CurrentWork.threads.firstObject[@"draft"] hasPrefix:@"仅存本机\n</script>\n"]);
+    CHECK(waitUntil(^BOOL {return [script(CurrentWork.web,@"document.documentElement.dataset.workLaunch==='ready' && document.getElementById('draft')?.value==='' && !document.querySelector('#projects .draft-row')") boolValue];}, 4));
     CHECK(waitUntil(^BOOL {return [script(CurrentWork.web,@"document.documentElement.dataset.fish==='light' && getComputedStyle(document.documentElement,'::before').backgroundImage.includes('dafeiyu-armor')") boolValue];},4));
     CHECK([script(CurrentWork.web,@"document.getElementById('settings').click();document.querySelector('[data-setting=appearance]').click();true") boolValue]);
     CHECK(waitUntil(^BOOL {return [script(CurrentWork.web,@"!!document.querySelector('[data-panel=appearance]')?.shadowRoot?.querySelector('[data-skin=published-dafeiyu-armor]')") boolValue];},4));
+    // Verify 3 explicit groups, single Appearance & Storage entries, and record catalog/rect baseline from Workbench.
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"document.querySelector('[data-panel=companionFeatures]')?.dataset.available==='true' || document.querySelector('#workSettings nav small[data-group=shared]')!=null") boolValue]; }, 4));
+    NSString *workCatalogJSON = script(CurrentWork.web,
+        @"(()=>{const d=document.getElementById('workSettings'),r=d.getBoundingClientRect();"
+        "const groups=Array.from(d.querySelectorAll('nav small:not([hidden])')).map(n=>({id:n.dataset.group,text:n.textContent}));"
+        "const items=Array.from(d.querySelectorAll('nav button[data-setting]:not([hidden])')).map(b=>b.dataset.setting);"
+        "return JSON.stringify({w:Math.round(r.width),h:Math.round(r.height),x:Math.round(r.left),y:Math.round(r.top),groups,items});})()");
+    NSDictionary *workCat = [NSJSONSerialization JSONObjectWithData:[workCatalogJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    CHECK(workCat && [workCat[@"items"] containsObject:@"appearance"] && [workCat[@"items"] containsObject:@"storage"]);
+    CHECK([[workCat[@"items"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF=='appearance'"]] count] == 1);
+    CHECK([[workCat[@"items"] filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF=='storage'"]] count] == 1);
+    NSArray *workGroupIds = [workCat[@"groups"] valueForKey:@"id"];
+    BOOL workGroupOrderOk = [workGroupIds isEqual:@[@"shared", @"companion", @"work"]] || [workGroupIds isEqual:@[@"shared", @"work"]];
+    CHECK(workGroupOrderOk);
     CHECK([script(CurrentWork.web,@"document.querySelector('[data-setting=mcp]').click();true") boolValue]);
     CHECK(waitUntil(^BOOL { return [script(CurrentWork.web,@"!!document.querySelector('[data-panel=mcp] .mc-empty')") boolValue]; },4));
     CHECK([script(CurrentWork.web,@"(()=>{const root=document.querySelector('[data-panel=mcp]');"
@@ -1184,23 +1235,130 @@ static int runRestore(void) {
         "fields[0].value='MCP Test';fields[1].value='/usr/bin/false';root.querySelector('form .primary').click();return true})()") boolValue]);
     CHECK(waitUntil(^BOOL { return [script(CurrentWork.web,@"document.querySelector('[data-panel=mcp] .mc-toggle')?.getAttribute('aria-checked')==='true'") boolValue]; },4));
     CHECK([script(CurrentWork.web,@"document.querySelectorAll('[data-panel=mcp] [role=switch]').length===1") boolValue]);
+    // Cross-surface edit #1: from Workbench, toggle companion diary switch off and verify persisted config via Companion HTTP later.
+    BOOL hasCompanionFeatures = [script(CurrentWork.web, @"document.querySelector('[data-panel=companionFeatures]')?.dataset.available==='true'") boolValue];
+    if (hasCompanionFeatures) {
+        CHECK([script(CurrentWork.web, @"document.querySelector('[data-setting=companionFeatures]').click();true") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"!!document.querySelector('[data-companion-switch=diary]:enabled')") boolValue]; }, 4));
+        CHECK([script(CurrentWork.web, @"(()=>{const sw=document.querySelector('[data-companion-switch=diary]');const wrap=sw.closest('.cf-switch');const r=wrap.getBoundingClientRect();const cs=getComputedStyle(wrap);"
+            "return Math.abs(r.width-36)<=1 && Math.abs(r.height-20)<=1 && parseFloat(cs.paddingTop)===0 && parseFloat(cs.borderTopWidth)===0})()") boolValue]);
+        CHECK([script(CurrentWork.web, @"(()=>{const sw=document.querySelector('[data-companion-switch=diary]');window.__prevDiary=sw.checked;sw.click();return true})()") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"(()=>{const sw=document.querySelector('[data-companion-switch=diary]');return !!sw && !sw.disabled && sw.checked===!window.__prevDiary})()") boolValue]; }, 4));
+        CHECK([script(CurrentWork.web, @"document.querySelector('[data-setting=mcp]').click();true") boolValue]);
+    }
     CHECK([script(CurrentWork.web,@"document.getElementById('closeSettings').click();true") boolValue]);
     PetBringCompanionForward();
     CHECK(waitUntil(^BOOL {return !CompanionWeb.loading && [CompanionWeb.URL isEqual:PageURL(port,@CHONKYFISH_ROUTE_PLUGINS)];}, 6));
     CHECK(HomeWindow.contentView == CompanionWeb && CurrentWork.window == HomeWindow);
+    // Security isolation: Companion must never receive Workbench native bridges or duplicate settings nav links.
+    CHECK(![script(CompanionWeb, @"!!(window.webkit.messageHandlers.work || window.webkit.messageHandlers.workMcp || window.webkit.messageHandlers.workCua || window.webkit.messageHandlers.workCompanionSettings || window.webkit.messageHandlers.workFiles || window.webkit.messageHandlers.workTerminal || window.webkit.messageHandlers.workBrowser)") boolValue]);
+    CHECK(![script(CompanionWeb, @"!!document.querySelector('.cf-sidebar a[href=\"/desktop/settings\"], .desktop-nav a[href=\"/desktop/settings\"]')") boolValue]);
+    if (hasCompanionFeatures) {
+        CHECK([script(CompanionWeb, @"window.__diaryRead=null;fetch('/chonkyfish/config').then(r=>r.json()).then(d=>{window.__diaryRead=d.config?.diary?.enabled!==false}).catch(()=>{window.__diaryRead='ERR'});true") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(CompanionWeb, @"typeof window.__diaryRead==='boolean'") boolValue]; }, 3));
+        BOOL prevDiary = [script(CurrentWork.web, @"window.__prevDiary") boolValue];
+        BOOL readDiary = [script(CompanionWeb, @"window.__diaryRead") boolValue];
+        CHECK(readDiary == !prevDiary);
+    }
     CHECK(waitUntil(^BOOL {return [script(CompanionWeb,@"!!document.querySelector('.cf-sidebar .companion-preferences')") boolValue];},4));
+    CHECK([script(CompanionWeb,@"(()=>{const gears=document.querySelectorAll('.companion-preferences, #settings');const b=gears[0],r=b?.getBoundingClientRect(),svg=b?.querySelector('svg'),sr=svg?.getBoundingClientRect();"
+        "return gears.length===1 && !!b.closest('.rail-bottom') && document.querySelectorAll('dialog').length===0 && "
+        "document.documentElement.dataset.cfSettingsHost==='overlay' && "
+        "Math.abs(r.width-32)<=1 && Math.abs(r.height-32)<=1 && !!sr && Math.abs(sr.width-17)<=1 && Math.abs(sr.height-17)<=1 && "
+        "!!svg.querySelector('path[d^=\"m9.6 2-\"]')})()") boolValue]);
     CHECK([script(CompanionWeb,@"document.querySelector('.companion-preferences').click();true") boolValue]);
-    CHECK(waitUntil(^BOOL {return [script(CompanionWeb,@"!!document.querySelector('[data-panel=appearance]')?.shadowRoot?.querySelector('[data-skin=dafeiyu-armor] [data-half=light][aria-pressed=true]')") boolValue];},4));
-    CHECK([script(CompanionWeb,@"document.querySelector('[data-setting=mcp]').click();true") boolValue]);
-    CHECK(waitUntil(^BOOL { return [script(CompanionWeb,@"document.querySelector('[data-panel=mcp] .mc-toggle')?.getAttribute('aria-checked')==='false'") boolValue]; },4));
-    NSLog(@"PASS shared MCP editor with independent companion and work activation");
-    CHECK([script(CompanionWeb,@"document.getElementById('closeSettings').click();true") boolValue]);
+    // Unified overlay opens the exact same #workSettings modal over Companion without switching HomeWindow.contentView.
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"!!document.getElementById('workSettings')?.open && document.documentElement.dataset.settingsOverlay==='true'") boolValue]; }, 4));
+    CHECK(HomeWindow.contentView == CompanionWeb && CurrentWork.web.superview == CompanionWeb);
+    // Security gating while overlay floats over Companion: turn delivery and non-settings mutations must be rejected.
+    CHECK([script(CurrentWork.web, @"window.__ovOrigReceive=window.receiveWork;window.__ovReplies=[];window.receiveWork=r=>{if(String(r.requestId||'').startsWith('ov-'))window.__ovReplies.push(r);else window.__ovOrigReceive(r)};true") boolValue]);
+    NSString *ovUuid = @"33333333-3333-4333-8333-333333333333";
+    NSArray<NSDictionary *> *blockedOverlayMsgs = @[
+        @{@"type": @"startTurn", @"requestId": @"ov-start", @"threadId": ovUuid, @"inputId": ovUuid, @"draft": @"blocked"},
+        @{@"type": @"followUp", @"requestId": @"ov-follow", @"threadId": ovUuid, @"turnId": ovUuid, @"inputId": ovUuid, @"draft": @"blocked", @"mode": @"steer"},
+        @{@"type": @"cancel", @"requestId": @"ov-cancel", @"threadId": ovUuid, @"turnId": ovUuid},
+        @{@"type": @"stopBackground", @"requestId": @"ov-stop", @"threadId": ovUuid, @"turnId": ovUuid},
+        @{@"type": @"chooseProject", @"requestId": @"ov-pick"},
+        @{@"type": @"deleteThread", @"requestId": @"ov-del", @"threadId": ovUuid},
+    ];
+    for (NSDictionary *msg in blockedOverlayMsgs) {
+        NSString *json = [[NSString alloc] initWithData:[NSJSONSerialization dataWithJSONObject:msg options:0 error:NULL] encoding:NSUTF8StringEncoding];
+        script(CurrentWork.web, [NSString stringWithFormat:@"window.webkit.messageHandlers.work.postMessage(%@);true", json]);
+    }
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"window.__ovReplies.length===6") boolValue]; }, 3));
+    CHECK([script(CurrentWork.web, @"window.__ovReplies.every(r=>r.ok===false && r.error==='请在工作台前台操作。')") boolValue]);
+    script(CurrentWork.web, @"window.webkit.messageHandlers.work.postMessage({type:'openCompanion'});window.receiveWork=window.__ovOrigReceive;true");
+    CHECK(CurrentWork.isOverlayVisible && HomeWindow.contentView == CompanionWeb);
+    // Voice preview UI exists and respects bridge/readOnly; invalid synthesis/migration actions fail closed.
+    BOOL hasCompanionVoice = [script(CurrentWork.web, @"document.querySelector('[data-panel=companionVoice]')?.dataset.available==='true'") boolValue];
+    if (hasCompanionVoice) {
+        CHECK([script(CurrentWork.web, @"document.querySelector('[data-setting=companionVoice]').click();true") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"!!document.querySelector('[data-companion-voice-preview=text]') && !!document.querySelector('[data-companion-voice-preview=button]') && !!document.querySelector('[data-companion-voice-preview=status]')") boolValue]; }, 4));
+        CHECK([script(CurrentWork.web, @"window.__vpTest=null;window.webkit.messageHandlers.workCompanionSettings.postMessage({action:'voiceSynthesize',input:{action:'invalid'}}).then(r=>{window.__vpTest=r}).catch(e=>{window.__vpTest={ok:false,err:String(e)}});true") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"window.__vpTest!==null") boolValue]; }, 3));
+        CHECK([script(CurrentWork.web, @"window.__vpTest.ok===false") boolValue]);
+        CHECK([script(CurrentWork.web, @"document.querySelector('[data-setting=mcp]').click();true") boolValue]);
+    }
+    CHECK([script(CurrentWork.web, @"window.__migTest=null;window.webkit.messageHandlers.workCompanionSettings.postMessage({action:'migrationDownload',id:'../bad'}).then(r=>{window.__migTest=r}).catch(e=>{window.__migTest={ok:false,err:String(e)}});true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"window.__migTest!==null") boolValue]; }, 3));
+    CHECK([script(CurrentWork.web, @"window.__migTest.ok===false") boolValue]);
+    NSString *compCatalogJSON = script(CurrentWork.web,
+        @"(()=>{const d=document.getElementById('workSettings'),r=d.getBoundingClientRect();"
+        "const groups=Array.from(d.querySelectorAll('nav small:not([hidden])')).map(n=>({id:n.dataset.group,text:n.textContent}));"
+        "const items=Array.from(d.querySelectorAll('nav button[data-setting]:not([hidden])')).map(b=>b.dataset.setting);"
+        "const cur=d.querySelector('nav button[aria-current=page]')?.dataset.setting||'';"
+        "return JSON.stringify({w:Math.round(r.width),h:Math.round(r.height),x:Math.round(r.left),y:Math.round(r.top),groups,items,cur});})()");
+    NSDictionary *compCat = [NSJSONSerialization JSONObjectWithData:[compCatalogJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+    CHECK([compCat[@"w"] isEqual:workCat[@"w"]] && [compCat[@"h"] isEqual:workCat[@"h"]]);
+    CHECK([compCat[@"items"] isEqual:workCat[@"items"]] && [compCat[@"groups"] isEqual:workCat[@"groups"]]);
+    CHECK([compCat[@"cur"] isEqual:@"mcp"]); // Last-selected preserved across Workbench -> Companion!
+    // Search filters across groups and hides empty group headers.
+    CHECK([script(CurrentWork.web, @"(()=>{const s=document.querySelector('#workSettings .prefs-search input');s.value='工作树';s.dispatchEvent(new Event('input'));const vis=Array.from(document.querySelectorAll('#workSettings nav small:not([hidden])')).map(n=>n.dataset.group);s.value='';s.dispatchEvent(new Event('input'));return vis.length===1 && vis[0]==='work'})()") boolValue]);
+    // Verify Appearance preview and independent Companion vs Work MCP activation inside the unified modal.
+    CHECK([script(CurrentWork.web,@"document.querySelector('[data-setting=appearance]').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL {return [script(CurrentWork.web,@"!!document.querySelector('[data-panel=appearance]')?.shadowRoot?.querySelector('[data-skin=dafeiyu-armor] [data-half=light][aria-pressed=true]')") boolValue];},4));
+    CHECK([script(CurrentWork.web,@"document.querySelector('[data-setting=companionMcp]').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web,@"document.querySelector('[data-panel=companionMcp] .mc-toggle')?.getAttribute('aria-checked')==='false'") boolValue]; },4));
+    CHECK([script(CurrentWork.web,@"document.querySelector('[data-setting=mcp]').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web,@"document.querySelector('[data-panel=mcp] .mc-toggle')?.getAttribute('aria-checked')==='true'") boolValue]; },4));
+    // Restore diary switch back to original value.
+    if (hasCompanionFeatures) {
+        CHECK([script(CurrentWork.web, @"document.querySelector('[data-setting=companionFeatures]').click();true") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"!!document.querySelector('[data-companion-switch=diary]:enabled')") boolValue]; }, 4));
+        CHECK([script(CurrentWork.web, @"document.querySelector('[data-companion-switch=diary]').click();true") boolValue]);
+        CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"(()=>{const sw=document.querySelector('[data-companion-switch=diary]');return !!sw && !sw.disabled && sw.checked===window.__prevDiary})()") boolValue]; }, 4));
+    }
+    // Cross-surface edit #2: edit Workbench chat followUpMode from Companion overlay, verify on Workbench, then restore.
+    CHECK([script(CurrentWork.web, @"document.querySelector('[data-setting=chat]').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"!!document.getElementById('followUpMode') && !document.getElementById('followUpMode').disabled") boolValue]; }, 4));
+    CHECK([script(CurrentWork.web, @"(()=>{const m=document.getElementById('followUpMode');window.__prevFollowUp=m.value;m.value=m.value==='queue'?'steer':'queue';m.dispatchEvent(new Event('change',{bubbles:true}));return true})()") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"document.getElementById('followUpMode').value!==window.__prevFollowUp && !document.getElementById('followUpMode').disabled") boolValue]; }, 4));
+    CHECK([script(CurrentWork.web, @"document.getElementById('closeSettings').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return !CurrentWork.web.superview && ![script(CurrentWork.web, @"!!document.getElementById('workSettings')?.open") boolValue]; }, 3));
+    CHECK(waitUntil(^BOOL { return [script(CompanionWeb, @"document.activeElement===document.querySelector('.companion-preferences')") boolValue]; }, 3));
+    CHECK([script(CurrentWork.web, @"(()=>{const m=document.getElementById('followUpMode');const ok=m.value!==window.__prevFollowUp;m.value=window.__prevFollowUp;m.dispatchEvent(new Event('change',{bubbles:true}));return ok})()") boolValue]);
+    NSLog(@"PASS unified settings modal (groups, single appearance/storage, last-selected, search, cross-surface edits, independent MCP, focus return, isolation)");
     NSLog(@"PASS real relaunch restores work selection, panel appearance and companion page on the new host port");
     NSWindow *panel = HomeWindow;
     [panel setContentSize:NSMakeSize(720, 560)];
     CHECK(checkPanelTitleBar() == 0);
     [CompanionWeb loadRequest:[NSURLRequest requestWithURL:PageURL(port,@CHONKYFISH_ROUTE_CHAT_PAGE)]];
     CHECK(waitUntil(^BOOL {return !CompanionWeb.loading && [CompanionWeb.URL isEqual:PageURL(port,@CHONKYFISH_ROUTE_CHAT_PAGE)];}, 6));
+    // Verify theme alignment on /page?view=chat (transparent chat root revealing wallpaper) and live dark/light sync without reload.
+    CHECK(waitUntil(^BOOL { return [script(CompanionWeb, @"document.documentElement.dataset.fish==='light' && getComputedStyle(document.querySelector('.cf-companion-root')).backgroundColor==='rgba(0, 0, 0, 0)'") boolValue]; }, 4));
+    CHECK([script(CompanionWeb, @"window.__noReload='kept';document.querySelector('.companion-preferences').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"!!document.getElementById('workSettings')?.open") boolValue]; }, 4));
+    CHECK([script(CurrentWork.web, @"document.querySelector('[data-setting=appearance]').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"!!document.querySelector('[data-panel=appearance]')?.shadowRoot?.querySelectorAll('.mode')[2]") boolValue]; }, 4));
+    CHECK([script(CurrentWork.web, @"document.querySelector('[data-panel=appearance]').shadowRoot.querySelectorAll('.mode')[2].click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"document.documentElement.dataset.fish==='dark'") boolValue] &&
+        [script(CompanionWeb, @"document.documentElement.dataset.fish==='dark' && window.__noReload==='kept'") boolValue]; }, 4));
+    CHECK([script(CurrentWork.web, @"document.querySelector('[data-panel=appearance]').shadowRoot.querySelectorAll('.mode')[1].click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"document.documentElement.dataset.fish==='light'") boolValue] &&
+        [script(CompanionWeb, @"document.documentElement.dataset.fish==='light' && window.__noReload==='kept'") boolValue]; }, 4));
+    CHECK([script(CurrentWork.web, @"document.getElementById('closeSettings').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return !CurrentWork.web.superview; }, 3));
+    NSLog(@"PASS 720px theme alignment (transparent chat root) and live dark/light sync without reload");
     CHECK([script(CompanionWeb,@"document.getElementById('chat-input').value='留下未发送的文字';"
         @"document.documentElement.scrollWidth===document.documentElement.clientWidth") boolValue]);
     CHECK([[defaults stringForKey:LastCompanionPage] isEqual:@"chat"]);
@@ -1214,6 +1372,106 @@ static int runRestore(void) {
     CHECK([script(CompanionWeb,@"document.getElementById('chat-input').value") isEqual:@"留下未发送的文字"]);
     CHECK(HomeWindow == panel && ![defaults boolForKey:LastPageIsWork]);
     NSLog(@"PASS 720px chat retains unsent input through close and work round trip");
+
+    // Verify unified rail geometry, active state, keyboard focusability and full round-trip state preservation
+    // at both wide (1100x760) and narrow (720x560) sizes, including entering chat directly from non-chat pages.
+    NSString *railMetricsJS = @"(()=>{const r=document.querySelector('.activity-rail')?.getBoundingClientRect();"
+        "const btns=Array.from(document.querySelectorAll('.page-switch .rail-btn'));"
+        "const b=btns[0]?.getBoundingClientRect(),a=btns[1]?.getBoundingClientRect();"
+        "return r && btns.length===2 ? JSON.stringify({rw:Math.round(r.width),"
+        "bx:Math.round(b.left),by:Math.round(b.top),bw:Math.round(b.width),bh:Math.round(b.height),"
+        "ax:Math.round(a.left),ay:Math.round(a.top),aw:Math.round(a.width),ah:Math.round(a.height),"
+        "bCur:btns[0].getAttribute('aria-current'),aCur:btns[1].getAttribute('aria-current'),"
+        "bLabel:btns[0].getAttribute('aria-label'),aLabel:btns[1].getAttribute('aria-label'),"
+        "bTag:btns[0].tagName,aTag:btns[1].tagName,"
+        "gear:!!document.querySelector('.rail-bottom .rail-btn')?.getBoundingClientRect().width,"
+        "sep:(()=>{const s=document.querySelector('.rail-sep');return !!s && getComputedStyle(s).display!=='none' && s.getBoundingClientRect().height>0})(),"
+        "overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth}) : null})()";
+    for (NSNumber *width in @[@1100, @720]) {
+        [panel setContentSize:NSMakeSize(width.doubleValue, 560)];
+        CHECK(waitUntil(^BOOL { return !CompanionWeb.loading && [CompanionWeb.URL isEqual:PageURL(port, @CHONKYFISH_ROUTE_CHAT_PAGE)]; }, 3));
+        NSDictionary *compM = [NSJSONSerialization JSONObjectWithData:[(NSString *)script(CompanionWeb, railMetricsJS) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+        CHECK([script(CompanionWeb, @"document.querySelector('[data-open-work=chat]:not([hidden])').click();true") boolValue]);
+        CHECK(waitUntil(^BOOL { return panel.contentView == CurrentWork.web; }, 3));
+        NSDictionary *workM = [NSJSONSerialization JSONObjectWithData:[(NSString *)script(CurrentWork.web, railMetricsJS) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
+        CHECK(compM && workM);
+        for (NSString *k in @[@"rw", @"bx", @"by", @"bw", @"bh", @"ax", @"ay", @"aw", @"ah", @"bLabel", @"aLabel"]) {
+            CHECK([compM[k] isEqual:workM[k]]);
+        }
+        CHECK([compM[@"rw"] intValue] == 44 && ![compM[@"overflow"] boolValue] && ![workM[@"overflow"] boolValue]);
+        CHECK([compM[@"gear"] boolValue] && [workM[@"gear"] boolValue]);
+        CHECK(![compM[@"sep"] boolValue]);
+        CHECK([script(CurrentWork.web,
+            @"(()=>{const rem=document.getElementById('reminder'),sep=document.querySelector('.rail-sep');"
+            "if(!rem||!sep)return false;const prev=rem.hidden;"
+            "const shown=()=>getComputedStyle(sep).display!=='none' && sep.getBoundingClientRect().height>0;"
+            "rem.hidden=true;const hiddenOk=!shown();"
+            "rem.hidden=false;const visibleOk=shown();"
+            "rem.hidden=prev;return hiddenOk && visibleOk})()") boolValue]);
+        CHECK([compM[@"aCur"] isEqual:@"page"] && compM[@"bCur"] == NSNull.null);
+        CHECK([workM[@"bCur"] isEqual:@"page"] && workM[@"aCur"] == NSNull.null);
+        CHECK([compM[@"bLabel"] isEqual:@"工作台"] && [compM[@"aLabel"] isEqual:@"宠物陪伴"]);
+        CHECK([compM[@"bTag"] isEqual:@"BUTTON"] && [compM[@"aTag"] isEqual:@"BUTTON"]);
+        CHECK([workM[@"bTag"] isEqual:@"BUTTON"] && [workM[@"aTag"] isEqual:@"BUTTON"]);
+        CHECK([script(CurrentWork.web, @"document.getElementById('companion').click();true") boolValue]);
+        CHECK(waitUntil(^BOOL { return panel.contentView == CompanionWeb; }, 3));
+    }
+
+    // Round-trip: running thread + historical scroll position + draft with real citation chip.
+    // Navigate CompanionWeb to /desktop/plugins first so clicking Work's avatar proves it jumps directly to /page?view=chat.
+    [CompanionWeb loadRequest:[NSURLRequest requestWithURL:PageURL(port, @CHONKYFISH_ROUTE_PLUGINS)]];
+    CHECK(waitUntil(^BOOL { return !CompanionWeb.loading && [CompanionWeb.URL isEqual:PageURL(port, @CHONKYFISH_ROUTE_PLUGINS)]; }, 6));
+    CHECK([script(CompanionWeb, @"document.querySelector('[data-open-work=plugins]:not([hidden])').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return panel.contentView == CurrentWork.web; }, 3));
+    CHECK([script(CurrentWork.web,
+        @"(()=>{const pid='11111111-1111-4111-8111-111111111111',tid='22222222-2222-4222-8222-222222222222';"
+        "const msgs=Array.from({length:30},(_,i)=>({id:'m-'+i,role:i%2?'assistant':'user',turnId:'t-rt',"
+        "text:(i===0?'秘密引用段落':'历史内容 '+i)+' '.repeat(2)+('说明文字').repeat(18)}));"
+        "window.receiveWork({type:'update',state:{revision:999999,projects:[{id:pid,name:'往返项目',path:'/tmp/rt'}],"
+        "threads:[{id:tid,projectId:pid,title:'往返任务',provider:'codex',status:'running',turnId:'t-rt',draft:'',messages:msgs}],"
+        "providers:{codex:{available:true}},noticeEnabled:true,noticeLevel:'off'}});"
+        "return true})()") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CurrentWork.web, @"document.getElementById('status').textContent==='执行中' && !!document.querySelector('[data-assistant-citation-source=\"m-15\"]')") boolValue]; }, 4));
+    NSString *rtRes = script(CurrentWork.web,
+        @"(()=>{const ed=document.getElementById('draft');ed.value='秘密未发送草稿';"
+        "ed.dispatchEvent(new Event('input',{bubbles:true}));ed.setSelectionRange(ed.value.length,ed.value.length);"
+        "const feed=document.getElementById('feed'),src=document.querySelector('[data-assistant-citation-source=\"m-15\"] p');"
+        "const node=src?.firstChild;if(!node)return 'NO_SRC';"
+        "src.scrollIntoView({block:'center'});feed.dispatchEvent(new Event('scroll'));"
+        "src.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,isPrimary:true}));"
+        "getSelection().setBaseAndExtent(node,0,node,Math.min(6,node.length));"
+        "window.dispatchEvent(new PointerEvent('pointerup',{isPrimary:true}));"
+        "window.dispatchEvent(new MouseEvent('mouseup',{detail:2}));"
+        "const btn=document.getElementById('citeSelection');if(btn.hidden)return 'BTN_HIDDEN';"
+        "btn.click();"
+        "const popup=document.getElementById('citationComment'),cited=document.getElementById('citedDraft');"
+        "if(!cited||popup.hidden)return 'NO_CITED cited='+!!cited+' popupHidden='+popup.hidden;"
+        "const input=popup.querySelector('textarea');"
+        "input.value='秘密批注';input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));"
+        "window.__rt={scroll:feed.scrollTop,max:feed.scrollHeight-feed.clientHeight,"
+        "chips:cited.querySelectorAll('.citation-chip').length,draft:document.getElementById('draft').value,"
+        "citedText:cited.textContent,title:document.getElementById('title').textContent};"
+        "return popup.hidden && window.__rt.max>200 && window.__rt.scroll>=100 && window.__rt.scroll<window.__rt.max-100 && "
+        "window.__rt.chips===1 && window.__rt.draft.includes('秘密未发送草稿') && window.__rt.citedText.includes('秘密批注') ? 'OK' : JSON.stringify({rt:window.__rt,popupHidden:popup.hidden});})()");
+    if (![rtRes isEqual:@"OK"]) NSLog(@"RT DEBUG: %@", rtRes);
+    CHECK([rtRes isEqual:@"OK"]);
+    CHECK([script(CurrentWork.web, @"document.getElementById('companion').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return panel.contentView == CompanionWeb && !CompanionWeb.loading && [CompanionWeb.URL isEqual:PageURL(port, @CHONKYFISH_ROUTE_CHAT_PAGE)]; }, 6));
+    CHECK([script(CompanionWeb,
+        @"!document.body.innerText.includes('秘密未发送草稿') && !document.body.innerText.includes('秘密引用段落') && "
+        @"!document.body.innerText.includes('秘密批注') && !document.body.innerText.includes('往返任务') && "
+        @"!document.getElementById('chat-input').value.includes('秘密')") boolValue]);
+    CHECK([script(CompanionWeb, @"document.querySelector('[data-open-work=chat]:not([hidden])').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return panel.contentView == CurrentWork.web; }, 3));
+    CHECK([script(CurrentWork.web,
+        @"(()=>{const feed=document.getElementById('feed'),cited=document.getElementById('citedDraft');"
+        "return document.getElementById('title').textContent===window.__rt.title && "
+        "document.getElementById('status').textContent==='执行中' && "
+        "document.getElementById('draft').value===window.__rt.draft && "
+        "cited.querySelectorAll('.citation-chip').length===window.__rt.chips && "
+        "cited.textContent.includes('秘密批注') && "
+        "Math.abs(feed.scrollTop-window.__rt.scroll)<=2})()") boolValue]);
+    NSLog(@"PASS unified rail parity (1100px & 720px) and round-trip preservation (running, history scroll, draft, citation, direct chat jump, no leak)");
     return 0;
 }
 
@@ -1261,7 +1519,56 @@ static int runChatRestore(void) {
     PetOpenMenu(nil);
     CHECK(waitUntil(^BOOL {return !CompanionWeb.loading && [CompanionWeb.URL isEqual:PageURL(port,@CHONKYFISH_ROUTE_CHAT_PAGE)];}, 6));
     CHECK(!CurrentWork && [script(CompanionWeb,@"!window.webkit.messageHandlers.openWork && !document.querySelector('[data-open-work]')") boolValue]);
+    CHECK([script(CompanionWeb,@"(()=>{const r=document.querySelector('.activity-rail')?.getBoundingClientRect();"
+        "const a=document.querySelector('.page-switch .rail-btn.is-active');"
+        "return !!r && r.width===44 && a?.getAttribute('aria-current')==='page' && "
+        "document.documentElement.scrollWidth===document.documentElement.clientWidth && "
+        "!!document.querySelector('.sidebar-pane .cf-sidebar-item')})()") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CompanionWeb,@"!!document.querySelector('#desktop-model-select optgroup option')") boolValue]; },4));
+    CHECK([script(CompanionWeb,@"(()=>{const n=document.getElementById('desktop-model-select'),b=n.closest('.cf-dropdown')?.querySelector('button');"
+        "if(!b||!b.getBoundingClientRect().width||b.disabled)return false;b.click();return b.getAttribute('aria-expanded')==='true'})()") boolValue]);
+    // This window is deliberately off-screen. Use the combobox's active
+    // listbox, independent of WebKit scheduling a CSS animation frame.
+    CHECK(waitUntil(^BOOL { return [script(CompanionWeb,@"(()=>{const b=document.querySelector('#desktop-model-select + button'),"
+        "menu=document.getElementById(b.getAttribute('aria-controls')),"
+        "o=[...menu?.querySelectorAll('button[role=option]:enabled')||[]].find(n=>n.textContent.includes('fixture/mini@1'));"
+        "return !!o&&!menu.inert&&!!menu.querySelector('.cf-dropdown-group')?.textContent.includes('本机接口')})()") boolValue]; },4));
+    CHECK([script(CompanionWeb,@"[...document.querySelectorAll('.cf-dropdown-menu:not([inert]) button[role=option]:enabled')]"
+        ".find(n=>n.textContent.includes('fixture/mini@1')).click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CompanionWeb, @"(()=>{const n=document.getElementById('desktop-model-select');return !n.disabled&&n.value.includes('fixture/mini@1')})()") boolValue]; },4));
+    NSLog(@"PASS disabled work, independent companion picker selects the same API after restart");
+    CHECK([script(CompanionWeb, @"(()=>{const n=document.getElementById('chat-input');n.value='chat-question';"
+        "n.dispatchEvent(new Event('input',{bubbles:true}));return true})()") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CompanionWeb, @"!!document.querySelector('.cf-conv-send:enabled')") boolValue]; }, 4));
+    CHECK([script(CompanionWeb, @"document.querySelector('.cf-conv-send').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(CompanionWeb, @"document.body.textContent.includes('chat-fixture-reply')") boolValue]; }, 8));
+    CHECK(![script(CompanionWeb, @"document.body.textContent.includes('offline-fixture-key')") boolValue]);
+    NSLog(@"PASS real companion composer sent through Pi with the saved API");
     NSLog(@"PASS restore chat directly with work disabled");
+    return 0;
+}
+
+static int runWorkModel(void) {
+    CHECK(PetHostProcess.shared.ensureRunningPort > 0 && WorkEnabled());
+    OpenWorkWindow();
+    CHECK(waitUntil(^BOOL { return CurrentWork.web.URL && !CurrentWork.web.loading &&
+        [script(CurrentWork.web,@"!!document.querySelector('#new:enabled')") boolValue]; }, 7));
+    WKWebView *web = CurrentWork.web;
+    CHECK([script(web,@"document.getElementById('new').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(web,@"!!document.querySelector('#modelPicker:enabled')") boolValue]; }, 4));
+    CHECK([script(web,@"(()=>{const b=document.querySelector('#modelPicker');b.click();"
+        "const group=document.querySelector('#modelGroups [data-cli^=\"api.\"]');"
+        "if(!group||!group.textContent.includes('本机接口'))return false;group.click();"
+        "const row=document.querySelector('#modelList [data-model=\"fixture/mini@1\"]');"
+        "if(!row)return false;row.click();b.click();return b.dataset.provider===group.dataset.cli})()") boolValue]);
+    CHECK([script(web,@"(()=>{const n=document.getElementById('draft');n.value='work-question';"
+        "n.dispatchEvent(new Event('input',{bubbles:true}));return document.getElementById('attach').disabled})()") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(web, @"!!document.querySelector('#send:enabled')") boolValue]; }, 4));
+    CHECK([script(web,@"document.getElementById('send').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL { return [script(web,@"document.getElementById('messages').textContent.includes('work-fixture-reply') && "
+        "document.getElementById('cancel').hidden") boolValue]; }, 8));
+    CHECK(![script(web, @"document.body.textContent.includes('offline-fixture-key')") boolValue]);
+    NSLog(@"PASS real work composer sent through Pi using the companion account without a CLI");
     return 0;
 }
 
@@ -1311,6 +1618,7 @@ int main(int argc, const char *argv[]) {
         int result;
         if (strcmp(argv[1],"restore") == 0) result = runRestore();
         else if (strcmp(argv[1],"chat") == 0) result = runChatRestore();
+        else if (strcmp(argv[1],"workModel") == 0) result = runWorkModel();
         else if (strcmp(argv[1],"memories") == 0) result = runMemories();
         else if (strcmp(argv[1],"files") == 0) result = runPanelPlugins(YES, NO);
         else if (strcmp(argv[1],"manual") == 0) result = runPanelPlugins(NO, YES);

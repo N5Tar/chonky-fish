@@ -4,6 +4,8 @@
 
 **范围**　Windows 与 macOS 的桌宠「悄悄话」完整会话页、工作台会话页，以及桌宠主对话的模型调用。DSH 插件和桌宠原生快捷对话小窗保持现有入口。
 
+**关联导航（2026-12-29）**　整体产品定位（方案 B）与文档入口见[桌面端整体产品架构与文档入口](desktop-product-architecture-design-v1.md)；导航与设置合并见[统一导航与设置](desktop-navigation-settings-design-v1.md)；自由活动陪伴形态见[全局陪伴与自由活动](desktop-companion-presence-design-v1.md)；模型设置对齐见[统一模型设置与会话选模](desktop-model-providers-design-v1.md)。
+
 ## 1. 已确认的方向
 
 1. **两页共用一套会话组件。** 以工作台现有实现为基础，共用消息正文、时间线、Composer 和基础交互。「悄悄话」使用单栏，去掉右侧宠物立绘和窄窗口的宠物展示条。保留消息头像、人格、投喂与持续语音通话。独立桌宠的形象和交互不变。

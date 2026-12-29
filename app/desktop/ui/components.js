@@ -589,6 +589,7 @@
 
     function open() {
       if (isOpen || selectEl.disabled || selectEl.hidden) return
+      if (selectEl.id === 'desktop-model-select') selectEl.dispatchEvent(new Event('cf-dropdown-open'))
       if (activeDropdownClose && activeDropdownClose !== close) activeDropdownClose(false)
       clearTimeout(closeTimer)
       if (!menu) {

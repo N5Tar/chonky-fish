@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto'
+import { rejectModel } from '../providers/errors.js'
+import { apiConnections } from '../providers/api.js'
 import { aborted } from 'node:util'
 import { DESKTOP, EPISODES } from '../../../core/contracts/spec.js'
 import { cleanGeneration, generationPrompt } from './algorithms/text-generation.js'
@@ -6,9 +7,8 @@ import { drivers } from './drivers.js'
 import { isModelId } from './models.js'
 import { driverOf, providerId } from './algorithms/provider-settings.js'
 import { formatBranchName } from './algorithms/branch-name.js'
-import { generatorApi, generatorEndpoint } from './text-api.js'
-import { encrypt, decrypt } from './provider-settings.js'
-import { reject, WorkError } from './database.js'
+import { generatorApi } from './text-api.js'
+import { WorkError } from './database.js'
 import { ProtocolError } from './protocol/rpc.js'
 
 const { work } = DESKTOP
@@ -21,37 +21,46 @@ const memoryOptions = {
 const textDrivers = Object.keys(drivers).filter(id => drivers[id].text)
 const valid = (s, max) => typeof s === 'string' && s.length <= max && !/[\x00-\x1f\x7f]/.test(s)
 
-// These connections are never registered as agents, sessions or composer models.
-export function textGeneration({ db, directory, transaction, runner, inspect, push }) {
+// Only references are stored per purpose. Conversation selection is independent.
+export function textGeneration({ db, directory, transaction, runner, inspect, push, api = apiConnections({ db, directory, transaction }), canManage = () => true }) {
   const shutdown = new AbortController()
-  const find = id => db.prepare('SELECT * FROM textGenerator WHERE id=?').get(id)
-  const task = name => db.prepare('SELECT provider,model FROM textTask WHERE task=?').get(name)
+  const task = name => {
+    const row = db.prepare('SELECT provider,model FROM textTask WHERE task=?').get(name)
+    if (row && db.prepare("SELECT 1 FROM modelReconfirm WHERE scope='purpose' AND target=?").get(name)) row.reconfirm = true
+    return row
+  }
   const selection = name => (['commit','pr','branch'].includes(name) ? task('git') :
     name === 'speech' || name === 'memory' ? task(name) : null) || task('title')
   const voice = () => !!task('cleanup')
-  const secret = row => decrypt(directory, 'generator:' + row.id, row.secret).key || ''
   const signalFor = (signal, timeoutMs = limits.timeoutMs) =>
     AbortSignal.any([shutdown.signal, AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])])
   function read() {
-    const generators = db.prepare('SELECT id,kind,name,endpoint,secret IS NOT NULL AS hasKey,models FROM textGenerator ORDER BY rowid')
-      .all().map(row => ({ ...row, models: JSON.parse(row.models) }))
+    const generators = canManage() ? api.settings() : []
     const selections = Object.fromEntries(purposes.map(name => [name, task(name) || null]))
     return { generators, selections, cleanup: voice() }
   }
-  function validate({ provider, model }) {
-    if (!valid(provider, work.providerSettings.name) || !valid(model, limits.modelChars)) reject('请选择模型。')
+  function validate({ provider, model, generation, name, op }) {
+    if (!valid(provider, work.providerSettings.name) || !valid(model, limits.modelChars)) rejectModel('choose')
+    if (name && task(name)?.reconfirm && generation === undefined) rejectModel('account')
     if (providerId(provider)) {
-      if (!drivers[driverOf(provider)].text) reject('该 CLI 不支持独立文本生成。')
-      if (!isModelId(model)) reject('请选择有效模型。')
-      if (!inspect(provider).enabled) reject('请先启用提供方。')
+      if (!drivers[driverOf(provider)].text) rejectModel('unsupported')
+      if (!isModelId(model)) rejectModel('validModel')
+      const info = inspect(provider)
+      if (!info.enabled || (!info.available && !info.checking)) rejectModel('check')
+      if (generation !== undefined && generation !== (info.generation || '')) rejectModel('account')
+      const item = info.models?.find(row => row.id === model)
+      if (info.removed?.includes(model) || (op === 'select' && (item?.hidden ||
+          (generation !== undefined && info.modelsStatus === 'ready' && info.models?.length && !item)))) rejectModel('visible')
     } else {
-      const row = find(provider)
-      if (!row || !JSON.parse(row.models).includes(model)) reject('模型不可用，请重新连接生成器。')
+      if (!canManage()) rejectModel('disabled')
+      api.resolve(provider, model, generation, false, op === 'select')
     }
   }
-  async function cliAvailable(provider, projectId, signal, waitForCheck) {
+  async function cliAvailable(provider, projectId, signal, waitForCheck, model, generation) {
     let info = inspect(provider, projectId)
-    if (!projectId && !info.enabled) return false
+    const explicit = !!model
+    if ((!projectId || explicit) && info.enabled === false) return false
+    const identity = generation ?? info.generation
     if (waitForCheck && info.checking && runner.readyForText) {
       // Join the shared signature check. Cancelling a job only stops its own wait.
       const pending = runner.readyForText(provider)
@@ -60,7 +69,8 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
       if (!ready) return false
       info = inspect(provider, projectId)
     }
-    return !!info.available && (!!projectId || !!info.enabled)
+    return !!info.available && !info.removed?.includes(model) && (!explicit || info.enabled !== false) &&
+      (!!projectId || !!info.enabled) && (identity || '') === (info.generation || '')
   }
   async function defaultTextModel(signal) {
     // Registration order is shared across projects. A project can block the
@@ -70,17 +80,18 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
       if (await cliAvailable(provider, undefined, signal, true)) return { provider, model: '' }
     }
   }
-  async function complete({ provider, model }, prompt, signal, projectId, options = {}) {
+  async function complete({ provider, model, reconfirm, generation }, prompt, signal, projectId, options = {}) {
     signal.throwIfAborted()
+    if (reconfirm) return
     if (providerId(provider)) {
       if (!drivers[driverOf(provider)].text || !runner.generateText ||
-          !await cliAvailable(provider, projectId, signal, options.memory)) return
+          !await cliAvailable(provider, projectId, signal, options.memory, model, generation)) return
       signal.throwIfAborted()
       return runner.generateText({ provider, model, prompt, signal, ...options })
     }
-    const row = find(provider)
-    if (!row || !JSON.parse(row.models).includes(model)) return
-    return generatorApi({ ...row, key: secret(row) }, signal).generate(model, prompt, options.maxTokens)
+    if (!model || !canManage()) return
+    const row = api.resolve(provider, model, generation, false)
+    return generatorApi({ kind: row.kind, endpoint: row.baseUrl, key: row.apiKey }, signal).generate(model, prompt, options.maxTokens)
   }
   // A failed or unavailable helper must never fail the actual work turn.
   async function generate(name, text, { provider, projectId, signal } = {}) {
@@ -105,31 +116,6 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
     bounded.throwIfAborted()
     return cleanGeneration(name, output, memoryOptions.maxOutputChars)
   }
-  async function connect(input) {
-    const { kind, name } = input
-    if (!valid(name, work.providerSettings.name) || !name.trim() || !valid(input.key, work.providerSettings.variableChars)) {
-      reject('请检查名称和密钥。')
-    }
-    const endpoint = generatorEndpoint(kind, input.endpoint)
-    const id = input.id || randomUUID()
-    const previous = find(id)
-    if (input.id && !previous) reject('生成器已移除。')
-    const reuse = previous && previous.endpoint === endpoint && previous.kind === kind && !input.clearKey
-    const key = input.key.trim() || (reuse ? secret(previous) : '')
-    if (!key && kind !== 'compatible') reject('请填写 API 密钥。')
-    const models = await generatorApi({ kind, endpoint, key }, signalFor()).models()
-    shutdown.signal.throwIfAborted()
-    transaction(() => {
-      if (previous && (!find(id) || find(id).endpoint !== previous.endpoint)) reject('生成器已变化，请重新打开设置。')
-      if (!previous && read().generators.length >= limits.generators) reject('生成器数量已达上限。')
-      const encrypted = encrypt(directory, 'generator:' + id, key ? { key } : {})
-      db.prepare('INSERT INTO textGenerator VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET ' +
-        'name=excluded.name,kind=excluded.kind,endpoint=excluded.endpoint,secret=excluded.secret,models=excluded.models')
-        .run(id, name.trim(), kind, endpoint, encrypted, JSON.stringify(models))
-      if (Buffer.byteLength(JSON.stringify(read())) > limits.maxBytes) reject('模型列表过大。')
-    })
-    return id
-  }
   async function handle(input) {
     const { op, id, name, provider, model } = input
     let connected
@@ -146,27 +132,28 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
       try { result = await complete(input, 'Reply with the single word OK.', signalFor(undefined, options?.timeoutMs), undefined, options) }
       catch (error) {
         if (error instanceof WorkError || error instanceof ProtocolError) throw error
-        reject('模型未能返回文本，请检查配置。')
+        rejectModel('test')
       }
-      if (!result?.trim()) reject('模型未能返回文本，请检查配置。')
+      if (!result?.trim()) rejectModel('test')
       return { ok: true }
     }
-    if (op === 'connect') connected = await connect(input)
-    else if (op === 'remove') transaction(() => {
-      db.prepare('DELETE FROM textTask WHERE provider=?').run(id)
-      db.prepare('DELETE FROM textGenerator WHERE id=?').run(id)
-    })
+    if (op === 'connect' || op === 'remove') {
+      if (!canManage()) rejectModel('disabled')
+      if (op === 'connect') connected = await api.connect(input, signalFor())
+      else api.remove(id, input.revision)
+    }
     else if (op === 'cleanup') transaction(() => {
       if (input.enabled === true) db.prepare("INSERT OR REPLACE INTO textTask VALUES('cleanup','','')").run()
       else db.prepare("DELETE FROM textTask WHERE task='cleanup'").run()
     })
     else if (op === 'select' && purposes.includes(name)) {
-      if (provider !== null) validate(input)
       transaction(() => {
+        if (provider !== null) validate(input)
+        db.prepare("DELETE FROM modelReconfirm WHERE scope='purpose' AND target=?").run(name)
         if (provider === null) db.prepare('DELETE FROM textTask WHERE task=?').run(name)
         else db.prepare('INSERT OR REPLACE INTO textTask VALUES(?,?,?)').run(name,provider,model)
       })
-    } else reject('文本生成器操作无效。')
+    } else rejectModel('operation')
     push()
     return { ...read(), connected }
   }
@@ -175,7 +162,10 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
     get memoryModel() { return selection('memory') },
     close: () => shutdown.abort(),
     async branch(options) {
-      if (!selection('branch')) return runner.branchName?.(options)
+      if (!selection('branch')) {
+        if (!providerId(options.instanceId || options.provider || 'codex')) return
+        return runner.branchName?.(options)
+      }
       const value = await generate('branch', options.text, options)
       return value && formatBranchName(value, work.maxBranchFragmentChars)
     },

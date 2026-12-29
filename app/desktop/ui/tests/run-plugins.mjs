@@ -144,7 +144,7 @@ test('按插件登记、卸载精确路由，管理页拒绝 HTTP 写操作，�
   const hostMode = { catalog: catalog(management) }
   const assets = installUiAssets(runtime)
   const page = installPage(runtime, { hostMode }, 'plugins')
-  assert.equal(routes.size, 4)
+  assert.equal(routes.size, 5)
   const handle = routes.get(DESKTOP.routes.plugins)
   for (const [method, status] of [['GET', 200], ['HEAD', 200], ['POST', 405]]) {
     hostMode.catalog.revision = 'revision-2'
@@ -155,7 +155,7 @@ test('按插件登记、卸载精确路由，管理页拒绝 HTTP 写操作，�
     if (method === 'HEAD') assert.equal(response.html, undefined)
   }
   page.close()
-  assert.equal(routes.size, 3)
+  assert.equal(routes.size, 4)
   assets.close()
   assert.equal(routes.size, 0)
   routes.set(DESKTOP.routes.uiComponentsJs, () => {})
@@ -163,14 +163,22 @@ test('按插件登记、卸载精确路由，管理页拒绝 HTTP 写操作，�
   assert.deepEqual([...routes.keys()], [DESKTOP.routes.uiComponentsJs])
 })
 
-test('宠物陪伴侧栏顶部与工作台切换器一致，点击宠物陪伴默认指向对话页', () => {
+test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访问性/窄窗/仅陪伴均一致', () => {
   const work = entry('work.workspace', '工作台', [])
   const home = entry('desktop.home', '概览主页', ['home'])
-  const hostMode = { catalog: catalog(management, home, chat, work) }
+  const diary = entry('companion.diary', '日记', ['diary'])
+  const hostMode = { catalog: catalog(management, home, chat, diary, work) }
   const homeHtml = homePageHtml({ hostMode })
-  assert.match(homeHtml, /<nav class="cf-segmented page-switch" aria-label="切换页面">/)
-  assert.match(homeHtml, /class="cf-seg-btn is-active" aria-current="page" href="\/page\?view=chat"[^>]*>.*宠物陪伴<\/a>/)
-  assert.match(homeHtml, /class="cf-seg-btn" data-open-work="home" hidden>.*工作台<\/button>/)
+  assert.match(homeHtml, /<div class="activity-rail" aria-label="导航与工具"><nav class="page-switch" aria-label="切换页面">/)
+  assert.doesNotMatch(homeHtml, /cf-segmented page-switch/)
+  const homeWorkPos = homeHtml.indexOf('data-open-work="home"')
+  const homeAvatarPos = homeHtml.indexOf('class="rail-btn is-active" aria-current="page" href="/page?view=chat"')
+  assert.ok(homeWorkPos > 0 && homeAvatarPos > homeWorkPos, '公文包应位于头像上方')
+  assert.match(homeHtml, /class="rail-btn" data-open-work="home" title="工作台" aria-label="工作台" hidden><svg/)
+  assert.match(homeHtml, /class="rail-btn is-active" aria-current="page" href="\/page\?view=chat" title="宠物陪伴" aria-label="宠物陪伴">/)
+  assert.match(homeHtml, /<div class="rail-tools"><\/div><div class="rail-bottom" data-cf-settings-meta="[^"]+"><\/div>/)
+  assert.doesNotMatch(homeHtml, /href="\/desktop\/settings"/, '侧栏不应保留重复的同名设置链接')
+  assert.match(homeHtml, /<div class="sidebar-pane">[\s\S]*href="\/page\?view=diary"/)
   assert.doesNotMatch(homeHtml, /Desktop Studio/)
 
   const templateHtml = readFileSync(new URL('../../../dsh/ui/original.html', import.meta.url), 'utf8')
@@ -178,10 +186,113 @@ test('宠物陪伴侧栏顶部与工作台切换器一致，点击宠物陪伴�
     view: 'chat', hostMode, templateHtml, resources: { routes: ROUTES },
     stateBridge: { hostMode, routes: ROUTES, sessionEndpoint: ROUTES.session },
   })
-  assert.match(chatHtml, /<span class="cf-seg-btn is-active" aria-current="page">.*宠物陪伴<\/span>/)
-  assert.match(chatHtml, /class="cf-seg-btn" data-open-work="chat" hidden>.*工作台<\/button>/)
+  assert.match(chatHtml, /<button type="button" class="rail-btn" data-open-work="chat" title="工作台" aria-label="工作台" hidden><svg/)
+  assert.match(chatHtml, /<button type="button" class="rail-btn is-active" aria-current="page" title="宠物陪伴" aria-label="宠物陪伴">/)
+  assert.ok(chatHtml.indexOf('data-open-work="chat"') < chatHtml.indexOf('aria-label="宠物陪伴"'))
+  assert.match(chatHtml, /<div class="sidebar-pane">[\s\S]*href="\/page\?view=diary"/)
+
+  const diaryHtml = embeddedPageHtml({
+    view: 'diary', hostMode, templateHtml, resources: { routes: ROUTES },
+    stateBridge: { hostMode, routes: ROUTES, sessionEndpoint: ROUTES.session },
+  })
+  assert.match(diaryHtml, /data-open-work="diary"/)
+  assert.match(diaryHtml, /<a class="rail-btn is-active" aria-current="page" href="\/page\?view=chat" title="宠物陪伴" aria-label="宠物陪伴">/)
 
   const withoutWork = pluginsPageHtml({ catalog: catalog(management, chat), hostMode: { catalog: catalog(management, chat) } })
-  assert.match(withoutWork, /href="\/page\?view=chat"[^>]*>.*宠物陪伴<\/a>/)
+  assert.match(withoutWork, /<a class="rail-btn is-active" aria-current="page" href="\/page\?view=chat" title="宠物陪伴" aria-label="宠物陪伴">/)
   assert.doesNotMatch(withoutWork, /data-open-work/)
+
+  const recoveryOnly = pluginsPageHtml({ catalog: catalog(management), hostMode: { catalog: catalog(management) } })
+  assert.match(recoveryOnly, /<button type="button" class="rail-btn is-active" aria-current="page" title="宠物陪伴" aria-label="宠物陪伴">/)
+  assert.doesNotMatch(recoveryOnly, /data-open-work|href="\/page\?view=chat"/)
+
+  const enHtml = homePageHtml({ hostMode: { ...hostMode, localeState: () => ({ resolvedLocale: 'en' }) } })
+  assert.match(enHtml, /aria-label="Navigation and tools"/)
+  assert.match(enHtml, /aria-label="Switch view"/)
+  assert.match(enHtml, /aria-label="Workbench"/)
+  assert.match(enHtml, /aria-label="Companion"/)
+
+  // 窄窗保留左侧窄栏，不把顶层切换藏进 display:none；外观设置按钮挂入 rail-bottom。
+  const componentsCss = readFileSync(new URL('../components.css', import.meta.url), 'utf8')
+  const narrowBlock = componentsCss.match(/@media \(max-width: 960px\) \{([\s\S]*?)\n\}/)?.[1] || ''
+  assert.match(narrowBlock, /\.cf-window > \.cf-sidebar \{ width: var\(--cf-rail-w\); \}/)
+  assert.match(narrowBlock, /\.cf-window > \.cf-sidebar > \.sidebar-pane \{ display: none; \}/)
+  assert.match(narrowBlock, /\.desktop-nav \{ display: flex; \}/)
+  assert.doesNotMatch(narrowBlock, /\.cf-sidebar \{ display: none; \}/)
+  assert.match(componentsCss, /\.rail-btn:focus-visible \{ outline: 2px solid var\(--cf-accent\); outline-offset: -2px; \}/)
+  assert.match(componentsCss, /\.rail-btn\.is-active img \{ box-shadow: 0 0 0 1\.5px var\(--cf-accent\); \}/)
+  assert.match(componentsCss, /\.cf-seg-thumb, \.cf-switch-knob, \.cf-meter-fill, \.rail-btn \{ transition: none; \}/)
+
+  const settingsClient = readFileSync(new URL('../settings/companion-client.js', import.meta.url), 'utf8')
+  const appearanceClient = readFileSync(new URL('../appearance/client.js', import.meta.url), 'utf8')
+  assert.match(componentsCss, /\.rail-bottom \.companion-preferences/)
+  assert.match(settingsClient, /sidebar\?\.querySelector\('\.activity-rail > \.rail-bottom'\)/)
+  assert.match(settingsClient, /if \(railBottom\) railBottom\.append\(entry\)/)
+  assert.match(settingsClient, /dataset\.cfSettingsHost/)
+  assert.match(settingsClient, /cf-settings-host-ready/)
+  assert.match(settingsClient, /__cfCompanionSettingsStarted/)
+  assert.match(appearanceClient, /dataset\.cfSettingsHost/)
+  assert.match(appearanceClient, /cf-settings-host-ready/)
+  assert.match(appearanceClient, /getElementById\('companionSettings'\)/)
+  assert.doesNotMatch(appearanceClient, /companion-preferences|createSettingsShell|function companion\(/)
+
+  // components.js 仅在存在原生桥时显示公文包按钮，双端载荷各自保持原有契约。
+  const componentsJs = readFileSync(new URL('../components.js', import.meta.url), 'utf8')
+  const makeButton = (view, webview2 = false) => ({
+    hidden: true,
+    dataset: { openWork: view, ...(webview2 ? { webview2: '' } : {}) },
+    handlers: {},
+    addEventListener(type, fn) { this.handlers[type] = fn },
+  })
+  const runComponents = (buttons, win) => {
+    const doc = {
+      readyState: 'complete',
+      body: { dataset: {} },
+      querySelectorAll(selector) {
+        if (selector === '[data-open-work][data-webview2]') return buttons.filter(b => 'webview2' in b.dataset)
+        if (selector === '[data-open-work]') return buttons
+        return []
+      },
+      addEventListener() {},
+    }
+    vm.runInNewContext(componentsJs, { window: win, document: doc, MutationObserver: undefined, requestAnimationFrame: fn => fn() })
+  }
+  const noBridgeBtn = makeButton('chat')
+  runComponents([noBridgeBtn], {})
+  assert.equal(noBridgeBtn.hidden, true)
+
+  const macCalls = []
+  const macHomeBtn = makeButton('home'), macChatBtn = makeButton('chat')
+  runComponents([macHomeBtn, macChatBtn], { webkit: { messageHandlers: { openWork: { postMessage(v) { macCalls.push(v) } } } } })
+  assert.equal(macHomeBtn.hidden, false)
+  assert.equal(macChatBtn.hidden, false)
+  macHomeBtn.handlers.click()
+  macChatBtn.handlers.click()
+  assert.deepEqual(macCalls.map(item => ({ ...item })), [{}, { view: 'chat' }])
+
+  const winCalls = []
+  const winChatBtn = makeButton('chat', true)
+  runComponents([winChatBtn], { chrome: { webview: { postMessage(v) { winCalls.push(v) } } } })
+  assert.equal(winChatBtn.hidden, false)
+  winChatBtn.handlers.click()
+  assert.deepEqual(winCalls.map(item => ({ ...item })), [{ type: 'work.open' }])
+})
+
+test('统一设置路由清单与面板脚本满足安全约束，且无重复设置导航入口', async () => {
+  const { companionSettingsRoutes } = await import('../../modules/companion-settings-routes.js')
+  const { buildCompanionSettingsBundle } = await import('../settings/companion-build.mjs')
+  const { renderNavItems } = await import('../../nav.js')
+  const serializedRoutes = JSON.stringify(companionSettingsRoutes)
+  assert.doesNotMatch(serializedRoutes, /\/chonkyfish\/state/, '不得向工作台暴露完整陪伴 state 路由')
+  for (const file of ['../settings/shell.js', '../settings/companion-panels.js']) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|localStorage|\bfetch\(/, file)
+  }
+  const bundle = buildCompanionSettingsBundle({ refresh: true })
+  assert.ok(bundle.length > 1000)
+  new vm.Script(bundle)
+  const navHtml = renderNavItems('home', { catalog: catalog(management, chat, entry('desktop.config', '设置', ['preferences'])) })
+  assert.doesNotMatch(navHtml, /\/desktop\/settings/, '窄窗顶栏不应出现重复的设置标签')
+  const compatHtml = settingsPageHtml({ hostMode: { catalog: catalog(management, entry('desktop.config', '设置', ['preferences'])) } })
+  assert.match(compatHtml, /id="config-switches"/, '旧设置页兼容路由应仍可用')
 })

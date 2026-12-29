@@ -5,15 +5,17 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { ASSETS, DESKTOP } from '../../core/contracts/spec.js'
+import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../core/contracts/spec.js'
 import { MENUS } from '../desktop/nav.js'
 import { activationRequirements } from '../desktop/plugin-host.js'
 import { cuaRoutes } from '../desktop/modules/cua-routes.js'
 import { workMcpRoutes } from '../desktop/modules/mcp-routes.js'
+import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.js'
 import { buildVoiceBundle } from '../desktop/voice-bundle.js'
 import { buildCompanionBundle } from '../desktop/ui/companion/build.mjs'
 import { buildPiSdk } from '../desktop/companion/build-pi.mjs'
 import { windowsPlugins } from './host/plugins.js'
+import { buildCompanionSettingsBundle } from '../desktop/ui/settings/companion-build.mjs'
 import { buildAppearance } from '../desktop/ui/appearance/build.mjs'
 import { buildWelcome } from '../desktop/ui/welcome/build.mjs'
 import { visualHead } from '../desktop/ui/work/visual-head.mjs'
@@ -84,8 +86,13 @@ export function shellConfig() {
       },
       commands: [...commands.keys()].filter(key => key !== 'openProject'),
       providers: windowsPlugins.filter(p => p.id === 'work.' + p.native).map(p => p.id),
-      cuaRoutes: workMcpRoutes(cuaRoutes), cuaRequestBytes: DESKTOP.cua.requestBytes, cuaTimeout: DESKTOP.cua.settingsTimeoutSeconds,
-      mcpRoutes: workMcpRoutes(), mcpRequestBytes: DESKTOP.mcp.requestBytes, mcpTimeout: DESKTOP.mcp.settingsTimeoutSeconds,
+      cuaRoutes: workMcpRoutes(cuaRoutes), companionCuaRoutes: cuaRoutes, cuaRequestBytes: DESKTOP.cua.requestBytes, cuaTimeout: DESKTOP.cua.settingsTimeoutSeconds,
+      mcpRoutes: workMcpRoutes(), companionMcpRoutes: Object.fromEntries(Object.entries(workMcpRoutes()).map(([a, [m, p]]) => [a, [m, p.replace(/\?scope=work$/, '')]])),
+      companionSettingsRoutes, routeState: ROUTES.state, routeMigrationExport: ROUTES.migrationExport,
+      routeMigrationInspect: ROUTES.migrationImportInspect, routeVoicePreview: ROUTES.voicePreview,
+      migrationMaxBytes: LIMITS.migrationArchiveBytes, voiceWavBytes: LIMITS.voiceWavBytes,
+      voicePreviewTextChars: LIMITS.voicePreviewTextChars,
+      mcpRequestBytes: DESKTOP.mcp.requestBytes, mcpTimeout: DESKTOP.mcp.settingsTimeoutSeconds,
       maxFileBytes: work.maxFileBytes, shell: windows.workTools.shell,
       terminal: work.terminal, composer: work.composer, attachments: DESKTOP.files.workAttachments,
       visualPreview: work.visualPreview, visualScheme: work.visualScheme, visualMaxBytes: work.visualMaxBytes, visualHead: visualHead(),
@@ -178,6 +185,7 @@ export function copyRuntime(stage, config) {
   writeFileSync(join(res, 'package.json'), JSON.stringify({ type: 'module', private: true, version: pkg.version }))
   writeFileSync(join(res, 'app/windows/voice.js'), buildVoiceBundle())
   writeFileSync(join(res, 'app/windows/companion.js'), buildCompanionBundle())
+  writeFileSync(join(res, 'app/windows/settings.js'), buildCompanionSettingsBundle())
   writeFileSync(join(stage, 'shell.json'), JSON.stringify(config))
   const runtime = process.env.WINDOWS_NODE_DIR || optionalTool(join(cache, 'node-v' + nodeVersion + '-win-x64'), dirname(process.execPath))
   const node = join(runtime, 'node.exe')

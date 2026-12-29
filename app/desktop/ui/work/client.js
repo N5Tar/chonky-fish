@@ -83,7 +83,6 @@ const issues = createIssues(workspace, {
   render, drawer, jump: sidebar.reveal,
   beforePage() {
     beforePanel()
-    workspace.save()
     timeline.dismissSelection()
   },
 })
@@ -204,7 +203,7 @@ function renderDraft(view) {
 function renderHealth({ state, ready, busy, thread, project, running }) {
   const provider = thread?.provider || 'codex'
   const health = state.providers?.[provider]
-  const displayName = health?.name || providerLabel[provider] || provider
+  const displayName = health?.displayName || health?.name || providerLabel[provider] || provider
   const available = health?.available === true
   get('directory').textContent = project?.name || ''
   get('directory').title = workspacePath(project, thread) || ''
@@ -215,15 +214,20 @@ function renderHealth({ state, ready, busy, thread, project, running }) {
   get('handoff').hidden = !hints.length
   get('handoff').textContent = hints.join(' ')
   const { ask, title: permissionTitle } = permissionPicker.sync({ ready, busy, thread, running })
+  const api = provider.startsWith('api.')
+  get('privacy').dataset.i18n = api ? 'models.apiPrivacy' : 'composer.privacy'
+  get('privacy').textContent = t(get('privacy').dataset.i18n)
   const ownPermissions = provider.split('.')[0] === 'dsh'
   get('permission').textContent = (available || health?.checking) && ready
-    ? ownPermissions ? t('health.permDsh') : t(ask ? 'health.permAsk' : 'health.permFull')
+    ? api ? t('models.textOnly') : ownPermissions ? t('health.permDsh') : t(ask ? 'health.permAsk' : 'health.permFull')
     : t('health.permDraftOnly')
-  get('permission').title = ownPermissions ? t('health.permDshTitle') : permissionTitle
+  get('permission').title = api ? t('models.textOnlyHelp') : ownPermissions ? t('health.permDshTitle') : permissionTitle
   let reason = ''
   if (project?.scratch && (project.unavailable || thread?.worktreeUnavailable)) reason = t('health.scratchUnavailable')
   else if (project?.unavailable) reason = t('health.projectUnavailable')
   else if (thread?.worktreeUnavailable) reason = t('health.worktreeUnavailable')
+  else if (thread?.reconfirm || (thread?.modelGeneration !== undefined && thread.modelGeneration !== health?.generation)) reason = t('models.reconfirm')
+  else if (health?.removed?.includes(thread?.model) || (api && (!available || !health.models?.some(item => item.id === thread.model)))) reason = t('models.choose')
   else if (health?.checking) reason = t('health.verifying', { provider: displayName })
   else if (!available) reason = health?.reason || t('health.enableExecutor', { provider: displayName })
   get('readiness').hidden = !reason || !ready
@@ -282,15 +286,10 @@ function renderAttention({ state, thread, project, ready, busy, canRetry }) {
 }
 
 function renderControls(view) {
-  const { ready, busy, thread, draft, dirty, saving, saveError, running, sending } = view
-  const status = saveError || (composer.invalid ? t('composer.commentUnsaved') :
-    sending ? t('composer.sending') : saving ? t('composer.saving') : dirty ? '' : draft ? t('composer.draftSaved') : '')
+  const { ready, busy, thread, running, sending } = view
+  const status = composer.invalid ? t('composer.commentUnsaved') : sending ? t('composer.sending') : ''
   if (get('saveStatus').textContent !== status) get('saveStatus').textContent = status
-  get('saveStatus').classList.toggle('problem', !!saveError || composer.invalid)
-  get('save').hidden = !saveError
-  get('save').disabled = !ready || !dirty || saving
-  get('privacy').hidden = !!saveError
-  get('projectPath').hidden = !!saveError
+  get('saveStatus').classList.toggle('problem', composer.invalid)
   followUps.render(view)
   composer.render(view)
   get('cancel').hidden = !running || !get('send').hidden
@@ -441,25 +440,21 @@ observeTextareaWidth(get('draftBox'), get('draft'))
 bindComposerInteractions(get('draft'), {
   onInput: event => composer.input(event),
   onCompositionChange(next) { composing = next; renderControls(workspace.view()) },
-  onBlur(event) { if (!event.relatedTarget) workspace.save() },
   onPasteOverflow(max) {
     get('feedback').hidden = false
     get('error').textContent = t('composer.pasteOverflow', { max })
   },
-  onSave: () => workspace.save(),
   onSubmit: alternate => composer.submit(alternate),
   shouldPreventEnter() {
     const view = workspace.view()
     return Boolean(view.sending || view.canSend || view.editing)
   },
 })
-get('save').addEventListener('click', () => workspace.save(undefined, workspace.view().conflict))
 get('send').addEventListener('click', event => composer.submit(event.metaKey))
 window.addEventListener('pagehide', event => {
-  composer.flush()
   if (!event.persisted) inspector.dispose()
 })
 window.receiveWork = reply => workspace.receive(reply)
-window.flushWorkDrafts = composer.flush
+window.flushWorkDrafts = () => Promise.resolve(true)
 get('work-surf').addEventListener('retry', workspace.retryInitialSnapshot)
 workspace.action('snapshot')

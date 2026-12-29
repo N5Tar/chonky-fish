@@ -129,7 +129,7 @@ internal sealed partial class Workspace
             more.items.add(new File(['追加'], '追加.txt'))
             document.querySelector('#draftBox').dispatchEvent(new DragEvent('drop', {dataTransfer:more, bubbles:true}))
             """);
-        await VerifyAsync("!!document.querySelector('[aria-label=\"移除 样本.txt\"]') && document.querySelector('#saveStatus').textContent === '草稿已保存'");
+        await VerifyAsync("!!document.querySelector('[aria-label=\"移除 样本.txt\"]') && !document.querySelector('#save') && !document.querySelector('#saveStatus').textContent");
         await VerifyAsync("document.querySelectorAll('#attachedFiles .attached').length === 3");
         var copied = Directory.GetFiles(Path.Join(home, limits.GetProperty("attachments").GetString()!), "样本.txt", SearchOption.AllDirectories);
         if (copied.Length != 1 || File.ReadAllText(copied[0]) != "本机附件测试") throw new IOException("附件导入失败");

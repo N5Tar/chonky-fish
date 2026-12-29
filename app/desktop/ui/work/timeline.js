@@ -55,7 +55,17 @@ function createRow(message, position, review, speaker) {
   if (message.role === 'agents') return position.agentCard(position)
   if (message.role === 'activity') return createActivity(position)
   if (message.role === 'compaction') return compactionRow()
-  if (message.role === 'working') return workingRow()
+  if (message.role === 'working') {
+    const working = workingRow()
+    applyMessageAvatar(working.row, working.avatarSlot, speaker)
+    return {
+      row: working.row,
+      hasAvatar: true,
+      updateAvatar: next => applyMessageAvatar(working.row, working.avatarSlot, next),
+      update: working.update,
+      dispose: working.dispose,
+    }
+  }
   if (message.role === 'thinking') return thinkingRow()
 
   if (message.role === 'diff') {
@@ -104,7 +114,7 @@ function reconcile(container, entries, thread, messages, position, review, cwd, 
     context: cwd,
     locale,
     createRow: (item, speaker) => createRow(item, position, review, speaker),
-    shouldRecreate: (entry, item, speaker) => Boolean(entry.hasAvatar) !== (item.role === 'turn-fold' || Boolean(speaker)),
+    shouldRecreate: (entry, item, speaker) => Boolean(entry.hasAvatar) !== (item.role === 'turn-fold' || item.role === 'working' || Boolean(speaker)),
     shouldUpdate: (entry, item, info) => defaultShouldUpdateRow(entry, item, info) ||
       item.role === 'activity' || item.role === 'agents' ||
       item.issue?.id !== info.last?.issue?.id || item.issue?.title !== info.last?.issue?.title ||

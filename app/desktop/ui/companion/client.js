@@ -327,7 +327,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
       footEl.textContent = t('companion.foot.error', { reason })
       return
     }
-    if (modelSelector?.getExecutor?.() === 'codex' && !chat.getExecutors().includes('codex')) {
+    if (modelSelector?.getExecutor?.() === 'codex' && !modelSelector.isExecutorAvailable()) {
       footEl.hidden = false
       footEl.classList.add('is-error')
       footEl.textContent = t('companion.model.codexUnavailable')
@@ -349,6 +349,9 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
 
   let modelSelector = null
   const modelSelect = config.modelsEnabled ? (get('desktop-model-select') || createModelSelectElement(readOnly)) : null
+  const effortSelect = document.createElement('select')
+  effortSelect.setAttribute('aria-label', t('models.effort'))
+  effortSelect.hidden = true
   const voiceButton = config.voiceEnabled ? createVoiceButton(true) : null
 
   const composer = createComposerElement({
@@ -359,7 +362,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
     showStop: !readOnly,
     sendLabel: t('composer.send'),
     stopLabel: t('composer.stop'),
-    toolsStart: modelSelect && !get('desktop-model-select') ? [modelSelect] : [],
+    toolsStart: modelSelect ? [...(!get('desktop-model-select') ? [modelSelect] : []), effortSelect] : [],
     toolsEnd: voiceButton ? [voiceButton] : [],
   })
   if (composerMount) composerMount.replaceChildren(composer.root)
@@ -367,7 +370,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
 
   modelSelector = config.modelsEnabled
     ? createModelSelector({
-      select: modelSelect,
+      select: modelSelect, effortSelect,
       routes,
       readOnly,
       getExecutors: () => chat.getExecutors(),
@@ -393,10 +396,13 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
     const executor = options && 'executor' in options && options.executor !== undefined
       ? options.executor
       : (modelSelector?.getExecutor?.() || 'pi')
-    if (executor === 'codex' && !chat.getExecutors().includes('codex')) {
+    if (executor === 'codex' && !modelSelector?.isExecutorAvailable()) {
       return Promise.reject(Object.assign(new Error(t('companion.model.codexUnavailable')), { code: 'CODEX_UNAVAILABLE', outcome: 'not_applied' }))
     }
-    return baseSend(text, { executor })
+    if (modelSelector && !modelSelector.isExecutorAvailable()) {
+      return Promise.reject(Object.assign(new Error(t('models.choose')), { code: 'MODEL_UNAVAILABLE', outcome: 'not_applied' }))
+    }
+    return baseSend(text, { executor, selection: modelSelector?.getSelection() })
   }
 
   let voiceController = null
@@ -463,7 +469,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
     const text = submitted.trim()
     if (!text) return
     const executor = modelSelector?.getExecutor?.() || 'pi'
-    if (executor === 'codex' && !chat.getExecutors().includes('codex')) {
+    if (executor === 'codex' && !modelSelector?.isExecutorAvailable()) {
       composer.setNotice(t('companion.model.codexUnavailable'), true)
       return
     }

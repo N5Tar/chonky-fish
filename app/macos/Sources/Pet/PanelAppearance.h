@@ -6,4 +6,5 @@
 + (void)installScript:(WKUserContentController *)controller;
 + (void)bind:(WKWebView *)web allows:(BOOL (^)(NSURL *url))allows;
 + (void)present:(NSWindow *)window;
++ (void)setOverlayWebView:(WKWebView *)web;
 @end

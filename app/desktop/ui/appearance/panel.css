@@ -25,30 +25,144 @@ html[data-fish] .cf-window > .cf-main { overflow: auto; }
 html[data-fish] #desktop-access-notice.cf-toolbar { flex: none; }
 html[data-fish] #desktop-access-notice.cf-toolbar::after { display: none; }
 html[data-fish] :is(.cf-sidebar, #inspector) { background: var(--cf-bg-sidebar); }
+html[data-fish] .cf-sidebar { box-shadow: inset -1px 0 0 var(--cf-ring); }
+html[data-fish] #desktop-access-notice.cf-toolbar { box-shadow: inset 0 -1px 0 var(--cf-ring); }
+html[data-fish] :is(.cf-companion-root, .cf-companion-body .cf-window > .cf-main, .cf-companion-feed, .cf-companion-composer-wrap) {
+  background: transparent;
+}
 html[data-fish] :is(.bar, .issue-page-bar, .inspector-bar, #agentPane header, #review header, #desktop-access-notice.cf-toolbar, #quotaBar) {
   background: var(--cf-bg-toolbar);
 }
-html[data-fish] :is(.dt-card, .cf-card, .issue-sheet, .home-card[data-view], #cf-content-host .cf-page-body, .message.agent-group) {
+html[data-fish] :is(.dt-card, .cf-card, .issue-sheet, .home-card[data-view], #cf-content-host .cf-page-body, .message.agent-group, .cf-page-shell .card) {
   background: var(--cf-surface);
 }
 html[data-fish] :is(.cf-sidebar, #desktop-access-notice.cf-toolbar, .bar, .issue-page-bar, .inspector-bar, #quotaBar, .dt-card,
-  .issue-sheet, .issue-thumbnail, .composer .cf-card, #cf-content-host .compose, #cf-content-host .cf-page-body, .home-card, .message.agent-group) {
+  .issue-sheet, .issue-thumbnail, .composer .cf-card, .cf-companion-chip, .cf-companion-feed-tool, #cf-content-host .compose,
+  #cf-content-host .cf-page-body, .cf-page-shell .card, .home-shell-wrap .hero, .home-card, .message.agent-group) {
   -webkit-backdrop-filter: var(--fish-frost); backdrop-filter: var(--fish-frost);
 }
 html[data-fish] :is(.composer .cf-card, #cf-content-host .compose) { background: var(--fish-composer); }
+html[data-fish] :is(.cf-companion-chip, .cf-companion-feed-tool) {
+  background: var(--cf-surface); color: var(--cf-ink); border-color: var(--cf-ring-strong);
+}
+html[data-fish] .cf-companion-chip:enabled:hover,
+html[data-fish] .cf-companion-feed-tool:enabled:hover {
+  background: var(--cf-accent-soft); color: var(--cf-accent); border-color: var(--cf-ring-hover);
+}
+html[data-fish] .dfy-confirm-card {
+  background: var(--cf-surface-elevated); border-color: var(--cf-ring-strong); color: var(--cf-ink);
+}
+html[data-fish] .dfy-confirm-actions #dfy-confirm-cancel {
+  background: var(--cf-surface-subtle); color: var(--cf-ink-secondary);
+}
+html[data-fish] .dfy-confirm-actions #dfy-confirm-ok {
+  background: var(--cf-accent); color: var(--fish-on-accent);
+}
+html[data-fish] .cf-companion-toast {
+  background: var(--cf-surface-elevated); color: var(--cf-ink);
+  box-shadow: 0 0 0 1px var(--cf-ring-strong), var(--cf-shadow-floating);
+}
 html[data-fish] .workspace .message.user > .body,
 html[data-fish] .workspace .message.user > .msg-main > .body { background: var(--fish-bubble); color: var(--cf-ink); }
 html[data-fish] :is(.dt-menu, .dt-dialog, .dt-card.popover, .sidebar-popup) { background: var(--cf-surface-elevated); }
-html[data-fish] :is(.cf-btn.is-primary, #send:enabled) {
+html[data-fish] :is(.cf-btn.is-primary, #send:enabled, .cf-page-shell .btn-primary, .cf-main .btn-primary) {
   background: var(--cf-accent); color: var(--fish-on-accent);
+}
+html[data-fish] :is(.cf-btn.is-ghost, .cf-page-shell .btn-ghost, .cf-main .btn-ghost) {
+  background: var(--cf-surface-solid); color: var(--cf-ink-secondary);
+  border-color: var(--cf-ring-strong); box-shadow: 0 0 0 1px var(--cf-ring-strong);
+}
+html[data-fish] :is(.cf-btn.is-ghost:hover:enabled, .cf-page-shell .btn-ghost:hover:not(:disabled), .cf-main .btn-ghost:hover:not(:disabled)) {
+  background: var(--cf-surface-subtle); color: var(--cf-ink);
+}
+html[data-fish] dialog.fish-preferences .cf-btn.is-ghost {
+  background: var(--prefs-control); color: var(--cf-ink);
+  border: 1px solid var(--prefs-hair-strong); box-shadow: var(--prefs-shadow-ctrl);
+}
+html[data-fish] dialog.fish-preferences .cf-btn.is-ghost:hover:enabled {
+  background: color-mix(in srgb, var(--cf-ink) 5%, var(--prefs-control));
+}
+html[data-fish] .cf-switch-track { background: var(--cf-ring-strong); }
+html[data-fish] dialog.fish-preferences .cf-switch input:not(:checked) + .cf-switch-track {
+  background: var(--prefs-switch-off);
+}
+html[data-fish] dialog.fish-preferences .cf-switch input:checked + .cf-switch-track {
+  background: var(--cf-accent);
+}
+html[data-fish] .cf-sidebar-item:not(.is-active):hover,
+html[data-fish] .desktop-nav-pill:not(.is-active):hover,
+html[data-fish] .cf-sidebar-brand:hover { background: var(--cf-surface-subtle); color: var(--cf-ink); }
+html[data-fish] .desktop-back { background: var(--cf-surface-subtle); color: var(--cf-ink); }
+html[data-fish] .desktop-nav { background: var(--cf-surface-subtle); }
+html[data-fish] :is(.cf-sidebar-item.is-active, .desktop-nav-pill.is-active, .rail-btn.is-active) {
+  background: var(--cf-surface-solid); color: var(--cf-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--cf-ring);
+}
+html[data-fish] .rail-btn.is-active { color: var(--cf-accent); }
+html[data-fish] .cf-page-shell :is(.summary-stat, .empty-state, .schedule-item, .switch-card, .provider-card, .voice-row, .storage-row, .transfer-chip, .tabs-seg, .schedule-prompt, .storage-children),
+html[data-fish] .cf-main :is(.mode-group, .card, .summary-stat, .empty-state, .pill) {
+  color: var(--cf-ink);
+}
+html[data-fish] .cf-page-shell :is(.summary-stat, .empty-state, .schedule-item, .switch-card, .provider-card, .voice-row, .storage-row, .transfer-chip, .schedule-prompt, .storage-children),
+html[data-fish] .cf-main :is(.mode-group, .tabs-seg) {
+  background: var(--cf-surface-subtle); box-shadow: inset 0 0 0 1px var(--cf-ring);
+}
+html[data-fish] .cf-main :is(.card) { background: var(--cf-surface); }
+html[data-fish] .cf-page-shell :is(.tabs-seg) { background: var(--cf-surface-subtle); }
+html[data-fish] .cf-page-shell :is(.tab-btn[aria-selected="true"], .provider-card.is-selected),
+html[data-fish] .cf-main .mode-btn.is-active {
+  background: var(--cf-surface-solid); color: var(--cf-ink);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16), 0 0 0 1px var(--cf-ring);
+}
+html[data-fish] .cf-page-shell :is(input[type="text"], input[type="search"], input[type="number"], select, textarea) {
+  background: var(--cf-surface-solid); color: var(--cf-ink); border-color: var(--cf-ring-strong);
+}
+html[data-fish] .cf-page-shell :is(.voice-current-banner, .voice-row.is-chosen, .info-banner) {
+  background: var(--cf-accent-soft); color: var(--cf-ink); box-shadow: inset 0 0 0 1px var(--cf-ring-hover);
+}
+html[data-fish] .cf-page-shell .btn-danger {
+  background: var(--cf-danger-bg); color: var(--cf-danger);
+  border-color: color-mix(in srgb, var(--cf-danger) 28%, transparent);
+}
+html[data-fish] .cf-page-shell .pill,
+html[data-fish] .cf-main .pill { background: var(--cf-surface-subtle); color: var(--cf-ink-secondary); }
+html[data-fish] .cf-page-shell .pill.is-ok,
+html[data-fish] .cf-main .pill.is-ok { background: var(--cf-success-bg); color: var(--cf-success); }
+html[data-fish] .cf-page-shell .pill.is-warn,
+html[data-fish] .cf-main .pill.is-warn { background: var(--cf-warn-bg); color: var(--cf-warn); }
+html[data-fish] .cf-page-shell .switch-btn { background: var(--cf-ring-strong); }
+html[data-fish] .home-shell-wrap .hero { background: var(--cf-surface); }
+html[data-fish] .home-shell-wrap .home-card[data-view="chat"] { background: var(--cf-surface); }
+html[data-fish] .home-shell-wrap .notice {
+  background: var(--cf-warn-bg); color: var(--cf-warn);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cf-warn) 25%, transparent);
+}
+html[data-fish] .home-shell-wrap .notice-body strong { color: var(--cf-warn); }
+html[data-fish] .home-shell-wrap .notice-icon {
+  background: color-mix(in srgb, var(--cf-warn) 18%, transparent); color: var(--cf-warn);
+}
+html[data-fish=dark] .home-shell-wrap .art {
+  background: radial-gradient(ellipse at 48% 87%, color-mix(in srgb, var(--cf-accent) 18%, transparent), transparent 72%),
+    linear-gradient(150deg, color-mix(in srgb, var(--cf-bg-sidebar) 88%, var(--cf-accent) 12%), var(--cf-bg-canvas));
+}
+html[data-fish=dark] .home-shell-wrap .art.work {
+  background: radial-gradient(ellipse at 45% 85%, color-mix(in srgb, var(--cf-accent) 14%, transparent), transparent 62%),
+    linear-gradient(140deg, color-mix(in srgb, var(--cf-bg-sidebar) 84%, var(--cf-accent) 16%), var(--cf-bg-canvas));
+}
+html[data-fish=dark] .home-shell-wrap .art::before,
+html[data-fish=dark] .home-shell-wrap .art::after { opacity: .08; }
+html[data-fish=dark] .home-shell-wrap .home-icon {
+  background: color-mix(in srgb, var(--cf-accent) 18%, var(--cf-surface-solid));
+  color: var(--cf-accent);
 }
 html[data-fish] #cf-content-host :is(.app, .content, .body-grid, .chat-pane, .chat-scroll, .cf-page) {
   background: transparent !important;
 }
 html[data-fish] #cf-content-host :is(.topbar, .chat-top) { background: var(--cf-bg-toolbar); }
-html[data-fish] #cf-content-host :is(.cf-page-body, .cf-social-card, .chip, .top-action, .cf-field input, .cf-field textarea, .cf-inline input) {
-  background: var(--cf-surface); color: var(--cf-ink);
+html[data-fish] #cf-content-host :is(.cf-page-body, .cf-social-card, .chip, .top-action, .cf-field input, .cf-field textarea, .cf-inline input, .cf-social-form select) {
+  background: var(--cf-surface); color: var(--cf-ink); border-color: var(--cf-ring-strong);
 }
+html[data-fish] #cf-content-host.cf-section-view .cf-social-card:hover { background: var(--cf-surface-elevated); }
 html[data-fish] #cf-content-host :is(.brand, .chat-title, .cf-page-title, .cf-page-sub, .cf-field, .cf-item) { color: var(--cf-ink); }
 html[data-fish] .chat-markdown-codeblock { background: var(--cf-surface); }
 html[data-fish] #cf-content-host .input-zone::before { display: none; }
@@ -72,6 +186,19 @@ html[data-fish] .companion-preferences {
 html[data-fish] .companion-preferences:hover { background: var(--cf-surface-subtle); }
 html[data-fish] .companion-preferences + .cf-sidebar-foot { margin-top:0; }
 html[data-fish] .desktop-right .companion-preferences { margin-top:0; padding:5px; font-size:0; gap:0; }
+html[data-fish] .rail-bottom .companion-preferences {
+  width: 32px; height: 32px; padding: 0; gap: 0; font-size: 0; line-height: 0;
+  margin-top: 0; display: grid; place-items: center; border-radius: 9px;
+}
+html[data-fish] .rail-bottom .companion-preferences:hover {
+  color: var(--cf-accent); background: var(--cf-accent-soft);
+}
+html[data-fish] .rail-bottom .companion-preferences:active {
+  color: var(--cf-accent); background: var(--cf-focus-ring); transform: scale(0.95);
+}
+html[data-fish] .rail-bottom .companion-preferences:focus-visible {
+  outline: 2px solid var(--cf-accent); outline-offset: -2px;
+}
 html[data-fish] .fish-preferences:has([data-panel=appearance]:not([hidden]))::backdrop { background: #1112; }
 html[data-fish] .fish-preferences.peek { opacity:0; }
 html[data-fish] .fish-preferences.peek::backdrop { background:transparent; -webkit-backdrop-filter:none; backdrop-filter:none; }

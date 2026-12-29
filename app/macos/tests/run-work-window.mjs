@@ -63,7 +63,36 @@ try {
   buildWorkBrowser(temp)
   buildWorkIssue(temp)
   buildWorkShell(temp)
-  compile(petBuildConfig())
+  // Keep both real Node hosts and Pi in the loop. Replace only the outbound
+  // model transport, before either host captures global fetch.
+  const modelHost = (surface, path, entry) => {
+    const script = join(temp, surface + '-fixture.mjs')
+    writeFileSync(script, `
+      import assert from 'node:assert/strict'
+      const surface = ${JSON.stringify(surface)}
+      globalThis.fetch = async (url, init) => {
+        assert.equal(String(url), 'https://fixture.invalid/v1/chat/completions')
+        assert.equal(init.redirect, 'error')
+        assert.equal(new Headers(init.headers).get('authorization'), 'Bearer offline-fixture-key')
+        const { model, messages, tools } = JSON.parse(init.body)
+        assert.equal(model, 'fixture/mini@1')
+        assert.ok(JSON.stringify(messages).includes(surface + '-question'))
+        assert.ok(!JSON.stringify(messages).includes(surface === 'work' ? 'chat-question' : 'work-question'))
+        assert.ok(!JSON.stringify(messages).includes('仅存本机'))
+        if (surface === 'work') assert.ok(!tools?.length)
+        return Response.json({ choices: [{ index: 0, finish_reason: 'stop',
+          message: { role: 'assistant', content: surface + '-fixture-reply' } }] })
+      }
+      const host = await import(${JSON.stringify(new URL(path, import.meta.url).href)})
+      await host.${entry}()
+    `)
+    return JSON.stringify(script)
+  }
+  compile(petBuildConfig()
+    .replace(/^#define CHONKYFISH_PAGE_SERVER .+$/m,
+      '#define CHONKYFISH_PAGE_SERVER ' + modelHost('chat', '../../desktop/page-server.js', 'runDesktopParent'))
+    .replace(/^#define CHONKYFISH_WORK_SERVER .+$/m,
+      '#define CHONKYFISH_WORK_SERVER ' + modelHost('work', '../../desktop/work/host.js', 'startWorkHost')))
   const configure = async (id, enabled = true) => {
     const host = await startPageServer({ homeRoot: data, dshRunning: false })
     try { host.setEnabled({ id, enabled, revision: host.catalog.revision }) }
@@ -72,8 +101,16 @@ try {
   await configure('desktop.home')
   run('disabled')
   assert.equal(existsSync(work), false)
-  await configure('work.workspace')
+  await configure('connections.models')
   assert.equal(existsSync(work), false)
+  run('models')
+  const configured = new DatabaseSync(join(work, DESKTOP.files.workStore), { readOnly: true })
+  try {
+    assert.equal(configured.prepare('SELECT count(*) AS n FROM modelApi').get().n, 1)
+    for (const table of ['project', 'thread', 'turn']) assert.equal(configured.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0)
+    assert.equal(readFileSync(join(work, DESKTOP.files.workStore)).includes('offline-fixture-key'), false)
+  } finally { configured.close() }
+  await configure('work.workspace')
   await configure('desktop.appearance')
   run('enabled')
   for (const id of ['companion.state', 'companion.persona', 'companion.chat']) await configure(id)
@@ -92,10 +129,15 @@ try {
   run('chat')
   const db = new DatabaseSync(join(work, DESKTOP.files.workStore), { readOnly: true })
   try {
+    const ref = JSON.parse(db.prepare("SELECT value FROM modelChoice WHERE scope='companion'").get().value)
+    assert.equal(ref.provider, 'api.' + db.prepare('SELECT id FROM modelApi').get().id)
+    assert.equal(ref.model, 'fixture/mini@1')
     const rows = db.prepare('SELECT provider, draft, turnId FROM thread').all()
     assert.equal(rows.length, 1)
     assert.equal(rows[0].provider, 'agy')
-    assert.equal(rows[0].draft, '仅存本机 · 退出前保存')
+    assert.equal(rows[0].draft.startsWith('仅存本机\n</script>\n'), true)
+    assert.equal(rows[0].draft.length, 20000)
+    assert.equal(rows[0].draft.includes('退出前保存'), false)
     assert.equal(rows[0].turnId, null)
     assert.equal(db.prepare('SELECT COUNT(*) AS n FROM turn').get().n, 0)
     assert.equal(db.prepare('SELECT path FROM project').get().path, projects)
@@ -122,6 +164,16 @@ try {
   await configure('work.browser')
   await configure('work.browser.automation', false)
   run('manual')
+  run('workModel')
+  const verified = new DatabaseSync(join(work, DESKTOP.files.workStore), { readOnly: true })
+  try {
+    const ref = JSON.parse(verified.prepare("SELECT value FROM modelChoice WHERE scope='companion'").get().value)
+    const turn = verified.prepare('SELECT instanceId,selectedModel,status FROM turn').get()
+    assert.equal(turn.instanceId, ref.provider)
+    assert.equal(turn.selectedModel, ref.model)
+    assert.equal(turn.status, 'completed')
+    assert.equal(verified.prepare("SELECT length(draft) AS n FROM thread WHERE provider='agy'").get().n, 20000)
+  } finally { verified.close() }
   await configure('work.codex')
   await configure('work.terminal')
   await configure('work.files')

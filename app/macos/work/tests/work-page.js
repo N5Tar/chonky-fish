@@ -40,12 +40,24 @@
   check(get('title').textContent === a.title && !window.selections.length, 'did not restore the saved selection')
   check(get('readiness').hidden && !get('login') && !window.calls.length, 'unexpected per-session login')
   check(get('permission').textContent === '本机 CLI · 默认全权限' && !get('reminder').hidden, 'local CLI and notice controls')
-  if (narrow) get('menu').click()
+  if (narrow) {
+    const collapsedRail = query('.activity-rail').getBoundingClientRect()
+    const collapsedAvatar = get('companion').getBoundingClientRect()
+    const collapsedSettings = get('settings').getBoundingClientRect()
+    check(collapsedRail.width === 44 && collapsedAvatar.width > 0 && collapsedAvatar.right <= 44 &&
+      collapsedSettings.width > 0 && collapsedSettings.right <= 44 && !query('#projects').getBoundingClientRect().width,
+      'narrow window must keep the rail visible while collapsing the sidebar pane')
+    get('menu').click()
+  }
   const rail = query('.activity-rail').getBoundingClientRect()
   const listBox = query('#projects').getBoundingClientRect()
   check(rail.width && rail.right <= listBox.left + 1 &&
+    get('sessionsNav').getAttribute('aria-label') === '工作台' &&
+    get('sessionsNav').getAttribute('aria-current') === 'page' &&
     query('.activity-rail #companion') && query('.activity-rail #notice') &&
     !get('sidebarBranch') && !get('showUsage') && !get('refresh') && !get('showHealth'), 'retired sidebar actions or missing global tools')
+  get('companion').click()
+  next('openCompanion')
   const bell = query('#reminder .cf-dropdown-trigger')
   check(bell?.offsetWidth && bell.querySelector('svg'), 'missing reminder menu')
   bell.click()
@@ -134,15 +146,20 @@
   }
   check(get('followUps').hidden && !get('cancel').hidden && get('send').hidden, 'empty running composer')
   state.followUpMode = 'queue'
-  push({ draft: '/Users/me/file 用这个文件' })
+  push({})
+  draft.value = '/Users/me/file 用这个文件'
+  draft.dispatchEvent(new Event('input'))
   check(get('send').dataset.action === 'queue', 'did not honor queue setting')
   key(draft, 'Meta', { metaKey: true })
   check(get('send').dataset.action === 'steer', 'did not offer alternate action for an absolute path')
-  push({ draft: '/compact' })
+  draft.value = '/compact'
+  draft.dispatchEvent(new Event('input'))
   check(get('send').dataset.action === 'queue', 'slash commands should start a turn')
   window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Meta' }))
   state.followUpMode = 'steer'
-  push({ draft: '' })
+  push({})
+  draft.value = ''
+  draft.dispatchEvent(new Event('input'))
   check(!query('#messages .chat-markdown img, #messages .chat-markdown button, #messages [onerror]') &&
     !query('#messages .chat-markdown a') &&
     query('#messages .chat-markdown span[data-link-tooltip="https://example.invalid/ · 「内嵌浏览器」未启用"]') &&
@@ -197,7 +214,7 @@
   check(alignedHeader('#review') && get('changes').offsetHeight && get('return').offsetWidth, 'full review title or return control missing')
   choose(1)
   remembered('p', 'b')
-  check(get('review').hidden && draft.value === b.draft && get('send').disabled, 'offline draft')
+  check(get('review').hidden && draft.value === '' && get('send').disabled, 'offline thread must not backfill legacy draft')
   choose(0)
   remembered('p', 'a')
   check(get('conversation').hidden, 'thread review state not restored')
@@ -408,7 +425,9 @@
   get('cancel').click()
   const cancel = next('cancel')
   check(cancel.turnId === 't', 'missed cancellation')
-  push({ status: 'unknown', draft: '继续' })
+  push({ status: 'unknown' })
+  draft.value = '继续'
+  draft.dispatchEvent(new Event('input'))
   reply(cancel)
   check(!get('remove').disabled && !get('send').disabled, 'unknown result lock')
   window.receiveWork({ type: 'disconnected' })
@@ -570,9 +589,9 @@
   key(draft, 'Enter')
   const firstDraft = persistDraft()
   remembered('new-project', firstDraft.id)
-  check(firstDraft.provider === 'agy' && firstDraft.model === 'agy-a' && firstDraft.draft === '交给 agy 整理', 'wrong provider or first prompt')
+  check(firstDraft.provider === 'agy' && firstDraft.model === 'agy-a' && firstDraft.draft === '', 'wrong provider or unexpected saved draft')
   const submit = next('startTurn')
-  check(submit.threadId === firstDraft.id && submit.draft === firstDraft.draft && !('expectedDraft' in submit), 'first send lost draft identity or used fast path')
+  check(submit.threadId === firstDraft.id && submit.draft === '交给 agy 整理' && submit.expectedDraft === '', 'first send lost draft identity or expectedDraft')
   check(!query('.thread:not(.draft-row)'), 'unaccepted draft appears in sent history')
   window.receiveWork({ requestId: submit.requestId, ok: false, cancelled: true })
   check(draft.value === submit.draft && document.body.classList.contains('draft-mode'), 'cancelled send lost draft')
@@ -580,6 +599,7 @@
   const accepted = next('startTurn')
   check(accepted.threadId === firstDraft.id && accepted.draft === submit.draft, 'resend switched thread')
   Object.assign(firstDraft, {
+    title: firstDraft.title || accepted.draft,
     isDraft: false, draft: '', turnId: 'first', status: 'completed',
     lastProvider: 'agy', messages: [{ id: 'first-user', role: 'user', text: accepted.draft },
       { id: 'first-answer', role: 'assistant', provider: 'agy', text: '已整理' }],
@@ -613,10 +633,7 @@
   check(get('review').hidden === stacked, 'closing the menu also closed split review')
   check(trigger.dataset.model === 'neon-medium' && get('draft').value === '', 'could not change same-provider effort')
   key(draft, 's', { metaKey: true })
-  const updated = next('saveDraft')
-  check(updated.model === 'neon-medium' && !updated.effort, 'full agy model ID was not saved to sent thread')
-  firstDraft.model = updated.model
-  reply(updated)
+  check(!window.calls.length, 'Cmd+S must not autosave draft')
   if (!stacked) get('return').click()
 
   sidebar()
@@ -631,31 +648,22 @@
   type('长任务\n'.repeat(20))
   check(draft.offsetHeight > shortHeight && get('send').getBoundingClientRect().bottom <= innerHeight, 'draft did not grow within viewport')
   type('未发送的第二份草稿')
-  check(draft.offsetHeight === shortHeight && get('save').hidden, 'short draft did not contract or showed redundant save button')
+  check(draft.offsetHeight === shortHeight && !get('save'), 'short draft did not contract or kept removed save button')
   key(draft, 'n', { metaKey: true })
-  const parked = persistDraft()
-  check(parked.id !== firstDraft.id && parked.draft === '未发送的第二份草稿', 'new draft replaced first session')
+  check(!window.calls.length && !query('.draft-row'), 'new session must not save or list draft')
   checkBlank()
   sidebar()
-  const parkedRow = query('.draft-row')
-  check(parkedRow?.textContent.includes(parked.draft), 'parked draft missing from sidebar')
-  parkedRow.click()
-  check(draft.value === parked.draft, 'could not resume parked draft')
   state.projects.push({ id: 'another', name: '另一份工作', path: '/工作/另一份工作' })
   push()
   const picker = get('draftProject')
-  check(picker.value === parked.projectId && !picker.disabled, 'draft project selection unavailable')
+  check(picker.value === firstDraft.projectId && !picker.disabled, 'draft project selection unavailable')
+  type('移项目保留')
   const projectButton = query('.project-picker .cf-dropdown-trigger')
   check(projectButton?.offsetWidth && projectButton.contains(get('projectName')), 'native draft project selection')
   projectButton.click()
   const projectMenu = get(projectButton.getAttribute('aria-controls'))
   Array.from(projectMenu.querySelectorAll('[role=option]')).find(b => b.textContent === '另一份工作').click()
-  const move = next('moveSessionDraft')
-  check(move.threadId === parked.id && move.projectId === parked.projectId && move.targetProjectId === 'another', 'move lost scope')
-  parked.projectId = move.targetProjectId
-  state.revision++
-  reply(move, { threadId: parked.id, projectId: parked.projectId })
-  check(picker.value === 'another' && draft.value === parked.draft, 'moving a draft lost its text or project')
+  check(picker.value === 'another' && draft.value === '移项目保留' && !window.calls.length, 'moving a local draft lost its text or project')
   sidebar()
   get('choose').click()
   check(!get('projectScope').hidden && !query('.project'), 'project scope should open outside the flat list')
@@ -665,7 +673,7 @@
   query('.project-new').click()
   checkBlank()
   check(picker.value === firstDraft.projectId, 'project button opened a draft in the wrong folder')
-  check(document.querySelectorAll('.draft-row').length === 1, 'project new lost or duplicated parked draft')
+  check(!query('.draft-row'), 'draft row must not be created from composer text')
 
   // Availability is per provider. Refresh must preserve the draft without sending it.
   state.providers.agy = { available: false, reason: '执行器未启用' }
@@ -677,14 +685,14 @@
   type('使用本机已有的登录状态')
   check(get('send').disabled && !get('readiness').hidden && get('reason').textContent === '执行器未启用', 'disabled CLI offered send')
   get('retry').click()
-  const saved = persistDraft()
   state.providers.agy = { available: true }
   reply(next('snapshot'))
-  check(!get('send').disabled && !window.calls.length && draft.value === saved.draft, 'refresh lost or sent the draft')
+  check(!get('send').disabled && !window.calls.length && draft.value === '使用本机已有的登录状态', 'refresh lost or sent the draft')
   check(get('readiness').hidden && !get('login') && get('send').getBoundingClientRect().bottom <= innerHeight, 'local CLI cannot send')
   get('send').click()
+  const saved = persistDraft()
   const work = next('startTurn')
-  check(work.threadId === saved.id && !window.calls.length, 'saved draft required extra preparation or changed threads')
+  check(work.threadId === saved.id && saved.draft === '' && work.draft === '使用本机已有的登录状态' && !window.calls.length, 'first send saved draft or changed threads')
   Object.assign(saved, { isDraft: false, status: 'failed', draft: '', turnId: 'expired',
     canRetry: true, error: '请在本机 agy 中重新登录。', messages: [{ id: 'prompt', role: 'user', text: work.draft }] })
   state.revision++
@@ -697,10 +705,6 @@
   check(!retryTurn.hidden && !retryTurn.disabled && retryTurn.offsetWidth > 0, 'retry available on failed turn')
   retryTurn.click()
   retryTurn.click()
-  const keep = next('saveDraft')
-  saved.draft = keep.draft
-  state.revision++
-  reply(keep)
   const retried = next('retryTurn')
   check(retried.threadId === saved.id && retried.turnId === 'expired' && !('draft' in retried) && !window.calls.length,
     'only the failed turn is retried once')
@@ -773,10 +777,6 @@
   key(draft, 'n', { metaKey: true })
   check(get('newThreadPicker').open && !window.calls.length, 'multi-project shortcut must await a choice')
   key(get('threadProjectSearch'), 'Enter')
-  const clearAfterRetry = next('saveDraft')
-  saved.draft = clearAfterRetry.draft
-  state.revision++
-  reply(clearAfterRetry)
   await Promise.resolve()
   drainRefs()
   check(!workspacePicker.disabled && workspacePicker.textContent.includes('当前工作副本'), 'missing workspace choice')
@@ -897,9 +897,6 @@
   key(prefsFilter, 'Enter')
   check(!query('[data-panel=chat]').hidden && get('followUpMode').value === 'steer', 'settings keyboard search')
   query('[data-setting=worktrees]').click()
-  const written = next('saveDraft')
-  worktreeDraft.draft = written.draft
-  reply(written)
   await settle()
   check(dialog.open && refresh.disabled && !document.body.classList.contains('show-nav'), 'settings not loading')
   await inventory(settingsRows, 1)
@@ -943,8 +940,8 @@
   await inventory([])
   check(!message() && get('treeList').textContent.includes('暂无工作树'), 'empty inventory')
   key(get('closeSettings'), 'Escape')
-  check(!dialog.open && document.activeElement === (narrow ? get('menu') : settings) &&
-    draft.value === worktreeDraft.draft && !get('send').disabled && get('handoff').textContent.includes('原分支'),
+  check(!dialog.open && document.activeElement === settings &&
+    draft.value === '清理后保留我的草稿' && !get('send').disabled && get('handoff').textContent.includes('原分支'),
     'leaving settings lost the draft, focus or recovery hint')
   branchPicker.click()
   drainRefs()
@@ -972,8 +969,8 @@
     !item.querySelector('.thread-environment, .thread-providers, .worktree-indicator') && item.offsetHeight === 60 &&
     item.querySelector('.thread-project').textContent === '另一份工作' &&
     item.querySelector('.thread-title').textContent === recent.title && !item.querySelector('.thread-title img') &&
-    item.querySelector('time').textContent === '3 分钟' && item.querySelector('.draft-mark') && !item.querySelector('img'),
-    'inbox should show two metadata lines without environment row')
+    item.querySelector('time').textContent === '3 分钟' && !item.querySelector('.draft-mark') && !item.querySelector('img'),
+    'inbox should show two metadata lines without environment row or legacy draft badge')
   check(query('[data-section="running"] time').textContent === '7 分钟' &&
     !query('[data-section="running"] .settle-thread') &&
     (query('[data-section="running"]').compareDocumentPosition(item.parentElement) & Node.DOCUMENT_POSITION_FOLLOWING),
@@ -1013,7 +1010,7 @@
   markSettled(true)
   check(compact()[0] === currentRow() && currentRow().offsetHeight === 36, 'manual settlement')
   markSettled(false)
-  check(currentRow().offsetHeight === 60 && draft.value === worktreeDraft.draft, 'restore changed active draft')
+  check(currentRow().offsetHeight === 60 && draft.value === '清理后保留我的草稿', 'restore changed active input')
   inboxSearch.value = '检查 代码'
   inboxSearch.dispatchEvent(new Event('input'))
   key(inboxSearch, 'ArrowDown')
@@ -1027,11 +1024,11 @@
   push()
   const badge = () => currentRow().querySelector('.thread-stamp[data-tone="completed"]')
   check(badge()?.textContent === '完成' && badge().querySelector('svg circle') && !currentRow().querySelector('time') &&
-    currentRow().querySelector('.draft-mark'), 'unread completion should replace the age without hiding the draft')
+    !currentRow().querySelector('.draft-mark'), 'unread completion should replace the age without legacy draft badge')
   key(inboxSearch, 'ArrowDown')
   key(inboxSearch, 'Enter')
-  check(!inboxSearch.value && get('title').textContent === recent.title && draft.value === recent.draft &&
-    !document.body.classList.contains('show-nav'), 'open search result')
+  check(!inboxSearch.value && get('title').textContent === recent.title && draft.value === '' &&
+    !document.body.classList.contains('show-nav'), 'open search result without legacy draft backfill')
   const confirmRead = () => {
     drainRefs()
     const receipt = next('markRead')
@@ -1039,7 +1036,7 @@
     delete recent.unread
     state.revision++
     reply(receipt)
-    check(!badge() && currentRow().querySelector('time') && draft.value === recent.draft, 'read should restore the age and preserve the draft')
+    check(!badge() && currentRow().querySelector('time') && draft.value === '', 'read should restore the age without backfilling draft')
   }
   confirmRead()
   focused = false

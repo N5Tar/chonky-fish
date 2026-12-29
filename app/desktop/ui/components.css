@@ -28,55 +28,135 @@ body.cf-app-body {
   width: var(--cf-sidebar-w);
   height: 100vh;
   display: flex;
-  flex-direction: column;
-  padding: 6px 10px 14px;
+  flex-direction: row;
+  padding: 0;
+  gap: 0;
   background: var(--cf-bg-sidebar);
   backdrop-filter: blur(24px) saturate(190%);
   -webkit-backdrop-filter: blur(24px) saturate(190%);
   box-shadow: inset -1px 0 0 rgba(20, 38, 63, 0.065);
-  overflow-y: auto;
+  overflow: hidden;
   scrollbar-width: none;
   z-index: 60;
 }
 .cf-sidebar::-webkit-scrollbar { display: none; }
 
-.cf-window > .cf-sidebar > .page-switch {
+/* Shared left narrow rail across Workbench and Companion */
+.activity-rail {
   flex: none;
+  width: var(--cf-rail-w);
   display: flex;
-  margin: 3px 1px 4px;
-}
-.cf-window > .cf-sidebar > .page-switch .cf-seg-btn {
-  display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  flex: 1;
-  gap: 7px;
-  padding-inline: 5px;
-  text-decoration: none;
+  padding: var(--cf-rail-pad-top) 0 8px;
+  gap: 4px;
+  border-right: 1px solid var(--cf-ring);
 }
-.cf-window > .cf-sidebar > .page-switch .cf-seg-btn.is-active {
-  background: var(--cf-surface-solid);
-  box-shadow: 0 1px 3px rgba(20, 38, 63, 0.10), 0 0 0 1px rgba(20, 38, 63, 0.04);
+.page-switch, .rail-tools, .rail-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
-.cf-window > .cf-sidebar > .page-switch .cf-seg-btn svg {
+.rail-bottom { margin-top: auto; }
+.rail-sep { width: 20px; height: 1px; margin: 3px 0; background: var(--cf-ring); flex: none; }
+.rail-sep:not(:has(+ .rail-tools > :not([hidden]))) { display: none; }
+.rail-btn {
   flex: none;
-  width: 16px;
-  height: 16px;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--cf-ink-secondary);
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 120ms var(--cf-ease-out), color 120ms var(--cf-ease-out), transform 100ms var(--cf-ease-out);
+}
+.rail-btn:is(a, button:enabled):hover { color: var(--cf-accent); background: var(--cf-accent-soft); }
+.rail-btn:is(a, button:enabled):active { color: var(--cf-accent); background: var(--cf-focus-ring); transform: scale(0.95); }
+.rail-btn:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: -2px; }
+.rail-btn.is-active,
+.rail-btn.is-active:is(a, button:enabled):hover {
+  color: var(--cf-accent);
+  background: var(--cf-surface-solid);
+  cursor: default;
+  box-shadow: 0 1px 2px rgba(20, 38, 63, .08), 0 0 0 1px var(--cf-ring);
+}
+.cf-sidebar .rail-btn svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.cf-window > .cf-sidebar > .page-switch .cf-seg-btn:hover { color: var(--cf-accent); }
-.cf-window > .cf-sidebar > .page-switch .cf-seg-btn.is-active svg { color: var(--cf-accent); }
-.cf-window > .cf-sidebar > .page-switch span.cf-seg-btn { cursor: default; }
-.cf-window > .cf-sidebar > .page-switch img {
+.rail-btn img {
+  width: 22px;
+  height: 22px;
   border-radius: 50%;
   object-fit: cover;
-  flex: none;
+  display: block;
 }
-.cf-window > .cf-sidebar > .page-switch [hidden] { display: none; }
+.rail-btn.is-active img { box-shadow: 0 0 0 1.5px var(--cf-accent); }
+.companion-preferences {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex: none;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--cf-ink-secondary);
+  font: 500 13px var(--cf-font);
+  margin-top: auto;
+}
+.companion-preferences:hover { background: var(--cf-surface-subtle); }
+.companion-preferences + .cf-sidebar-foot { margin-top: 0; }
+.desktop-right .companion-preferences { margin-top: 0; padding: 5px; font-size: 0; gap: 0; }
+.rail-bottom .companion-preferences {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  gap: 0;
+  font-size: 0;
+  line-height: 0;
+  margin-top: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+}
+.rail-bottom .companion-preferences:hover {
+  color: var(--cf-accent);
+  background: var(--cf-accent-soft);
+}
+.rail-bottom .companion-preferences:active {
+  color: var(--cf-accent);
+  background: var(--cf-focus-ring);
+  transform: scale(0.95);
+}
+.rail-bottom .companion-preferences:focus-visible {
+  outline: 2px solid var(--cf-accent);
+  outline-offset: -2px;
+}
+.cf-page-switch-fallback { font-size: 16px; line-height: 1; }
+.cf-window > .cf-sidebar > .sidebar-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px 14px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.cf-window > .cf-sidebar > .sidebar-pane::-webkit-scrollbar { display: none; }
 
 .cf-sidebar-brand {
   display: flex;
@@ -1053,8 +1133,12 @@ body.cf-app-body {
    Responsive Collapse + Fine-Pointer Hover + Reduced Accessibility
    ================================================================ */
 @media (max-width: 960px) {
-  .cf-sidebar { display: none; }
+  .cf-window > .cf-sidebar { width: var(--cf-rail-w); }
+  .cf-window > .cf-sidebar > .sidebar-pane { display: none; }
   .desktop-nav { display: flex; }
+}
+@media (max-width: 560px) {
+  #desktop-access-notice.cf-toolbar { padding: 0 10px; gap: 8px; }
 }
 @media (min-width: 961px) {
   .desktop-back { display: none; }
@@ -1077,10 +1161,10 @@ body.cf-app-body {
 @media (prefers-reduced-motion: reduce) {
   .cf-btn:active, .cf-sidebar-item:active, .cf-sidebar-brand:active, .cf-card.is-interactive:active,
   .desktop-back:active, .desktop-nav-pill:active, .cf-seg-btn:active, .cf-dropdown-trigger:active,
-  .desktop-notice-wrap > summary:active, .cf-popover > summary:active { transform: none !important; }
+  .desktop-notice-wrap > summary:active, .cf-popover > summary:active, .rail-btn:active, .rail-bottom .companion-preferences:active { transform: none !important; }
   .desktop-notice-pop, .cf-popover-panel, .cf-dialog-card, .cf-dropdown-menu { animation: none; transition: opacity 140ms ease; transform: none !important; }
   .cf-toast { transform: translate(-50%, 0); transition: opacity 160ms ease; }
-  .cf-seg-thumb, .cf-switch-knob, .cf-meter-fill { transition: none; }
+  .cf-seg-thumb, .cf-switch-knob, .cf-meter-fill, .rail-btn { transition: none; }
 }
 
 @media (prefers-reduced-transparency: reduce) {

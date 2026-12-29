@@ -63,7 +63,7 @@ export function installPage(runtime, context, view) {
   return { close }
 }
 
-export function installUiAssets(runtime) {
+export function installUiAssets(runtime, context) {
   const disposers = []
   function close() {
     while (disposers.length) disposers.pop()()
@@ -72,6 +72,35 @@ export function installUiAssets(runtime) {
     for (const path of [DESKTOP.routes.uiTokens, DESKTOP.routes.uiComponentsCss, DESKTOP.routes.uiComponentsJs]) {
       disposers.push(registerUiAssetRoute(runtime, path))
     }
+    disposers.push(runtime.routes.register({
+      kind: 'exact',
+      path: DESKTOP.routes.uiSettingsJs,
+      async handler(request, response) {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          response.writeHead(405, { allow: 'GET, HEAD' })
+          response.end()
+          return
+        }
+        try {
+          const bundle = context?.hostMode?.shell?.settingsBundle
+          const code = bundle
+            ? await bundle()
+            : (await import('../ui/settings/companion-build.mjs')).buildCompanionSettingsBundle()
+          response.writeHead(200, {
+            'content-type': 'text/javascript; charset=utf-8',
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+          })
+          response.end(request.method === 'HEAD' ? undefined : code)
+        } catch {
+          response.writeHead(500, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          })
+          response.end(request.method === 'HEAD' ? undefined : JSON.stringify({ ok: false, error: 'SETTINGS_BUNDLE_UNAVAILABLE' }))
+        }
+      },
+    }))
     return { close }
   } catch (error) {
     close()

@@ -1,10 +1,11 @@
 import { fileURLToPath } from 'node:url'
 import { readFileSync } from 'node:fs'
-import { DESKTOP, EPISODES } from '../../core/contracts/spec.js'
+import { DESKTOP, EPISODES, LIMITS, ROUTES } from '../../core/contracts/spec.js'
 import { visualHead } from '../desktop/ui/work/visual-head.mjs'
 import { drivers } from '../desktop/work/drivers.js'
 import { workMcpRoutes } from '../desktop/modules/mcp-routes.js'
 import { cuaRoutes } from '../desktop/modules/cua-routes.js'
+import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.js'
 import { desktopPlugins } from '../desktop/modules/index.js'
 import { activationRequirements } from '../desktop/plugin-host.js'
 import { MENUS } from '../desktop/nav.js'
@@ -106,6 +107,12 @@ export function petBuildConfig() {
     MCP_SETTINGS_TIMEOUT: DESKTOP.mcp.settingsTimeoutSeconds,
     CUA_REQUEST_BYTES: DESKTOP.cua.requestBytes,
     CUA_SETTINGS_TIMEOUT: DESKTOP.cua.settingsTimeoutSeconds,
+    MIGRATION_MAX_BYTES: LIMITS.migrationArchiveBytes,
+    VOICE_WAV_BYTES: LIMITS.voiceWavBytes,
+    ROUTE_STATE: ROUTES.state,
+    ROUTE_MIGRATION_EXPORT: ROUTES.migrationExport,
+    ROUTE_MIGRATION_INSPECT: ROUTES.migrationImportInspect,
+    ROUTE_VOICE_PREVIEW: ROUTES.voicePreview,
     WORK_SERVER: fileURLToPath(new URL('../desktop/work/host.js', import.meta.url)),
     WORK_MAX_REQUEST_BYTES: DESKTOP.work.maxRequestBytes,
     WORK_MAX_RESPONSE_BYTES: DESKTOP.work.maxResponseBytes,
@@ -158,6 +165,8 @@ export function petBuildConfig() {
     WORK_HANDOFF_TIMEOUT_MS: DESKTOP.work.companion.timeoutMs,
     WORK_REPORT_MAX_EVENT_BYTES: DESKTOP.work.companion.maxReportEventBytes,
     WORK_AVAILABILITY_TIMEOUT_MS: DESKTOP.work.availabilityTimeoutMs,
+    PLUGIN_MODELS: desktopPlugins.find(plugin => plugin.views.includes('models'))?.id || '',
+    WORK_API_MODEL_LENGTH: DESKTOP.work.textGeneration.modelChars,
     PLUGIN_CHAT: desktopPlugins.find(plugin => plugin.views.includes('chat'))?.id || '',
     FULL_ACCESS_NOTICE,
     STARTUP_TIMEOUT_MS: DESKTOP.plugins.startupTimeoutMs,
@@ -172,15 +181,24 @@ export function petBuildConfig() {
   }
   const mcp = Object.entries(workMcpRoutes()).map(([action, [method, path]]) =>
     `@"${action}": @[@"${method}", @"${path}"]`)
+  const companionMcp = Object.entries(workMcpRoutes()).map(([action, [method, path]]) =>
+    `@"${action}": @[@"${method}", @"${path.replace(/\?scope=work$/, '')}"]`)
   const cua = Object.entries(cuaRoutes).map(([action, [method, path]]) =>
     `@"${action}": @[@"${method}", @"${path}?scope=work"]`)
+  const companionCua = Object.entries(cuaRoutes).map(([action, [method, path]]) =>
+    `@"${action}": @[@"${method}", @"${path}"]`)
+  const companionSettings = Object.entries(companionSettingsRoutes).map(([action, [method, path]]) =>
+    `@"${action}": @[@"${method}", @"${path}"]`)
   const handoffOps = DESKTOP.work.companion.operations.map(op => `@${JSON.stringify(op)}`).join(', ')
   const reportKinds = DESKTOP.work.companion.reportEventKinds.map(kind => `@${JSON.stringify(kind)}`).join(', ')
   return [nativePluginConfig(desktopPlugins),
     '#define CHONKYFISH_WORK_HANDOFF_OPS @[' + handoffOps + ']',
     '#define CHONKYFISH_WORK_REPORT_KINDS @[' + reportKinds + ']',
     '#define CHONKYFISH_WORK_MCP_ROUTES @{' + mcp.join(', ') + '}',
+    '#define CHONKYFISH_COMPANION_MCP_ROUTES @{' + companionMcp.join(', ') + '}',
     '#define CHONKYFISH_WORK_CUA_ROUTES @{' + cua.join(', ') + '}',
+    '#define CHONKYFISH_COMPANION_CUA_ROUTES @{' + companionCua.join(', ') + '}',
+    '#define CHONKYFISH_COMPANION_SETTINGS_ROUTES @{' + companionSettings.join(', ') + '}',
     '#define CHONKYFISH_PANEL_PAGES @{' + pages.join(', ') + '}',
     ...Object.entries(config).map(([name, value]) => {
       const literal = typeof value === 'string'

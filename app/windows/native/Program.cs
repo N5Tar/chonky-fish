@@ -128,7 +128,12 @@ internal sealed partial class Program : Application
                 () => host.Has("work"), () => host.CurrentLocale, OpenWorkspace);
             bool openWorkOnLaunch = !verifyAllPages && host.Has("work") &&
                 (startWorkbench || !welcome.Completed || welcome.LastSurface == "work");
-            panel = new Panel(host, OpenWorkspace, appearance, welcome, smoke, coldSwitch != null);
+            panel = new Panel(host, OpenWorkspace, appearance, welcome, smoke, coldSwitch != null, section =>
+            {
+                if (!host.Has("work")) return;
+                workspace ??= CreateWorkspace();
+                panel!.ShowSettingsOverlay(workspace, section);
+            });
             MainWindow = panel;
             await panel.Initialize(webData, verifyAllPages, openWorkOnLaunch).WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));
             if (exiting) return;
@@ -201,8 +206,30 @@ internal sealed partial class Program : Application
 
     private Workspace CreateWorkspace()
     {
-        var active = host!.Activated.Where(id => id.StartsWith("work.", StringComparison.Ordinal)).ToArray();
-        var window = new Workspace(home, active, host.Origin, () => panel!.ShowCompanion(), smoke, appearance, welcome);
+        var active = host!.Activated.Where(id => id == "connections.models" || id.StartsWith("work.", StringComparison.Ordinal)).ToArray();
+        var window = new Workspace(home, active, host.Origin, () => panel!.ShowCompanion(), smoke, appearance, welcome, () => new
+        {
+            ok = true,
+            readOnly = host.IsReadOnly,
+            petName = "",
+            active = new
+            {
+                state = host.Activated.Contains("companion.state"),
+                preferences = host.Activated.Contains("desktop.preferences"),
+                proactive = host.Activated.Contains("companion.proactive"),
+                eventEngine = host.Activated.Contains("companion.events"),
+                diary = host.Activated.Contains("companion.diary"),
+                skills = host.Activated.Contains("companion.skills"),
+                perception = host.Activated.Contains("companion.perception"),
+                memory = host.Activated.Contains("companion.memory"),
+                voice = host.Activated.Contains("companion.voice"),
+                schedule = host.Activated.Contains("companion.schedule"),
+                migration = host.Activated.Contains("desktop.migration"),
+                migrationBlocked = host.IsReadOnly,
+                mcp = host.Activated.Contains("connections.mcp"),
+                cua = host.Activated.Contains("connections.cua"),
+            },
+        }, () => panel!.CloseSettingsOverlay());
         window.Notice += RequestNotice;
         window.ReportEvent += ForwardWorkReportEvent;
         window.LocaleChanged += locale => host.UpdateLocale(locale, "work");

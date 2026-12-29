@@ -88,19 +88,17 @@
   editor.value = '保留当前草稿'
   editor.dispatchEvent(new Event('input'))
   get('draftScratch').click()
-  const saved = window.calls[0]
-  state.threads.push({ id: saved.threadId, projectId: 'p0', title: '新会话', provider: 'codex',
-    draft: saved.draft, isDraft: true, status: 'idle', messages: [], approvals: [] })
-  receive('saveSessionDraft', 'p0')
   state.projects.push(scratch)
   receive('openScratch', 's')
-  state.threads[0].projectId = 's'
-  const moved = receive('moveSessionDraft', 's')
-  check(moved.threadId === saved.threadId && moved.targetProjectId === 's' && moved.projectId === 'p0' &&
-    draft.value === 's' && !get('draftScratch').offsetWidth && get('scratchHeading').offsetWidth &&
-    editor.value === '保留当前草稿' && !window.calls.length, 'scratch move lost draft')
+  check(draft.value === 's' && !get('draftScratch').offsetWidth && get('scratchHeading').offsetWidth &&
+    editor.value === '保留当前草稿' && !window.calls.length, 'scratch move lost local input')
   get('send').click()
-  check(window.calls[0]?.type === 'startTurn' && window.calls[0].draft === saved.draft &&
-    window.calls[0].threadId === saved.threadId, 'first scratch turn')
+  const saved = window.calls[0]
+  check(saved?.type === 'saveSessionDraft' && saved.draft === '' && saved.projectId === 's', 'first scratch metadata must be empty draft')
+  state.threads.push({ id: saved.threadId, projectId: 's', title: '新会话', provider: 'codex',
+    draft: '', isDraft: true, status: 'idle', messages: [], approvals: [] })
+  receive('saveSessionDraft', 's')
+  check(window.calls[0]?.type === 'startTurn' && window.calls[0].draft === '保留当前草稿' &&
+    window.calls[0].expectedDraft === '' && window.calls[0].threadId === saved.threadId, 'first scratch turn')
   return true
 })()

@@ -50,6 +50,7 @@ function targetOptions(body) {
   const options = {}
   if (Object.hasOwn(body, 'sessionId')) options.sessionId = body.sessionId
   if (Object.hasOwn(body, 'epoch')) options.epoch = body.epoch
+  if (Object.hasOwn(body, 'selection')) options.selection = body.selection
   if (Object.hasOwn(body, 'executor')) options.executor = body.executor
   return options
 }
@@ -92,12 +93,13 @@ export function registerChatRoutes(runtime, { onOwnerText, routes: routeTable } 
   })
 
   async function acceptOwnerSend(body) {
-    const options = targetOptions(body)
+    let options = targetOptions(body)
     const mismatch = checkIdentity(runtime, options)
     if (mismatch) return mismatch
     const text = String(body.text || '').trim()
     if (!text) return { ok: false, status: 400, code: 'EMPTY_TEXT', message: '消息不能为空。' }
-    if (options.executor === 'codex' && typeof runtime.ensureExecutor === 'function') {
+    if (runtime.prepareSend) options = await runtime.prepareSend(options)
+    else if (options.executor === 'codex' && typeof runtime.ensureExecutor === 'function') {
       await runtime.ensureExecutor('codex')
     }
     if (typeof runtime.acceptSend === 'function') {

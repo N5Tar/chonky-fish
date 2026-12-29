@@ -107,7 +107,7 @@ await test('现有页面和原来的模块入口都由桌面宿主提供', async
     assert.equal(html.includes('class="home-card"'), true)
     assert.equal(html.includes('mountChonkyFishPage'), false)
     assert.equal(html.includes('全权限'), true)
-    for (const [href, title] of [['/page?view=chat', '悄悄话'], ['/page?view=wallet', '零花钱'], ['/page?view=settings', '人格设定'], ['/page?view=sense', '感知'], ['/page?view=diary', '日记'], ['/page?view=social', '社交'], ['/desktop/schedule', '日程'], ['/desktop/skills', '技能'], ['/page?view=abs', 'ABS 实验台'], ['/desktop/settings', '设置'], ['/chonkyfish/models/page', '模型厂商'], ['/chonkyfish/mcp/page', '外部 MCP'], ['/desktop/ui-kit', '组件库']]) {
+    for (const [href, title] of [['/page?view=chat', '悄悄话'], ['/page?view=wallet', '零花钱'], ['/page?view=settings', '人格设定'], ['/page?view=sense', '感知'], ['/page?view=diary', '日记'], ['/page?view=social', '社交'], ['/desktop/schedule', '日程'], ['/desktop/skills', '技能'], ['/page?view=abs', 'ABS 实验台'], ['/desktop/settings', '设置'], ['/chonkyfish/mcp/page', '外部 MCP'], ['/desktop/ui-kit', '组件库']]) {
       assert.equal(html.includes(`href="${href}"`), true, title)
       assert.equal(html.includes(title), true, title)
     }
@@ -123,6 +123,8 @@ await test('现有页面和原来的模块入口都由桌面宿主提供', async
     assert.equal(uiKitHtml.includes('cf-sidebar'), true)
     assert.equal(uiKitHtml.includes('ChonkyFishUI'), true)
     const modelsHtml = await (await fetch(`${base}/chonkyfish/models/page`)).text()
+    assert.equal(html.includes('href="/chonkyfish/models/page"'), false)
+    assert.match(modelsHtml, /data-open-settings="providers"/)
     assert.equal(modelsHtml.includes('cf-sidebar'), true)
     assert.equal(modelsHtml.includes('id="desktop-access-notice"'), true)
     const absPage = await (await fetch(`${base}/page?view=abs`)).text()

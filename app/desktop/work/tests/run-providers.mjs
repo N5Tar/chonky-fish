@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import './run-shared-models.mjs'
 import { inspectPrivateFile } from '../../../shared/platform/private-fs.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -128,8 +129,8 @@ test('实例存储、工作区覆盖、密钥保护与同一 CLI 不同实例的
   settings('reset')
   assert.equal(runner.runtime(id).env.API_KEY, undefined)
   const removed = settings('delete')
-  assert.equal(removed.state.threads[0].provider, 'codex')
-  assert.equal(removed.state.threads[0].model, '')
+  assert.equal(removed.state.threads[0].provider, id)
+  assert.equal(removed.state.threads[0].model, 'lab')
   assert.equal(removed.state.providers[id], undefined)
   settings('delete', { id: 'codex' }, false)
   request('createThread', { projectId, provider: id }, false)

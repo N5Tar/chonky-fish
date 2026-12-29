@@ -157,7 +157,7 @@ export async function listModels(provider, parentSignal, runtime) {
 
 // Apply the same field whitelist and limits on both sides of the disk cache.
 // Derive agy families from verified invocation IDs and names, never cached aliases.
-function catalogRows(name, rows) {
+export function catalogRows(name, rows) {
   if (!Array.isArray(rows) || !rows.length || rows.length > limits.maxModelsPerProvider) return
   const models = new Map()
   for (const item of rows) {

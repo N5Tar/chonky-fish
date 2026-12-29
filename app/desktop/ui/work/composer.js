@@ -1,4 +1,6 @@
 import { decodeDraft, encodeDraft } from '../../work/algorithms/composer.js'
+import { supportsTextOnly } from '../../work/algorithms/follow-up.js'
+import { apiId } from '../../providers/algorithms/catalog.js'
 import { currentLocale, t } from '../i18n.js'
 import { responseReference, responseLabel, moveCitations, replaceDraftText } from './algorithms/response.js'
 import { createDictation } from './dictation.js'
@@ -16,6 +18,7 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
   const limit = editor.maxLength
   const banner = get('replyBanner')
   let owner = '', files = [], replyTo, citations, issue, key = ''
+  let textOnly = false, incompatible = false
   function notice(text, error = false) {
     status.hidden = !text
     status.classList.toggle('problem', error)
@@ -90,11 +93,11 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
       notice('')
       return change(text, files.filter(file => !file.mention || text.includes(file.mention)), replyTo, citations)
     },
-    submit, reveal, menu, speech, fit, refresh, save: () => workspace.save(),
+    submit, reveal, menu, speech, fit, refresh,
   })
 
   function blocked() {
-    return rich.invalid || intake.busy || reference.blocked || (files.length > 0 && !attachments)
+    return incompatible || rich.invalid || intake.busy || reference.blocked || (files.length > 0 && !attachments)
   }
   // Button, Enter, comment shortcuts and completed dictation all use this gate.
   function submit(alternate) {
@@ -104,12 +107,6 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
     menu.close()
     sendDraft(alternate)
   }
-  async function flush() {
-    const valid = rich.flush()
-    const saved = await workspace.flush()
-    return valid && saved && !rich.invalid
-  }
-
   function render(view) {
     const next = JSON.stringify([view.project?.id, view.thread?.id, view.editing?.id])
     const switched = next !== owner || view.disconnected
@@ -121,6 +118,15 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
       if (speech.phase) speech.cancel()
     }
     const decoded = decodeDraft(view.draft)
+    const api = apiId(view.thread?.provider)
+    if (api !== textOnly) {
+      textOnly = api
+      menu.close()
+      intake.reset?.()
+    }
+    const unsupported = api && !supportsTextOnly(decoded)
+    if (incompatible && !unsupported) notice('')
+    incompatible = unsupported
     const fingerprint = JSON.stringify([currentLocale(), decoded.files, decoded.replyTo, decoded.citations, decoded.issue])
     if (key !== fingerprint) {
       key = fingerprint
@@ -139,16 +145,17 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
     }
     reference.render(decoded, view, switched)
     rich.sync(decoded, switched)
-    if ((attachments || view.state.issues) && !view.editing && !view.running) {
+    if (!api && (attachments || view.state.issues) && !view.editing && !view.running) {
       editor.placeholder = t('composer.placeholder.rich', {
         issues: view.state.issues ? t('composer.placeholder.issuesHint') : '',
         attachments: attachments ? t('composer.placeholder.attachmentsHint') : '',
       })
     }
     const unavailable = !view.thread || !view.ready || view.sending || intake.busy
-    pick.disabled = Boolean(unavailable || speech.phase)
+    pick.disabled = Boolean(api || unavailable || speech.phase)
     button.disabled = Boolean(unavailable || (speech.phase && speech.phase !== 'recording'))
-    if (files.length && !attachments) notice(t('composer.attachmentsDisabled'), true)
+    if (incompatible) notice(t('models.incompatibleDraft'), true)
+    else if (files.length && !attachments) notice(t('composer.attachmentsDisabled'), true)
     if (blocked()) send.disabled = true
     else if (speech.phase === 'recording') {
       send.hidden = false
@@ -157,7 +164,7 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
     } else if (speech.phase) send.disabled = true
   }
   return {
-    render, submit, flush, focus: rich.focus, selection: rich.selection,
+    render, submit, focus: rich.focus, selection: rich.selection,
     get invalid() { return rich.invalid },
     cite(citation, anchor) {
       const { thread, ready, sending } = workspace.view()

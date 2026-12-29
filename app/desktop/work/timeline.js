@@ -1,3 +1,5 @@
+import { rejectModel } from '../providers/errors.js'
+import { runWorkApi, validateApiDraft } from '../providers/work-api.js'
 import { measuredDuration } from './algorithms/call-monitor.js'
 import { decodeDraft, draftSummary, isNativeCommand } from './algorithms/composer.js'
 import { validAnswers } from './algorithms/answers.js'
@@ -19,7 +21,7 @@ export const titleOf = draft => Array.from(draftSummary(draft).split(/\r?\n/, 1)
 
 // Only the current, live driver can attach a callback to a persisted pending item.
 // Replies and cancellation are dispatched after COMMIT, never while rolling back.
-export function timeline({ db, transaction, available, runner, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories, onReportEvent = () => {} }) {
+export function timeline({ db, transaction, available, runner, resolveApi, translate, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories, onReportEvent = () => {} }) {
   const live = new Map()
   const turnSource = turnId => db.prepare('SELECT source FROM turn WHERE id=?').get(turnId)?.source || 'unknown'
   const follow = followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue })
@@ -116,8 +118,19 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     const instanceId = wake?.instanceId ?? thread.instanceId ?? provider
     const info = inspect(instanceId, thread.projectId)
     if (!info.available) reject(info.reason)
+    if (!wake && info.removed?.includes(model)) rejectModel('removed')
+    if (!wake && db.prepare("SELECT 1 FROM modelReconfirm WHERE scope='thread' AND target=?").get(threadId)) {
+      reject('连接账号已更改，请重新选择模型。')
+    }
+    if (provider === 'api') {
+      validateApiDraft(draft, model, info)
+      resolveApi(instanceId, model, info.generation)
+    }
     const issueId = wake ? null : referencedIssue(draft)
     const plan = workspaces.plan(thread, expectedWorkspaceId)
+    if (provider === 'api' && (plan.row?.cleaned || (plan.row?.mode === 'worktree' && !plan.row.path))) {
+      rejectModel('worktree')
+    }
     const held = background.thread(threadId)
     if (held.some(t => t.background.stopping || t.background.lost)) reject('正在停止后台任务。')
     const { sessionId: storedId, seenSeq = 0, appliedModel } = db.prepare(
@@ -134,7 +147,8 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
     const history = deferred ? [] : historyMessages(missed.iterate(threadId, seenSeq, threadId, seenSeq ? instanceId : ''))
     let handoff = '', handoffError
     if (history.length || issueId) {
-      const usage = sessionId ? occupancy.get(threadId, instanceId, model) : null
+      const usage = sessionId ? occupancy.get(threadId, instanceId, model) :
+        provider === 'api' && info.contextWindow ? { size: info.contextWindow, used: 0 } : null
       const nativeBytes = !usage && seenSeq ? estimate.get(threadId, seenSeq, instanceId).bytes : 0
       const budget = inputBudget(threadId, draft, issueId, usage, nativeBytes)
       handoff = handoffText(history, budget, row => historyBody.get(row.seq).text)
@@ -152,12 +166,12 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
       .run(preserveDraft ? thread.draft : '', turnId, time, titleOf(draft), threadId)
     if (!wake) message.run(randomUUID(), threadId, turnId, 'user', '', draft, '')
     return { turnId, threadId, afterCommit() {
-      const task = { threadId, turnId, provider, instanceId, model, effort, agyPermission, sessionId, changeModel, plan, project: plan.target, handoff, fork: fork?.nativeId ? fork : null, text: draft,
+      const task = { threadId, turnId, provider, instanceId, model, generation: info.generation, effort, agyPermission, sessionId, changeModel, plan, project: plan.target, handoff, fork: fork?.nativeId ? fork : null, text: draft,
         deferHistory: deferred, handoffError, issueIds: new Map(issueId ? [[inputId, issueId]] : []),
         forkPoint: fork && handoff ? thread.turnId : null,
         nameThread: !thread.turnId && !thread.title && !isNativeCommand(draft), projectId: thread.projectId,
         controller: new AbortController(), questions: new Map(), source: acceptedSource }
-      if (runner.background?.()) task.background = backgroundGroup(background.schedule)
+      if (provider !== 'api' && runner.background?.()) task.background = backgroundGroup(background.schedule)
       task.wake = !!wake
       memories?.onTurnStart(threadId)
       live.set(turnId, task)
@@ -415,6 +429,11 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
       else if (!available(project)) result = { status: 'failed', error: '项目目录已变化，未启动执行器。' }
       else {
         for (const id of task.issueIds.values()) checkIssue(id)
+        const current = inspect(task.instanceId, task.projectId)
+        if (!current.available || current.generation !== task.generation) reject('连接已更改或停用，未发送消息。')
+        // Pi has no native session handshake. Mark the accepted turn as running
+        // without inventing a session or advancing the CLI history cursor.
+        if (provider === 'api') update(() => setStatus.run(running(turnId), '', now(), turnId))
         launched = true
         if (task.nameThread) {
           workspaces.generators?.title(threadId, titleOf(text), draftSummary(text), {
@@ -422,8 +441,11 @@ export function timeline({ db, transaction, available, runner, inspect = runner.
           }).catch(() => {})
         }
         const native = isNativeCommand(text)
-        if (!native) memory = memories?.beginTurn({ threadId, turnId, signal })
-        result = await runner.run({
+        if (!native && provider !== 'api') memory = memories?.beginTurn({ threadId, turnId, signal })
+        const run = provider === 'api'
+          ? options => runWorkApi({ ...options, resolve: resolveApi, generation: task.generation, translate })
+          : options => runner.run(options)
+        result = await run({
           agyPermission: task.agyPermission,
           background: task.background, wake: task.wake, onBackgroundChange: push,
           agentContext: { db, transaction, runner, inspect, providerRoster: () => agentProviders(task.projectId),

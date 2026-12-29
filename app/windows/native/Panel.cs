@@ -20,6 +20,7 @@ internal sealed class Panel : Window
     private Workspace? workspace;
     private readonly Companion host;
     private readonly Action work;
+    private readonly Action<string?>? openSettings;
     private readonly Appearance? appearance;
     private readonly Welcome? welcome;
     private readonly CompanionVoice companionVoice;
@@ -30,6 +31,8 @@ internal sealed class Panel : Window
     private bool companionLoaded;
     private bool workspaceLoaded;
     private bool showingWorkspace;
+    private string? pendingOverlaySection;
+    private int overlayRequest;
     private CoreWebView2 Browser => view.CoreWebView2;
     private string DefaultView => host.Pages.ContainsKey("chat") ? "chat" : host.Pages.ContainsKey("home") ? "home" : "plugins";
 
@@ -41,10 +44,11 @@ internal sealed class Panel : Window
         if (source == "work" && view.CoreWebView2 != null && !string.IsNullOrEmpty(Browser.Source)) Browser.Reload();
     }
 
-    public Panel(Companion host, Action work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false)
+    public Panel(Companion host, Action work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false, Action<string?>? openSettings = null)
     {
         this.host = host;
         this.work = work;
+        this.openSettings = openSettings;
         this.appearance = appearance;
         this.welcome = welcome;
         this.smoke = smoke;
@@ -132,25 +136,49 @@ internal sealed class Panel : Window
         else if (!deferInitialNavigate) Browser.Navigate(host.Pages[DefaultView]);
     }
 
-    public void ShowWorkspace(Workspace page)
+    private void EnsureWorkspaceAttached(Workspace page)
     {
-        if (exiting) return;
-        showingWorkspace = true;
-        if (workspace == null)
+        if (workspace != null) return;
+        workspace = page;
+        page.PageReady += () =>
         {
-            workspace = page;
-            page.PageReady += () =>
+            workspaceLoaded = true;
+            if (exiting || workspace != page) return;
+            if (showingWorkspace)
             {
-                workspaceLoaded = true;
-                if (exiting || workspace != page || !showingWorkspace) return;
                 if (preStage != null) preStage.Visibility = Visibility.Collapsed;
                 view.Visibility = Visibility.Hidden;
                 page.Visibility = Visibility.Visible;
                 if (IsActive) page.FocusPage();
-            };
-            if (preStage != null && !workspaceLoaded) page.Visibility = Visibility.Hidden;
-            pages.Children.Add(page);
-        }
+            }
+            else if (pendingOverlaySection != null)
+            {
+                var target = pendingOverlaySection;
+                pendingOverlaySection = null;
+                _ = RevealSettingsOverlayAsync(page, target);
+            }
+        };
+        page.Visibility = Visibility.Hidden;
+        pages.Children.Add(page);
+    }
+
+    private async Task RevealSettingsOverlayAsync(Workspace page, string section)
+    {
+        int token = ++overlayRequest;
+        await page.SetOverlayMode(true, section);
+        if (exiting || workspace != page || showingWorkspace || !page.IsOverlayMode || token != overlayRequest) return;
+        page.Visibility = Visibility.Visible;
+        if (IsActive) page.FocusPage();
+    }
+
+    public void ShowWorkspace(Workspace page)
+    {
+        if (exiting) return;
+        pendingOverlaySection = null;
+        ++overlayRequest;
+        showingWorkspace = true;
+        EnsureWorkspaceAttached(page);
+        if (page.IsOverlayMode) _ = page.SetOverlayMode(false);
         welcome?.RecordSurface("work");
         if (preStage == null || workspaceLoaded)
         {
@@ -167,10 +195,44 @@ internal sealed class Panel : Window
         Open();
     }
 
+    public void ShowSettingsOverlay(Workspace page, string? section = null)
+    {
+        if (exiting || showingWorkspace) return;
+        pendingOverlaySection = section ?? "";
+        EnsureWorkspaceAttached(page);
+        view.Visibility = Visibility.Visible;
+        // Keep the workspace hidden until overlay CSS/dialog state is applied to prevent flashing.
+        if (!workspaceLoaded)
+        {
+            page.Visibility = Visibility.Hidden;
+            return;
+        }
+        var target = pendingOverlaySection;
+        pendingOverlaySection = null;
+        _ = RevealSettingsOverlayAsync(page, target);
+    }
+
+    public void CloseSettingsOverlay()
+    {
+        pendingOverlaySection = null;
+        ++overlayRequest;
+        if (exiting || showingWorkspace || workspace == null || !workspace.IsOverlayMode) return;
+        _ = workspace.SetOverlayMode(false);
+        workspace.Visibility = Visibility.Hidden;
+        view.Visibility = Visibility.Visible;
+        if (IsActive)
+        {
+            view.Focus();
+            _ = Browser.ExecuteScriptAsync("globalThis.__cfFocusSettingsEntry?.()");
+        }
+    }
+
     public void ShowCompanion()
     {
         welcome?.RecordSurface("companion");
-        Open(Is("home", view.CoreWebView2?.Source ?? "") && host.Pages.ContainsKey("chat") ? DefaultView : null, true);
+        string source = view.CoreWebView2?.Source ?? "";
+        string? target = host.Pages.ContainsKey("chat") && !Is("chat", source) ? "chat" : null;
+        Open(target, true);
     }
 
     public void Open(string? target = null, bool companion = false)
@@ -178,8 +240,14 @@ internal sealed class Panel : Window
         if (exiting) return;
         if (target != null || companion)
         {
+            pendingOverlaySection = null;
+            ++overlayRequest;
             showingWorkspace = false;
-            if (workspace != null) workspace.Visibility = Visibility.Hidden;
+            if (workspace != null)
+            {
+                if (workspace.IsOverlayMode) _ = workspace.SetOverlayMode(false);
+                workspace.Visibility = Visibility.Hidden;
+            }
             // Deferred WebView2 navigation starts at about:blank, not an empty URL.
             string source = view.CoreWebView2?.Source ?? "";
             string? navTarget = target ?? (!Allowed(source) ? DefaultView : null);
@@ -282,6 +350,12 @@ internal sealed class Panel : Window
                 return;
             }
             if (view.Visibility != Visibility.Visible) return;
+            if (type.ValueEquals("settings.open") && host.Has("work") && openSettings != null)
+            {
+                string? section = value.TryGetProperty("section", out var sEl) && sEl.ValueKind == JsonValueKind.String ? sEl.GetString() : null;
+                Dispatcher.InvokeAsync(() => openSettings(section));
+                return;
+            }
             if (type.ValueEquals("work.open") && value.EnumerateObject().Count() == 1 && host.Has("work"))
             {
                 Dispatcher.InvokeAsync(work);

@@ -1,19 +1,9 @@
-import { mountMcpPanel, petMcpRequest } from '../mcp-panel.js'
-import mcpCss from '../mcp-panel.css'
-import { mcpRoutes } from '../../modules/mcp-routes.js'
-import { mountCuaPanel, petCuaRequest } from '../cua-panel.js'
-import cuaCss from '../cua-panel.css'
-import { cuaRoutes } from '../../modules/cua-routes.js'
-import { ROUTES } from '../../../../core/contracts/spec.js'
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import { Settings as Gear } from 'lucide-react'
 import catalog from '../../../../assets/themes/catalog.json'
 import { readSnapshot, resolveTheme, variables } from './algorithms/theme.js'
 import { Settings } from './settings.jsx'
 import panel from './panel.css'
-import { createSettingsShell } from '../settings/shell.js'
-import layout from '../settings/shell.css'
 import controls from './settings.css'
 
 const spec = __APPEARANCE__
@@ -25,7 +15,7 @@ const sheet = css => {
   style.replaceSync(css)
   return style
 }
-let saved, builtin, dialog, editor, pane, lastChrome, timer, error = ''
+let saved, builtin, dialog, editor, pane, lastChrome, timer, error = '', stylesApplied = false, themeReady = false
 const image = id => {
   const revision = builtin.find(theme => theme.asset === id)?.revision || ''
   return spec.scheme + '://image/' + id + '?v=' + revision
@@ -34,6 +24,7 @@ function setTop(px) {
   if (Number.isFinite(px)) root.style.setProperty('--fish-top', px + 'px')
 }
 function paint(state) {
+  if (!state || !builtin) return
   const result = resolveTheme(state, builtin, system.matches)
   const { mode, asset } = result
   if (root.dataset.fish !== mode) {
@@ -65,7 +56,7 @@ function receive(snapshot) {
 }
 
 function render() {
-  if (!editor) return
+  if (!editor || !saved || !builtin) return
   editor.render(React.createElement(Settings, {
     state: saved, builtin, change, error, request, system, spec, image, dialog, pane,
   }))
@@ -91,57 +82,18 @@ function change(state, continuous = false) {
   if (!continuous) flush()
 }
 
-function companion() {
-  const sidebar = document.querySelector('.cf-window > .cf-sidebar')
-  const toolbar = document.querySelector('.desktop-right')
-  if (!sidebar && !toolbar) return
-  const entry = document.createElement('button')
-  entry.className = 'companion-preferences'
-  entry.setAttribute('aria-label', '设置')
-  entry.title = /Win/i.test(navigator.platform || navigator.userAgent || '') ? '设置（Ctrl+,）' : '设置（⌘,）'
-  createRoot(entry).render(React.createElement(React.Fragment, null, React.createElement(Gear, { size: 17 }), '设置'))
-  const narrow = matchMedia('(max-width: 960px)')
-  function place() {
-    if ((!sidebar || narrow.matches) && toolbar) toolbar.prepend(entry)
-    else sidebar.insertBefore(entry, sidebar.querySelector('.cf-sidebar-foot'))
-  }
-  narrow.addEventListener('change', place)
-  place()
-  dialog = document.createElement('dialog')
-  pane = document.createElement('section')
-  pane.dataset.panel = 'appearance'
-  dialog.append(pane)
-  if (document.querySelector('a[href="' + ROUTES.mcpPage + '"]')) {
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet(mcpCss)]
-    const mcp = document.createElement('section')
-    mcp.dataset.panel = 'mcp'
-    mcp.dataset.available = 'true'
-    dialog.append(mcp)
-    mcp.addEventListener('settings-selected', mountMcpPanel(mcp, petMcpRequest(mcpRoutes)))
-  }
-  if (document.querySelector('a[href="' + ROUTES.cuaPage + '"]')) {
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet(cuaCss)]
-    const cua = document.createElement('section')
-    cua.dataset.panel = 'cua'
-    cua.dataset.available = 'true'
-    dialog.append(cua)
-    cua.addEventListener('settings-selected', mountCuaPanel(cua, petCuaRequest(cuaRoutes)))
-  }
-  document.body.append(dialog)
-  createSettingsShell({ dialog, entry })
+function applyStyles() {
+  if (stylesApplied) return
+  stylesApplied = true
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet(panel)]
 }
 
-async function start() {
-  const snapshot = await request('load')
-  dialog = document.getElementById('workSettings')
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet(panel), ...(dialog ? [] : [sheet(layout)])]
-  if (!dialog) companion()
-  receive(snapshot)
-  globalThis.fishApplyAppearance = receive
-  globalThis.fishSetInset = setTop
-  system.addEventListener('change', () => { paint(saved); render() })
-  if (!dialog) return
-  pane = dialog.querySelector('[data-panel=appearance]')
+function bindDialog(targetDialog, targetPane) {
+  if (!targetDialog || !targetPane) return
+  if (pane === targetPane || targetPane.dataset.cfAppearanceBound === 'true') return
+  dialog = targetDialog
+  pane = targetPane
+  pane.dataset.cfAppearanceBound = 'true'
   pane.dataset.available = 'true'
   pane.addEventListener('settings-selected', async event => {
     flush()
@@ -160,13 +112,58 @@ async function start() {
       if (pane.shadowRoot) pane.scrollTop = pane.shadowRoot.getElementById(target)?.offsetTop || 0
     })
   })
-  dialog.addEventListener('close', () => {
-    flush()
-    if (editor) request('finish').catch(console.error)
-    editor?.unmount()
-    editor = null
-    dialog.classList.remove('peek')
-  })
+  if (dialog.dataset.cfAppearanceCloseBound !== 'true') {
+    dialog.dataset.cfAppearanceCloseBound = 'true'
+    dialog.addEventListener('close', () => {
+      flush()
+      if (editor) request('finish').catch(console.error)
+      editor?.unmount()
+      editor = null
+      dialog.classList.remove('peek')
+    })
+  }
   dialog.dispatchEvent(new Event('settings-update'))
 }
-document.addEventListener('DOMContentLoaded', () => start().catch(console.error), { once: true })
+
+// Appearance never creates its own settings gear, dialog, or hotkey.
+// It only delegates its pane into the single host dialog owned by Workbench or
+// the unified Companion settings module, coordinating via DOM so WKContentWorld
+// isolation and arbitrary script load orders never spawn duplicate entries.
+function attach() {
+  const workDialog = document.getElementById('workSettings')
+  if (workDialog) {
+    applyStyles()
+    bindDialog(workDialog, workDialog.querySelector('[data-panel=appearance]'))
+    return
+  }
+  if (root.dataset.cfSettingsHost === 'overlay') return
+  const companionDialog = document.getElementById('companionSettings')
+  if (companionDialog) {
+    applyStyles()
+    bindDialog(companionDialog, companionDialog.querySelector('[data-panel=appearance]'))
+  }
+}
+
+const earlyLoad = request('load')
+
+async function startEarly() {
+  const snapshot = await earlyLoad
+  applyStyles()
+  receive(snapshot)
+  themeReady = true
+  globalThis.fishApplyAppearance = receive
+  globalThis.fishSetInset = setTop
+  system.addEventListener('change', () => { paint(saved); render() })
+}
+
+const domReady = document.readyState === 'loading'
+  ? new Promise(resolve => document.addEventListener('DOMContentLoaded', resolve, { once: true }))
+  : Promise.resolve()
+
+document.addEventListener('cf-settings-host-ready', () => {
+  if (document.readyState !== 'loading') attach()
+  else domReady.then(attach)
+})
+
+Promise.all([startEarly(), domReady]).then(attach).catch(console.error)
+domReady.then(() => { if (!themeReady) attach() })

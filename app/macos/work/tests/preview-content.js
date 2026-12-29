@@ -108,7 +108,7 @@
   show('fast.txt', text('ready'))
   finishRead(text('stale'))
   await wait(() => query('.preview-source')?.textContent === 'ready', 'stale read after tab switch')
-  check(document.getElementById('draft').value === thread.draft && !window.calls.length, 'composer draft or unexpected RPC')
+  check(document.getElementById('draft').value === '' && !window.calls.length, 'no legacy draft backfill or unexpected RPC')
   check(handlers === window.webkit.messageHandlers, 'test bridge replaced')
   channel.port1.close()
   channel.port2.close()

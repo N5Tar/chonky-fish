@@ -244,8 +244,8 @@ static void PetInstallMainMenu(void) {
     FlushWorkDrafts(^(BOOL saved) {
         if (!saved) {
             NSAlert *alert = [NSAlert new];
-            alert.messageText = PetL(@"工作台草稿可能尚未保存", @"Workbench drafts may not be saved");
-            alert.informativeText = PetL(@"现在退出可能丢失最近的修改。", @"Quitting now may lose recent edits.");
+            alert.messageText = PetL(@"未能确认工作台已准备退出", @"Workbench could not confirm it is ready to quit");
+            alert.informativeText = PetL(@"现在退出可能丢失未确认的界面修改。", @"Quitting now may lose unconfirmed edits.");
             [alert addButtonWithTitle:PetL(@"返回工作台", @"Back to Workbench")];
             [alert addButtonWithTitle:PetL(@"仍然退出", @"Quit Anyway")];
             if ([alert runModal] != NSAlertSecondButtonReturn) {

@@ -31,7 +31,8 @@ internal sealed partial class Workspace : Grid, IDisposable
     private readonly HashSet<string> starting = new();
     private readonly Dictionary<string, (string Op, Action<string> Reply)> handoffReplies = new();
     private readonly Dictionary<string, Action<string>> reportReplies = new();
-    public bool IsActive => IsVisible && Window.GetWindow(this)?.IsActive == true;
+    public bool IsActive => !overlayMode && IsVisible && Window.GetWindow(this)?.IsActive == true;
+    public bool IsOverlayMode => overlayMode;
     private readonly JsonElement limits;
     private readonly string webData;
     private readonly int timeout;
@@ -41,7 +42,8 @@ internal sealed partial class Workspace : Grid, IDisposable
     private Channel<string>? outgoing;
     private Task writer = Task.CompletedTask;
     private Task? shutdown;
-    private bool stopped, disconnected, navigating, running;
+    private bool stopped, disconnected, navigating, running, overlayMode;
+    private int overlaySeq;
     private string locale = "zh-CN";
     private string? memoryResetRequest;
     public event Action<string>? Notice;
@@ -56,15 +58,17 @@ internal sealed partial class Workspace : Grid, IDisposable
         outgoing?.Writer.TryWrite(JsonSerializer.Serialize(new { type = "snapshot", requestId = "locale-" + Guid.NewGuid().ToString("N") }));
     }
 
-    public Workspace(string home, string[] activated, string companionOrigin, Action companion, bool smoke, Appearance? appearance, Welcome? welcome = null)
+    public Workspace(string home, string[] activated, string companionOrigin, Action companion, bool smoke, Appearance? appearance, Welcome? welcome = null, Func<object>? companionMeta = null, Action? closeSettingsOverlay = null)
     {
         this.home = home;
         this.companion = companion;
         this.smoke = smoke;
         this.appearance = appearance;
         this.welcome = welcome;
+        this.companionMeta = companionMeta;
+        this.closeSettingsOverlay = closeSettingsOverlay;
         IsVisibleChanged += OnSpeechVisibilityChanged;
-        // Program.CreateWorkspace supplies only active work plugins from the host catalog.
+        // Program supplies active work plugins and the shared model grant.
         grants = activated.Distinct().ToArray();
         if (!new[] { "work.workspace", "work.visual", "work.inspector" }.All(grants.Contains))
             throw new InvalidOperationException("工作台尚未启用。");
@@ -72,7 +76,7 @@ internal sealed partial class Workspace : Grid, IDisposable
         limits = config.GetProperty("work");
         webData = Path.Join(home, config.GetProperty("workWebDataDir").GetString()!);
         timeout = config.GetProperty("shutdownTimeoutMs").GetInt32();
-        if (grants.Contains("work.mcp") || grants.Contains("work.cua")) connections = CreateSettingsClient(companionOrigin);
+        if (companionOrigin.Length > 0) connections = CreateSettingsClient(companionOrigin);
         Children.Add(view);
         if (grants.Contains("work.browser"))
             browser = new WorkbenchBrowser(this, home, companionOrigin, Reply, grants.Contains("work.browser.automation"));
@@ -80,6 +84,36 @@ internal sealed partial class Workspace : Grid, IDisposable
     }
 
     public void FocusPage() => view.Focus();
+
+    public async Task SetOverlayMode(bool active, string? section = null)
+    {
+        overlayMode = active;
+        int seq = ++overlaySeq;
+        if (view.CoreWebView2 == null) return;
+        view.DefaultBackgroundColor = active ? System.Drawing.Color.Transparent : System.Drawing.Color.White;
+        try
+        {
+            if (active)
+            {
+                var arg = JsonSerializer.Serialize(section ?? "");
+                await Browser.ExecuteScriptAsync($"globalThis.openWorkSettingsOverlay?.({arg} || undefined)");
+            }
+            else if (seq == overlaySeq)
+            {
+                await Browser.ExecuteScriptAsync("globalThis.closeWorkSettingsOverlay?.()");
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or ObjectDisposedException or System.Runtime.InteropServices.COMException)
+        {
+            // Safe to ignore if the WebView is tearing down mid-transition.
+        }
+    }
+
+    private static bool IsOverlaySettingsCommand(string? type) => type is
+        "companionSettings" or "mcp" or "cua" or "quickDecision" or "storage" or
+        "memories" or "agentRoles" or "listWorktrees" or "cleanWorktrees" or
+        "setFollowUpMode" or "setLocale" or "setNotice" or "setSettledRetentionDays" or
+        "providerSettings" or "callMonitor" or "snapshot" or "saveDraft" or "saveSessionDraft";
 
     private async void OnLoaded(object sender, RoutedEventArgs args)
     {
@@ -105,7 +139,7 @@ internal sealed partial class Workspace : Grid, IDisposable
     }
 
     public bool ConfirmStop() => (!running && starting.Count == 0) || disconnected || smoke ||
-        MessageBox.Show(Window.GetWindow(this), "还有工作任务正在运行。退出将停止任务并保留草稿，继续吗？",
+        MessageBox.Show(Window.GetWindow(this), "还有工作任务正在运行。退出将停止任务，未发送的输入框内容不会保存，继续吗？",
             "大肥鱼", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private async Task StartAsync()
@@ -551,7 +585,7 @@ internal sealed partial class Workspace : Grid, IDisposable
     private void ConfirmMemoryReset(string requestId, string json)
     {
         NativeProcess? child = worker;
-        if (memoryResetRequest != null || !CanPrompt || child == null || !grants.Contains("work.memories"))
+        if (memoryResetRequest != null || !CanPromptSettings || child == null || !grants.Contains("work.memories"))
         {
             Reply(new { requestId, ok = false, cancelled = true });
             return;
@@ -564,7 +598,7 @@ internal sealed partial class Workspace : Grid, IDisposable
                   "This permanently clears Workbench memories for all projects. Conversations, role settings and companion memories are kept."),
                 L("重置全部工作台记忆？", "Reset all Workbench memories?"),
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
-            bool current = confirmed && memoryResetRequest == requestId && child == worker && CanPrompt &&
+            bool current = confirmed && memoryResetRequest == requestId && child == worker && CanPromptSettings &&
                 grants.Contains("work.memories");
             if (!current)
             {
@@ -599,7 +633,7 @@ internal sealed partial class Workspace : Grid, IDisposable
                     targets.TryGetValue(key, out var target)) target.TrySetResult(msg.GetProperty("state"));
                 return;
             }
-            if (type == "openCompanion") { Dispatcher.InvokeAsync(companion); return; }
+            if (type == "openCompanion") { if (!overlayMode) Dispatcher.InvokeAsync(companion); return; }
             if (type == "loaded") { ready.TrySetResult(); return; }
             if (type == "pageError" && smoke)
             {
@@ -613,6 +647,11 @@ internal sealed partial class Workspace : Grid, IDisposable
             var requestId = msg.GetProperty("requestId").GetString();
             if (string.IsNullOrEmpty(requestId) || requestId.Length > limits.GetProperty("maxRequestIdChars").GetInt32()
                 || requestId.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('-' or '_' or ':' or '.'))) return;
+            if (overlayMode && !IsOverlaySettingsCommand(type))
+            {
+                Reply(new { requestId, ok = false, error = "请在工作台前台操作。" });
+                return;
+            }
             if ((type == "memories" && !ValidMemoriesRequest(msg)) ||
                 (type == "agentRoles" && !ValidAgentRolesRequest(msg)))
             {
@@ -639,6 +678,11 @@ internal sealed partial class Workspace : Grid, IDisposable
             {
                 var input = msg.GetProperty("input");
                 Dispatcher.InvokeAsync(() => HandleAttachment(requestId, input));
+                return;
+            }
+            if (type == "companionSettings" && connections != null)
+            {
+                _ = RequestCompanionSettingsAsync(requestId, msg.GetProperty("input"));
                 return;
             }
             if (type is "mcp" or "cua" && connections != null && grants.Contains("work." + type))
@@ -682,12 +726,12 @@ internal sealed partial class Workspace : Grid, IDisposable
             bool allowed = type switch
             {
                 "quickDecision" => grants.Contains("work.browser.automation") && shutdown == null && msg.TryGetProperty("action", out var op) &&
-                    op.ValueKind == JsonValueKind.String && (op.GetString() == "status" || CanPrompt),
-                "startTurn" or "followUp" or "retryTurn" => shutdown == null && limits.GetProperty("providers").EnumerateArray().Any(p => grants.Contains(p.GetString())),
+                    op.ValueKind == JsonValueKind.String && (op.GetString() == "status" || CanPromptSettings),
+                "startTurn" or "followUp" or "retryTurn" => shutdown == null && (grants.Contains("connections.models") || limits.GetProperty("providers").EnumerateArray().Any(p => grants.Contains(p.GetString()))),
                 "stopBackground" => grants.Contains("work.background"),
                 "memories" => msg.GetProperty("input").GetProperty("action").GetString() == "status" || grants.Contains("work.memories"),
-                "agentRoles" => msg.GetProperty("input").GetProperty("action").GetString() == "read" || CanPrompt,
-                "storage" => shutdown == null && (msg.GetProperty("input").GetProperty("action").GetString() != "clearCache" || CanPrompt),
+                "agentRoles" => msg.GetProperty("input").GetProperty("action").GetString() == "read" || CanPromptSettings,
+                "storage" => shutdown == null && (msg.GetProperty("input").GetProperty("action").GetString() != "clearCache" || CanPromptSettings),
                 "setNotice" => grants.Contains("work.notice"),
                 "issues" => grants.Contains("work.issues"),
                 "suggestFiles" => grants.Contains("work.attachments"),
@@ -745,7 +789,8 @@ internal sealed partial class Workspace : Grid, IDisposable
             Fail(new IOException("工作进程输入已关闭。"));
     }
 
-    private bool CanPrompt => !stopped && shutdown == null && !disconnected && IsVisible && view.CoreWebView2?.Source == Page;
+    private bool CanPromptSettings => !stopped && shutdown == null && !disconnected && IsVisible && view.CoreWebView2?.Source == Page;
+    private bool CanPrompt => !overlayMode && CanPromptSettings;
 
     private void ConfirmRemoval(string type, string requestId, string json)
     {
@@ -794,7 +839,7 @@ internal sealed partial class Workspace : Grid, IDisposable
             flushed = new(TaskCreationOptions.RunContinuationsAsynchronously);
             Reply(new { type = "flush" });
             if (!await flushed.Task.WaitAsync(TimeSpan.FromMilliseconds(timeout)))
-                throw new IOException("工作台草稿保存失败。");
+                throw new IOException("工作台未能确认退出前状态。");
         }
         stopped = true;
         FailAllHandoffs("工作台已关闭，未能完成请求。");
@@ -870,7 +915,7 @@ internal sealed partial class Workspace : Grid, IDisposable
         await Browser.ExecuteScriptAsync("document.querySelector('#startScratch').click()");
         await VerifyAsync("!document.querySelector('#draftHeading').hidden && !!document.querySelector('#draftProject').value");
         await Browser.ExecuteScriptAsync("const t=document.querySelector('#draft');t.value='整理项目中的待办事项';t.dispatchEvent(new Event('input',{bubbles:true}))");
-        await VerifyAsync("document.querySelector('#saveStatus').textContent === '草稿已保存' && !!JSON.parse(localStorage.selection).threadId");
+        await VerifyAsync("!document.querySelector('#save') && !document.querySelector('#saveStatus').textContent && JSON.parse(localStorage.selection).threadId === null");
         await Browser.ExecuteScriptAsync("document.querySelector('#companion').click()");
         await panel.ReturnToWorkspaceAsync();
         await VerifyAsync("document.querySelector('#draft').value === '整理项目中的待办事项'");
@@ -887,7 +932,7 @@ internal sealed partial class Workspace : Grid, IDisposable
         await VerifyAsync("document.querySelectorAll('#modelGroups [data-cli]').length === 5 && !!document.querySelector('#modelGroups [data-cli=codex]')");
         await Browser.ExecuteScriptAsync("document.querySelector('#choose').click();document.querySelector('#addProject').click()");
         await VerifyAsync("document.querySelector('#projectName').textContent.includes('示例 项目')");
-        await VerifyAsync("document.querySelector('#projects').textContent.includes('整理项目中的待办事项')");
+        await VerifyAsync("!document.querySelector('#projects').textContent.includes('整理项目中的待办事项') && !document.querySelector('#projects .draft-row')");
         await Browser.ExecuteScriptAsync("document.querySelector('#settings').click();document.querySelector('[data-setting=providers]').click()");
         await VerifyAsync("!!document.querySelector('.pr-refresh:enabled') && !document.querySelector('.pr-account .pr-actions button:disabled')");
         await VerifyAsync("document.querySelector('.tg [role=combobox][aria-label=记忆整理模型]')?.textContent.includes('自动 · 本机默认模型') && !document.querySelector('.tg [aria-label=测试记忆整理]')");

@@ -1,11 +1,12 @@
 /** Work-only SQLite projections. Provider objects and native references never enter a snapshot. */
+import { modelMessage, rejectModel } from '../providers/errors.js'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { DESKTOP } from '../../../core/contracts/spec.js'
-import { isLocalePreference } from '../../shared/i18n/index.js'
+import { createI18n, isLocalePreference } from '../../shared/i18n/index.js'
 import { readResolvedLocale, writeLocalePreference } from '../../shared/i18n/storage.js'
 import { bindProject, validateProject } from './project.js'
 import { decodeDraft } from './algorithms/composer.js'
@@ -18,6 +19,9 @@ import { scratchFolders } from './scratch.js'
 import { now, openDatabase, reject, WorkError } from './database.js'
 import { timeline, titleOf } from './timeline.js'
 import { agentReader, createAgyAgentRecovery, legacyAgent } from './agent-threads.js'
+import { apiConnections } from '../providers/api.js'
+import { packCatalogs } from '../providers/algorithms/catalog-wire.js'
+import { apiId, connectionNames, conversationId, validApiModel } from '../providers/algorithms/catalog.js'
 import { textGeneration } from './text-generation.js'
 import { validPrices } from './algorithms/usage-settings.js'
 import { providerSettings } from './provider-settings.js'
@@ -78,7 +82,8 @@ function validField(key, value, request) {
     !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)
   if (key === 'previousThreadId' && !value) return true
   if (key === 'draft' || key === 'expectedDraft' || key === 'path') return true
-  if (key === 'model' || key === 'expectedModel') return value === '' || isModelId(value)
+  if (key === 'modelGeneration') return !value || identifier(value)
+  if (key === 'model' || key === 'expectedModel') return value === '' || isModelId(value) || validApiModel(value, limits.textGeneration.modelChars)
   if (key === 'effort' || key === 'expectedEffort') return value === '' || isEffort(value)
   return identifier(value)
 }
@@ -98,12 +103,12 @@ function validate(request) {
   } else if (request.type === 'memories' && request.input?.action === 'reset' && request.nativeConfirmedReset === true) {
     keys = keys.concat('nativeConfirmedReset')
   } else if (['saveSessionDraft', 'saveDraft'].includes(request.type)) {
-    keys = keys.concat(['model', 'effort', 'agyPermission'].filter(key => Object.hasOwn(request, key)))
+    keys = keys.concat(['model', 'effort', 'agyPermission', 'modelGeneration'].filter(key => Object.hasOwn(request, key)))
     if (request.type === 'saveDraft' && Object.hasOwn(request, 'provider')) keys.push('provider')
   }
   if (!keys || Object.keys(request).length !== keys.length + 2 ||
       !keys.every(key => Object.hasOwn(request, key) && validField(key, request[key], request))) reject('工作请求格式不正确。')
-  if ('provider' in request && !providerId(request.provider)) reject('请选择已登记的智能体提供方。')
+  if ('provider' in request && !conversationId(request.provider)) reject('请选择已登记的模型连接。')
   if (['saveSessionDraft', 'moveSessionDraft'].includes(request.type) &&
       !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(request.threadId)) {
     reject('草稿标识无效。')
@@ -116,12 +121,13 @@ function validate(request) {
 }
 
 export function openWorkspace({ directory, protectedRoots, runner = disabled, details, detailsEnabled, issuesEnabled = () => false,
-  memoriesEnabled = () => false, handoffEnabled = () => false, reportEnabled = () => false, providerDrivers, allowTextGeneration = true, quick, storage }) {
+  memoriesEnabled = () => false, handoffEnabled = () => false, reportEnabled = () => false, providerDrivers, allowTextGeneration = true, modelsFile, modelsEnabled = () => true, quick, storage }) {
   const database = openDatabase(directory)
   const { db, transaction } = database
   installHistoryViews(db)
   const policy = { protectedRoots: [...protectedRoots, directory] }
   const localeFile = join(directory, DESKTOP.files.locale)
+  const translate = (key, values) => createI18n(readResolvedLocale(localeFile).resolvedLocale).t(key, values)
   const scratch = scratchFolders(directory, policy)
   let publish, timer, closing = false, broken = false
   function available(project) {
@@ -152,8 +158,19 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     } catch { /* Losing a bubble must never affect execution. */ }
   }
   const settings = runner.configure && providerSettings({ ...database, directory }, runner, providerDrivers)
-  const inspect = (id, projectId) => settings ? settings.inspect(id, projectId) : runner.inspect(id)
-  const generators = settings && allowTextGeneration ? textGeneration({ ...database, directory, runner, inspect, push }) : null
+  const api = settings && allowTextGeneration ? apiConnections({ ...database, directory }) : null
+  const canManage = () => !!api && modelsEnabled()
+  let importError
+  try { if (canManage()) api.migrate(modelsFile) }
+  catch { importError = true }
+  const inspect = (id, projectId) => apiId(id)
+    ? canManage() ? api.inspect(id) : { available: false, reason: translate('models.error.disabled') }
+    : settings ? settings.inspect(id, projectId) : runner.inspect(id)
+  const resolveApi = (...args) => {
+    if (!canManage()) rejectModel('disabled')
+    return api.resolve(...args)
+  }
+  const generators = api ? textGeneration({ ...database, directory, runner, inspect, push, api, canManage }) : null
   const roleModels = id => {
     return settings?.inspect(id)?.models ?? []
   }
@@ -246,7 +263,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     runner.release?.(threadId)
     panel?.settled(threadId)
   }
-  turns = timeline({ ...database, available, runner, inspect, agentProviders, agentRoles: agentRolesFromTurn, push, notice, workspaces, issues, memories,
+  turns = timeline({ ...database, available, runner, inspect, resolveApi, translate, agentProviders, agentRoles: agentRolesFromTurn, push, notice, workspaces, issues, memories,
     onReportEvent: event => companion?.recordReportEvent(event) })
   companion = createCompanionHandoff({
     db, transaction, available, settings, inspect, runner, turns, push,
@@ -333,6 +350,10 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   function snapshot() {
     const meta = db.prepare('SELECT * FROM settings').get()
     const health = settings?.health() ?? Object.fromEntries(Object.keys(providers).map(name => [name, runner.inspect(name)]))
+    if (canManage()) Object.assign(health, api.health())
+    for (const row of connectionNames(Object.keys(health).map(id => ({ id, name: health[id]?.name })))) {
+      if (row.displayName) health[row.id] = { ...health[row.id], displayName: row.displayName }
+    }
     const projects = db.prepare('SELECT * FROM project ORDER BY rowid').all().map(row => ({
       id: row.id, name: row.scratch ? '无项目' : row.name, path: row.path, unavailable: !available(row),
       ...(row.scratch && { scratch: true }), ...(row.pinned && { pinned: true }),
@@ -342,6 +363,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     const projectThread = workspaces.projectThreads(projects)
     const nextSidebar = new Map()
     const threads = db.prepare(`SELECT t.id,t.projectId,coalesce(t.instanceId,t.provider) provider,t.draft,t.title,t.updatedAt,t.settledAt,t.model,t.effort,t.turnId,t.unread,t.agyPermission,
+      EXISTS(SELECT 1 FROM modelReconfirm WHERE scope='thread' AND target=t.id) reconfirm,
       CASE WHEN turn.status IN ('completed','background') THEN coalesce(turn.instanceId,turn.provider)
         WHEN turn.id IS NOT NULL THEN
           (SELECT coalesce(instanceId,provider) FROM visibleTurn WHERE viewId=t.id AND status IN ('completed','background') ORDER BY ordinal DESC LIMIT 1)
@@ -351,6 +373,8 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       LEFT JOIN threadFork f ON f.threadId=t.id
       LEFT JOIN contextUsage u ON u.threadId=t.id AND u.provider=coalesce(t.instanceId,t.provider) AND u.model=t.model
       ORDER BY t.updatedAt DESC,t.rowid DESC`).all().map(({ turnStart, used, size, sourceThreadId, forkPoint, unread, ...row }) => {
+      if (row.reconfirm) row.reconfirm = true
+      else delete row.reconfirm
       if (unread) row.unread = true
       if (sourceThreadId) row.forkedFrom = { threadId: sourceThreadId, turnId: forkPoint }
       const approvals = row.turnId ? questions.all(row.turnId).map(r => JSON.parse(r.body)) : []
@@ -376,10 +400,12 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     if (settings) {
       state.providerSettings = true
       if (runner.usage) state.usage = true
-      if (generators) state.textGeneration = { cleanup: generators.voice() }
+      if (generators) state.textGeneration = { cleanup: generators.voice(), manage: canManage(), importError }
     }
     // Page older rows instead of truncating diffs, losing a draft or overflowing the pipe.
-    let bytes = Math.min(limits.maxTimelineBytes, limits.maxResponseBytes - size(state) - limits.maxRequestBytes)
+    let stateBytes = size(state)
+    if (stateBytes > limits.maxRequestBytes) stateBytes = size(packCatalogs({ state }).state)
+    let bytes = Math.min(limits.maxTimelineBytes, limits.maxResponseBytes - stateBytes - limits.maxRequestBytes)
     for (const thread of threads) {
       const page = history(thread.id, 'latest', bytes)
       Object.assign(thread, page)
@@ -405,11 +431,22 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   // Keep text edits available offline. A new model never implicitly inherits
   // the previous model's effort. agy encodes the level in its invocation ID.
   function selectedModel(row, provider, request) {
+    if (request.modelGeneration !== undefined && request.modelGeneration !== (inspect(provider).generation || '')) reject('连接账号已变化，请重新选择模型。')
     const previous = row?.provider === provider ? row : null
     const model = request.model ?? previous?.model ?? ''
     const sameModel = model === previous?.model
     const effort = request.effort ?? (sameModel ? previous.effort : '')
+    if (request.model !== undefined && previous && request.modelGeneration === undefined &&
+        db.prepare("SELECT 1 FROM modelReconfirm WHERE scope='thread' AND target=?").get(request.threadId)) {
+      reject('连接账号已变化，请重新选择模型。')
+    }
     if (effort && (driverOf(provider) !== 'codex' || !model)) reject('请先选择支持思考强度的 Codex 模型。')
+    if (apiId(provider)) {
+      if (model && (!previous || !sameModel) && !inspect(provider).models?.some(m => m.id === model && !m.hidden)) reject('模型不可用，请重新选择。')
+    } else if (model && !isModelId(model)) reject('CLI 模型 ID 无效。')
+    if (request.model !== undefined || !previous) {
+      db.prepare("DELETE FROM modelReconfirm WHERE scope='thread' AND target=?").run(request.threadId ?? '')
+    }
     return { model, effort }
   }
 
@@ -609,7 +646,11 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
               AND m.role='assistant' AND m.status!='continuation' AND t.status IN ('completed','failed','cancelled','background')`)
               .get(request.threadId, reply.messageId))) reject('引用的回答不在当前会话中或尚未完成。')
       }
-      if (request.provider && !(settings?.has(request.provider) ?? Object.hasOwn(providers, request.provider))) reject('提供方不存在。')
+      if (request.provider && !(apiId(request.provider) ? inspect(request.provider).driver === 'api'
+        : settings?.has(request.provider) ?? Object.hasOwn(providers, request.provider))) {
+        const saved = request.threadId && db.prepare('SELECT coalesce(instanceId,provider) AS provider FROM thread WHERE id=?').get(request.threadId)
+        if (saved?.provider !== request.provider) reject('提供方不存在。')
+      }
       if (request.type === 'issues' && ['read', 'preview', 'visuals'].includes(request.input.action)) {
         return { requestId, ok: true, ...issues.handle(request) }
       }
@@ -665,13 +706,13 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         }
         if (request.input.action === 'textGenerators' && generators) {
           return generators.handle(request.input).then(data => {
-            if (request.input.op === 'select' || request.input.op === 'remove') refreshMemoryModel()
+            if (['select','remove','connect'].includes(request.input.op)) refreshMemoryModel()
             return { requestId, ok: true, data }
           })
-            .catch(error => ({ requestId, ok: false, error: error instanceof WorkError ? error.message : '生成器连接失败，请检查网络和配置。' }))
+            .catch(error => ({ requestId, ok: false, error: modelMessage(error, translate, 'connect') }))
         }
         const data = settings.handle(request.input)
-        if (request.input.action === 'delete') refreshMemoryModel()
+        if (['delete','save','reset','login','logout'].includes(request.input.action)) refreshMemoryModel()
         const update = request.input.action !== 'read'
         if (update) push()
         // A large collection of settings travels separately from the scheduled
@@ -767,7 +808,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     } catch (error) {
       return {
         requestId, ok: false,
-        error: error instanceof WorkError ? error.message : '无法访问本机工作记录。',
+        error: error instanceof WorkError ? modelMessage(error, translate) : '无法访问本机工作记录。',
         ...(error instanceof WorkError && error.code === 'STALE_DRAFT' && { code: 'STALE_DRAFT' }),
       }
     }

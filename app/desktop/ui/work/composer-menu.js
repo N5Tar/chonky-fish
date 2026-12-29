@@ -1,5 +1,6 @@
 import { workspacePath } from './workspace-path.js'
 import { element } from './elements.js'
+import { apiId } from '../../providers/algorithms/catalog.js'
 
 export function createComposerMenu({ editor, menu, attachments, voice, workspace, add, citeIssue, notice, newSession, draftEditor }) {
   let generation = 0, timer, selected = 0, items = [], token
@@ -70,6 +71,8 @@ export function createComposerMenu({ editor, menu, attachments, voice, workspace
     const match = /(?:^|\s)([@$/#])([^\s@$]*)$/.exec(editor.value.slice(0, end))
     if (!match) return
     const [, trigger, query] = match
+    const api = apiId(workspace.view().thread?.provider)
+    if (api && trigger !== '/') return
     token = { start: end - query.length - 1, end }
     if (trigger === '#') {
       const { issues } = workspace.view().state
@@ -84,7 +87,8 @@ export function createComposerMenu({ editor, menu, attachments, voice, workspace
       return
     }
     if (trigger === '/') {
-      if (!token.start) show(commands.filter(([name]) => name.startsWith(query.toLowerCase()))
+      if (!token.start) show(commands.filter(([name]) => name.startsWith(query.toLowerCase()) &&
+        !(api && (name === 'compact' || name === 'attach')))
         .map(([label, hint, run]) => ({ label, hint, run })), trigger)
       return
     }

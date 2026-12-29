@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fstatSync, openSync, existsSync, lstatSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { DESKTOP } from '../../../core/contracts/spec.js'
@@ -18,7 +18,7 @@ export function reject(message, code) {
 export const locked = "('starting','running','waiting','cancelling','background')"
 export const now = () => new Date().toISOString()
 
-export function openDatabase(directory) {
+export function openDatabase(directory, { configurationOnly = false } = {}) {
   if (!lstatSync(directory).isDirectory()) reject('工作目录不可用。')
   const data = join(directory, DESKTOP.files.workDirectory)
   if (process.platform === 'win32') requireWindowsPrivateDirectory(data, { create: true })
@@ -33,13 +33,27 @@ export function openDatabase(directory) {
       for (const suffix of ['', '-journal', '-wal', '-shm']) {
         if (lstatSync(path + suffix, { throwIfNoEntry: false })) requireWindowsPrivateFile(path + suffix)
       }
-    } else if (existsSync(path)) {
-      const stat = lstatSync(path)
-      if (!stat.isFile() || stat.nlink !== 1) reject('工作记录不可用。')
+    } else {
+      for (const suffix of name === DESKTOP.files.workStore ? ['', '-journal', '-wal', '-shm'] : ['']) {
+        const target = path + suffix
+        const stat = lstatSync(target, { throwIfNoEntry: false })
+        if (!stat) continue
+        if (!stat.isFile() || stat.uid !== process.getuid() || stat.nlink !== 1) reject('工作记录不可用。')
+        // Older SQLite builds created the database with the caller's umask.
+        // Tighten only an owned, single-link file under the private directory.
+        if (name === DESKTOP.files.workStore && !suffix && stat.mode & 0o077) {
+          const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+          try {
+            const actual = fstatSync(fd)
+            if (actual.ino !== stat.ino || actual.dev !== stat.dev || actual.nlink !== 1 || actual.uid !== stat.uid) reject('工作记录不可用。')
+            fchmodSync(fd, 0o600)
+          } finally { closeSync(fd) }
+        }
+      }
     }
   }
   // Only one work host can schedule turns against this database.
-  const release = acquireDesktopLock(data)
+  const release = configurationOnly ? () => {} : acquireDesktopLock(data)
   let db
   function close() { try { db?.close() } finally { release() } }
   function transaction(action) {
@@ -52,7 +66,12 @@ export function openDatabase(directory) {
     } catch (error) { db.exec('ROLLBACK'); throw error }
   }
   try {
-    db = new DatabaseSync(join(data, DESKTOP.files.workStore))
+    const file = join(data, DESKTOP.files.workStore)
+    if (!existsSync(file)) {
+      try { closeSync(openSync(file, 'wx', 0o600)) }
+      catch (error) { if (error.code !== 'EEXIST') throw error }
+    }
+    db = new DatabaseSync(file)
     // Let short-lived readers finish before COMMIT needs an exclusive lock.
     // SQLite waits on the lock without replaying any transaction callbacks.
     db.exec('PRAGMA busy_timeout = 1500')
@@ -536,9 +555,33 @@ export function openDatabase(directory) {
         CREATE INDEX IF NOT EXISTS session_settle_audit_thread ON sessionSettleAudit(threadId, settledAt);
       `)
     }
+    if (version < 51) {
+      // Keep legacy generator keys and encryption AAD intact. The public
+      // namespace prevents collisions with CLI instances and imported vendors.
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS modelApi(
+          id TEXT PRIMARY KEY REFERENCES textGenerator(id) ON DELETE CASCADE,
+          config TEXT NOT NULL, legacyId TEXT UNIQUE
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS modelChoice(scope TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS modelReconfirm(
+          scope TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY(scope,target)
+        ) STRICT;
+        INSERT OR IGNORE INTO modelApi(id,config) SELECT id,'{}' FROM textGenerator;
+        UPDATE textTask SET provider='api.'||provider WHERE provider IN (SELECT id FROM textGenerator)
+          AND provider NOT LIKE 'api.%';
+      `)
+    }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
+    // A companion configuration write shares SQLite transactions only. Never
+    // acquire the scheduler lock, recover live turns or initialize a workspace.
+    if (configurationOnly) {
+      db.exec('COMMIT; PRAGMA foreign_keys = ON')
+      return { db, close, transaction }
+    }
     // Crash recovery is a view-only transition. Replaying a prompt or old approval is unsafe.
     db.exec(`
+      DELETE FROM modelReconfirm WHERE scope='account';
       CREATE INDEX IF NOT EXISTS turn_thread ON turn(threadId);
       CREATE INDEX IF NOT EXISTS episode_input_stream ON episodeInput(stream);
       -- Accepted turns restore the thread. Repair any stale marker before

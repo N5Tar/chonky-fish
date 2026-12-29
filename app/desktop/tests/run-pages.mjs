@@ -114,11 +114,19 @@ await test('三张桌面独立页返回 200、包含标题、顶栏导航且脚�
       assert.equal(html.includes('class="cf-window"'), true, `${spec.path} cf-window`)
       assert.equal(html.includes('href="/page"'), true, `${spec.path} back home`)
       assert.equal(html.includes('全权限'), true, `${spec.path} full access notice`)
-      assert.equal(
-        html.includes(`class="desktop-nav-pill is-active" href="${spec.path}" aria-current="page"`),
-        true,
-        `${spec.path} active nav pill (${spec.navId})`,
-      )
+      if (spec.navId === 'preferences') {
+        assert.equal(
+          html.includes(`class="desktop-nav-pill is-active" href="${spec.path}"`),
+          false,
+          `${spec.path} should not duplicate settings nav pill`,
+        )
+      } else {
+        assert.equal(
+          html.includes(`class="desktop-nav-pill is-active" href="${spec.path}" aria-current="page"`),
+          true,
+          `${spec.path} active nav pill (${spec.navId})`,
+        )
+      }
       for (const marker of spec.markers) {
         assert.equal(html.includes(marker), true, `${spec.path} includes ${marker}`)
       }

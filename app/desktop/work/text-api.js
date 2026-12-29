@@ -1,18 +1,19 @@
+import { rejectModel } from '../providers/errors.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
-import { reject } from './database.js'
+import { containsCredential } from '../providers/algorithms/credential-filter.js'
 
 const limits = DESKTOP.work.textGeneration
 
-export function generatorEndpoint(kind, value) {
+export function generatorEndpoint(kind, value, legacyHttp = false) {
   if (Object.hasOwn(limits.endpoints, kind)) return limits.endpoints[kind]
   if (kind !== 'compatible' || typeof value !== 'string' || value.length > DESKTOP.work.maxPathChars || !URL.canParse(value)) {
-    reject('请填写完整的 API 地址。')
+    rejectModel('url')
   }
   const url = new URL(value)
   const local = ['localhost','127.0.0.1','[::1]'].includes(url.hostname)
   if (url.username || url.password || url.search || url.hash ||
-      (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))) {
-    reject('请使用 HTTPS 或本机地址，地址中不能包含凭据、查询参数或锚点。')
+      (url.protocol !== 'https:' && !((local || legacyHttp) && url.protocol === 'http:'))) {
+    rejectModel('secureUrl')
   }
   return url.href.replace(/\/+$/, '')
 }
@@ -27,12 +28,12 @@ export function generatorApi({ kind, endpoint, key }, signal) {
       ...(body && { method: 'POST', body: JSON.stringify(body) }) })
     if (!response.ok) {
       await response.body?.cancel()
-      reject('生成器请求失败（HTTP ' + response.status + '），请检查地址、密钥和模型。')
+      rejectModel('http', { status: response.status })
     }
     const chunks = []
     let bytes = 0
     for await (const chunk of response.body) {
-      if ((bytes += chunk.length) > limits.maxBytes) reject('生成器响应过大。')
+      if ((bytes += chunk.length) > limits.maxBytes) rejectModel('bodySize')
       chunks.push(chunk)
     }
     const text = Buffer.concat(chunks).toString('utf8')
@@ -42,11 +43,11 @@ export function generatorApi({ kind, endpoint, key }, signal) {
   return {
     async models() {
       const data = (await request('/models')).data
-      if (!Array.isArray(data)) reject('未获取到模型列表。')
+      if (!Array.isArray(data)) rejectModel('noModels')
       const ids = data.map(item => item?.id).filter(id => typeof id === 'string' && id.length > 0 &&
-        id.length <= limits.modelChars && !/[\s\x00-\x1f\x7f]/.test(id) && !id.includes(key || '\0'))
+        id.length <= limits.modelChars && !/[\s\x00-\x1f\x7f]/.test(id) && !containsCredential(id, key))
       const models = [...new Set(ids)].sort().slice(0, limits.models)
-      if (!models.length) reject('此生成器没有可用模型。')
+      if (!models.length) rejectModel('empty')
       return models
     },
     async generate(model, prompt, maxTokens = limits.maxTokens) {
@@ -54,10 +55,10 @@ export function generatorApi({ kind, endpoint, key }, signal) {
         model, messages: [{ role: 'user', content: prompt }], ...(anthropic && { max_tokens: maxTokens }),
       })
       const choice = data.choices?.[0]
-      if (data.stop_reason === 'max_tokens' || choice?.finish_reason === 'length') reject('生成结果被截断。')
+      if (data.stop_reason === 'max_tokens' || choice?.finish_reason === 'length') rejectModel('truncated')
       const value = anthropic ? data.content?.filter(block => block.type === 'text').map(block => block.text).join('') :
         choice?.message?.content
-      if (typeof value !== 'string' || !value.trim() || (key && value.includes(key))) reject('生成器未返回有效文本。')
+      if (typeof value !== 'string' || !value.trim() || containsCredential(value, key)) rejectModel('noResult')
       return value
     },
   }

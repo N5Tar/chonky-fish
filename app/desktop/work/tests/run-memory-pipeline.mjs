@@ -978,11 +978,12 @@ test('工作区整理使用全局默认、标题或专用模型，切换配置�
   assert.equal((await status()).hasPending, false)
   await send('待整理的原话')
   await request('providerSettings', { input: { action: 'save', id: 'codex', config: { ...defaults('codex'), homePath: '~/second' } } })
-  await request('providerSettings', { input: { action: 'login', id: 'codex' } })
+  const login = await request('providerSettings', { input: { action: 'login', id: 'codex' } })
   assert.deepEqual(managed, [['codex', 'login']])
+  assert.equal(login.state.threads.find(t => t.id === threadId).reconfirm, true)
   assert.equal((await status()).hasPending, true)
   offline = true
-  await send('/compact')
+  await send('/compact', { model: '', modelGeneration: login.state.providers.codex.generation })
   await expectExtractionFailure()
   offline = false
   t.mock.timers.enable({ apis: ['setTimeout'] })

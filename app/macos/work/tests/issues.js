@@ -125,8 +125,8 @@
   get('findThread').value = '测试标准'
   get('findThread').dispatchEvent(new Event('input'))
   await click('.issue-row')
-  check(!get('issuePage').hidden && get('draft').value === a.draft && !panel.offsetWidth && inspector.hidden,
-    'opening an issue should preserve the draft and set aside the conversation preview')
+  check(!get('issuePage').hidden && get('draft').value === '' && !panel.offsetWidth && inspector.hidden,
+    'opening an issue should not backfill legacy draft and should set aside the conversation preview')
   const read = next('read')
   check(!read.threadId && read.input.issueId === 24, 'issue read should not depend on a thread')
   const split = report.indexOf('正确率')
@@ -299,8 +299,8 @@
   await click('#restoreIssueFilters')
   check(get('findThread').value === '测试标准' && !query('[data-thread-id="b"]'), 'could not restore the search')
   await click('[data-thread-id="a"]')
-  check(get('draft').value === a.draft && !inspector.hidden && inspector.querySelectorAll('.inspector-tab').length === 1 &&
-    inspector.querySelector('.file-tools strong').textContent === 'notes.txt', 'restore the draft and only its original tabs')
+  check(get('draft').value === '' && !inspector.hidden && inspector.querySelectorAll('.inspector-tab').length === 1 &&
+    inspector.querySelector('.file-tools strong').textContent === 'notes.txt', 'restore only its original tabs without legacy draft backfill')
   await click('#inspector [aria-label="关闭侧栏"]')
   async function blank() {
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }))

@@ -141,6 +141,7 @@ export const ROUTES = Object.freeze({
   voiceCancel: '/chonkyfish/voice/cancel',
   voiceAssets: '/chonkyfish/voice/assets/',
   models: '/chonkyfish/models',
+  desktopModelSettings: '/chonkyfish/models/settings',
   modelsProbe: '/chonkyfish/models/probe',
   modelsCatalog: '/chonkyfish/models/catalog',
   modelsPage: '/chonkyfish/models/page',
@@ -310,7 +311,7 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 50,
+    schema: 51,
     settledRetention: Object.freeze({
       defaultDays: 30, disabledValue: 0, minDays: 1, maxDays: 3650, intervalMs: 3_600_000,
     }),
@@ -320,6 +321,7 @@ export const DESKTOP = Object.freeze({
       maxPromptChars: 32_000,
       maxReadChars: 16_000,
       maxFrameBytes: 512 * 1024,
+      steerReceiptMs: 1000,
       ipcTimeoutMs: 30_000,
     }),
     memories: Object.freeze({
@@ -645,6 +647,7 @@ export const DESKTOP = Object.freeze({
     uiTokens: '/desktop/ui/tokens.css',
     uiComponentsCss: '/desktop/ui/components.css',
     uiComponentsJs: '/desktop/ui/components.js',
+    uiSettingsJs: '/desktop/ui/settings.js',
   }),
   chat: Object.freeze({
     context: Object.freeze({ defaultWindow: 128000, reserveTokens: 16384, keepRecentTokens: 20000 }),

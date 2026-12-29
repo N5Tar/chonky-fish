@@ -1,4 +1,5 @@
 <template id="folder-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></template>
+<template id="sidebar-api"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg></template>
 <template id="sidebar-codex"><img width="14" height="14" alt="Codex" src="data:image/svg+xml;base64,{{CODEX}}"></template>
 <template id="sidebar-dsh"><img width="14" height="14" alt="DSH" src="data:image/svg+xml;base64,{{DSH}}"></template>
 <template id="sidebar-grok"><img width="14" height="14" alt="Grok" src="data:image/svg+xml;base64,{{GROK}}"></template>
@@ -14,7 +15,7 @@
   <aside id="sidebar" class="cf-sidebar" aria-label="项目与会话" data-i18n-aria="nav.projectsAndThreads">
     <div class="activity-rail" aria-label="导航与工具" data-i18n-aria="sidebar.rail">
       <nav class="page-switch" aria-label="切换页面" data-i18n-aria="nav.switchPage">
-        <button class="rail-btn is-active" id="sessionsNav" type="button" aria-current="page" title="会话" data-i18n-title="nav.sessions" aria-label="会话" data-i18n-aria="nav.sessions">
+        <button class="rail-btn is-active" id="sessionsNav" type="button" aria-current="page" title="工作台" data-i18n-title="nav.work" aria-label="工作台" data-i18n-aria="nav.work">
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M8 6V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v1M3 12h18M12 11v3"/></svg>
         </button>
         <button class="rail-btn" id="companion" type="button" title="宠物陪伴" data-i18n-title="nav.companion" aria-label="宠物陪伴" data-i18n-aria="nav.companion">
@@ -216,7 +217,6 @@
               <span id="directory" class="truncate"></span>
             </div>
             <span id="saveStatus" role="status" aria-live="polite"></span>
-            <button id="save" class="cf-btn is-ghost is-sm" data-i18n="composer.retrySave" disabled hidden>重试保存</button>
             <span id="privacy" data-i18n="composer.privacy">云端模型可能接收指令和文件内容</span>
           </div>
           <div id="readiness" hidden>
@@ -296,6 +296,7 @@
         </select>
       </label>
     </div>
+    <div id="keepAwakeHost" hidden></div>
     <div class="prefs-group" id="noticeSettingsGroup">
       <h2 data-i18n="settings.general.noticeHeading">通知</h2>
       <label><span><span data-i18n="settings.general.noticeLabel">鱼鱼提醒</span><small data-i18n="settings.general.noticeHelp">仅分享工作状态，工作内容留在工作台。</small></span>
@@ -327,6 +328,12 @@
     </div>
   </section>
   <section data-panel="appearance" hidden></section>
+  <section data-panel="companionFeatures" hidden></section>
+  <section data-panel="companionVoice" hidden></section>
+  <section data-panel="companionSchedule" hidden></section>
+  <section data-panel="companionTransfer" hidden></section>
+  <section data-panel="companionMcp" hidden></section>
+  <section data-panel="companionCua" hidden></section>
   <section data-panel="chat" hidden>
     <div class="prefs-group">
       <h2 data-i18n="settings.chat.sendHeading">发送消息</h2>
@@ -462,7 +469,7 @@
   </label>
 </section>
 <section id="modelMenu" class="cf-dropdown-menu is-open is-flipped" role="dialog" aria-label="选择模型和思考强度" data-i18n-aria="composer.modelPicker" hidden>
-  <div id="modelGroups" role="group" aria-label="按执行器分组"></div>
+  <div id="modelGroups" role="group" aria-label="按连接分组" data-i18n-aria="models.groups"></div>
   <div class="model-options">
     <div class="model-search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg>
@@ -471,7 +478,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.25 8.25 0 1 0-.9 6M20 4v6h-6"/></svg>
       </button>
     </div>
-    <div id="modelList" role="listbox" aria-label="可选模型"></div>
+    <div id="modelList" role="listbox" aria-label="可选模型" data-i18n-aria="models.options"></div>
   </div>
   <section class="effort-column" aria-labelledby="effortTitle">
     <header><span id="effortTitle" data-i18n="model.effort">思考强度</span><span id="effortModel" class="truncate"></span></header>

@@ -375,7 +375,7 @@ export function createDesktopRegistry({ logger, notice = '', readOnly = false } 
 export function createFishRuntime({
   sessionFile,
   getProvider,
-  getCodex,
+  getCodex, lockSelection,
   systemPrompt = () => '',
   assemblePrompt,
   desktopName = 'macOS',
@@ -410,10 +410,10 @@ export function createFishRuntime({
   let codexProbeState = { adapter: null, available: false, probed: false, promise: null }
   let codexProbeTimer = null
 
-  function activeCodexAdapter() {
+  function activeCodexAdapter(target) {
     if (readOnly || closing) return null
     try {
-      const adapter = getCodex?.()
+      const adapter = getCodex?.(target)
       return adapter && typeof adapter.run === 'function' && typeof adapter.available === 'function' ? adapter : null
     } catch {
       return null
@@ -607,6 +607,7 @@ export function createFishRuntime({
 
   async function runTurn(signal, job) {
     const { source, entry } = job
+    job.validateTarget?.()
     const executor = job.executor || 'pi'
     const episodes = !source && getEpisodes?.()
     const active = episodes?.enabled?.() ? episodes : null
@@ -677,7 +678,7 @@ export function createFishRuntime({
     // Codex CLI path: locked executor, never falls back to Pi, never reads hidden tool/internal entries.
     if (!sendTurn && executor === 'codex') {
       const codex = job.codex || activeCodexAdapter()
-      if (!codex || activeCodexAdapter() !== codex) {
+      if (!codex || activeCodexAdapter(job.target) !== codex) {
         throw Object.assign(new Error('Codex CLI 已停用或撤权，未发送本次消息。'), { code: 'CODEX_DISABLED' })
       }
       const codexMessages = visibleCodexMessages(entry, memory, handoff)
@@ -687,6 +688,7 @@ export function createFishRuntime({
         entry,
         source: source || null,
         executor: 'codex',
+        model: job.target?.model, effort: job.target?.effort, validateTarget: job.validateTarget,
         messages: codexMessages,
         tools: definitions(),
         refreshTools: definitions,
@@ -702,7 +704,7 @@ export function createFishRuntime({
     if (!provider) {
       const send = sendTurn || fallbackSend
       if (!send) {
-        throw Object.assign(new Error('尚未配置模型：请先在「模型厂商」配置 API Key 与模型。'), { code: 'MODEL_NOT_CONFIGURED' })
+        throw Object.assign(new Error('尚未配置模型：请先在「设置 → 模型」配置 API Key 与模型。'), { code: 'MODEL_NOT_CONFIGURED' })
       }
       const result = await send(textOf(entry.content), {
         signal, sessionId: job.epoch, memory, workHandoff: handoff, desktopName,
@@ -720,6 +722,10 @@ export function createFishRuntime({
     const context = modelMessages(entry, memory, handoff)
     const budget = contextBudget(provider, limits.context)
     const identity = JSON.stringify([provider.id, provider.model])
+    const checkedFetch = job.validateTarget ? (...args) => {
+      job.validateTarget()
+      return (fetchImpl || fetch)(...args)
+    } : fetchImpl
     const turnInput = {
       sessionId: session.sessionId,
       epoch: job.epoch,
@@ -745,7 +751,7 @@ export function createFishRuntime({
           const history = repairToolPairs(context.prefix.slice(0, count).filter(item => !item.implicitMemory).map(toModelMessage))
           if (context.previous) history.unshift(context.previous)
           const summary = await summarizeHistory(history, {
-            provider, fetchImpl, signal, loadSdk: loadPiSdk,
+            provider, fetchImpl: checkedFetch, signal, loadSdk: loadPiSdk,
           })
           signal.throwIfAborted()
           session.compaction = { throughId, summary }
@@ -758,7 +764,7 @@ export function createFishRuntime({
       refreshTools: definitions,
       executeTool: executeAuthorizedTool,
       maxSteps: limits.maxToolSteps,
-      fetchImpl,
+      fetchImpl: checkedFetch,
       signal,
       loadSdk: loadPiSdk,
       ...baseCallbacks,
@@ -844,6 +850,19 @@ export function createFishRuntime({
       return name === 'pi'
     },
 
+    // Native quick chat and voice can omit the picker payload. Capture the
+    // persisted target before an asynchronous CLI probe, then recheck on accept.
+    prepareSend(options) {
+      if (!sendTurn && lockSelection && options.selection === undefined) {
+        try {
+          const selected = lockSelection(options.executor)
+          if (selected) options = { ...options, executor: selected.executor, selection: selected.selection }
+        } catch { return { ...options, selection: null } }
+      }
+      if (options.executor === 'codex') return runtime.ensureExecutor('codex').then(() => options)
+      return options
+    },
+
     getExecutors() {
       return availableExecutors()
     },
@@ -857,15 +876,26 @@ export function createFishRuntime({
       const value = String(text || '').trim()
       if (!value) return { ok: false, status: 400, code: 'EMPTY_TEXT', error: 'empty-text', message: '消息不能为空。' }
 
-      const executor = options.executor === undefined ? 'pi' : options.executor
+      let executor = options.executor === undefined ? 'pi' : options.executor
       if (executor !== 'pi' && executor !== 'codex') {
         return { ok: false, status: 400, code: 'UNKNOWN_EXECUTOR', error: 'UNKNOWN_EXECUTOR', message: `不支持的执行器：${String(executor)}` }
       }
 
       const lock = { executor }
       if (!sendTurn) {
+        if (lockSelection) {
+          try {
+            const selected = lockSelection(options.executor, options.selection)
+            if (!selected) throw new Error()
+            Object.assign(lock, selected)
+            executor = lock.executor
+          } catch {
+            return { ok: false, status: 409, code: 'MODEL_NOT_CONFIGURED', error: 'MODEL_NOT_CONFIGURED',
+              message: '请在设置 → 模型中检查连接并重新选择模型。' }
+          }
+        }
         if (executor === 'codex') {
-          const codex = activeCodexAdapter()
+          const codex = activeCodexAdapter(lock.target)
           if (!codex) {
             return { ok: false, status: 409, code: 'CODEX_DISABLED', error: 'CODEX_DISABLED', message: 'Codex CLI 未启用或未授权，请先在插件管理中启用「桌宠 Codex CLI」。' }
           }
@@ -874,9 +904,9 @@ export function createFishRuntime({
           }
           lock.codex = codex
         } else {
-          const provider = getProvider?.()
+          const provider = lock.provider ?? getProvider?.()
           if (!provider && !fallbackSend && !executeTurn) {
-            return { ok: false, status: 409, code: 'MODEL_NOT_CONFIGURED', error: 'MODEL_NOT_CONFIGURED', message: '尚未配置模型：请先在「模型厂商」配置 API Key 与模型。' }
+            return { ok: false, status: 409, code: 'MODEL_NOT_CONFIGURED', error: 'MODEL_NOT_CONFIGURED', message: '尚未配置模型：请先在「设置 → 模型」配置 API Key 与模型。' }
           }
           lock.provider = provider ? { ...provider } : null
         }
@@ -894,8 +924,8 @@ export function createFishRuntime({
       if (readOnly) return { ok: false, error: 'read-only' }
       const value = String(text || '').trim()
       if (!value) return { ok: false, error: 'empty-text' }
-      if (options?.executor === 'codex') await runtime.ensureExecutor('codex')
-      const accepted = runtime.acceptSend(value, options)
+      const prepared = runtime.prepareSend(options)
+      const accepted = runtime.acceptSend(value, prepared instanceof Promise ? await prepared : prepared)
       if (!accepted.ok) return accepted
       return accepted.done
     },

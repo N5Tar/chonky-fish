@@ -373,7 +373,7 @@ function Page({ workspace, dialog, initialMetric, onUpdated }) {
           {!!active.length && (limits?<Limits providers={active}/>:<Overview {...{data,providers:active,prefs,detail,select,change}}/>)}
           {visible.some(p=>!p.access || !p.plugin) && <section className="u-permissions">
             <h3>用量访问</h3>
-            <small>启用后会读取此 CLI 在本机的用量历史，并向对应的官方服务查询额度或预充值余额。可在智能体提供方设置中关闭。</small>
+            <small>{t('models.usageNotice')}</small>
             {visible.filter(p=>!p.access || !p.plugin).map(p=><div key={p.id} className="u-flex"><Logo p={p}/>{p.name}
               {p.plugin?<button className="u-link" onClick={()=>enable(p.id)}>启用用量访问</button>:<small>请先在插件中启用执行器并重启</small>}
             </div>)}

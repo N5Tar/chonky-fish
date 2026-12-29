@@ -121,6 +121,7 @@ static NSMutableSet *ReferencedImages(NSDictionary *state) {
 @property(nonatomic,strong) NSMapTable<WKWebView *,id> *pages;
 @property(nonatomic,strong) NSHashTable *requests;
 @property(nonatomic,weak) NSWindow *panel;
+@property(nonatomic,weak) WKWebView *overlayWeb;
 @property(nonatomic,copy) NSDictionary *state;
 @property(nonatomic,copy) NSString *source;
 @property(nonatomic) BOOL picking;
@@ -196,6 +197,10 @@ static NSMutableSet *ReferencedImages(NSDictionary *state) {
     PanelAppearance *host = self.shared;
     [host update:(WKWebView *)window.contentView snapshot:host.snapshot];
 }
++ (void)setOverlayWebView:(WKWebView *)web {
+    if (!Active()) return;
+    self.shared.overlayWeb = web;
+}
 
 // Only the private content world on a registered top-level document can request
 // a picker. No path from page JS is ever used for a file read or write.
@@ -210,7 +215,7 @@ static NSMutableSet *ReferencedImages(NSDictionary *state) {
     }
     NSString *action = body[@"action"];
     if ([action isEqual:@"load"]) { reply(self.snapshot,nil); return; }
-    if (web != self.panel.contentView || ![web.URL isEqual:message.frameInfo.request.URL]) {
+    if ((web != self.panel.contentView && web != self.overlayWeb) || ![web.URL isEqual:message.frameInfo.request.URL]) {
         reply(nil,@"请在当前面板中操作。"); return;
     }
     if ([action isEqual:@"chrome"]) {

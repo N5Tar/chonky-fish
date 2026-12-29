@@ -102,7 +102,7 @@ export function createCompanionChat({
     return ready
   }
 
-  async function send(text, { executor = 'pi' } = {}) {
+  async function send(text, { executor = 'pi', selection } = {}) {
     if (readOnly) throw Object.assign(new Error('只读模式下不能发送消息'), { code: 'READ_ONLY', outcome: 'not_applied' })
     if (!hasSnapshot || !sessionId || epoch === '') {
       throw Object.assign(new Error('会话尚未连接就绪，请稍后再试'), { code: 'CHAT_NOT_READY', outcome: 'not_applied' })
@@ -116,7 +116,7 @@ export function createCompanionChat({
       text: clean,
       sessionId,
       epoch: String(epoch),
-      executor,
+      executor, ...(selection && { selection }),
     }
     const result = await post(routes.chatSend, payload)
     if (!result || !result.ok) {

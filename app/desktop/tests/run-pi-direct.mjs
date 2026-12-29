@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { buildPiSdk } from '../companion/build-pi.mjs'
 import { createFishRuntime, visibleAssistantText } from '../fish-runtime.js'
+import { runWorkApi } from '../providers/work-api.js'
 import { windowsPlugins } from '../../windows/host/plugins.js'
 
 const results = []
@@ -80,6 +81,55 @@ function sendSseToolCall(res, { id = 'call_1', name, args = {} }) {
   })}\n\n`)
   res.write('data: [DONE]\n\n')
   res.end()
+}
+
+for (const [baseUrl, id, field] of [
+  ['https://api.openai.com/v1', 'api.custom', 'max_completion_tokens'],
+  ['https://API.OpenAI.com:443/v1/', 'api.custom', 'max_completion_tokens'],
+  ['https://compatible.example/v1', 'openai', 'max_tokens'],
+  ['https://api.openai.com.example/v1', 'openai', 'max_tokens'],
+  ['https://proxy.example/api.openai.com/v1', 'openai', 'max_tokens'],
+  ['http://api.openai.com/v1', 'openai', 'max_tokens'],
+  ['https://api.openai.com:8443/v1', 'openai', 'max_tokens'],
+]) {
+  await test(`悄悄话和工作台 Pi 请求仅发送 ${field}：${baseUrl}`, async () => {
+    const dir = makeTempDir()
+    const provider = { id, baseUrl, apiKey: 'mock-key', model: 'gpt-5' }
+    const requests = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async (url, init) => {
+      requests.push({ url: String(url), body: JSON.parse(init.body) })
+      return Response.json({ choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] })
+    }
+    try {
+      const runtime = createFishRuntime({
+        sessionFile: join(dir, 'session.json'),
+        lockSelection: () => ({ executor: 'pi', provider, validateTarget() {} }),
+      })
+      try {
+        const turn = await runtime.send('悄悄话')
+        assert.equal(turn.ok, true, turn.error)
+        assert.equal(requests.length, 1)
+      } finally {
+        await runtime.close()
+      }
+      const work = await runWorkApi({
+        resolve: () => provider, instanceId: id, model: provider.model, text: '工作台',
+        signal: new AbortController().signal, onEvent() {}, translate: key => key,
+      })
+      assert.equal(work.status, 'completed', work.error)
+      assert.equal(requests.length, 2)
+      for (const { url, body } of requests) {
+        assert.equal(url, new URL(baseUrl).href.replace(/\/$/, '') + '/chat/completions')
+        assert.equal(body[field], 4096)
+        const other = field === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens'
+        assert.equal(Object.hasOwn(body, other), false)
+      }
+    } finally {
+      globalThis.fetch = originalFetch
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 }
 
 await test('真实 Pi SDK 使用所选厂商 baseUrl/apiKey/model，不读本机 ~/.pi，当前输入仅提交一次且仅暴露授权工具', async () => {

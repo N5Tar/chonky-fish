@@ -1,10 +1,12 @@
-import { driverOf, providerId } from '../../work/algorithms/provider-settings.js'
+import { t } from '../i18n.js'
+import { conversationId as providerId, apiId } from '../../providers/algorithms/catalog.js'
+import { driverOf, effective } from '../../work/algorithms/provider-settings.js'
 import { element, get, providerLabel } from './timeline.js'
 import { effortLabel, modelOptions, selectedOption } from './model-options.js'
 
-const labelOf = (state, id) => state.providers?.[id]?.name || providerLabel[id] || id
+const labelOf = (state, id) => state.providers?.[id]?.displayName || state.providers?.[id]?.name || providerLabel[id] || id
 const providerButton = id => get('modelGroups').querySelector('[data-cli="' + id + '"]')
-const cliDefault = { id: '', name: '跟随 CLI 设置' }
+const cliDefault = { id: '', get name() { return t('models.followCli') } }
 
 function optionRow(name, selected, isDefault) {
   const row = element('button', '', 'cf-dropdown-option')
@@ -12,7 +14,7 @@ function optionRow(name, selected, isDefault) {
   row.type = 'button'
   row.tabIndex = -1
   row.append(element('span', name, 'cf-dropdown-option-text'))
-  if (isDefault && !selected) row.append(element('small', '默认'))
+  if (isDefault && !selected) row.append(element('small', t('models.default')))
   if (selected) row.append(get('check-icon').content.cloneNode(true))
   return row
 }
@@ -116,9 +118,9 @@ export function createModelPicker(workspace) {
     const children = document.createDocumentFragment()
     if (!levels.length) {
       const info = state.providers?.[thread.provider]
-      const note = !thread.model ? '选择具体模型后可查看支持的档位。'
-        : choice ? '此模型不支持调整思考强度。'
-        : info?.modelsStatus === 'loading' ? '正在读取模型…' : '无法读取此模型的档位。'
+      const note = !thread.model ? t('models.chooseEffort')
+        : choice ? t('models.noEffort')
+        : info?.modelsStatus === 'loading' ? t('models.loading') : t('models.missingEffort')
       children.append(element('div', note, 'model-note'))
     }
     for (const id of levels) {
@@ -127,7 +129,7 @@ export function createModelPicker(workspace) {
       row.setAttribute('role', 'radio')
       row.setAttribute('aria-checked', String(selected))
       row.dataset.effort = id
-      if (id === choice.defaultEffort) row.title = effortLabel(id) + '（默认）'
+      if (id === choice.defaultEffort) row.title = effortLabel(id) + t('models.defaultMark')
       if (selected || (!levels.includes(level) && id === levels[0])) row.tabIndex = 0
       row.addEventListener('click', () => {
         if (menu.hidden || !efforts.contains(row)) return
@@ -168,8 +170,10 @@ export function createModelPicker(workspace) {
       if (term) section.append(element('div', labelOf(state, provider), 'cf-sidebar-label'))
       const models = modelOptions(info?.models?.filter(m => !m.hidden))
       let matches = 0
-      for (const choice of [cliDefault, ...models]) {
-        const { id, name, isDefault, variants } = choice
+      const enabled = effective(info, thread.projectId)
+      for (const choice of !enabled ? [] : apiId(provider) ? models : [cliDefault, ...models]) {
+        const { id, isDefault, variants } = choice
+        const name = choice.displayName || choice.name
         if (term && !(labelOf(state, provider) + ' ' + name + ' ' + id).toLowerCase().includes(term)) continue
         const selected = provider === thread.provider && id === (selection.choice?.id ?? thread.model ?? '')
         const row = optionRow((choice.favorite ? '★ ' : '') + name, selected, isDefault)
@@ -180,28 +184,32 @@ export function createModelPicker(workspace) {
         row.dataset.effort = selected && choice.efforts?.includes(thread.effort) ? thread.effort : choice.defaultEffort || ''
         row.setAttribute('role', 'option')
         row.setAttribute('aria-selected', String(selected))
-        row.title = labelOf(state, provider) + ' · ' + (id || '使用执行器的默认模型')
+        row.title = labelOf(state, provider) + ' · ' + (id || t('models.usingDefault'))
         section.append(row)
         if (!section.hidden) visible.push(row)
       }
       if (!term) {
         let status = ''
-        if (info?.checking) status = models.length ? '' : '正在验证本机执行器…'
-        else if (!info?.available) status = info?.reason || '执行器未启用，可先保存草稿。'
-        else if (info.modelsStatus === 'loading' || info.modelsStatus === 'idle') status = '正在读取模型…'
+        if (!enabled) status = t('models.disabled')
+        else if (info?.checking) status = models.length ? '' : t('models.verifying')
+        else if (!info?.available) status = info?.reason || t('models.cannotSend')
+        else if (info.modelsStatus === 'loading' || info.modelsStatus === 'idle') status = t('models.loading')
         else if (info.modelError) status = info.modelError
-        else if (!models.length) status = '没有可用的模型，请刷新列表。'
+        else if (!models.length) status = t('models.emptyCatalog')
         if (status) {
           const note = element('div', status, 'model-note')
           note.setAttribute('role', 'status')
           section.append(note)
         }
       }
-      if (matches) children.append(section)
+      if (matches || (!term && section.childElementCount)) children.append(section)
     }
-    if (!visible.length) children.append(element('div', anyLoading ? '正在读取模型…' : '没有匹配的模型', 'model-note'))
+    if (!visible.length && (term || !children.querySelector('.model-group:not([hidden])'))) children.append(element('div', anyLoading ? t('models.loading') : t('models.noMatch'), 'model-note'))
     list.replaceChildren(children)
-    if (reset) list.scrollTop = 0
+    if (reset) {
+      list.scrollTop = 0
+      if (!term) providerButton(group)?.scrollIntoView({ block: 'nearest' })
+    }
     renderEfforts(state, thread, selection)
     place()
     const previousRow = previous && visible.find(r => r.dataset.provider === previous.provider && r.dataset.model === previous.model)
@@ -219,14 +227,16 @@ export function createModelPicker(workspace) {
     const { name, level } = selection
     if (button.dataset.provider !== provider) {
       button.dataset.provider = provider
-      get('modelIcon').replaceChildren(get('sidebar-' + driverOf(provider)).content.cloneNode(true))
+      get('modelIcon').replaceChildren((get('sidebar-' + driverOf(provider)) || get('sidebar-api')).content.cloneNode(true))
     }
     button.dataset.model = model
     button.dataset.effort = level
-    const label = model ? name : labelOf(state, provider) + ' · ' + cliDefault.name
+    const namedAccount = providers.some(id => id !== provider && driverOf(id) === driverOf(provider))
+    const label = apiId(provider) ? labelOf(state, provider) + ' · ' + (model ? name : t('models.choose'))
+      : model && !namedAccount ? name : labelOf(state, provider) + ' · ' + (model ? name : cliDefault.name)
     if (get('modelLabel').textContent !== label) get('modelLabel').textContent = label
     renderScale(selection)
-    button.title = [canChooseModel && '选择模型和思考强度', labelOf(state, provider), name, level && effortLabel(level)].filter(Boolean).join(' · ')
+    button.title = [canChooseModel && t('models.pick'), labelOf(state, provider), name, level && effortLabel(level)].filter(Boolean).join(' · ')
     button.setAttribute('aria-label', button.title)
     if (menu.hidden) return
     if (menuState(state, thread) !== signature) populate()

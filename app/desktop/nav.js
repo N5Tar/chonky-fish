@@ -37,7 +37,7 @@ export const MENUS = [
   ['skills', '技能', '鱼鱼学会的技能与经验', 'skills', DESKTOP.routes.skillsPage],
   ['abs', 'ABS 实验台', '内部驱动、行动倾向与时间节律', 'abs', `${DESKTOP.routes.page}?view=abs`],
   ['preferences', '设置', '已加载功能的设置与桌面偏好', 'preferences', DESKTOP.routes.settingsPage],
-  ['models', '模型厂商', 'OpenAI 兼容接口，流式 stream 回复', 'models', ROUTES.modelsPage],
+  ['models', '模型', '设置 → 模型', 'models', ROUTES.modelsPage],
   ['mcp', '外部 MCP', 'Google OAuth 与自定义远程/本地工具', 'mcp', ROUTES.mcpPage],
   ['cua', '桌面操控', 'Cua 驱动状态、权限引导与工具开关', 'cua', ROUTES.cuaPage],
   ['plugins', '插件管理', '管理桌面插件、权限与运行状态', 'plugins', DESKTOP.routes.plugins],
@@ -49,7 +49,7 @@ export const SIDEBAR_GROUPS = [
   { label: '概览', ids: ['home'] },
   { label: '日常陪伴', ids: ['chat', 'wallet', 'settings', 'sense', 'diary', 'social'] },
   { label: '驱动与日程', ids: ['schedule', 'skills', 'abs'] },
-  { label: '系统与接入', ids: ['models', 'mcp', 'cua', 'preferences', 'plugins', 'ui-kit'] },
+  { label: '系统与接入', ids: ['mcp', 'cua', 'plugins', 'ui-kit'] },
 ]
 
 export const MENU_ICONS = {
@@ -69,6 +69,7 @@ export const MENU_ICONS = {
   cua: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2.2"/><path d="M8 20h8M12 16v4"/><path d="m10.5 8 4.8 2.4-2.1.7-.7 2.1Z"/></svg>',
   uikit: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><circle cx="17" cy="17" r="3.5"/></svg>',
   home: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V20h13V9.5"/></svg>',
+  work: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M8 6V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v1M3 12h18M12 11v3"/></svg>',
 }
 
 // 启停选择须重启后生效，页面入口只使用此刻已经加载的贡献。
@@ -83,7 +84,7 @@ export function isViewActive(hostMode, view) {
 
 export function activeMenus(hostMode) {
   const { t } = hostI18n(hostMode)
-  return MENUS.filter(([view]) => isViewActive(hostMode, view)).map(item => {
+  return MENUS.filter(([view]) => view !== 'models' && isViewActive(hostMode, view)).map(item => {
     const [id, title, detail, icon, href] = item
     const key = MENU_I18N_KEY[id]
     if (!key) return item
@@ -92,7 +93,7 @@ export function activeMenus(hostMode) {
 }
 
 export function renderNavItems(activeView, hostMode) {
-  return activeMenus(hostMode).map(([id, title, _detail, _icon, href]) => {
+  return activeMenus(hostMode).filter(([id]) => id !== 'preferences').map(([id, title, _detail, _icon, href]) => {
     const target = href || `${DESKTOP.routes.page}?view=${id}`
     const current = id === activeView ? ' aria-current="page"' : ''
     return `<a class="desktop-nav-pill${id === activeView ? ' is-active' : ''}" href="${target}"${current}>${title}</a>`

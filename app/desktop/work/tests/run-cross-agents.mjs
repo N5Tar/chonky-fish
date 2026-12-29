@@ -118,8 +118,8 @@ async function bridgeFixture(t, agent, { forked = false } = {}) {
   }
   const onAgentEvent = event => {
     hostEvents.push(event)
-    record(event, () => {})
-    group.observe(event, turnId, {})
+    const child = record(event, () => {})
+    group.observe(event, child.id, {})
   }
   const bridge = createAgentBridge({
     agentPath: agent, db, runner, inspect,
@@ -161,6 +161,8 @@ test('FishAgent guide and --help flags are offline and match the bundled skill',
   assert.match(skill, /默认按角色派发，无需用户明说委派/)
   assert.match(skill, /单个已绑定角色.*spawn.*无需先查 .*guide.*models/)
   assert.match(skill, /不要 sleep 或轮询/)
+  assert.match(skill, /运行中追加指令/)
+  assert.match(skill, /steered.*pending.*read/)
   if (process.platform === 'win32') assert.match(shellInstructions(skill), /\$env:CHONKYFISH_AGENT/)
 })
 
@@ -381,6 +383,115 @@ test('agent bridge counts active children across bind groups and rejects the fif
 
   for (const child of f.children) child.resolve({ status: 'cancelled' })
   await delay(0)
+})
+
+test('live send rejects unavailable writers, invalid prompts and unauthorized callers without queuing', async t => {
+  const f = await bridgeFixture(t, fixture(t).agent)
+  const { agentId } = await f.call('spawn', { provider: 'agy', prompt: 'work' })
+  const send = (prompt = 'wrap up') => f.call('send', { agentId, prompt })
+  await assert.rejects(send(), /尚未就绪.*未排队/)
+  f.children[0].onSteerReady(null)
+  await assert.rejects(send(), /不支持实时追加/)
+  const other = await f.call('spawn', { provider: 'codex.lab', prompt: 'other work' })
+  const writes = []
+  const child = f.children[1]
+  child.onSteerReady((id, text) => writes.push(text))
+  const append = prompt => f.call('send', { agentId: other.agentId, prompt })
+  for (const prompt of [' ', '\0', '\ud800', 'x'.repeat(DESKTOP.work.crossAgents.maxPromptChars + 1), '/compact']) {
+    await assert.rejects(append(prompt), /prompt|不支持实时追加/)
+  }
+  f.denied.add('codex.lab')
+  await assert.rejects(append('denied'), /不可用/)
+  f.denied.clear()
+  for (const caller of [{ threadId:'other' }, { subagent:true }]) {
+    f.bridge.bind({ turnId:'next', ...caller }, backgroundGroup(() => {}))
+    await assert.rejects(append('foreign'), /所属主会话/)
+  }
+  assert.deepEqual(writes, [])
+  assert.equal(f.children.length, 2)
+  for (const task of f.children) task.resolve({ status:'completed' })
+  await delay(0)
+})
+
+test('live send preserves order across late and reversed receipts, masks secrets and does not replay failed writes', async t => {
+  const f = await bridgeFixture(t, fixture(t).agent)
+  const { agentId } = await f.call('spawn', { provider:'agy', prompt:'work' })
+  const child = f.children[0]
+  const writes = []
+  child.onSteerReady((id, text) => {
+    writes.push([id, text])
+    if (text === 'reject') child.onEvent({ type:'steerFailed', id })
+    if (text === 'uncertain') throw new Error('transport failure')
+    if (text === 'second') child.onEvent({ type:'steered', id })
+  })
+  const send = prompt => f.call('send', { agentId, prompt })
+  const first = 'first --token do-not-log'
+  assert.equal((await send(first)).status, 'pending')
+  assert.equal((await send('second')).status, 'steered')
+  child.onEvent({ type:'steered', id:writes[0][0] })
+  child.onEvent({ type:'steerFailed', id:writes[0][0] })
+  await assert.rejects(send('reject'), /拒绝.*未送达/)
+  await assert.rejects(send('uncertain'), /未知/)
+  assert.deepEqual(writes.map(([, text]) => text), [first, 'second', 'reject', 'uncertain'])
+  assert.equal(new Set(writes.map(([id]) => id)).size, 4)
+  child.resolve({ status:'completed' })
+  await delay(0)
+  const read = await f.call('read', { agentId })
+  const records = read.messages.filter(m => m.kind === 'steer')
+  assert.doesNotMatch(JSON.stringify(read), /do-not-log/)
+  assert.match(records[0].text, /^first/)
+  assert.equal(records[1].text, 'second')
+  assert.deepEqual(records.map(m => m.status), ['completed', 'completed', 'failed', 'unknown'])
+  assert.equal(f.group.results.length, 1)
+  assert.equal(f.group.results[0].output, 'alpha beta')
+  f.db.prepare('UPDATE agentThread SET nativeSessionId=NULL WHERE childId=?').run(agentId)
+  await send('follow-up')
+  assert.match(f.children[1].handoff, /second/)
+  assert.doesNotMatch(f.children[1].handoff, /reject|uncertain/)
+  f.children[1].resolve({ status:'completed' })
+  await delay(0)
+})
+
+for (const stop of [false, true]) test('live send settles once without a receipt on ' + (stop ? 'stop' : 'completion'), async t => {
+  const f = await bridgeFixture(t, fixture(t).agent)
+  const { agentId } = await f.call('spawn', { provider:'codex.lab', prompt:'work' })
+  const child = f.children[0]
+  const written = Promise.withResolvers()
+  child.onSteerReady(written.resolve)
+  const send = () => f.call('send', { agentId, prompt:'wrap up' })
+  const result = assert.rejects(send(), /未知/)
+  const id = await written.promise
+  if (stop) {
+    await f.call('stop', { agentId })
+    await assert.rejects(send(), /停止/)
+  }
+  child.resolve({ status:stop ? 'cancelled' : 'completed' })
+  await result
+  child.onEvent({ type:'steered', id })
+  const read = await f.call('read', { agentId })
+  assert.equal(read.status, stop ? 'cancelled' : 'completed')
+  assert.deepEqual(read.messages.filter(m => m.kind === 'steer').map(m => m.status), ['unknown'])
+  assert.equal(f.children.length, 1)
+  assert.equal(f.group.results.length, stop ? 0 : 1)
+  assert.equal(f.group.items.size, 0)
+})
+
+test('a partial send frame cannot revive a stopped child after the original turn ends', async t => {
+  const f = await bridgeFixture(t, fixture(t).agent)
+  const { agentId } = await f.call('spawn', { provider:'codex.lab', prompt:'work' })
+  const socket = connectTool(f.bridge.environment.CHONKYFISH_AGENT_SOCKET)
+  await once(socket, 'connect')
+  socket.write('{"command":"send",')
+  await f.call('stop', { agentId })
+  f.children[0].resolve({ status:'cancelled' })
+  await delay(0)
+  f.children[0].onSteerReady(() => assert.fail('stopped writer'))
+  socket.write('"payload":' + JSON.stringify({ agentId, prompt:'too late' }) + '}\n')
+  let response = ''
+  for await (const part of socket) response += part
+  assert.match(JSON.parse(response).error, /子轮次已变化/)
+  assert.equal(f.children.length, 1)
+  assert.equal(f.group.results.length, 0)
 })
 
 test('agent bridge falls back to a fresh child run with handoff when session resume fails before output', async t => {

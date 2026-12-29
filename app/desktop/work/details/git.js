@@ -173,7 +173,7 @@ export function createGit() {
     // contain credentials, so use their names only.
     const diff = await maybe(cwd,'diff',...diffFlags,...(state.head?[state.head]:[]),'--',...files)
     const text = await writeText('commit',files.join('\n')+'\n'+diff)
-    if (!text || text.length>limits.maxCommandChars) reject('未生成提交信息，请检查文本生成器或手动输入。')
+    if (!text || text.length>limits.maxCommandChars) reject('未生成提交信息，请检查「设置 → 模型 → 用途」或手动输入。')
     if ((await status(cwd)).version!==input.version) reject(stale)
     return {text}
   }

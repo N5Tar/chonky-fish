@@ -5,3 +5,7 @@ import { isNativeCommand } from './composer.js'
 export function requiresNewTurn(text) {
   return isNativeCommand(text) || /^\s*\/review(?:\s|$)/.test(text)
 }
+
+export function supportsTextOnly(draft) {
+  return !draft.files.length && !draft.issue && !draft.invalidIssue && !requiresNewTurn(draft.text)
+}

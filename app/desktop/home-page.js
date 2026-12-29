@@ -49,7 +49,6 @@ export function homePageHtml({ notice, avatarSrc, petSrc, hostMode = null }) {
     : `<div class="hero-avatar hero-avatar-fallback" aria-hidden="true">🐟</div>`
   const badgeRoutes = Object.fromEntries(Object.entries({
     abs: ROUTES.abs,
-    models: ROUTES.models,
     mcp: ROUTES.mcp,
     schedule: ROUTES.schedule,
     skills: ROUTES.skills,
@@ -485,9 +484,6 @@ ${renderDesktopWindow({
     if (!node || !mode) return
     node.textContent = L.abs[mode] || mode
     node.className = 'card-badge ' + (mode === 'active' ? 'is-connected' : 'is-ready')
-  }).catch(function () {})
-  if (R.models) fetch(R.models).then(function (r) { return r.json() }).then(function (b) {
-    setBadge('models', Array.isArray(b.providers) ? b.providers.length : 0, L.unconfigured)
   }).catch(function () {})
   if (R.mcp) fetch(R.mcp).then(function (r) { return r.json() }).then(function (b) {
     var servers = Array.isArray(b.servers) ? b.servers.length : 0

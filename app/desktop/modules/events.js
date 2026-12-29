@@ -18,6 +18,7 @@ import { DESKTOP } from '../../../core/contracts/spec.js'
 import { createTurnCollector, toEventEngineEvent } from '../../shared/adapters/event-engine/turn-collector.js'
 import { fetchWithRetry, formatHttpError, readSseRecords } from '../../shared/models/openai-stream.js'
 import { getActiveProvider, readModelsState } from '../../shared/models/store.js'
+import { credentialFilter } from '../providers/algorithms/credential-filter.js'
 import { platform } from '../../shared/platform/index.js'
 import * as persistence from '../../shared/storage/event-engine/sqlite.js'
 
@@ -241,18 +242,18 @@ export function createDesktopTurnBridge({ runtime, engine, resources, getProvide
 }
 
 /** 用当前激活的 OpenAI 兼容模型实现 createExtractor 所需的 llm.stream 接口（兼容 SSE 与 JSON 响应）。 */
-export function createDesktopLlm({ modelsFile, fetchImpl = fetch }) {
+export function createDesktopLlm({ modelsFile, getProvider, fetchImpl = fetch }) {
   return {
     async *stream(request) {
-      const { providers, activeId } = readModelsState(modelsFile)
-      const matched = (request.provider && providers.find(item => item.id === request.provider))
+      const { providers, activeId } = getProvider ? { providers: [] } : readModelsState(modelsFile)
+      const matched = getProvider ? getProvider(request.provider) : (request.provider && providers.find(item => item.id === request.provider))
         || providers.find(item => item.id === activeId)
         || providers[0]
         || null
       if (!matched || !matched.baseUrl) {
         yield {
           type: 'finish',
-          reason: { kind: 'error', failure: { message: '尚未配置模型厂商', code: 'no_model_configured' } },
+          reason: { kind: 'error', failure: { message: '请在设置 → 模型中配置直连 API。', code: 'no_model_configured' } },
         }
         return
       }
@@ -268,8 +269,9 @@ export function createDesktopLlm({ modelsFile, fetchImpl = fetch }) {
       if (typeof request.maxTokens === 'number' && request.maxTokens > 0) body.max_tokens = request.maxTokens
 
       const root = String(matched.baseUrl).replace(/\/$/, '')
+      const credentials = credentialFilter(matched.apiKey)
       const response = await fetchWithRetry(root + '/chat/completions', {
-        method: 'POST',
+        method: 'POST', redirect: 'error',
         headers: {
           'content-type': 'application/json',
           accept: 'text/event-stream, application/json',
@@ -279,7 +281,7 @@ export function createDesktopLlm({ modelsFile, fetchImpl = fetch }) {
       }, { fetchImpl, signal: request.signal })
       if (!response.ok) {
         const detail = await response.text().catch(() => '')
-        const error = new Error(formatHttpError(response.status, detail))
+        const error = new Error(formatHttpError(response.status, credentials.redact(detail)))
         error.code = `http_${response.status}`
         throw error
       }
@@ -288,6 +290,7 @@ export function createDesktopLlm({ modelsFile, fetchImpl = fetch }) {
       if (contentType.includes('application/json')) {
         const payload = await response.json()
         const text = payload?.choices?.[0]?.message?.content ?? ''
+        credentials.check(text)
         if (typeof text === 'string' && text) yield { type: 'text-delta', text }
         if (payload?.usage) yield { type: 'usage', usage: payload.usage }
         yield { type: 'finish', reason: { kind: 'stop' } }
@@ -297,10 +300,13 @@ export function createDesktopLlm({ modelsFile, fetchImpl = fetch }) {
       for await (const record of readSseRecords(response.body)) {
         const delta = record?.choices?.[0]?.delta
         if (typeof delta?.content === 'string' && delta.content) {
-          yield { type: 'text-delta', text: delta.content }
+          const text = credentials.write(delta.content)
+          if (text) yield { type: 'text-delta', text }
         }
         if (record?.usage) yield { type: 'usage', usage: record.usage }
       }
+      const tail = credentials.finish()
+      if (tail) yield { type: 'text-delta', text: tail }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
   }
@@ -351,7 +357,7 @@ export async function install(runtime, context = {}) {
     },
   })
 
-  const activeProvider = () => context.isActive?.('connections.models') === false ? null : getActiveProvider(resources.paths.models)
+  const activeProvider = context.getProvider || (() => context.isActive?.('connections.models') === false ? null : getActiveProvider(resources.paths.models))
   const bridge = createDesktopTurnBridge({
     runtime,
     engine,
@@ -360,7 +366,7 @@ export async function install(runtime, context = {}) {
   })
 
   const extractor = createExtractor({
-    llm: createDesktopLlm({ modelsFile: resources.paths.models, fetchImpl }),
+    llm: createDesktopLlm({ modelsFile: resources.paths.models, getProvider: context.getProvider, fetchImpl }),
     resolveModel: modelId => {
       const active = activeProvider()
       const fallback = active ? { provider: active.id, model: active.model } : { provider: '', model: '' }

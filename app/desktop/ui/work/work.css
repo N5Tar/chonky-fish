@@ -73,24 +73,28 @@ h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
   --msg-avatar-size: 36px; --msg-avatar-gap: 10px;
   --msg-avatar-top: -4px; --msg-user-avatar-top: 0px;
 }
-.message.turn-fold > .msg-avatar { display: none; }
-.message.turn-fold.has-avatar { margin: 0 0 10px; padding-bottom: 0; border-bottom: 0; }
-.message.turn-fold.has-avatar > .msg-avatar { display: grid; margin-top: 0; }
-.message.turn-fold.has-avatar + .message.has-avatar.is-continued { margin-top: 0; }
-.message.turn-fold.has-avatar > .turn-fold-main {
+:is(.message.turn-fold, .message.work-timer) > .msg-avatar { display: none; }
+:is(.message.turn-fold, .message.work-timer).has-avatar { margin: 0 0 10px; padding: 0; border-bottom: 0; }
+:is(.message.turn-fold, .message.work-timer).has-avatar > .msg-avatar { display: grid; margin-top: 0; }
+:is(.message.turn-fold, .message.work-timer).has-avatar + .message.has-avatar.is-continued { margin-top: 0; }
+.message.turn-fold.has-avatar > .turn-fold-main,
+.message.work-timer.has-avatar > .work-timer-main {
   flex: 1 1 0; min-width: 0; display: flex; align-items: flex-start;
   padding: var(--turn-fold-pad-top, 4px) 0 var(--turn-fold-pad-bottom, 6px);
   border-bottom: 1px solid var(--cf-ring);
 }
+.message.work-timer.has-avatar > .work-timer-main { padding-bottom: 8px; }
+.work-timer-text { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .turn-fold-toggle { max-width: 100%; text-align: left; }
-/* 主时间线 turn-fold 在宽/窄布局下的补充规则；通用消息与头像布局在 conversation/message.css。 */
-#messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar { display: block; }
-#messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar > .turn-fold-main { width: 100%; }
-#messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar > .msg-avatar { margin-top: 0; }
-#messages:not([data-avatar-layout="outside"]) > .message.turn-fold.has-avatar {
+/* 主时间线 turn-fold / work-timer 在宽/窄布局下的补充规则；通用消息与头像布局在 conversation/message.css。 */
+#messages[data-avatar-layout="outside"] > :is(.message.turn-fold, .message.work-timer).has-avatar { display: block; }
+#messages[data-avatar-layout="outside"] > .message.turn-fold.has-avatar > .turn-fold-main,
+#messages[data-avatar-layout="outside"] > .message.work-timer.has-avatar > .work-timer-main { width: 100%; }
+#messages[data-avatar-layout="outside"] > :is(.message.turn-fold, .message.work-timer).has-avatar > .msg-avatar { margin-top: 0; }
+#messages:not([data-avatar-layout="outside"]) > :is(.message.turn-fold, .message.work-timer).has-avatar {
   display: flex; flex-direction: row; align-items: flex-start; gap: var(--msg-avatar-gap);
 }
-#messages:not([data-avatar-layout="outside"]) > .message.turn-fold.has-avatar > .msg-avatar {
+#messages:not([data-avatar-layout="outside"]) > :is(.message.turn-fold, .message.work-timer).has-avatar > .msg-avatar {
   display: grid; margin-top: 0;
 }
 .message pre { margin: 6px 0; padding: 10px 14px; max-height: 46vh; overflow: auto; background: var(--cf-surface-subtle); font: 12.5px/1.7 var(--cf-mono); tab-size: 4; border-radius: var(--cf-radius-sm); }
@@ -234,11 +238,16 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
   #sidebar { width: 262px; }
 }
 @media (max-width: 720px) {
-  #sidebar { display: none; }
+  #sidebar { width: var(--cf-rail-w); overflow: visible; }
+  #sidebar > .sidebar-pane { display: none; }
   #quickNew { display: flex; }
   #menu, body.show-nav #scrim { display: flex; }
-  body.show-nav #scrim { position: absolute; inset: 0; background: rgba(16, 32, 57, .28); z-index: 1; border: none; }
-  body.show-nav #sidebar.cf-sidebar { position: absolute; inset: 0 auto 0 0; display: flex; width: min(300px, 88vw); background: var(--cf-bg-canvas); }
+  body.show-nav #scrim { position: absolute; inset: 0 0 0 var(--cf-rail-w); background: rgba(16, 32, 57, .28); z-index: 59; border: none; }
+  body.show-nav #sidebar > .sidebar-pane {
+    position: absolute; inset: 0 auto 0 var(--cf-rail-w); display: flex;
+    width: min(256px, calc(88vw - var(--cf-rail-w))); background: var(--cf-bg-canvas);
+    box-shadow: var(--cf-shadow-floating); z-index: 60;
+  }
   #messages, #threadNow, .composer { --gutter: 16px; }
   #messages, #agentFeed {
     --msg-avatar-size: 33px; --msg-avatar-gap: 10px;
@@ -280,3 +289,18 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
 .follow-up span { flex: 1; }
 .follow-up .tool-icon { flex: none; width: 24px; height: 24px; }
 .follow-up .tool-icon svg { width: 15px; height: 15px; }
+
+/* Settings overlay mode: floats #workSettings directly over Companion without switching or losing scroll/layout. */
+html[data-settings-overlay="true"],
+html[data-settings-overlay="true"] body {
+  background: transparent !important;
+}
+html[data-settings-overlay="true"]::before,
+html[data-settings-overlay="true"]::after {
+  display: none !important;
+}
+html[data-settings-overlay="true"] .workspace,
+html[data-settings-overlay="true"] #quotaBar {
+  visibility: hidden !important;
+  pointer-events: none !important;
+}

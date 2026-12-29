@@ -87,13 +87,9 @@
   window.receiveWork({ type: 'update', state: structuredClone(state) })
   marker.click()
   check(get('title').textContent === thread.title && !get('messages').querySelector('.timeline-divider'), 'open original in place')
-  check(get('replyBanner').hidden && window.calls[0]?.threadId === child.id, 'quote stays in the fork')
-  child.draft = window.calls[0].draft
-  const pending = window.calls.shift()
-  state.revision++
-  window.receiveWork({ requestId: pending.requestId, ok: true, state: structuredClone(state) })
+  check(get('replyBanner').hidden && !window.calls.length, 'quote does not leak or save draft on switch')
   select(child.title)
-  check(!get('replyBanner').hidden && get('replySource').textContent.startsWith('检查 main'), 'restore quote')
+  check(get('replyBanner').hidden && editor.value === '', 'no auto-restored reply draft on return')
   const paged = { ...thread, id: 'paged', title: '长会话', messages: thread.messages.slice(6), historyTruncated: true }
   state.threads = [paged]
   state.revision++

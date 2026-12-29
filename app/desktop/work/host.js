@@ -7,6 +7,8 @@ import { DESKTOP, HOME_DIR } from '../../../core/contracts/spec.js'
 import { desktopDataDirectory, detectSharedHostMode, resolveDefaultDshHome } from '../host-lock.js'
 import { createResources } from '../../shared/resources/index.js'
 import { setGitProgramResolver } from './git-worktrees.js'
+import { modelPlugin } from '../providers/manifest.js'
+import { packCatalogs } from '../providers/algorithms/catalog-wire.js'
 import { workRunner } from './runner.js'
 import { createPluginGrantReader } from '../plugin-host.js'
 import { workAutomation, workCua, workDetails, workHandoff, workHandoffReport, workIssues, workMemories, workMcp, workPlugins, workWindow } from './manifest.js'
@@ -20,7 +22,8 @@ const decoder = new TextDecoder('utf-8', { fatal: true })
 export async function serveWorkspace(input, output, workspace, browser) {
   let pieces = [], length = 0, queued, queuedReports = []
   function write(value) {
-    const data = JSON.stringify(value)
+    let data = JSON.stringify(value)
+    if (Buffer.byteLength(data) > DESKTOP.work.maxRequestBytes) data = JSON.stringify(packCatalogs(value))
     if (Buffer.byteLength(data) > DESKTOP.work.maxResponseBytes || value.type === 'disconnected') {
       input.destroy(new Error('WORK_PIPE_OVERFLOW'))
       return false
@@ -118,13 +121,13 @@ export async function startWorkHost(platform = {}) {
   const mode = detectSharedHostMode({ dshRunning: false, homeRoot })
   const directory = desktopDataDirectory(mode)
   const activated = new Set((process.env.CHONKYFISH_WORK_PLUGINS || '').split(','))
-  const enabled = createPluginGrantReader(directory, platform.plugins ?? workPlugins, activated)
+  const enabled = createPluginGrantReader(directory, [...(platform.plugins ?? workPlugins), modelPlugin], activated)
   if (!enabled(workWindow)) throw new Error()
   const browser = enabled(workAutomation)
     ? (await import('./browser.js')).browserBroker(request => process.stdout.write(JSON.stringify(request) + '\n'),
       id => process.stdout.write(JSON.stringify({ type: 'browserCancel', id }) + '\n'))
     : null
-  const sharedResources = (enabled(workMcp) || enabled(workCua))
+  const sharedResources = (enabled(workMcp) || enabled(workCua) || enabled(modelPlugin))
     ? createResources({ env: {}, homeRoot: mode.homeRoot }).paths
     : null
   const mcpFile = enabled(workMcp) ? sharedResources.mcp : null
@@ -162,6 +165,7 @@ export async function startWorkHost(platform = {}) {
       handoffEnabled: () => !muted && enabled(workWindow) && enabled(workHandoff),
       reportEnabled: () => !muted && enabled(workWindow) && enabled(workHandoff) && enabled(workHandoffReport),
       directory, runner, quick, storage,
+      modelsFile: sharedResources?.models, modelsEnabled: () => enabled(workWindow) && enabled(modelPlugin),
       protectedRoots: [
         join(mode.homeRoot, HOME_DIR), join(resolve(resolveDefaultDshHome()), HOME_DIR),
         join(homedir(), ...DESKTOP.sharedDataDir),

@@ -1,9 +1,10 @@
 /** 唯一的桌面内置目录。仅加载随应用审查的工厂，不执行数据目录里的脚本。 */
 import { join } from 'node:path'
 import { DESKTOP } from '../../../core/contracts/spec.js'
-import { getActiveProvider } from '../../shared/models/store.js'
+import { installModelConnections } from '../providers/http.js'
+import { modelPlugin } from '../providers/manifest.js'
 import { createPiHost } from '../pi-host.js'
-import { createCompanionCodex } from '../companion/codex.js'
+import { companionCodexPool } from '../companion/codex.js'
 import { buildCompanionPrompt } from '../companion/prompt.js'
 import { createFishRuntime } from '../fish-runtime.js'
 import { turnWorkHandoff } from '../chat-work.js'
@@ -104,7 +105,7 @@ function plugin(id, title, permissions, install, options = {}) {
       const ports = {
         runtime, ctx, route, peer, ...context, context, track, ready, signal: host.signal, notice: runtime.notice,
         ...(entry.id === 'desktop.preferences' && { desktopDir: host.desktopDir, onPreferenceChange: host.onPreferenceChange }),
-        ...(entry.id === 'companion.pi' && { desktopDir: host.desktopDir }),
+        ...(['connections.models', 'companion.pi'].includes(entry.id) && { desktopDir: host.desktopDir }),
         ...(entry.id === 'companion.memory' && {
           episodeMemory: host.episodeMemory,
           createEpisodes: () => createEpisodeMemory({
@@ -163,7 +164,8 @@ async function chatPlugin({ runtime, logger, notice, peer, desktopDir, hostMode,
     desktopName: hostMode?.shell?.name,
     sessionFile: join(desktopDir, DESKTOP.files.session),
     getProvider: () => peer('connections.models')?.getProvider(),
-    getCodex: () => peer('companion.codex'),
+    getCodex: target => peer('connections.models')?.selectedAdapter(target),
+    lockSelection: (executor, selection) => peer('connections.models')?.lock(executor, selection),
     assemblePrompt: ({ tools, residentText, hostContext, workInstructions }) => buildCompanionPrompt({
       personaContext: peer('companion.persona'),
       tools,
@@ -188,8 +190,8 @@ const native = (key, requires = []) => ({ native: key, requires, local: true })
 const page = key => ({ page: key, views: [key] })
 
 export const desktopPlugins = [
-  plugin('desktop.plugins', '插件管理', ['routes', 'plugins.manage'], ({ runtime }) => {
-    installUiAssets(runtime)
+  plugin('desktop.plugins', '插件管理', ['routes', 'plugins.manage'], ({ runtime, context }) => {
+    installUiAssets(runtime, context)
   }, { ...page('plugins'), ...native('plugins'), required: true, recovery: true }),
   plugin('desktop.appearance', '外观与皮肤', [], null, {
     ...native('appearance', ['desktop.plugins']), defaultWith: 'desktop.plugins',
@@ -202,10 +204,8 @@ export const desktopPlugins = [
   plugin('desktop.config', '系统设置', ['routes', 'config.write'], ({ runtime, context, peer }) =>
     installConfig(runtime, { ...context, onMemoryPause: () => peer('companion.memory')?.pause?.() }),
     { ...page('preferences'), notify: ['companion.memory'] }),
-  plugin('connections.models', '模型厂商', ['routes', 'models.manage', 'network'], ports => {
-    connectionPlugin({ ...ports, kind: 'models' })
-    return { getProvider: () => getActiveProvider(ports.resources.paths.models) }
-  }, { views: ['models'] }),
+  plugin(modelPlugin.id, '模型', modelPlugin.permissions, installModelConnections,
+    { views: ['models'], optional: ['companion.codex'] }),
   plugin('connections.mcp', 'MCP 服务', ['routes', 'mcp.manage', 'network', 'process'], ports =>
     connectionPlugin({ ...ports, kind: 'mcp', onChange: scope => ports.peer('companion.mcp-tools')?.changed?.(scope) }),
     { views: ['mcp'], notify: ['companion.mcp-tools'] }),
@@ -218,7 +218,7 @@ export const desktopPlugins = [
   plugin('companion.pi', 'Pi 全权限兼容驱动', ['full-access', 'process'], ({ peer, desktopDir }) =>
     createPiHost({ sessionDir: join(desktopDir, DESKTOP.files.piSessions), personaContext: peer('companion.persona') }),
     { requires: ['companion.persona', 'connections.models'], writeOnly: true, defaultEnabled: false }),
-  plugin('companion.codex', '桌宠 Codex CLI', ['process', 'network', 'models.use'], () => createCompanionCodex(),
+  plugin('companion.codex', '桌宠 Codex CLI', ['process', 'network', 'models.use'], () => companionCodexPool(),
     { requires: ['connections.models'], writeOnly: true, defaultEnabled: false }),
   plugin('companion.chat', '悄悄话', ['routes', 'session.write', 'models.use'], chatPlugin,
     { requires: ['companion.persona'], optional: ['connections.models', 'companion.codex'], views: ['chat'] }),
@@ -256,7 +256,7 @@ export const desktopPlugins = [
   plugin('companion.voice', '语音', ['routes', 'events', 'chat.read', 'chat.send', 'microphone', 'network'],
     ({ runtime, context, ready, ctx }) => installVoice(runtime, { ...context, ctx, ready }), { requires: chat }),
   plugin('companion.tasks', '陪伴任务', ['tools', 'tools.inspect', 'tools.execute', 'events', 'chat.read', 'chat.deliver', 'models.use'],
-    feature(installTasks), { requires: [...chat, 'connections.models'], writeOnly: true }),
+    ({ runtime, context, peer }) => installTasks(runtime, { ...context, getProvider: () => peer('connections.models')?.getProvider() }), { requires: [...chat, 'connections.models'], writeOnly: true }),
   ...workPlugins.map(entry => plugin(entry.id, entry.title, entry.permissions, null,
     { ...native(entry.native, entry.requires), ...entry, activation: 'window' })),
   plugin('pet.avatar', '桌面大肥鱼', ['native.avatar'], null, native('avatar')),

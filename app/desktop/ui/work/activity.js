@@ -82,14 +82,20 @@ export function compactionRow() {
 
 export function workingRow() {
   const row = element('div', '', 'message work-timer')
+  const avatarSlot = element('span', '', 'msg-avatar')
+  avatarSlot.setAttribute('aria-hidden', 'true')
+  const main = element('div', '', 'work-timer-main')
+  const label = element('span', '', 'work-timer-text')
   row.setAttribute('role', 'timer')
+  main.append(label)
+  row.append(avatarSlot, main)
   let timer
   const dispose = () => clearTimeout(timer)
-  return { row, dispose, update({ startedAt, text }) {
+  return { row, avatarSlot, dispose, update({ startedAt, text }) {
     dispose()
     function tick() {
       const value = workingTime(startedAt, Date.now())
-      row.textContent = text || value.text
+      label.textContent = text || value.text
       if (!text && value.next) timer = setTimeout(tick, value.next)
     }
     tick()

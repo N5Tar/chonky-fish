@@ -113,6 +113,14 @@ static BOOL ValidProviderID(id value) {
         [value rangeOfString:@"\\A[a-z0-9_-]+(?:\\.[a-zA-Z0-9_-]+)?\\z" options:NSRegularExpressionSearch].location == 0;
 }
 
+static BOOL ValidAPIProviderID(id value) {
+    return [value isKindOfClass:NSString.class] && [value hasPrefix:@"api."] && ValidWorkUUID([value substringFromIndex:4]);
+}
+
+static BOOL ValidConversationID(id value) {
+    return ValidProviderID(value) || ValidAPIProviderID(value);
+}
+
 // Project access still uses the native chooser. The host verifies CLI signatures.
 static BOOL ValidIssueMessage(NSDictionary *body) {
     NSDictionary *input = body[@"input"];
@@ -191,7 +199,7 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
             days.doubleValue == days.intValue;
     }
     if ([type isEqual:@"createThread"]) return body.count == 4 && ValidIdentifier(body[@"projectId"]) &&
-        ValidProviderID(body[@"provider"]);
+        ValidConversationID(body[@"provider"]);
     if ([type isEqual:@"setFollowUpMode"]) return body.count == 3 && [@[@"steer",@"queue"] containsObject:body[@"mode"]];
     if ([type isEqual:@"setNotice"]) return body.count == 3 && [@[@"off",@"attention",@"all"] containsObject:body[@"level"]];
     if ([type isEqual:@"setLocale"]) return body.count == 3 && [@[@"system",@"zh-CN",@"en"] containsObject:body[@"locale"]];
@@ -213,17 +221,24 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
     if ([type isEqual:@"forkThread"] || [type isEqual:@"correctMessage"]) return body.count == 4 && ValidWorkUUID(body[@"threadId"]) && ValidWorkUUID(body[@"messageId"]);
     if ([type isEqual:@"stepOutput"] || [type isEqual:@"agentThread"]) return body.count == 4 && ValidWorkUUID(body[@"messageId"]);
     if ([type isEqual:@"saveSessionDraft"] || [type isEqual:@"saveDraft"]) {
-        if (!ValidDraft(body[@"draft"]) || (body[@"model"] && !ValidModelID(body[@"model"]))) return NO;
+        id model = body[@"model"];
+        if (!ValidDraft(body[@"draft"])) return NO;
+        if (model && ValidAPIProviderID(body[@"provider"])) {
+            if (![model isKindOfClass:NSString.class] || [model length] > CHONKYFISH_WORK_API_MODEL_LENGTH ||
+                [model rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound ||
+                [model rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return NO;
+        } else if (model && !ValidModelID(model)) return NO;
+        if (body[@"modelGeneration"] && ![body[@"modelGeneration"] isEqual:@""] && !ValidWorkUUID(body[@"modelGeneration"])) return NO;
         id effort = body[@"effort"];
         if (effort && (![effort isKindOfClass:NSString.class] || [effort length] > CHONKYFISH_WORK_MAX_REQUEST_ID ||
             ([effort length] && [effort rangeOfString:@"\\A[a-z][a-z0-9_-]*\\z" options:NSRegularExpressionSearch].location != 0))) return NO;
         id permission = body[@"agyPermission"];
         if (permission && ![@[@"full", @"ask"] containsObject:permission]) return NO;
-        NSUInteger fields = 4 + (body[@"model"] != nil) + (effort != nil) + (permission != nil);
+        NSUInteger fields = 4 + (body[@"modelGeneration"] != nil) + (body[@"model"] != nil) + (effort != nil) + (permission != nil);
         if ([type isEqual:@"saveSessionDraft"]) return body.count == fields + 2 && ValidWorkUUID(body[@"threadId"]) &&
-            ValidWorkUUID(body[@"projectId"]) && ValidProviderID(body[@"provider"]);
+            ValidWorkUUID(body[@"projectId"]) && ValidConversationID(body[@"provider"]);
         if (body[@"provider"]) return body.count == fields + 1 && body[@"model"] &&
-            ValidProviderID(body[@"provider"]);
+            ValidConversationID(body[@"provider"]);
         return body.count == fields;
     }
     if ([type isEqual:@"startTurn"]) {
@@ -305,6 +320,9 @@ static BOOL ConfirmWorktreeCleanup(NSArray<NSString *> *paths) {
 @property(nonatomic) BOOL initialLoad;
 @property(nonatomic) BOOL quitting;
 @property(nonatomic) BOOL disconnected;
+@property(nonatomic) BOOL settingsOverlay;
+@property(nonatomic) BOOL pickingMigration;
+@property(nonatomic, copy) NSString *pendingOverlaySection;
 @property(nonatomic, copy) NSNumber *revision;
 @property(nonatomic, copy) NSArray<NSDictionary *> *projects;
 @property(nonatomic, copy) NSArray<NSDictionary *> *threads;
@@ -374,6 +392,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     if ([plugins isPluginActive:@CHONKYFISH_PLUGIN_WORK_CUA]) {
         [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"workCua"];
     }
+    [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"workCompanionSettings"];
     if ([plugins isPluginActive:@CHONKYFISH_PLUGIN_WORK_ATTACHMENTS]) {
         _attachments = [WorkComposer new];
         [config.userContentController addScriptMessageHandlerWithReply:self contentWorld:WKContentWorld.pageWorld name:@"workAttachments"];
@@ -549,7 +568,54 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 }
 
 - (void)show {
+    [self closeSettingsOverlay];
     PetShowPanelPage(_web, YES);
+}
+
+- (BOOL)isOverlayVisible {
+    return _settingsOverlay && _web.superview != nil && _web.superview == _window.contentView;
+}
+
+- (void)presentOverlayWithSection:(NSString *)section {
+    if (!WorkEnabled() || _quitting || !_window || !_window.contentView || _window.contentView == _web) return;
+    if (_web.loading || _initialLoad || ![_web.URL isEqual:_document]) {
+        _pendingOverlaySection = section ?: @"";
+        return;
+    }
+    _pendingOverlaySection = nil;
+    _settingsOverlay = YES;
+    [_web setHidden:YES];
+    [_web setValue:@NO forKey:@"drawsBackground"];
+    _web.frame = _window.contentView.bounds;
+    _web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    if (_web.superview != _window.contentView) [_window.contentView addSubview:_web];
+    [PanelAppearance setOverlayWebView:_web];
+    __weak typeof(self) weakSelf = self;
+    [_web callAsyncJavaScript:@"globalThis.openWorkSettingsOverlay?.(section || undefined)"
+        arguments:@{@"section": section ?: @""} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id result, NSError *error) {
+            (void)result; (void)error;
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf || !strongSelf.settingsOverlay || strongSelf.quitting ||
+                strongSelf.web.superview != strongSelf.window.contentView || strongSelf.window.contentView == strongSelf.web) return;
+            [strongSelf.web setHidden:NO];
+            [strongSelf.window makeFirstResponder:strongSelf.web];
+        }];
+}
+
+- (void)closeSettingsOverlay {
+    BOOL hadOverlay = _settingsOverlay || (_web.superview != nil && _window.contentView != _web);
+    _settingsOverlay = NO;
+    _pendingOverlaySection = nil;
+    [PanelAppearance setOverlayWebView:nil];
+    if (_web.superview && _window.contentView != _web) [_web removeFromSuperview];
+    [_web setHidden:NO];
+    [_web setValue:@YES forKey:@"drawsBackground"];
+    if (hadOverlay) {
+        [_web callAsyncJavaScript:@"globalThis.closeWorkSettingsOverlay?.()"
+            arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+        PetRestoreCompanionSettingsFocus();
+    }
 }
 
 - (void)onLocaleChanged:(NSNotification *)note {
@@ -565,8 +631,10 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     _window.delegate = nil;
     [_browser reset];
     [_terminals reset];
-    for (NSString *name in @[@"workMcp", @"workCua", @"workCodexAppIcon", @"workTerminal", @"workTabMenu", @"workThreadMenu", @"workFiles", @"workBrowser", @"workAutomation", @"workQuickDecision", @"workAttachments", @"workDictation", @"workDetails"])
+    for (NSString *name in @[@"workMcp", @"workCua", @"workCompanionSettings", @"workCodexAppIcon", @"workTerminal", @"workTabMenu", @"workThreadMenu", @"workFiles", @"workBrowser", @"workAutomation", @"workQuickDecision", @"workAttachments", @"workDictation", @"workDetails"])
         [_web.configuration.userContentController removeScriptMessageHandlerForName:name];
+    [PanelAppearance setOverlayWebView:nil];
+    if (_web.superview && _window.contentView != _web) [_web removeFromSuperview];
     for (void (^pendingReply)(id, NSString *) in _quickReplies.allValues) pendingReply(nil, @"工作台已关闭。");
     [_quickReplies removeAllObjects];
     [_visuals reset];
@@ -595,7 +663,14 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
-    if (webView == _web) [PanelWelcome clearPreStageForWindow:_window];
+    if (webView == _web) {
+        [PanelWelcome clearPreStageForWindow:_window];
+        if (_pendingOverlaySection != nil) {
+            NSString *section = _pendingOverlaySection;
+            _pendingOverlaySection = nil;
+            [self presentOverlayWithSection:section];
+        }
+    }
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -904,6 +979,309 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     [_host send:command];
 }
 
+- (void)companionHttpRequest:(NSArray *)route input:(id)input expectedRevision:(NSString *)revision reply:(void (^)(id, NSString *))reply {
+    NSInteger port = PetHostProcess.shared.currentPort;
+    if (!route || !port) {
+        reply(@{@"ok": @NO, @"status": @0, @"error": @"陪伴服务暂不可用"}, nil);
+        return;
+    }
+    NSString *method = route[0];
+    NSString *path = route[1];
+    NSString *url = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@", (long)port, path];
+    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    request.HTTPMethod = method;
+    request.timeoutInterval = CHONKYFISH_MCP_SETTINGS_TIMEOUT;
+    if (revision.length == 64) {
+        NSCharacterSet *nonHex = [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet;
+        if ([revision rangeOfCharacterFromSet:nonHex].location == NSNotFound) {
+            [request setValue:revision forHTTPHeaderField:@"x-config-revision"];
+        }
+    }
+    if (![method isEqual:@"GET"] && ![method isEqual:@"HEAD"]) {
+        id payload = input ?: @{};
+        if (![NSJSONSerialization isValidJSONObject:payload]) {
+            reply(@{@"ok": @NO, @"status": @400, @"error": @"无效的设置请求"}, nil);
+            return;
+        }
+        NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+        if (!data || data.length > CHONKYFISH_WORK_MAX_REQUEST_BYTES) {
+            reply(@{@"ok": @NO, @"status": @413, @"error": @"设置数据过大"}, nil);
+            return;
+        }
+        request.HTTPBody = data;
+        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    }
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        id result = !error && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (port != PetHostProcess.shared.currentPort) {
+                reply(@{@"ok": @NO, @"status": @0, @"error": @"陪伴服务已变化"}, nil);
+                return;
+            }
+            BOOL ok = !error && status >= 200 && status < 300;
+            reply(@{@"ok": @(ok), @"status": @(status), @"data": [result isKindOfClass:NSDictionary.class] ? result : NSNull.null}, nil);
+        });
+    }] resume];
+}
+
+- (void)companionSettingsMeta:(void (^)(id, NSString *))reply {
+    PetHostProcess *host = PetHostProcess.shared;
+    BOOL readOnly = host.isCompanionReadOnly;
+    NSDictionary *active = @{
+        @"state": @([host isPluginActive:@"companion.state"]),
+        @"preferences": @([host isPluginActive:@CHONKYFISH_PLUGIN_PREFERENCES]),
+        @"proactive": @([host isPluginActive:@"companion.proactive"]),
+        @"eventEngine": @([host isPluginActive:@"companion.events"]),
+        @"diary": @([host isPluginActive:@"companion.diary"]),
+        @"skills": @([host isPluginActive:@"companion.skills"]),
+        @"perception": @([host isPluginActive:@"companion.perception"]),
+        @"memory": @([host isPluginActive:@"companion.memory"]),
+        @"voice": @([host isPluginActive:@"companion.voice"]),
+        @"schedule": @([host isPluginActive:@"companion.schedule"]),
+        @"migration": @([host isPluginActive:@"desktop.migration"]),
+        @"migrationBlocked": @(readOnly),
+        @"mcp": @([host isPluginActive:@"connections.mcp"]),
+        @"cua": @([host isPluginActive:@"connections.cua"]),
+    };
+    NSInteger port = host.currentPort;
+    if (!port || ![host isPluginActive:@"companion.state"]) {
+        reply(@{@"ok": @YES, @"readOnly": @(readOnly), @"petName": @"", @"active": active}, nil);
+        return;
+    }
+    NSString *url = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@", (long)port, @CHONKYFISH_ROUTE_STATE];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+    req.timeoutInterval = 3.0;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        // Strictly extract only the display name; never forward balance, ledger, persona prompt or paths.
+        NSString *safeName = @"";
+        id json = !error && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+        id rawName = [json isKindOfClass:NSDictionary.class] && [json[@"state"] isKindOfClass:NSDictionary.class] ? json[@"state"][@"name"] : nil;
+        if ([rawName isKindOfClass:NSString.class]) {
+            NSString *cleaned = [[rawName componentsSeparatedByCharactersInSet:NSCharacterSet.controlCharacterSet] componentsJoinedByString:@""];
+            cleaned = [cleaned stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (cleaned.length > 32) cleaned = [cleaned substringToIndex:32];
+            safeName = cleaned;
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            reply(@{@"ok": @YES, @"readOnly": @(readOnly), @"petName": safeName, @"active": active}, nil);
+        });
+    }] resume];
+}
+
+- (void)companionSettingsRequest:(NSDictionary *)body reply:(void (^)(id, NSString *))reply {
+    NSString *action = body[@"action"];
+    if ([action isEqual:@"closeOverlay"]) {
+        [self closeSettingsOverlay];
+        reply(@{@"ok": @YES}, nil);
+        return;
+    }
+    if ([action isEqual:@"meta"]) {
+        [self companionSettingsMeta:reply];
+        return;
+    }
+    if ([action isEqual:@"http"]) {
+        NSString *op = body[@"op"];
+        NSDictionary *routes = CHONKYFISH_COMPANION_SETTINGS_ROUTES;
+        NSArray *route = [op isKindOfClass:NSString.class] ? routes[op] : nil;
+        if (!route) { reply(@{@"ok": @NO, @"status": @400, @"error": @"无效的陪伴设置请求"}, nil); return; }
+        NSString *rev = [body[@"expectedRevision"] isKindOfClass:NSString.class] ? body[@"expectedRevision"] : nil;
+        [self companionHttpRequest:route input:body[@"input"] expectedRevision:rev reply:reply];
+        return;
+    }
+    if ([action isEqual:@"mcp"] || [action isEqual:@"cua"]) {
+        BOOL isMcp = [action isEqual:@"mcp"];
+        if (![PetHostProcess.shared isPluginActive:isMcp ? @"connections.mcp" : @"connections.cua"]) {
+            reply(nil, isMcp ? @"陪伴 MCP 插件未启用" : @"陪伴桌面操控插件未启用");
+            return;
+        }
+        NSDictionary *routes = isMcp ? CHONKYFISH_COMPANION_MCP_ROUTES : CHONKYFISH_COMPANION_CUA_ROUTES;
+        NSString *op = body[@"op"];
+        NSArray *route = [op isKindOfClass:NSString.class] ? routes[op] : nil;
+        if (!route || ![body[@"input"] isKindOfClass:NSDictionary.class]) {
+            reply(nil, isMcp ? @"无效的 MCP 设置请求" : @"无效的桌面操控设置请求");
+            return;
+        }
+        [self companionHttpRequest:route input:body[@"input"] expectedRevision:nil reply:^(id wrapped, NSString *err) {
+            if (err) { reply(nil, err); return; }
+            id payload = [wrapped isKindOfClass:NSDictionary.class] ? wrapped[@"data"] : nil;
+            if ([payload isKindOfClass:NSDictionary.class]) reply(payload, nil);
+            else reply(nil, isMcp ? @"MCP 服务管理暂不可用" : @"桌面操控服务管理暂不可用");
+        }];
+        return;
+    }
+    if ([action isEqual:@"voiceSynthesize"]) {
+        PetHostProcess *host = PetHostProcess.shared;
+        NSInteger port = host.currentPort;
+        if (host.isCompanionReadOnly || ![host isPluginActive:@"companion.voice"] || !port) {
+            reply(@{@"ok": @NO, @"status": @403, @"error": host.isCompanionReadOnly ? @"只读模式下已停用试听。" : @"语音插件未启用。"}, nil);
+            return;
+        }
+        NSDictionary *input = [body[@"input"] isKindOfClass:NSDictionary.class] ? body[@"input"] : nil;
+        if (!input || ![input[@"action"] isEqual:@"synthesize"] || ![NSJSONSerialization isValidJSONObject:input]) {
+            reply(@{@"ok": @NO, @"status": @400, @"error": @"无效的试听请求。"}, nil);
+            return;
+        }
+        NSData *payload = [NSJSONSerialization dataWithJSONObject:input options:0 error:nil];
+        if (!payload || payload.length > CHONKYFISH_WORK_MAX_REQUEST_BYTES) {
+            reply(@{@"ok": @NO, @"status": @413, @"error": @"试听请求过大。"}, nil);
+            return;
+        }
+        NSString *url = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@", (long)port, @CHONKYFISH_ROUTE_VOICE_PREVIEW];
+        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+        req.HTTPMethod = @"POST";
+        req.timeoutInterval = 30.0;
+        req.HTTPBody = payload;
+        [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+        [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+            NSString *contentType = [resp isKindOfClass:NSHTTPURLResponse.class] ? ([(NSHTTPURLResponse *)resp allHeaderFields][@"Content-Type"] ?: @"") : @"";
+            if (err || status < 200 || status >= 300 || ![contentType.lowercaseString containsString:@"text/event-stream"]) {
+                id json = !err && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (port != PetHostProcess.shared.currentPort) {
+                        reply(@{@"ok": @NO, @"status": @0, @"error": @"陪伴服务已变化"}, nil);
+                        return;
+                    }
+                    reply(@{@"ok": @NO, @"status": @(status), @"data": [json isKindOfClass:NSDictionary.class] ? json : NSNull.null}, nil);
+                });
+                return;
+            }
+            NSUInteger maxStreamBytes = (NSUInteger)CHONKYFISH_VOICE_WAV_BYTES * 2 + 1024 * 1024;
+            if (data.length > maxStreamBytes) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    reply(@{@"ok": @NO, @"status": @413, @"error": @"试听音频超过大小限制。"}, nil);
+                });
+                return;
+            }
+            NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+            text = [text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+            NSMutableData *wav = [NSMutableData data];
+            NSString *errorCode = nil;
+            BOOL overflow = NO;
+            for (NSString *block in [text componentsSeparatedByString:@"\n\n"]) {
+                for (NSString *line in [block componentsSeparatedByString:@"\n"]) {
+                    if (![line hasPrefix:@"data:"]) continue;
+                    NSString *jsonStr = [[line substringFromIndex:5] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+                    NSData *lineData = [jsonStr dataUsingEncoding:NSUTF8StringEncoding];
+                    id evt = lineData ? [NSJSONSerialization JSONObjectWithData:lineData options:0 error:nil] : nil;
+                    if (![evt isKindOfClass:NSDictionary.class]) continue;
+                    NSString *evType = evt[@"type"];
+                    if ([evType isEqual:@"audio"] && [evt[@"format"] isKindOfClass:NSDictionary.class] &&
+                        [evt[@"format"][@"codec"] isEqual:@"wav"] && [evt[@"data"] isKindOfClass:NSString.class]) {
+                        NSData *chunk = [[NSData alloc] initWithBase64EncodedString:evt[@"data"] options:0];
+                        if (chunk) {
+                            if (wav.length + chunk.length > CHONKYFISH_VOICE_WAV_BYTES) { overflow = YES; break; }
+                            [wav appendData:chunk];
+                        }
+                    } else if ([evType isEqual:@"error"]) {
+                        errorCode = [evt[@"code"] isKindOfClass:NSString.class] ? evt[@"code"] : @"TTS_FAILED";
+                    }
+                }
+                if (overflow) break;
+            }
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (port != PetHostProcess.shared.currentPort) {
+                    reply(@{@"ok": @NO, @"status": @0, @"error": @"陪伴服务已变化"}, nil);
+                    return;
+                }
+                if (overflow) {
+                    reply(@{@"ok": @NO, @"status": @413, @"error": @"试听音频超过大小限制。"}, nil);
+                    return;
+                }
+                reply(@{
+                    @"ok": @(errorCode == nil),
+                    @"status": @(status),
+                    @"wavBase64": wav.length ? [wav base64EncodedStringWithOptions:0] : NSNull.null,
+                    @"error": errorCode ?: NSNull.null,
+                }, nil);
+            });
+        }] resume];
+        return;
+    }
+    if ([action isEqual:@"migrationDownload"]) {
+        PetHostProcess *host = PetHostProcess.shared;
+        if (host.isCompanionReadOnly || ![host isPluginActive:@"desktop.migration"]) {
+            reply(@{@"ok": @NO, @"error": @"只读模式或迁移插件未启用"}, nil);
+            return;
+        }
+        NSString *exportId = body[@"id"];
+        NSCharacterSet *invalid = [NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"].invertedSet;
+        if (![exportId isKindOfClass:NSString.class] || !exportId.length || exportId.length > 128 ||
+            [exportId rangeOfCharacterFromSet:invalid].location != NSNotFound || _pickingMigration) {
+            reply(@{@"ok": @NO, @"error": @"导出编号无效"}, nil);
+            return;
+        }
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        panel.nameFieldStringValue = @"chonkyfish.fishpack";
+        _pickingMigration = YES;
+        [panel beginSheetModalForWindow:_window completionHandler:^(NSModalResponse result) {
+            self->_pickingMigration = NO;
+            if (result != NSModalResponseOK) { reply(@{@"ok": @NO, @"cancelled": @YES}, nil); return; }
+            NSURL *dest = panel.URL;
+            NSInteger port = PetHostProcess.shared.currentPort;
+            if (!port) { reply(@{@"ok": @NO, @"error": @"陪伴服务暂不可用"}, nil); return; }
+            NSString *url = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@?id=%@", (long)port, @CHONKYFISH_ROUTE_MIGRATION_EXPORT, exportId];
+            [[[NSURLSession sharedSession] dataTaskWithURL:[NSURL URLWithString:url] completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+                BOOL validSize = data && data.length <= CHONKYFISH_MIGRATION_MAX_BYTES;
+                BOOL ok = !err && status == 200 && validSize && [data writeToURL:dest options:NSDataWritingAtomic error:nil];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (port != PetHostProcess.shared.currentPort) {
+                        reply(@{@"ok": @NO, @"error": @"陪伴服务已变化"}, nil);
+                        return;
+                    }
+                    reply(@{@"ok": @(ok)}, ok ? nil : @"下载资料包失败");
+                });
+            }] resume];
+        }];
+        return;
+    }
+    if ([action isEqual:@"migrationInspectPick"]) {
+        PetHostProcess *host = PetHostProcess.shared;
+        if (host.isCompanionReadOnly || ![host isPluginActive:@"desktop.migration"]) {
+            reply(@{@"ok": @NO, @"error": @"只读模式或迁移插件未启用"}, nil);
+            return;
+        }
+        if (_pickingMigration) { reply(@{@"ok": @NO, @"cancelled": @YES}, nil); return; }
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = NO;
+        _pickingMigration = YES;
+        [panel beginSheetModalForWindow:_window completionHandler:^(NSModalResponse result) {
+            self->_pickingMigration = NO;
+            if (result != NSModalResponseOK) { reply(@{@"ok": @NO, @"cancelled": @YES}, nil); return; }
+            NSURL *src = panel.URL;
+            NSNumber *size = nil;
+            [src getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+            if (size.unsignedLongLongValue > CHONKYFISH_MIGRATION_MAX_BYTES) {
+                reply(@{@"ok": @NO, @"error": @"资料包超过大小限制。"}, nil);
+                return;
+            }
+            NSInteger port = PetHostProcess.shared.currentPort;
+            if (!port) { reply(@{@"ok": @NO, @"error": @"陪伴服务暂不可用"}, nil); return; }
+            NSString *url = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@", (long)port, @CHONKYFISH_ROUTE_MIGRATION_INSPECT];
+            NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+            req.HTTPMethod = @"POST";
+            [req setValue:@"application/zip" forHTTPHeaderField:@"Content-Type"];
+            [[[NSURLSession sharedSession] uploadTaskWithRequest:req fromFile:src completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+                NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+                id json = !err && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (port != PetHostProcess.shared.currentPort) {
+                        reply(@{@"ok": @NO, @"status": @0, @"error": @"陪伴服务已变化"}, nil);
+                        return;
+                    }
+                    reply(@{@"ok": @(!err && status >= 200 && status < 300), @"status": @(status),
+                            @"data": [json isKindOfClass:NSDictionary.class] ? json : NSNull.null}, nil);
+                });
+            }] resume];
+        }];
+        return;
+    }
+    reply(@{@"ok": @NO, @"error": @"未识别的陪伴设置操作"}, nil);
+}
+
 // Files and network pages share a tab strip, never a WebKit configuration.
 // This handler is installed on the trusted workbench document only.
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
@@ -916,18 +1294,21 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         reply(nil, @"工作台已断开。");
         return;
     }
-    if ([message.name isEqual:@"workMcp"] && [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_MCP] &&
-        self.isForeground) {
+    BOOL settingsSurface = self.isForeground || self.isOverlayVisible;
+    if ([message.name isEqual:@"workCompanionSettings"] && settingsSurface) {
+        [self companionSettingsRequest:body reply:reply];
+    } else if ([message.name isEqual:@"workMcp"] && [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_MCP] &&
+        settingsSurface) {
         [self mcpRequest:body reply:reply];
     } else if ([message.name isEqual:@"workCua"] && [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_CUA] &&
-        self.isForeground) {
+        settingsSurface) {
         [self cuaRequest:body reply:reply];
     } else if ([message.name isEqual:@"workCodexAppIcon"] && [body[@"action"] isEqual:@"icon"] &&
         ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_CODEX] ||
          [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_CUA])) {
         reply(WorkComputerApplication(body), nil);
     } else if ([message.name isEqual:@"workDetails"] && [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_DETAILS] &&
-        (self.isForeground || [body[@"action"] isEqual:@"settings"])) {
+        (settingsSurface || [body[@"action"] isEqual:@"settings"])) {
         [WorkDetails handle:body directory:self.workLinkRoots.lastObject reply:reply];
     } else if ([message.name isEqual:@"workAttachments"] && _attachments && self.isForeground) {
         [_attachments handle:body window:_window roots:self.workLinkRoots
@@ -949,7 +1330,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
             [_terminals handle:body web:_web directory:directory reply:reply];
         }
     } else if ([message.name isEqual:@"workQuickDecision"] && _browser.automation &&
-               (self.isForeground || [body[@"action"] isEqual:@"status"])) {
+               (settingsSurface || [body[@"action"] isEqual:@"status"])) {
         [self quickDecisionRequest:body reply:reply];
     } else if ([message.name isEqual:@"workFiles"] && _files) {
         [_files handle:body inView:_web below:_browser.floatingView foreground:self.isForeground reply:reply];
@@ -973,7 +1354,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     NSDictionary *body = message.body;
     if (![body isKindOfClass:NSDictionary.class] || ![body[@"type"] isKindOfClass:NSString.class]) return;
     if ([body[@"type"] isEqual:@"rememberSelection"]) {
-        [self rememberSelection:body];
+        if (!self.isOverlayVisible) [self rememberSelection:body];
         return;
     }
     NSString *identifier = body[@"requestId"];
@@ -983,7 +1364,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     }
     NSString *type = body[@"type"];
     if ([type isEqual:@"openCompanion"]) {
-        if (self.isForeground && !_quitting) { [_dictation cancel]; PetBringCompanionForward(); }
+        if (self.isForeground && !_quitting) { [_dictation cancel]; PetOpenCompanionChat(); }
         return;
     }
     BOOL scan = [type isEqual:@"listWorktrees"], clean = [type isEqual:@"cleanWorktrees"];
@@ -1042,9 +1423,18 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     BOOL starting = [type isEqual:@"startTurn"] || [type isEqual:@"retryTurn"];
     BOOL delivery = starting || [@[@"followUp", @"cancel", @"stopBackground"] containsObject:type];
     BOOL readAgentRoles = [type isEqual:@"agentRoles"] && [input[@"action"] isEqual:@"read"];
+    BOOL settingsAction = [@[@"setFollowUpMode", @"setLocale", @"setNotice", @"setSettledRetentionDays",
+        @"providerSettings", @"agentRoles", @"memories", @"storage", @"listWorktrees", @"cleanWorktrees",
+        @"callMonitor", @"snapshot"] containsObject:type];
+    BOOL activeSurface = self.isForeground || (self.isOverlayVisible && settingsAction);
     BOOL passive = readProviders || readStorage || readDetails || scan || [type isEqual:@"callMonitor"] || memoryStatus || readAgentRoles || [type isEqual:@"snapshot"] || [type isEqual:@"loadRefs"] || [type isEqual:@"loadModels"] || [type isEqual:@"refreshModels"] || [type isEqual:@"saveSessionDraft"] ||
         [type isEqual:@"saveDraft"] || [type isEqual:@"history"] || [type isEqual:@"stepOutput"] || [type isEqual:@"agentThread"];
-    if ((_disconnected && ![type isEqual:@"snapshot"]) || (!passive && (_quitting || (!delivery && !self.isForeground)))) {
+    // While the settings overlay floats over Companion, only settings actions and in-flight
+    // draft flushes are allowed; turn delivery and unrelated workspace mutations are blocked.
+    BOOL blocked = self.isOverlayVisible
+        ? (_quitting || !(settingsAction || [type isEqual:@"saveDraft"] || [type isEqual:@"saveSessionDraft"]))
+        : (!passive && (_quitting || (!delivery && !self.isForeground)));
+    if ((_disconnected && ![type isEqual:@"snapshot"]) || blocked) {
         [self respond:@{@"requestId":identifier, @"ok":@NO, @"error":_disconnected ? @"请先重新连接工作台。" : @"请在工作台前台操作。"}];
         return;
     }
@@ -1072,7 +1462,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         // this dialog is open and consume the selection only after consent.
         _worktreeCleanup = identifier;
         allowed = ConfirmWorktreeCleanup(paths) && current == _cleanablePaths;
-        if (allowed && self.isForeground && !_quitting && !_disconnected) _cleanablePaths = nil;
+        if (allowed && activeSurface && !_quitting && !_disconnected) _cleanablePaths = nil;
         else _worktreeCleanup = nil;
     } else if (choose) {
         NSURL *folder = [self chooseDirectory];
@@ -1093,7 +1483,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
             WorkL(@"重置记忆", @"Reset Memories"), YES);
         BOOL current = self == CurrentWork && host == _host && webView == _web && WorkEnabled() &&
             [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_MEMORIES] &&
-            self.isForeground && !_quitting && !_disconnected && [webView.URL isEqual:_document] &&
+            activeSurface && !_quitting && !_disconnected && [webView.URL isEqual:_document] &&
             [_memoryResetRequest isEqual:identifier];
         _memoryResetRequest = nil;
         allowed = confirmed && current;
@@ -1139,7 +1529,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
             return;
         }
         NSString *driver = [provider componentsSeparatedByString:@"."].firstObject;
-        NSString *plugin = CHONKYFISH_WORK_EXECUTORS[driver];
+        NSString *plugin = [driver isEqual:@"api"] ? @CHONKYFISH_PLUGIN_MODELS : CHONKYFISH_WORK_EXECUTORS[driver];
         if (!plugin || ![PetHostProcess.shared isPluginActive:plugin]) {
             [self respond:@{@"requestId":identifier, @"ok":@NO, @"error":@"该执行器未启用，请在插件管理中检查。"}];
             return;
@@ -1165,7 +1555,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
             [INFocusStatusCenter.defaultCenter requestAuthorizationWithCompletionHandler:nil];
         }
     }
-    if (!allowed || (!passive && (_quitting || _disconnected || (!delivery && !self.isForeground)))) {
+    if (!allowed || (!passive && (_quitting || _disconnected || (!delivery && !activeSurface)))) {
         [self respond:@{@"requestId":identifier, @"ok":@NO, @"cancelled":@YES, @"error":@"已取消操作"}];
         return;
     }
@@ -1189,6 +1579,17 @@ void OpenWorkWindow(void) {
     [CurrentWork show];
 }
 
+void OpenWorkSettingsOverlay(NSString *section) {
+    if (!WorkEnabled()) return;
+    if (!CurrentWork) CurrentWork = [WorkWindowController new];
+    if (!CurrentWork) return;
+    [CurrentWork presentOverlayWithSection:section];
+}
+
+void CloseWorkSettingsOverlay(void) {
+    [CurrentWork closeSettingsOverlay];
+}
+
 void CloseWorkWindow(void) {
     [CurrentWork invalidate];
     CurrentWork = nil;
@@ -1203,8 +1604,8 @@ BOOL ConfirmWorkQuit(void) {
     if ((CurrentWork ? [CurrentWork hasLiveWork] : SharedWorkHostHasLiveWork) &&
         !ConfirmWorkAction(
             WorkL(@"还有工作正在进行", @"Tasks are still running"),
-            WorkL(@"退出会请求停止所有工作并保存草稿。未确认停止的任务会显示为「结果未知」。",
-                  @"Quitting requests all running tasks to stop and saves drafts. Unconfirmed tasks will appear as Unknown."),
+            WorkL(@"退出会请求停止所有工作，未发送的输入框内容不会保存。未确认停止的任务会显示为「结果未知」。",
+                  @"Quitting requests all running tasks to stop; unsent composer text is not saved. Unconfirmed tasks will appear as Unknown."),
             WorkL(@"停止工作并退出", @"Stop & Quit"), NO)) return NO;
     CurrentWork.quitting = YES;
     return YES;

@@ -15,11 +15,12 @@
   const files = [{ path: '/tmp/file.txt', kind: 'file' }]
   const draft = '\uFFFC ' + 'a'.repeat(get('draft').maxLength - 500) + '\x1efish-files:' +
     JSON.stringify({ files, citations: [{ offset: 0, citation }] })
-  const thread = { id: 'a', projectId: 'p', title: '引用', provider: 'codex', status: 'completed', draft,
+  const thread = { id: 'a', projectId: 'p', title: '引用', provider: 'codex', status: 'running', turnId: 't1', draft,
+    followUps: [{ id: 'f1', text: draft, state: 'queued', savedDraft: '' }],
     messages: [{ id: 'answer', role: 'assistant', text: '原文' }] }
-  const other = { ...thread, id: 'b', title: '另一个会话', messages: [], draft: '' }
+  const other = { ...thread, id: 'b', title: '另一个会话', messages: [], draft: '', followUps: [] }
   const state = { revision: 1, projects: [{ id: 'p', name: '项目', path: '/tmp/project' }], threads: [thread, other],
-    providers: { codex: { available: true } } }
+    providers: { codex: { available: true } }, followUpMode: 'steer' }
   function ack(type) {
     const call = window.calls.shift()
     check(call?.type === type, 'expected ' + type + ', got ' + call?.type)
@@ -28,10 +29,8 @@
     window.receiveWork({ requestId: call.requestId, ok: true, state: structuredClone(state) })
     return call
   }
-  async function flush(expected) {
-    const result = window.flushWorkDrafts()
-    while (window.calls[0]?.type === 'saveDraft') ack('saveDraft')
-    check(!window.calls.length && await result === expected, 'unexpected send or wrong flush result')
+  async function flush() {
+    check(await window.flushWorkDrafts() === true && !window.calls.length, 'flush must be a no-op without saving drafts')
   }
   ack('snapshot')
   check(send.disabled && !get('attachedFiles').hidden, 'attachment unavailable')
@@ -39,18 +38,18 @@
     edit()
     type(modifier)
     key('Enter', { [modifier]: true })
-    await flush(true)
-    check(popup.hidden && thread.draft.includes(modifier) && send.disabled, 'save without sending with disabled plugin')
+    await flush()
+    check(popup.hidden && send.disabled, 'save comment in memory without sending with disabled plugin')
   }
   get('attachedFiles').querySelector('.tool-icon').click()
   check(!send.disabled, 'ready after removing file')
   edit()
   type('临时修改')
-  await flush(true)
-  check(!popup.hidden && thread.draft.includes('临时修改'), 'flush active comment')
+  await flush()
+  check(!popup.hidden, 'flush keeps active comment popup open')
   key('Escape')
-  await flush(true)
-  check(thread.draft.includes('ctrlKey') && !thread.draft.includes('临时修改'), 'cancel restores persisted comment')
+  await flush()
+  check(get('citedDraft').textContent.includes('ctrlKey') && !get('citedDraft').textContent.includes('临时修改'), 'cancel restores previous comment')
 
   edit()
   input.select()
@@ -59,7 +58,7 @@
   check(input.value === long && !status.hidden && status.textContent.includes('8000'), 'keep entire paste and show limit')
   key('Enter', { metaKey: true })
   check(!popup.hidden && get('saveCitation').disabled && send.disabled, 'no truncated send')
-  await flush(false)
+  await flush()
   type('长'.repeat(900))
   check(!status.hidden && status.textContent.includes('草稿') && send.disabled, 'combined draft limit')
   const next = [...document.querySelectorAll('.thread')].find(el => el.textContent.includes(other.title))
@@ -68,7 +67,7 @@
     target.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
   }
   check(!popup.hidden && input.value.length === 900 && get('title').textContent === thread.title, 'retain invalid edit on outside click')
-  await flush(false)
+  await flush()
   check(get('saveStatus').textContent === '批注未保存', 'do not report an invalid comment as saved')
   key('Escape')
   check(get('composerNotice').hidden && !send.disabled && !get('saveStatus').classList.contains('problem'), 'clear errors on cancel')
@@ -76,11 +75,10 @@
   type('长'.repeat(900))
   type('已精简')
   check(status.hidden && !send.disabled && !get('saveCitation').disabled, 'recover after correction')
-  const previous = thread.draft
   key('Enter', { metaKey: true })
-  const pendingSend = window.calls[0]
-  check(pendingSend?.type === 'startTurn' && pendingSend.expectedDraft === previous && window.calls.length === 1, 'direct send corrected draft')
-  const sent = ack('startTurn')
-  check(sent.draft === pendingSend.draft && sent.draft.includes('已精简') && sent.draft !== previous && !window.calls.length, 'send corrected draft once')
+  const saveEdit = ack('saveDraft')
+  check(saveEdit.draft.includes('已精简'), 'queued follow-up update saves edited text')
+  const updated = ack('manageFollowUp')
+  check(updated.action === 'update' && !window.calls.length, 'update queued follow-up once')
   return true
 })()

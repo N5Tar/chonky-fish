@@ -1,86 +1,176 @@
 import React, { useEffect, useState } from 'react'
-import { Pencil, Plus, Trash2, RefreshCw, Check, X } from 'lucide-react'
+import { Check, Globe, RefreshCw, Trash2 } from 'lucide-react'
 import { Dropdown } from './dropdown.jsx'
-import { Switch, Tool } from './provider-models.jsx'
-import { drivers } from '../../work/drivers.js'
-import { providerNames } from '../../work/algorithms/provider-settings.js'
-import { t, useLocale } from '../i18n.js'
+import { ProviderModels, Switch, Tool } from './provider-models.jsx'
+import { drivers, providerNames } from '../../work/drivers.js'
+import { t } from '../i18n.js'
+import { connectionNames } from '../../providers/algorithms/catalog.js'
 
-const presets = { openai: 'OpenAI', anthropic: 'Anthropic', compatible: '兼容 OpenAI 的 API' }
-
-function generatorChoices(data, providers) {
-  return [
-    ...(data?.generators || []),
-    ...Object.entries(providers || {}).filter(([, provider]) => drivers[provider.driver]?.text && provider.enabled).map(([id, provider]) => ({
-      id, cli: true, name: provider.name || providerNames[provider.driver] || id,
-      models: (provider.models || []).filter(model => !model.hidden).map(model => model.id),
-    })),
-  ]
+const tasks = ['title','git','speech','memory']
+const taskLabel = key => t(['title','memory'].includes(key) ? 'textGeneration.' + key : 'models.' + key)
+const inherited = (selections, key) => selections[key] || selections.title
+function targetLabel(row, id, model = row.catalog?.find(m => m.id === id)) {
+  return (row.displayName || row.name) + ' · ' + (model?.displayName || model?.name || id)
 }
-function Connection({ entry, busy, run, done }) {
-  const [kind, setKind] = useState(entry.kind || 'openai')
-  const [name, setName] = useState(entry.name || presets.openai)
-  const [endpoint, setEndpoint] = useState(entry.endpoint || '')
-  const [key, setKey] = useState('')
+
+export function affected(entry, data) {
+  const selections = data?.selections
+  const names = selections ? tasks.filter(key => inherited(selections,key)?.provider === entry.id).map(taskLabel) : []
+  if (entry.impact?.companion) names.unshift(t('models.whisper'))
+  if (entry.impact?.threads) names.push(t('models.threads', { count: entry.impact.threads }))
+  if (entry.impact?.roles) names.push(t('models.roles', { count: entry.impact.roles }))
+  return names.length ? t('models.affected', { names: names.join(' · ') }) : ''
+}
+
+function generatorConnections(data, providers) {
+  return connectionNames([
+    ...data.generators,
+    ...Object.entries(providers || {}).filter(([, provider]) => drivers[provider.driver]?.text)
+      .map(([id, provider]) => ({ id, cli: true, name: provider.name || providerNames[id] || id,
+        enabled: provider.enabled && provider.available, displayName: provider.displayName,
+        catalog: provider.models || [], removed: provider.removed, generation: provider.generation })),
+  ])
+}
+
+// Secret values only live in the input until submit. The host decides whether
+// the original credential can be reused for this exact endpoint and protocol.
+export function ApiConnection({ entry, generators, done, confirm, scoped, cancel }) {
+  const { busy, run } = generators
+  const [kind, setKind] = useState(entry?.kind || 'compatible')
+  const [name, setName] = useState(entry?.name || '')
+  const [endpoint, setEndpoint] = useState(entry?.endpoint || '')
   const [clearKey, clear] = useState(false)
-  const reuse = entry.hasKey && kind === entry.kind && endpoint === entry.endpoint && !clearKey
-  async function submit(e) {
-    e.preventDefault()
-    const response = await run({ op:'connect', id:entry.id, name, kind, endpoint, key, clearKey })
-    if (response) done(response.connected)
+  const [enabled, toggle] = useState(true)
+  const [tested, testedModel] = useState('')
+  const reuse = entry?.hasKey && kind === entry.kind && endpoint === entry.endpoint && !clearKey
+  const first = entry?.catalog.find(m => !m.hidden) || entry?.catalog[0]
+  const save = async input => {
+    const response = await run({ op: 'connect', id: entry?.id, revision: entry?.revision, ...input })
+    if (response) {
+      if (input.name !== undefined) {
+        setName(input.name.trim())
+        setEndpoint(response.generators.find(item => item.id === response.connected)?.endpoint || '')
+        clear(false)
+      }
+      done(response.connected)
+      testedModel('')
+    }
+    return !!response
   }
-  return <form className="tg-form" onSubmit={submit}>
-    <div className="pr-head"><strong className="pr-grow">{entry.id ? '编辑生成器' : '连接生成器'}</strong>
-      <Tool label="取消连接" disabled={busy} onClick={()=>done()}><X/></Tool></div>
-    <label>提供方<Dropdown value={kind} onChange={e=>{
-      const next = e.target.value
-      setKind(next)
-      if (name === presets[kind]) setName(presets[next])
-      setKey('')
-      setEndpoint('')
-    }}>{Object.entries(presets).map(([id,label])=><option key={id} value={id}>{label}</option>)}</Dropdown></label>
-    <label>显示名称<input required value={name} onChange={e=>setName(e.target.value)}/></label>
-    {kind === 'compatible' && <label>基础 URL<input type="url" required placeholder="https://example.com/v1"
-      value={endpoint} onChange={e=>setEndpoint(e.target.value)}/></label>}
-    <label>API 密钥<input type="password" autoComplete="off" spellCheck="false" value={key}
-      required={kind !== 'compatible' && !reuse} placeholder={reuse ? '已保存，留空保留' : kind === 'compatible' ? '可选' : '输入密钥'}
-      onChange={e=>setKey(e.target.value)}/></label>
-    {kind === 'compatible' && !!entry.hasKey && <label>移除原密钥<input type="checkbox" checked={clearKey} onChange={e=>clear(e.target.checked)}/></label>}
-    <div className="pr-actions"><small className="pr-grow">密钥加密保存在本机。连接后读取模型列表。</small>
-      <button disabled={busy}>{busy ? '正在连接…' : '连接并保存'}</button></div>
-  </form>
+  function submit(e) {
+    e.preventDefault()
+    const form = e.currentTarget
+    const fields = new FormData(form)
+    const model = fields.get('model')?.trim()
+    const key = fields.get('key')
+    const next = { name, kind, endpoint, key, clearKey, contextWindow: Number(fields.get('contextWindow')),
+      ...(entry ? { keepModels: true } : { enabled, ...(model && { models: [model] }) }) }
+    form.elements.key.value = ''
+    if (entry && (key || clearKey || kind !== entry.kind || endpoint !== entry.endpoint)) {
+      confirm(entry, t('models.changeAccount'), () => save(next))
+    } else void save(next)
+  }
+  const modelEntry = entry && { driver: 'api', hidden: entry.catalog.filter(m => m.hidden).map(m => m.id) }
+  return <div className={entry ? 'pr-detail' : ''}>
+    {entry && <>
+      <div className="pr-head"><Globe /><h2 className="pr-grow">{entry.displayName || entry.name}</h2>
+        <Tool label={t('models.remove')} disabled={busy} onClick={() => confirm(entry, t('providers.deletePrompt'), async () => {
+          if (await run({ op: 'remove', id: entry.id, revision: entry.revision })) done()
+        })}><Trash2 /></Tool>
+      </div>
+      {scoped && <small>{t('models.apiScope')}</small>}
+      {entry.legacyHttp && <small role="alert">{t('models.legacyHttp')}</small>}
+      <div className="pr-account"><strong>{t('models.status')}</strong>
+        <small>{entry.enabled ? t(entry.chat ? 'models.direct' : 'models.auxOnly') : t('models.disabled')}</small>
+        <div className="pr-actions">
+          <button disabled={busy || !first || !entry.enabled} onClick={async () => {
+            testedModel('')
+            if (await run({ op: 'test', provider: entry.id, model: first.id, generation: entry.generation })) testedModel(first.id)
+          }}>{tested === first?.id ? <><Check />{t('textGeneration.modelReady')}</> : t('models.testConnection')}</button>
+          <button disabled={busy || !entry.enabled} onClick={() => save({ discover: true })}><RefreshCw />{t('models.discover')}</button>
+        </div>
+      </div>
+      <h3>{t('models.config')}</h3>
+    </>}
+    <form className="tg-form" onSubmit={submit}>
+      <label>{t('models.protocol')}<Dropdown aria-label={t('models.protocol')} value={kind} onChange={e => {
+        setKind(e.target.value); setEndpoint(e.target.value === entry?.kind ? entry.endpoint : '')
+      }}>
+        <option value="compatible">{t('models.compatible')}</option>
+        <option value="openai">OpenAI</option><option value="anthropic">Anthropic</option>
+      </Dropdown></label>
+      <label>{t('models.name')}<input name="name" required value={name} onChange={e => setName(e.target.value)} /></label>
+      {kind === 'compatible' && <label>{t('models.endpoint')}<input required type="url" name="endpoint" value={endpoint}
+        placeholder="https://example.com/v1" onChange={e => setEndpoint(e.target.value)} /></label>}
+      <label>{t('models.key')}<input key={kind + ':' + endpoint} type="password" autoComplete="off" spellCheck="false"
+        name="key" required={kind !== 'compatible' && !reuse} placeholder={reuse ? t('models.savedKey') : t('models.enterKey')} /></label>
+      {kind === 'compatible' && !!entry?.hasKey && <label>{t('models.clearKey')}<input type="checkbox" checked={clearKey} onChange={e => clear(e.target.checked)} /></label>}
+      {!entry && <label>{t('models.modelId')}<input name="model" placeholder={t('models.discoveryHint')} /></label>}
+      <label>{t('models.context')}<input name="contextWindow" type="number" min="1" defaultValue={entry?.contextWindow || ''} placeholder={t('models.optional')} /></label>
+      {!entry && <label>{t('models.enable')}<Switch label={t('models.enable')} checked={enabled} onChange={toggle} /></label>}
+      <small>{t('models.keyHint')}</small>
+      <div className="pr-actions">
+        <button type="button" onClick={cancel}>{t('providers.cancel')}</button>
+        <button className="pr-primary" disabled={busy}>{t(entry ? 'models.save' : 'models.connect')}</button>
+      </div>
+    </form>
+    {entry && <ProviderModels entry={modelEntry} health={{ models: entry.catalog }} editApi={catalogEdit =>
+      catalogEdit.action === 'remove' ? confirm(entry, t('models.removeModel'), () => save({ catalogEdit })) : save({ catalogEdit })} />}
+  </div>
 }
 
-function ModelRow({ task:[name,label,hint], data, choices, run, busy }) {
-  useLocale()
+function ModelRow({ name, data, choices, connections, run, busy, pending, setPending }) {
+  const label = taskLabel(name)
   const selected = data.selections[name]
   const value = selected ? JSON.stringify([selected.provider, selected.model]) : ''
-  const effective = selected || data.selections.title
+  const effective = inherited(data.selections, name)
   const automatic = name === 'title' ? t('textGeneration.autoCurrentCli') :
     name === 'memory' && !data.selections.title ? t('textGeneration.autoLocalDefault') : t('textGeneration.followTitle')
   const [tested, setTested] = useState('')
   const current = choices.find(c => c.id === effective?.provider)
-  const listed = !effective || current?.models.includes(effective.model)
-  const valid = listed || current?.cli
-  return <div className="pr-line">
-    <div className="pr-grow"><strong>{label}</strong><small>{hint}</small></div>
-    <div className="pr-value">
-      <Dropdown aria-label={t('textGeneration.modelPicker', { label })} value={value} disabled={busy} onChange={e=>{
-        const [provider, model] = e.target.value ? JSON.parse(e.target.value) : [null,null]
-        setTested('')
-        run({ op:'select', name, provider, model })
-      }}>
-        <option value="">{automatic}</option>
-        {selected && !listed && <option value={value} disabled={!valid}>{valid ? current.name : t('textGeneration.unavailable')} · {selected.model}</option>}
-        {choices.map(c=><optgroup key={c.id} label={c.name}>{c.models.map(model=>
-          <option key={model} value={JSON.stringify([c.id,model])}>{c.name} · {model}</option>)}</optgroup>)}
-      </Dropdown>
-      {effective && <button disabled={busy || !valid} aria-label={t('textGeneration.testModel', { label })} onClick={async()=>{
-        setTested('')
-        if (await run({ op:'test', name, ...effective })) setTested(JSON.stringify(effective))
-      }}>{tested === JSON.stringify(effective) ? <><Check/>{t('textGeneration.modelReady')}</> : t('textGeneration.test')}</button>}
+  const listed = !effective || current?.catalog.some(m => m.id === effective.model && !m.hidden)
+  const valid = !effective || !!current && !effective.reconfirm &&
+    (current.cli ? !current.removed?.includes(effective.model) : current.models.includes(effective.model))
+  const known = connections.find(c => c.id === effective?.provider)
+  const caption = effective && (known ? targetLabel(known, effective.model) : effective.provider + ' · ' + effective.model)
+  const disabled = busy || name === 'speech' && !data.cleanup
+  const token = JSON.stringify([effective, current?.generation])
+  function change(raw) {
+    const [provider, model] = raw ? JSON.parse(raw) : [null,null]
+    const row = choices.find(c => c.id === provider)
+    const target = row ? targetLabel(row,model) : automatic
+    const followers = tasks.slice(1).filter(key => !data.selections[key]).map(taskLabel)
+    const text = name === 'memory' ? t('models.confirmMemory', { target })
+      : name === 'title' && followers.length ? t('models.confirmFollowers', { target, names: followers.join(' · ') }) : ''
+    const input = { op:'select', name, provider, model, generation: row?.generation }
+    setTested('')
+    setPending(text ? { name, text, input } : null)
+    if (!text) run(input)
+  }
+  return <>
+    <div className="pr-line">
+      <div className="pr-grow"><strong>{label}</strong><small>{t(['title','memory'].includes(name) ? 'textGeneration.' + name + 'Help' : 'models.' + name + 'Help')}</small>
+        {!valid ? <small className="pr-warning">{t('models.invalid', { target: caption })}</small> :
+          !selected && effective && <small>{caption}</small>}
+      </div>
+      <div className="pr-value">
+        <Dropdown aria-label={t('textGeneration.modelPicker', { label })} value={selected?.reconfirm ? 'stale' : value} disabled={disabled} onChange={e => change(e.target.value)}>
+          <option value="">{automatic}</option>
+          {selected && (!listed || !valid) && <option value={selected.reconfirm ? 'stale' : value} disabled={!valid}>{caption}{!valid && ' · ' + t('textGeneration.unavailable')}</option>}
+          {choices.map(c => <optgroup key={c.id} label={c.displayName || c.name}>{c.catalog.filter(m => !m.hidden).map(model =>
+            <option key={model.id} value={JSON.stringify([c.id,model.id])}>{targetLabel(c,model.id,model)}</option>)}</optgroup>)}
+        </Dropdown>
+        {effective && <button disabled={disabled || !valid} aria-label={t('textGeneration.testModel', { label })} onClick={async () => {
+          setTested('')
+          if (await run({ op:'test', name, ...effective, generation: current.generation })) setTested(token)
+        }}>{tested === token ? <><Check />{t('textGeneration.modelReady')}</> : t('textGeneration.test')}</button>}
+      </div>
     </div>
-  </div>
+    {pending?.name === name && <div className="pr-box" role="alert">{pending.text}
+      <div className="pr-actions"><button onClick={() => setPending(null)}>{t('providers.cancel')}</button>
+        <button className="pr-primary" disabled={busy} onClick={() => { run(pending.input); setPending(null) }}>{t('providers.confirm')}</button>
+      </div></div>}
+  </>
 }
 
 export function useTextGenerators(workspace, enabled) {
@@ -91,55 +181,28 @@ export function useTextGenerators(workspace, enabled) {
     if (busy) return
     setBusy(true)
     fail('')
-    if (input.op === 'read') setData(null)
     try {
       const next = await workspace.providers({ action:'textGenerators', ...input })
       if (next.generators) setData(next)
       return next
     } catch (e) { fail(e.message) } finally { setBusy(false) }
   }
-  useEffect(()=>{ if (enabled) run({ op:'read' }) }, [enabled])
+  useEffect(() => { if (enabled) run({ op:'read' }) }, [enabled])
   return { data, error, fail, busy, run }
 }
 
 export function TextGenerators({ providers, generators }) {
-  useLocale()
-  const { data, error, fail, busy, run } = generators
-  const tasks = [
-    ['title', t('textGeneration.title'), t('textGeneration.titleHelp')],
-    ['git','版本控制','分支名称、提交信息和 PR 描述'],
-    ['speech','语音后处理','整理转写文本，保留原意'],
-    ['memory', t('textGeneration.memory'), t('textGeneration.memoryHelp')],
-  ]
-  const [edit, setEdit] = useState(null)
-  const [recent, setRecent] = useState('')
-  const [remove, setRemove] = useState(null)
-  const choices = generatorChoices(data, providers)
-  function open(entry) { setRecent(''); setRemove(null); setEdit(entry); fail('') }
+  const { data, busy, run } = generators
+  const [pending, setPending] = useState(null)
+  if (!data) return <small>{t('textGeneration.loading')}</small>
+  const connections = generatorConnections(data, providers)
+  const choices = connections.filter(row => row.enabled && (row.cli || row.kind === 'compatible' || row.hasKey))
   return <section className="tg">
-    <div className="pr-head"><h2 className="pr-grow">文本生成器</h2>
-      <button disabled={busy} onClick={()=>open({})}><Plus/>添加生成器</button></div>
     <div className="tg-card">
-      {!edit && data?.generators.length === 0 && <div className="tg-empty"><strong>尚未添加文本生成器</strong>
-        <small>{t('textGeneration.emptyHelp')}</small></div>}
-      {data?.generators.map(row=><div key={row.id} className="pr-line">
-        <div className="pr-grow"><strong>{row.name}</strong><small>{row.endpoint} · {row.models.length} 个模型{row.hasKey ? ' · 已设置密钥' : ''}</small></div>
-        {remove === row.id ? <><small>移除并重置关联选择？</small>
-          <button disabled={busy} onClick={async()=>{ if (await run({ op:'remove', id:row.id })) open(null) }}>移除</button>
-          <button onClick={()=>setRemove(null)}>取消</button></> : <>
-          <Tool label={'刷新 '+row.name+' 模型'} disabled={busy} onClick={()=>run({ op:'connect', id:row.id, kind:row.kind, name:row.name, endpoint:row.endpoint, key:'' })}><RefreshCw/></Tool>
-          <Tool label={'编辑 '+row.name} disabled={busy} onClick={()=>open(row)}><Pencil/></Tool>
-          <Tool label={'移除 '+row.name} disabled={busy} onClick={()=>{ open(null); setRemove(row.id) }}><Trash2/></Tool></>}
-      </div>)}
-      {edit && <Connection key={edit.id || 'new'} entry={edit} busy={busy} run={run} done={id=>{ open(null); setRecent(id) }}/>}
-      {error && <div className="pr-error" role="alert">{error}{!data && <button onClick={()=>run({ op:'read' })}>重试</button>}</div>}
-      {data && <>
-        {recent && <p role="status">已连接。请在下方选择模型和用途。</p>}
-        {tasks.map(task=><ModelRow key={task[0]} {...{task, data, choices, run, busy}}/>)}
-        <div className="pr-line"><div className="pr-grow"><strong>整理语音转写</strong>
-          <small>仅发送识别后的文字，整理失败时保留原文。</small></div>
-          <Switch label="整理语音转写" checked={data.cleanup} disabled={busy} onChange={enabled=>run({ op:'cleanup', enabled })}/></div>
-      </>}
+      {tasks.map(name => <ModelRow key={name} {...{ name, data, choices, connections, run, busy, pending, setPending }} />)}
+      <div className="pr-line"><div className="pr-grow"><strong>{t('models.cleanup')}</strong>
+        <small>{t('models.cleanupHelp')}</small></div>
+        <Switch label={t('models.cleanup')} checked={data.cleanup} disabled={busy} onChange={enabled => run({ op:'cleanup', enabled })} /></div>
     </div>
     <small>{t('textGeneration.dataSharing')}</small>
   </section>

@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { shellInstructions, toolChannel } from './tool-socket.js'
 import { driverOf } from './algorithms/provider-settings.js'
+import { requiresNewTurn } from './algorithms/follow-up.js'
 import { stepContent } from './algorithms/step.js'
 import { redactSecrets } from '../../shared/adapters/memory/algorithms/redact.js'
 import { isEffort } from './models.js'
@@ -12,11 +13,63 @@ import { isEffort } from './models.js'
 const limits = DESKTOP.work.crossAgents
 const clean = value => redactSecrets(String(value ?? '')).slice(0, limits.maxReadChars).toWellFormed()
 
+function validatePrompt(prompt) {
+  if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('缺少非空的 prompt 字符串。')
+  if (prompt.length > limits.maxPromptChars || !prompt.isWellFormed() || prompt.includes('\0')) {
+    throw new Error(`prompt 超出长度限制（最大 ${limits.maxPromptChars} 字符）或包含非法字符。`)
+  }
+}
+
+// Only the original invocation owns the native writer. A later parent turn
+// can reach it through its retained background item, never through history.
+function liveInstructions(item, signal, record) {
+  let steer
+  const pending = new Map()
+  function close() {
+    signal.removeEventListener('abort', close)
+    delete item.send
+    steer = null
+    for (const finish of pending.values()) finish('unknown')
+  }
+  signal.addEventListener('abort', close, { once:true })
+  item.send = prompt => {
+    if (signal.aborted) throw new Error('子智能体正在停止，未发送追加指令。')
+    if (steer === undefined) throw new Error('子智能体尚未就绪，追加指令未发送，也未排队。')
+    if (!steer || requiresNewTurn(prompt)) throw new Error('当前执行器或指令不支持实时追加，未发送，也未排队。')
+    const id = randomUUID()
+    const message = { id, role:'step', kind:'steer', title:'追加指令', text:redactSecrets(prompt).toWellFormed() }
+    if (!record({ ...message, status:'running', summary:'等待送达回执' }) || signal.aborted) {
+      throw new Error('无法保存追加指令，未发送。')
+    }
+    return new Promise((resolve, reject) => {
+      // ACP receipts may arrive much later. Release the caller, keep tracking
+      // this exact write, and never resend it or schedule another turn.
+      const timer = setTimeout(() => resolve({ agentId:item.nativeId, status:'pending',
+        detail:'追加指令尚未确认送达，请用 read 核对，勿重复发送。' }), limits.steerReceiptMs).unref()
+      const finish = status => {
+        if (!pending.delete(id)) return
+        clearTimeout(timer)
+        const summary = status === 'completed' ? '已送达' : status === 'failed' ? '执行器拒绝，未送达' : '送达情况未知'
+        record({ ...message, status, summary })
+        if (status === 'completed') resolve({ agentId:item.nativeId, status:'steered' })
+        else reject(new Error('追加指令' + summary + '，未重试。'))
+      }
+      pending.set(id, finish)
+      try { steer(id, prompt) } catch { finish('unknown') }
+    })
+  }
+  return {
+    ready(writer) { if (steer === undefined) steer = writer },
+    receipt(event) { pending.get(event.id)?.(event.type === 'steered' ? 'completed' : 'failed') },
+    close,
+  }
+}
+
 // A bridge is owned by one parked parent CLI. The socket and its environment
 // remain stable across wakes; bind changes only the live turn capability.
 export function createAgentBridge({ agentPath, db, runner, inspect, providerRoster, backgroundGroups, agentRoles, memories, projectId, threadId, cwd, execute }) {
   const sockets = new Set()
-  const channel = toolChannel({ allowHalfOpen:true }, (socket, acceptedTurn) => {
+  const channel = toolChannel({ allowHalfOpen:true }, (socket, { acceptedTurn, targets }) => {
     let data = '', done = false, dispatched = false
     sockets.add(socket)
     socket.on('error', () => {})
@@ -39,7 +92,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
         const frame = JSON.parse(data)
         if (!frame || typeof frame !== 'object' || typeof frame.command !== 'string' ||
             !frame.payload || typeof frame.payload !== 'object' || Array.isArray(frame.payload)) throw new Error('Invalid agent request')
-        Promise.resolve(command(frame.command, frame.payload, acceptedTurn)).then(result => reply(socket, { result }), error => replyError(socket, error.message))
+        Promise.resolve(command(frame.command, frame.payload, acceptedTurn, targets)).then(result => reply(socket, { result }), error => replyError(socket, error.message))
       } catch (error) { replyError(socket, error.message) }
     }
     function reply(socket, value) {
@@ -54,7 +107,9 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       done = true
       if (!socket.destroyed && socket.writable) socket.end(JSON.stringify({ error: clean(message).slice(0, 1000) }))
     }
-  }, () => turn)
+  // Don't turn a slow send frame into a new follow-up if its target finishes
+  // between socket acceptance and parsing the complete request.
+  }, () => ({ acceptedTurn:turn, targets:new Map(turn ? liveAgents().map(item => [item.nativeId, item]) : []) }))
   channel.server.on('error', () => {})
   const directory = process.platform === 'win32' ? undefined : mkdtempSync(join(realpathSync(tmpdir()), DESKTOP.files.agentTempPrefix))
   const endpoint = channel.listen(directory, DESKTOP.files.agentSocket)
@@ -148,7 +203,8 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     ]
     return shellInstructions(['<fish_agents>', '主会话负责分工和验收。"$CHONKYFISH_AGENT" (guide, models, roles, spawn, send, read, stop)',
       ...routing,
-      '继续同一任务时用 send 联系原子智能体。派发成功后结束本轮，唤醒后核对结果与证据，再整合交付。',
+      '继续同一任务时用 send 联系原子智能体。运行中可直接纠偏： "$CHONKYFISH_AGENT" send \'{"agentId":"agt_...","prompt":"停止扩大排查，立即收尾。"}\'。steered 表示已送达，pending 待确认，用 read 核对，勿重复发送。结束后 send 会发起追问。',
+      '派发成功后结束本轮，唤醒后核对结果与证据，再整合交付。',
       '</fish_agents>'].join('\n'))
   }
 
@@ -158,8 +214,8 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       WHERE m.viewId=? AND a.childId=? AND a.instanceId<>'' ORDER BY m.seq DESC LIMIT 1`).get(threadId, agentId)
   }
   const groups = () => [...new Set([...(groupSource?.() || []), ...(turn?.background ? [turn.background] : [])])]
-  const liveItem = agentId => groups().flatMap(group => [...group.items.values()])
-    .find(item => item.kind === 'subagent' && item.nativeId === agentId)
+  const liveAgents = () => groups().flatMap(group => [...group.items.values()]).filter(item => item.kind === 'subagent')
+  const liveItem = agentId => liveAgents().find(item => item.nativeId === agentId)
   function validatePayload(command, payload) {
     if (!['models','roles','spawn','send','read','stop'].includes(command)) throw new Error('未知子智能体命令。')
     if (Buffer.byteLength(JSON.stringify(payload)) > limits.maxFrameBytes) throw new Error('Agent request is too large')
@@ -178,16 +234,12 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       if (task.role) throw new Error(`未找到已绑定的角色 "${task.role}"，请直接传 provider 或在设置中绑定该角色。` + hint)
       throw new Error('缺少 provider 或已绑定的 role。' + hint)
     }
-    if (typeof task.prompt !== 'string' || !task.prompt.trim()) throw new Error('缺少非空的 prompt 字符串。')
-    if (task.prompt.length > limits.maxPromptChars || !task.prompt.isWellFormed() || task.prompt.includes('\0')) {
-      throw new Error(`prompt 超出长度限制（最大 ${limits.maxPromptChars} 字符）或包含非法字符。`)
-    }
+    validatePrompt(task.prompt)
     if (task.title != null && (typeof task.title !== 'string' || task.title.length > DESKTOP.work.maxTitleChars || !task.title.isWellFormed())) {
       throw new Error(`title 必须为不超过 ${DESKTOP.work.maxTitleChars} 字符的有效字符串。`)
     }
     const p = available(providerId)
-    const across = new Set(groups().flatMap(group => [...group.items.values()])
-      .filter(item => item.kind === 'subagent').map(item => item.nativeId))
+    const across = new Set(liveAgents().map(item => item.nativeId))
     if (across.size >= limits.maxConcurrent || turn.background.items.size >= DESKTOP.work.background.maxTasks) throw new Error('当前会话子任务数量已达到上限。')
     const agentId = existingId || 'agt_' + randomUUID().replaceAll('-', '')
     const invocationId = randomUUID()
@@ -243,6 +295,15 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     const parentItem = turn.background.items.get('agent:' + agentId)
     if (!parentItem) { controller.abort(); outputs.delete(invocationId); active.delete(agentId); controllers.delete(agentId); unregister(); throw new Error('父轮次已结束。') }
     parentItem.stop = () => controller.abort()
+    const instructions = liveInstructions(parentItem, controller.signal, message => {
+      if (message.status === 'running') {
+        flushAllSteps()
+        flushDelta(agentId)
+        outputs.get(invocationId).current = null
+      }
+      return notify({ type:'agent', agentId, invocationId, instanceId:providerId, model, name:safeName,
+        status:'running', helper:true, awaited:true, message })
+    })
     let nativeSessionId, sessionAccepted = false
     const emitStep = event => {
       if (deltas.has(agentId)) flushDelta(agentId)
@@ -311,7 +372,10 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       ...(!continuation?.sessionId && continuation?.handoff && { handoff:continuation.handoff }), signal:controller.signal,
       ...(memoryInstructions && { memoryInstructions, ...(continuation?.sessionId && { injectMemory:true }) }),
       background:undefined, subagent:true, canApprove:()=>false, approve:undefined, ask:undefined,
-      onProcess() {}, onEvent(event) { if (event.type === 'session') { nativeSessionId = event.sessionId; sessionAccepted=true; notify({ type:'agent', agentId, invocationId, instanceId:providerId, model, nativeSessionId,
+      onSteerReady: instructions.ready,
+      onProcess() {}, onEvent(event) {
+        if (event.type === 'steered' || event.type === 'steerFailed') return instructions.receipt(event)
+        if (event.type === 'session') { nativeSessionId = event.sessionId; sessionAccepted=true; notify({ type:'agent', agentId, invocationId, instanceId:providerId, model, nativeSessionId,
         name:safeName, status:'running', helper:true, awaited:true }) } else {
         if (event.type === 'agent' || event.type === 'step' && ['approval','question'].includes(event.kind)) return
         if (event.type === 'step') emitStep(event)
@@ -330,7 +394,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
         return execute({ ...child, sessionId:undefined, text:task.prompt, handoff:continuation?.handoff || '' })
       }
       return result
-    }).then(result => {
+    }).finally(instructions.close).then(result => {
       const approvalBlocked=result?.status==='cancelled'&&!controller.signal.aborted
       const status = approvalBlocked ? 'failed' : result?.status === 'completed' ? 'completed' : result?.status === 'cancelled' ? 'cancelled' : 'failed'
       flushAllSteps()
@@ -441,7 +505,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
           ...(seg.truncated && { truncated:true }) } })
     }
   }
-  async function command(name, payload, acceptedTurn) {
+  async function command(name, payload, acceptedTurn, targets) {
     if (!acceptedTurn || acceptedTurn !== turn || closed || acceptedTurn.signal?.aborted || !runner.background()) {
       throw new Error('跨 CLI 子智能体当前轮次不可用或已结束。')
     }
@@ -512,13 +576,21 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     }
     const latest=getLatest(payload.agentId)
     if (!latest) throw new Error('找不到当前会话中的子智能体。')
-    if (running || liveItem(payload.agentId)) throw new Error('该子智能体仍在运行。')
+    if (acceptedTurn.subagent || (acceptedTurn.threadId && acceptedTurn.threadId !== threadId)) throw new Error('仅所属主会话可发送子任务。')
+    validatePrompt(payload.prompt)
     available(latest.instanceId)
     const forked=latest.threadId!==threadId
+    const item = liveItem(payload.agentId)
+    if (targets.get(payload.agentId) !== item) throw new Error('子轮次已变化，未发送追加指令。')
+    if (running || item || latest.status === 'running') {
+      if (!item || forked || item.native || item.id !== latest.id || item.provider !== latest.instanceId ||
+          latest.status !== 'running' || !item.send) throw new Error('当前会话中的子轮次已停止或不可用，未发送追加指令。')
+      return item.send(payload.prompt)
+    }
     const history= db.prepare(`SELECT i.body FROM agentItem i JOIN agentThread a ON a.messageId=i.messageId
       JOIN visibleMessage m ON m.id=a.messageId WHERE m.viewId=? AND a.childId=? AND a.instanceId<>''
       ORDER BY m.seq DESC,i.seq DESC LIMIT 20`).all(threadId,payload.agentId).reverse().map(x=>JSON.parse(x.body))
-    if (typeof payload.prompt !== 'string' || !payload.prompt.trim() || payload.prompt.length > limits.maxPromptChars) throw new Error('子任务参数无效。')
+      .filter(item => item.kind !== 'steer' || item.status === 'completed')
     const remaining=Math.max(0,limits.maxPromptChars-payload.prompt.length-64)
     const original=history.find(item=>item.role==='user')?.text || ''
     const recentContext=history.slice(-6).map(item => {

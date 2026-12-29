@@ -11,9 +11,11 @@
 import { existsSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DESKTOP } from '../../core/contracts/spec.js'
+import { credentialFilter } from './providers/algorithms/credential-filter.js'
 import { fetchWithRetry, formatFetchError, formatHttpError } from '../shared/models/openai-stream.js'
 
 const BUNDLED_SDK_URL = new URL('./companion/pi-sdk.mjs', import.meta.url)
+const OPENAI_ORIGIN = new URL(DESKTOP.work.textGeneration.endpoints.openai).origin
 
 let cachedSdkPromise = null
 
@@ -76,9 +78,11 @@ function createZeroUsage() {
 function buildPiModel(provider, { hasCustomFetch = false } = {}) {
   const rawBaseUrl = String(provider?.baseUrl || '').trim().replace(/\/$/, '')
   const baseUrl = rawBaseUrl || (hasCustomFetch ? 'https://local.invalid' : '')
-  if (!baseUrl) throw new Error('尚未配置接口地址：请先在「模型厂商」填写 API 根地址。')
+  if (!baseUrl) throw new Error('尚未配置接口地址：请先在「设置 → 模型」填写 API 根地址。')
+  const endpoint = URL.parse(baseUrl)
+  const isOfficialOpenAi = endpoint?.protocol === 'https:' && endpoint.origin === OPENAI_ORIGIN
   const modelId = String(provider?.model || '').trim()
-  if (!modelId) throw new Error('尚未选择模型：请先在「模型厂商」配置模型名称。')
+  if (!modelId) throw new Error('尚未选择模型：请先在「设置 → 模型」配置模型名称。')
   const contextWindow = Number.isSafeInteger(provider?.contextWindow) && provider.contextWindow > 0
     ? provider.contextWindow
     : DESKTOP.chat.context.defaultWindow
@@ -100,7 +104,7 @@ function buildPiModel(provider, { hasCustomFetch = false } = {}) {
       supportsFinishReason: false,
       supportsReasoningEffort: false,
       supportsMidConvoSystemMessages: false,
-      maxTokensField: 'max_tokens',
+      maxTokensField: isOfficialOpenAi ? 'max_completion_tokens' : 'max_tokens',
       requiresNonNullAssistantContent: false,
     },
   }
@@ -321,19 +325,21 @@ function createPiFetch(fetchImpl, { hasApiKey, signal, diagnostics, retries = 2,
     const activeSignal = init.signal || signal
     let response
     try {
-      response = await fetchWithRetry(url, requestInit, {
+      response = await fetchWithRetry(url, { ...requestInit, redirect: 'error' }, {
         fetchImpl: baseFetch,
         signal: activeSignal,
         retries,
         retryDelayMs,
       })
     } catch (error) {
+      diagnostics.check(error?.message)
+      diagnostics.check(error?.cause?.message)
       diagnostics.lastError = error
       throw error
     }
     if (!response.ok) {
       const detail = await response.clone().text().catch(() => '')
-      diagnostics.lastHttp = { status: response.status, detail }
+      diagnostics.lastHttp = { status: response.status, detail: diagnostics.redact(detail) }
       return response
     }
     diagnostics.lastHttp = null
@@ -362,7 +368,7 @@ function enrichPiError(rawMessage, diagnostics) {
     wrapped.cause = causeErr.cause || causeErr
     return wrapped
   }
-  return new Error(rawMessage || 'Pi 模型请求失败')
+  return new Error(diagnostics.redact(rawMessage) || 'Pi 模型请求失败')
 }
 
 function piMessageText(message) {
@@ -390,7 +396,7 @@ export async function runPiCompletion({
   const model = buildPiModel(provider, { hasCustomFetch: Boolean(fetchImpl) })
   const hasApiKey = Boolean(provider?.apiKey)
   const apiKey = hasApiKey ? provider.apiKey : 'unused'
-  const diagnostics = { lastHttp: null, lastError: null }
+  const diagnostics = credentialFilter(provider?.apiKey)
   const wrappedFetch = createPiFetch(fetchImpl, { hasApiKey, signal, diagnostics })
   const piMessages = toPiMessages(messages, model)
   const toolDeclarations = tools
@@ -415,12 +421,9 @@ export async function runPiCompletion({
     maxRetries: 0,
   })
 
-  let full = ''
+  const output = credentialFilter(provider?.apiKey, onDelta)
   for await (const event of stream) {
-    if (event.type === 'text_delta' && event.delta) {
-      full += event.delta
-      try { onDelta?.(event.delta, full) } catch { /* listener must not break stream */ }
-    }
+    if (event.type === 'text_delta' && event.delta) output.write(event.delta)
   }
   const finalMessage = await stream.result()
   if (finalMessage.stopReason === 'aborted' || signal?.aborted) {
@@ -430,6 +433,7 @@ export async function runPiCompletion({
     throw enrichPiError(finalMessage.errorMessage, diagnostics)
   }
   const openAi = toOpenAiMessage(finalMessage)
+  output.finish(openAi)
   const tokens = promptTokensOf(finalMessage.usage)
   const finishReason = finalMessage.rawStopReason || (finalMessage.stopReason === 'toolUse' ? 'tool_calls' : finalMessage.stopReason === 'length' ? 'length' : 'stop')
   return {
@@ -467,7 +471,7 @@ export async function runPiDirectTurn({
   const baseModel = buildPiModel(provider, { hasCustomFetch: Boolean(fetchImpl) })
   const hasApiKey = Boolean(provider?.apiKey)
   const apiKey = hasApiKey ? provider.apiKey : 'unused'
-  const diagnostics = { lastHttp: null, lastError: null }
+  const diagnostics = credentialFilter(provider?.apiKey)
   const wrappedFetch = createPiFetch(fetchImpl, { hasApiKey, signal, diagnostics })
 
   const allOpenAi = Array.isArray(messages) ? messages : []
@@ -574,13 +578,13 @@ export async function runPiDirectTurn({
         loopContext.messages = [...loopContext.messages, ...currentPrompt, ...turnAppended]
       }
 
-      let stepDelta = ''
+      let output = credentialFilter(provider?.apiKey, onDelta)
       let stepToolStarted = false
       let stepError = null
 
       const emit = async event => {
         if (event.type === 'message_start') {
-          stepDelta = ''
+          output = credentialFilter(provider?.apiKey, onDelta)
           stepToolStarted = false
           return
         }
@@ -591,8 +595,7 @@ export async function runPiDirectTurn({
             stepToolStarted = true
             try { onToolCallStart?.() } catch { /* ignore */ }
           } else if (ae?.type === 'text_delta' && ae.delta && !stepToolStarted) {
-            stepDelta += ae.delta
-            try { onDelta?.(ae.delta, stepDelta) } catch { /* ignore */ }
+            output.write(ae.delta)
           }
           return
         }
@@ -627,6 +630,7 @@ export async function runPiDirectTurn({
             }
             turnAppended.push(msg)
             const openAi = toOpenAiMessage(msg)
+            output.finish(openAi)
             if (openAi) {
               const text = piMessageText(msg)
               if (text) finalText = text

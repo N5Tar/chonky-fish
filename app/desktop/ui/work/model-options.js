@@ -1,3 +1,4 @@
+import { t } from '../i18n.js'
 // The menu has one row per model. agy still requires the exact invocation ID
 // returned by the CLI, even when only the thought level changes.
 const agyOrder = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
@@ -29,5 +30,5 @@ export function selectedOption(state, thread) {
   const models = state.providers?.[provider]?.models
   const item = models?.find(m => m.id === model)
   const choice = item?.familyId ? modelOptions(models).find(c => c.id === item.familyId) : item
-  return { choice, level: item?.effort || effort || '', name: choice?.name || model || '跟随 CLI 设置' }
+  return { choice, level: item?.effort || effort || '', name: choice?.displayName || choice?.name || model || t('models.followCli') }
 }

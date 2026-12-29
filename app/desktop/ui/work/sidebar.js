@@ -241,11 +241,11 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
     get('new').disabled = !ready
     // Streaming output changes messages constantly, but rarely changes a row.
     // Busy only toggles action disabled states; patch them in place instead of rebuilding rows.
-    const key = JSON.stringify([currentLocale(), ready, thread?.id, view.failed, view.drafts, state.deviceName, get('issuePage').hidden,
+    const key = JSON.stringify([currentLocale(), ready, thread?.id, view.drafts, state.deviceName, get('issuePage').hidden,
       state.supportsSettlement, state.issues, state.projects, state.threads.filter(t => !t.isDraft).map(t => [
         t.id, t.projectId, t.title, t.provider, t.lastProvider, t.usedProviders, t.status, t.unread, t.approvals?.length,
         !!t.background, t.backgroundWaiting, t.backgroundHolding, t.backgroundStopping,
-        t.worktreePath, t.branch, t.preparingWorktree, t.worktreeCleaned, t.updatedAt, t.startedAt, t.settledAt, !!t.draft?.trim(),
+        t.worktreePath, t.branch, t.preparingWorktree, t.worktreeCleaned, t.updatedAt, t.startedAt, t.settledAt,
       ])])
     if (last === key) {
       if (listDisabled !== disabled) {

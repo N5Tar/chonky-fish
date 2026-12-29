@@ -1,170 +1,135 @@
-/**
- * Companion model & executor selector.
- * - Direct vendors are fetched/updated via ROUTES.models and sent with executor: 'pi'.
- * - CLI Codex option appears only when the host snapshot's executors array includes 'codex'.
- * - If Codex disappears while selected, keep it honestly marked unavailable instead of silently swapping.
- * - Switching happens explicitly in-page; never creates a workbench session or silently changes models.
- */
-const MANAGE_VALUE = '__manage__'
-const CODEX_VALUE = '__executor:codex__'
-
-function makeOption(value, label, { disabled = false } = {}) {
-  const opt = document.createElement('option')
-  opt.value = value
-  opt.textContent = label
-  if (disabled) opt.disabled = true
-  return opt
+// The native select is enhanced by the shared desktop dropdown. Each option
+// captures the exact instance and generation seen when the menu was opened.
+function option(value, label, disabled = false) {
+  const item = document.createElement('option')
+  item.value = value
+  item.textContent = label
+  item.disabled = disabled
+  return item
 }
 
 export function createModelSelector({
-  select,
-  routes,
-  readOnly = false,
-  getExecutors = () => [],
-  onChange,
-  onSwitchingChange,
-  onError,
-  t,
-  fetcher = (...args) => globalThis.fetch(...args),
-  navigate = url => { globalThis.location.href = url },
+  select, effortSelect, routes, readOnly = false, getExecutors = () => [],
+  onChange, onSwitchingChange, onError, t, fetcher = (...args) => globalThis.fetch(...args),
 } = {}) {
-  let providers = []
-  let activeId = ''
-  let executor = 'pi'
-  let switching = false
-  let disposed = false
-  let lastExecutorsKey = ''
-
-  function hasCodex() {
-    return getExecutors().includes('codex')
-  }
+  let providers = [], selection = null, unavailable = false, switching = false, disposed = false
+  let revision = 0, lastExecutorsKey = ''
+  const targets = new Map()
+  const executor = () => selection?.provider?.startsWith('codex') ? 'codex' : 'pi'
+  const available = () => !!selection && !unavailable
+  const valueOf = (id, model) => JSON.stringify([id, model])
 
   function render() {
     if (!select || disposed) return
-    const codexAvailable = hasCodex()
+    targets.clear()
     const options = []
-    if (!providers.length) {
-      options.push(makeOption('', t('companion.model.empty')))
-    } else {
-      for (const p of providers) {
-        const name = p.name || p.id
-        const model = p.model || ''
-        const label = model
-          ? t('companion.model.directItem', { name, model })
-          : t('companion.model.directItemNoModel', { name })
-        options.push(makeOption(String(p.id), label))
+    const current = selection && valueOf(selection.provider, selection.model)
+    let levels
+    for (const row of providers) {
+      const group = document.createElement('optgroup')
+      group.label = row.displayName || row.name
+      const models = row.executor === 'codex' ? [{ id: '', name: t('models.cliDefault') }, ...row.models] : row.models
+      for (const model of models) {
+        const value = valueOf(row.id, model.id)
+        if (model.hidden && current !== value) continue
+        targets.set(value, { provider: row.id, model: model.id, generation: row.generation, effort: model.defaultEffort || '' })
+        group.appendChild(option(value, group.label + ' · ' + (model.displayName || model.name)))
+        if (current === value && !unavailable) levels = model.efforts
       }
+      if (group.children.length) options.push(group)
     }
-    if (codexAvailable) {
-      options.push(makeOption(CODEX_VALUE, t('companion.model.codex')))
-    } else if (executor === 'codex') {
-      options.push(makeOption(CODEX_VALUE, t('companion.model.codexLost'), { disabled: true }))
+    if (!selection) options.unshift(option('', t(options.length ? 'models.choose' : 'companion.model.empty'), true))
+    else if (unavailable || !targets.has(current)) {
+      const row = providers.find(row => row.id === selection.provider)
+      const name = row?.displayName || row?.name || selection.provider
+      const target = name + ' · ' + (selection.model || t('models.cliDefault'))
+      options.unshift(option('', unavailable ? t('models.invalid', { target }) : target, true))
     }
-    options.push(makeOption(MANAGE_VALUE, providers.length ? t('companion.model.manage') : t('companion.model.configure')))
     select.replaceChildren(...options)
-    if (executor === 'codex') {
-      select.value = CODEX_VALUE
-    } else if (providers.length) {
-      select.value = activeId && providers.some(p => String(p.id) === activeId) ? activeId : String(providers[0].id)
-    } else {
-      select.value = ''
+    select.value = available() && targets.has(current) ? current : ''
+    select.disabled = !!(readOnly || switching)
+    if (effortSelect) {
+      effortSelect.hidden = !levels?.length
+      effortSelect.disabled = select.disabled
+      effortSelect.replaceChildren(...(levels || []).map(id => option(id, id)))
+      effortSelect.value = selection?.effort || ''
     }
-    select.disabled = Boolean(readOnly || switching)
   }
-
+  function apply(body) {
+    if (!Array.isArray(body?.providers)) throw new Error(t('companion.model.switchFailed'))
+    providers = body.providers
+    selection = body.selection
+    unavailable = !!body.unavailable
+    render()
+  }
   async function load() {
-    if (!select || disposed || !routes?.models) return
+    if (!select || disposed || switching || !routes?.models) return
+    const stamp = ++revision
     try {
       const response = await fetcher(routes.models, { cache: 'no-store' })
-      const body = await response.json().catch(() => null)
-      if (disposed || !body) return
-      providers = Array.isArray(body.providers) ? body.providers : []
-      activeId = body.activeId ? String(body.activeId) : (providers[0] ? String(providers[0].id) : '')
-      render()
-    } catch {
-      if (!disposed) render()
-    }
-  }
-
-  function syncExecutors() {
-    const key = JSON.stringify(getExecutors())
-    if (key === lastExecutorsKey) return
-    lastExecutorsKey = key
-    render()
-    onChange?.(executor)
-  }
-
-  async function handleChange() {
-    if (switching || disposed) return
-    const value = select.value
-    if (value === MANAGE_VALUE) {
-      render()
-      if (routes?.modelsPage) navigate(routes.modelsPage)
-      return
-    }
-    if (!value || readOnly) {
-      render()
-      return
-    }
-    if (value === CODEX_VALUE) {
-      if (!hasCodex()) {
+      const body = await response.json()
+      if (disposed || stamp !== revision) return
+      if (!response.ok || body.ok === false) throw new Error(body.message || t('companion.model.switchFailed'))
+      apply(body)
+      onChange?.(executor())
+    } catch (error) {
+      if (!disposed && stamp === revision) {
+        unavailable = true
         render()
-        onError?.(t('companion.model.codexUnavailable'))
-        return
+        onChange?.(executor())
+        onError?.(error.message)
       }
-      executor = 'codex'
-      render()
-      onChange?.(executor)
-      return
     }
-    const previousExecutor = executor
-    const previousActive = activeId
+  }
+  async function change(next) {
+    if (switching || disposed || readOnly || !next) return render()
+    revision++
     switching = true
     render()
     onSwitchingChange?.(true)
-    let succeeded = false
-    let switchError = null
+    let error
     try {
       const response = await fetcher(routes.models, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ activeId: value }),
+        method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ selection: next }),
       })
-      const body = await response.json().catch(() => null)
-      if (!response.ok || body?.ok === false) {
-        throw new Error(body?.message || body?.error || t('companion.model.switchFailed'))
-      }
-      executor = 'pi'
-      activeId = value
-      await load()
-      succeeded = true
-    } catch (error) {
-      executor = previousExecutor
-      activeId = previousActive
-      switchError = error
-    } finally {
+      const body = await response.json()
+      if (!response.ok || body.ok === false) throw new Error(body?.message || body?.error || t('companion.model.switchFailed'))
+      if (!disposed) apply(body)
+    } catch (e) { error = e }
+    finally {
       switching = false
-      render()
       if (!disposed) {
-        if (succeeded) onChange?.(executor)
-        if (switchError) onError?.(switchError?.message || t('companion.model.switchFailed'))
+        render()
+        if (error) onError?.(error.message)
+        else onChange?.(executor())
         onSwitchingChange?.(false)
       }
     }
   }
-
-  if (select) select.addEventListener('change', handleChange)
+  const pick = () => change(targets.get(select.value))
+  const effort = () => change({ ...selection, effort: effortSelect.value })
+  select?.addEventListener('change', pick)
+  select?.addEventListener('cf-dropdown-open', load)
+  effortSelect?.addEventListener('change', effort)
+  globalThis.addEventListener?.('focus', load)
+  document.addEventListener?.('cf-models-changed', load)
   void load()
-
   return {
-    getExecutor: () => executor,
-    isSwitching: () => switching,
-    isExecutorAvailable: () => executor === 'pi' || hasCodex(),
-    refresh: load,
-    syncExecutors,
+    getExecutor: executor, getSelection: () => selection, isSwitching: () => switching,
+    isExecutorAvailable: available, refresh: load,
+    syncExecutors() {
+      const key = JSON.stringify(getExecutors())
+      if (key === lastExecutorsKey) return
+      if (lastExecutorsKey && executor() === 'codex') void load()
+      lastExecutorsKey = key
+    },
     dispose() {
       disposed = true
-      if (select) select.removeEventListener('change', handleChange)
+      select?.removeEventListener('change', pick)
+      select?.removeEventListener('cf-dropdown-open', load)
+      effortSelect?.removeEventListener('change', effort)
+      globalThis.removeEventListener?.('focus', load)
+      document.removeEventListener?.('cf-models-changed', load)
     },
   }
 }

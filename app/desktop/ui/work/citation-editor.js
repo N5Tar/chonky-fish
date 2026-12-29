@@ -37,7 +37,7 @@ function read(doc) {
   return { text, citations }
 }
 
-export function citationEditor(editor, { update, submit, reveal, menu, speech, fit, save, refresh }) {
+export function citationEditor(editor, { update, submit, reveal, menu, speech, fit, refresh }) {
   let view, value, publishing = false
   const comments = citationComments({ speech, submit, focus, refresh })
   function chip(node, _view, getPos) {
@@ -130,9 +130,8 @@ export function citationEditor(editor, { update, submit, reveal, menu, speech, f
         return true
       },
     })
-    view.dom.addEventListener('blur', event => {
+    view.dom.addEventListener('blur', () => {
       menu.close()
-      if (!event.relatedTarget) save()
     })
     view.dom.addEventListener('compositionstart', menu.close)
     view.dom.addEventListener('compositionend', () => requestAnimationFrame(() => view?.hasFocus() && menu.update()))

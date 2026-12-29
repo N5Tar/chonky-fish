@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ASSETS, DESKTOP } from '../../../core/contracts/spec.js'
 import { workWindow } from '../work/manifest.js'
-import { hostI18n, hostLocale, isViewActive, renderNavItems, renderSidebarGroups } from '../nav.js'
+import { hostI18n, hostLocale, isPluginActive, isViewActive, MENU_ICONS, renderNavItems, renderSidebarGroups } from '../nav.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../../..')
@@ -33,7 +33,7 @@ function escapeHtml(text) {
 
 export function desktopUiHeadTags() {
   const r = DESKTOP.routes
-  return `<link rel="stylesheet" href="${r.uiTokens}"/>\n<link rel="stylesheet" href="${r.uiComponentsCss}"/>\n<script src="${r.uiComponentsJs}" defer></script>`
+  return `<link rel="stylesheet" href="${r.uiTokens}"/>\n<link rel="stylesheet" href="${r.uiComponentsCss}"/>\n<script src="${r.uiComponentsJs}" defer></script>\n<script src="${r.uiSettingsJs}" defer></script>`
 }
 
 export function renderDesktopToolbar({ activeId, hostMode, title = '', notice = '', rightExtra = '' } = {}) {
@@ -48,21 +48,51 @@ export function renderDesktopSidebar({ activeId, hostMode } = {}) {
   const { t } = hostI18n(hostMode)
   const avatar = readAvatarSrc()
   const avatarImg = avatar
-    ? `<img src="${avatar}" width="20" height="20" alt=""/>`
+    ? `<img src="${avatar}" width="22" height="22" alt=""/>`
     : `<span class="cf-page-switch-fallback" aria-hidden="true">🐟</span>`
-  const canOpenChat = activeId !== 'chat' && isViewActive(hostMode, 'chat')
-  const companion = canOpenChat
-    ? `<a class="cf-seg-btn is-active" aria-current="page" href="${DESKTOP.routes.page}?view=chat">${avatarImg}${t('nav.companion')}</a>`
-    : `<span class="cf-seg-btn is-active" aria-current="page">${avatarImg}${t('nav.companion')}</span>`
+  const workLabel = escapeHtml(t('nav.work'))
+  const companionLabel = escapeHtml(t('nav.companion'))
   const workEnabled = hostMode?.catalog?.active.includes(workWindow.id)
   const workBtn = workEnabled
-    ? `<button type="button" class="cf-seg-btn" data-open-work="${escapeHtml(activeId || 'home')}"${hostMode.shell?.webview2 ? ' data-webview2' : ''} hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M8 6V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v1M3 12h18M12 11v3"/></svg>${t('nav.work')}</button>`
+    ? `<button type="button" class="rail-btn" data-open-work="${escapeHtml(activeId || 'home')}"${hostMode.shell?.webview2 ? ' data-webview2' : ''} title="${workLabel}" aria-label="${workLabel}" hidden>${MENU_ICONS.work}</button>`
     : ''
-  const switcher = `<nav class="cf-segmented page-switch" aria-label="${t('nav.switchPage')}">${companion}${workBtn}</nav>`
+  const canOpenChat = activeId !== 'chat' && isViewActive(hostMode, 'chat')
+  const companion = canOpenChat
+    ? `<a class="rail-btn is-active" aria-current="page" href="${DESKTOP.routes.page}?view=chat" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</a>`
+    : `<button type="button" class="rail-btn is-active" aria-current="page" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</button>`
+  const switcher = `<nav class="page-switch" aria-label="${escapeHtml(t('nav.switchPage'))}">${workBtn}${companion}</nav>`
+  const active = id => isPluginActive(hostMode, id)
+  const settingsMeta = {
+    workActive: Boolean(workEnabled),
+    readOnly: Boolean(hostMode?.readOnly),
+    readOnlyReason: hostMode?.reason || '',
+    locale: hostLocale(hostMode),
+    localePref: hostMode?.localeState?.().locale || 'system',
+    sleepDescription: hostMode?.shell?.sleepDescription || '',
+    active: {
+      state: active('companion.state'),
+      preferences: active('desktop.preferences'),
+      proactive: active('companion.proactive'),
+      eventEngine: active('companion.events'),
+      diary: active('companion.diary'),
+      skills: active('companion.skills'),
+      perception: active('companion.perception'),
+      memory: active('companion.memory'),
+      voice: active('companion.voice'),
+      schedule: active('companion.schedule'),
+      migration: active('desktop.migration'),
+      migrationBlocked: Boolean(hostMode?.readOnly && hostMode?.catalog?.plugins?.some(p =>
+        p.id === 'desktop.migration' && p.enabled && p.status === 'blocked')),
+      models: active('connections.models'),
+      mcp: active('connections.mcp'),
+      cua: active('connections.cua'),
+    },
+  }
+  const rail = `<div class="activity-rail" aria-label="${escapeHtml(t('sidebar.rail'))}">${switcher}<span class="rail-sep" aria-hidden="true"></span><div class="rail-tools"></div><div class="rail-bottom" data-cf-settings-meta="${escapeHtml(JSON.stringify(settingsMeta))}"></div></div>`
   const modePill = hostMode
     ? `<span class="cf-pill ${hostMode.readOnly ? 'is-warn' : 'is-ok'}" title="${escapeHtml(hostMode.reason || '')}" style="width:100%;justify-content:center;"><span class="cf-pill-dot" aria-hidden="true"></span><span>${escapeHtml(hostMode.label || t('companion.nav.desktopHosted'))}</span></span>`
     : ''
-  return `<aside class="cf-sidebar" aria-label="${t('companion.nav.desktopNav')}">${switcher}${renderSidebarGroups(activeId, hostMode)}${modePill ? `<div class="cf-sidebar-foot">${modePill}</div>` : ''}</aside>`
+  return `<aside class="cf-sidebar" aria-label="${escapeHtml(t('companion.nav.desktopNav'))}">${rail}<div class="sidebar-pane">${renderSidebarGroups(activeId, hostMode)}${modePill ? `<div class="cf-sidebar-foot">${modePill}</div>` : ''}</div></aside>`
 }
 
 export function renderDesktopWindow({ activeId, title = '', notice = '', hostMode, rightExtra = '', bodyHtml = '' } = {}) {

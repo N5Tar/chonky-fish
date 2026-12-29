@@ -51,6 +51,8 @@
   --cf-radius-lg: 18px;
   --cf-radius-xl: 22px;
   --cf-sidebar-w: 255px;
+  --cf-rail-w: 44px;
+  --cf-rail-pad-top: 10px;
   --cf-toolbar-h: 50px;
 
   /* Typography */

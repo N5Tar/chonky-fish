@@ -70,6 +70,7 @@ if (grants.includes('work.attachments')) {
 if (grants.includes('work.cua')) ports.workCua = nativePort('cua')
 if (grants.includes('work.dictation')) ports.workDictation = nativePort('dictation')
 if (grants.includes('work.mcp')) ports.workMcp = nativePort('mcp')
+ports.workCompanionSettings = nativePort('companionSettings')
 if (grants.includes('work.browser.automation')) {
   ports.workQuickDecision = { async postMessage({ action, mode, idleMinutes, parallelism }) {
     const reply = await request('quickDecision', { action, mode, idleMinutes, parallelism })

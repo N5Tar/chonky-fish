@@ -45,6 +45,7 @@ function allowRequest(request) {
 
 let voice
 let companion
+let settings
 export function windowsHostOptions(env = process.env) {
   const homeRoot = requireWindowsDesktopHome(env)
   return {
@@ -83,6 +84,9 @@ export function windowsHostOptions(env = process.env) {
       },
       companionBundle() {
         return companion ??= readFileSync(new URL('../companion.js', import.meta.url), 'utf8')
+      },
+      settingsBundle() {
+        return settings ??= readFileSync(new URL('../settings.js', import.meta.url), 'utf8')
       },
     },
   }

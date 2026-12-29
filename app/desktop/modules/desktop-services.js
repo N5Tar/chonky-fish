@@ -15,7 +15,6 @@ import { loopbackRejection } from '../fish-runtime.js'
 import { mcpRoutes } from './mcp-routes.js'
 import { mountMcpPanel, petMcpRequest } from '../ui/mcp-panel.js'
 import { createConnectionHandler } from '../../shared/connections/http.js'
-import { connectionPageParts } from '../pages/connections-page.js'
 import { createDesktopAbsHost } from '../abs-host.js'
 import { absPageHtml } from '../abs-page.js'
 import { createReadOnlyAbsHandlers, createReadOnlySocialHandler } from '../readonly-views.js'
@@ -118,7 +117,7 @@ export function installViewRouter({ registry, resources, hostMode, isActive, hom
 export function connectionPlugin({ resources, hostMode, route, notice, kind, signal, onChange }) {
   const back = hostMode.catalog.plugins.some(p => p.id === 'desktop.home' && p.status === 'active') ? DESKTOP.routes.page : DESKTOP.routes.plugins
   const connections = createConnectionHandler({
-    [kind === 'models' ? 'modelsFile' : 'mcpFile']: resources.paths[kind],
+    mcpFile: resources.paths.mcp,
     readOnly: hostMode.readOnly, signal,
     desktopMcp: kind === 'mcp' ? {
       workActive: () => hostMode.catalog.active.includes('work.mcp'),
@@ -133,9 +132,6 @@ export function connectionPlugin({ resources, hostMode, route, notice, kind, sig
           tailHtml: `<script>(${mountMcpPanel})(document.getElementById('mcpPage'), (${petMcpRequest})(${JSON.stringify(mcpRoutes)}))()</script>`,
         })
       }
-      const { title, headStyle, mainHtml, tailHtml } = connectionPageParts({ kind: pageKind, back })
-      const headExtra = `${headStyle}\n<style>main { width: min(1040px, 100%); margin: 0 auto; padding: 24px 28px 60px; } @media (max-width: 640px) { main { padding: 18px 16px 48px; } }</style>`
-      return renderDesktopDocument({ activeId: pageKind, title, notice, hostMode, headExtra, bodyHtml: mainHtml, tailHtml })
     },
   })
   route(ROUTES[kind], (request, response) => {
@@ -161,9 +157,10 @@ export function diaryPlugin({ resources, hostMode, runtime, route }) {
   return diary
 }
 
-export function eventsPlugin({ resources, hostMode, runtime, route, track, logger, isActive }) {
+export function eventsPlugin({ peer, resources, hostMode, runtime, route, track, logger, isActive }) {
   if (!hostMode.readOnly && resources.getConfig().eventEngine?.enabled) {
-    return installEvents(runtime, { resources, hostMode, logger, isActive })
+    return installEvents(runtime, { resources, hostMode, logger, isActive,
+      getProvider: id => peer('connections.models')?.getProvider(id) })
   }
   let db = null
   if (existsSync(resources.paths.events)) {

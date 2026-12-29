@@ -112,7 +112,13 @@ test('辅助生成器可以保存和测试未出现在缓存中的 CLI 模型', 
 function memoryGenerator(t, options) {
   const db = new DatabaseSync(':memory:')
   db.exec(`CREATE TABLE textGenerator(id TEXT PRIMARY KEY, name TEXT, kind TEXT, endpoint TEXT, secret BLOB, models TEXT);
-    CREATE TABLE textTask(task TEXT PRIMARY KEY, provider TEXT, model TEXT)`)
+    CREATE TABLE workProvider(id TEXT PRIMARY KEY, config TEXT, secrets BLOB);
+    CREATE TABLE textTask(task TEXT PRIMARY KEY, provider TEXT, model TEXT);
+    CREATE TABLE modelApi(id TEXT PRIMARY KEY, config TEXT, legacyId TEXT);
+    CREATE TABLE modelChoice(scope TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE modelReconfirm(scope TEXT,target TEXT,PRIMARY KEY(scope,target));
+    CREATE TABLE thread(id TEXT,instanceId TEXT,provider TEXT);
+    CREATE TABLE agentRole(providerId TEXT)`)
   const generator = textGeneration({ db, transaction: fn => fn(), push() {}, ...options })
   t.after(() => { generator.close(); db.close() })
   return generator
@@ -297,8 +303,8 @@ test('API model discovery and test, encrypted credentials, per-purpose routing, 
   await f.generator('connect',{id:first.connected,kind:'compatible',endpoint:'https://example.test/v1',name:'test',key:''})
   assert.equal(calls.at(-1).headers.Authorization,undefined)
   const removed = await f.generator('remove',{id:first.connected})
-  assert.equal(removed.selections.title,null)
-  assert.equal(removed.selections.memory,null)
+  assert.equal(removed.selections.title.provider, first.connected)
+  assert.equal(removed.selections.memory.provider, first.connected)
   assert.equal(removed.selections.speech.provider,other.connected)
   await f.generator('select',{name:'speech',provider:null})
   f.runner.generateText = async()=>{ throw new Error() }

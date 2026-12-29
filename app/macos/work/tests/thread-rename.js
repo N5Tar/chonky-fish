@@ -48,8 +48,8 @@
   field().value = '新标题'
   field().blur()
   ack('renameThread', b, '新标题')
-  check(row('b').textContent.includes(b.title) && get('title').textContent === a.title && get('draft').value === a.draft,
-    'other conversation renamed on blur without switching')
+  check(row('b').textContent.includes(b.title) && get('title').textContent === a.title && get('draft').value === '',
+    'other conversation renamed on blur without switching or backfilling legacy draft')
   key(row('b'), 'F2')
   b.title = '最新标题'
   state.revision++

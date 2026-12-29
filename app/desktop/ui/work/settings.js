@@ -1,6 +1,13 @@
 import { mountMcpPanel } from '../mcp-panel.js'
 import { mountCuaPanel } from '../cua-panel.js'
 import { createSettingsShell } from '../settings/shell.js'
+import {
+  mountCompanionFeatures,
+  mountCompanionSchedule,
+  mountCompanionTransfer,
+  mountCompanionVoice,
+  mountKeepAwakeCard,
+} from '../settings/companion-panels.js'
 import { onLocaleChange, t } from '../i18n.js'
 import { providerPanel } from './provider-panel.jsx'
 import { mountMemorySettings } from './memory-settings.jsx'
@@ -50,6 +57,25 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   const quickPane = dialog.querySelector('[data-panel=quickDecision]')
   const quick = quickBridge && mountQuickDecision(quickPane, input => quickBridge.postMessage(input))
   if (!quickBridge) quickPane.remove()
+  const companionBridge = window.webkit?.messageHandlers?.workCompanionSettings
+  const keepAwakeHost = get('keepAwakeHost')
+  const companionFeaturesPane = dialog.querySelector('[data-panel=companionFeatures]')
+  const companionVoicePane = dialog.querySelector('[data-panel=companionVoice]')
+  const companionSchedulePane = dialog.querySelector('[data-panel=companionSchedule]')
+  const companionTransferPane = dialog.querySelector('[data-panel=companionTransfer]')
+  const companionMcpPane = dialog.querySelector('[data-panel=companionMcp]')
+  const companionCuaPane = dialog.querySelector('[data-panel=companionCua]')
+  const companionApi = companionBridge ? {
+    http: (op, input, extra) => companionBridge.postMessage({
+      action: 'http', op, input: input ?? {}, ...(extra?.expectedRevision ? { expectedRevision: extra.expectedRevision } : {}),
+    }),
+    migrationDownload: exportId => companionBridge.postMessage({ action: 'migrationDownload', id: exportId }),
+    migrationInspectPick: () => companionBridge.postMessage({ action: 'migrationInspectPick' }),
+    voiceSynthesize: input => companionBridge.postMessage({ action: 'voiceSynthesize', input }),
+  } : null
+  let companionMeta = null, keepAwakeCtrl = null, companionFeaturesCtrl = null
+  let companionVoiceCtrl = null, companionScheduleCtrl = null, companionTransferCtrl = null
+  let companionMcpMounted = false, companionCuaMounted = false
   let shell
   const settledRetentionSettings = mountSettledRetentionSettings(get('settledRetentionGroup'), workspace, settledRetention)
   const memorySettings = mountMemorySettings(get('memorySettings'), workspace)
@@ -59,33 +85,138 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
     section => shell?.open(section),
     section => dialog.querySelector(`[data-panel="${section}"]`)?.dataset.available === 'true',
   )
+  function applyCompanionMeta(meta) {
+    if (!meta?.ok || !companionApi) return
+    companionMeta = meta
+    shell?.setCompanionName(meta.petName || '')
+    const active = meta.active || {}
+    const readOnly = Boolean(meta.readOnly)
+    if (keepAwakeHost) {
+      keepAwakeHost.hidden = !active.preferences
+      if (active.preferences && !keepAwakeCtrl) {
+        keepAwakeCtrl = mountKeepAwakeCard(keepAwakeHost, companionApi, { sleepDescription: meta.sleepDescription || '' })
+      }
+    }
+    const hasFeatures = ['proactive', 'eventEngine', 'diary', 'skills', 'perception', 'memory'].some(k => active[k])
+    if (companionFeaturesPane) {
+      companionFeaturesPane.dataset.available = String(hasFeatures)
+      if (hasFeatures) {
+        if (!companionFeaturesCtrl) {
+          companionFeaturesCtrl = mountCompanionFeatures(companionFeaturesPane, companionApi, {
+            active, readOnly, readOnlyReason: meta.readOnlyReason || '',
+          })
+        } else {
+          companionFeaturesCtrl.updateContext({ active, readOnly, readOnlyReason: meta.readOnlyReason || '' })
+        }
+      }
+    }
+    if (companionVoicePane) {
+      companionVoicePane.dataset.available = String(Boolean(active.voice))
+      if (active.voice) {
+        if (!companionVoiceCtrl) companionVoiceCtrl = mountCompanionVoice(companionVoicePane, companionApi, { readOnly })
+        else companionVoiceCtrl.updateContext({ readOnly })
+      }
+    }
+    if (companionSchedulePane) {
+      companionSchedulePane.dataset.available = String(Boolean(active.schedule))
+      if (active.schedule && !companionScheduleCtrl) {
+        companionScheduleCtrl = mountCompanionSchedule(companionSchedulePane, companionApi)
+      }
+    }
+    if (companionTransferPane) {
+      const canTransfer = Boolean(active.migration || active.migrationBlocked)
+      companionTransferPane.dataset.available = String(canTransfer)
+      if (canTransfer) {
+        const ro = readOnly || Boolean(active.migrationBlocked)
+        if (!companionTransferCtrl) companionTransferCtrl = mountCompanionTransfer(companionTransferPane, companionApi, { readOnly: ro })
+        else companionTransferCtrl.updateContext({ readOnly: ro })
+      }
+    }
+    if (companionMcpPane) {
+      companionMcpPane.dataset.available = String(Boolean(active.mcp))
+      if (active.mcp && !companionMcpMounted) {
+        companionMcpMounted = true
+        const refreshMcp = mountMcpPanel(companionMcpPane, (action, input) =>
+          companionBridge.postMessage({ action: 'mcp', op: action, input }))
+        companionMcpPane.addEventListener('settings-selected', refreshMcp)
+      }
+    }
+    if (companionCuaPane) {
+      companionCuaPane.dataset.available = String(Boolean(active.cua))
+      if (active.cua && !companionCuaMounted) {
+        companionCuaMounted = true
+        const refreshCua = mountCuaPanel(companionCuaPane, (action, input) =>
+          companionBridge.postMessage({ action: 'cua', op: action, input }))
+        companionCuaPane.addEventListener('settings-selected', refreshCua)
+      }
+    }
+    shell?.sync()
+  }
+  async function refreshCompanionMeta() {
+    if (!companionBridge) return null
+    try {
+      const meta = await companionBridge.postMessage({ action: 'meta' })
+      applyCompanionMeta(meta)
+      return meta
+    } catch { return null }
+  }
   shell = createSettingsShell({
-    entry, dialog, beforeOpen,
-    extraSections: [
-      ['agentRoles', 'settings.section.agentRoles', '子智能体 分工 agent roles coding ui review provider model effort 自动 跟随 记忆 固定'],
-      ['monitor', 'settings.section.monitor', '监控 工具 技能 调用 次数 耗时 tools skills duration calls'],
-      ['memories', 'settings.section.memories', '记忆 memories 工作台 会话 偏好 memory 长期记忆 查看记忆 记忆列表 saved memories'],
-    ],
-    onSelect(id) {
-      providers.show(id === 'providers')
+    entry, dialog,
+    beforeOpen() {
+      beforeOpen?.()
+      refreshCompanionMeta()
+    },
+    onSelect(id, requested) {
+      providers.show(id === 'providers', requested)
       agentRoles.show(id === 'agentRoles')
       quick?.show(id === 'quickDecision')
       memorySettings.show(id === 'memories')
       monitor.show(id === 'monitor')
       storageSettings.show(id === 'storage')
+      if (id === 'general') keepAwakeCtrl?.load()
+      else if (id === 'companionFeatures') companionFeaturesCtrl?.load()
+      else if (id === 'companionVoice') companionVoiceCtrl?.load()
+      else if (id === 'companionSchedule') companionScheduleCtrl?.load()
+      else if (id === 'companionTransfer') companionTransferCtrl?.load()
       if (id === 'worktrees') scan()
     },
     afterClose() {
       settledRetentionSettings.reset()
+      companionVoiceCtrl?.stopPreview?.()
       providers.show(false)
       memorySettings.show(false)
       quick?.show(false)
       monitor.show(false)
       storageSettings.show(false)
+      if (document.documentElement.dataset.settingsOverlay === 'true') {
+        delete document.documentElement.dataset.settingsOverlay
+        companionBridge?.postMessage({ action: 'closeOverlay' }).catch(() => {})
+        return
+      }
       const target = entry.offsetWidth && !entry.disabled ? entry : get('menu').offsetWidth ? get('menu') : get('new')
       target.focus({ preventScroll: true })
     },
   })
+  globalThis.openWorkSettingsOverlay = section => {
+    document.documentElement.dataset.settingsOverlay = 'true'
+    const openNow = () => {
+      if (document.documentElement.dataset.settingsOverlay !== 'true') return
+      shell.open(section || undefined)
+    }
+    if (companionBridge) refreshCompanionMeta().finally(openNow)
+    else openNow()
+  }
+  globalThis.closeWorkSettingsOverlay = () => {
+    if (shell.isOpen()) shell.close()
+    else delete document.documentElement.dataset.settingsOverlay
+  }
+  dialog.addEventListener('close', () => {
+    if (document.documentElement.dataset.settingsOverlay === 'true') {
+      delete document.documentElement.dataset.settingsOverlay
+      companionBridge?.postMessage({ action: 'closeOverlay' }).catch(() => {})
+    }
+  })
+  refreshCompanionMeta()
   const language = get('settingsLanguage')
   language?.addEventListener('change', () => workspace.action('setLocale', language.value))
   const notice = get('settingsNotice')

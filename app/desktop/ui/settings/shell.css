@@ -1,75 +1,431 @@
 dialog.fish-preferences, dialog.fish-dashboard {
   position: fixed; margin: auto; inset: var(--fish-top, 0px) 0 0;
-  padding: 0; border: 0; border-radius: 17px; box-sizing: border-box;
-  width: min(1280px, 96vw); height: min(880px, var(--fish-height, 100dvh) - 34px);
+  padding: 0; border: 0; border-radius: 16px; box-sizing: border-box;
+  width: min(1160px, 96vw); height: min(820px, var(--fish-height, 100dvh) - 34px);
   max-height: none; max-width: none; overflow: hidden;
 }
 dialog.fish-preferences {
-  --pane-bg: color-mix(in srgb, var(--cf-bg-canvas) 88%, var(--cf-surface-solid));
-  --prefs-side: color-mix(in srgb, var(--cf-ink) 6%, var(--pane-bg));
-  --prefs-hover: color-mix(in srgb, var(--cf-ink) 6%, transparent);
-  --prefs-selection: color-mix(in srgb, var(--cf-ink) 11%, transparent);
-  --prefs-muted: color-mix(in srgb, var(--cf-ink) 62%, var(--pane-bg));
-  font: 14px/1.45 var(--cf-font); color: var(--cf-ink); text-align: left;
-  background: var(--pane-bg); box-shadow: 0 0 0 1px var(--cf-ring-strong), var(--cf-shadow-modal);
+  --pane-bg: color-mix(in srgb, var(--cf-bg-canvas) 92%, var(--cf-surface-solid));
+  --prefs-side: color-mix(in srgb, var(--cf-ink) 4.2%, var(--cf-bg-canvas));
+  --prefs-card: var(--cf-surface-solid);
+  --prefs-control: var(--cf-surface-solid);
+  --prefs-hover: color-mix(in srgb, var(--cf-ink) 5.5%, transparent);
+  --prefs-selection: color-mix(in srgb, var(--cf-ink) 9.5%, transparent);
+  --prefs-hair: color-mix(in srgb, var(--cf-ink) 9%, transparent);
+  --prefs-hair-strong: color-mix(in srgb, var(--cf-ink) 16%, transparent);
+  --prefs-switch-off: color-mix(in srgb, var(--cf-ink) 17%, transparent);
+  --prefs-muted: color-mix(in srgb, var(--cf-ink) 60%, var(--pane-bg));
+  --prefs-on-accent: var(--fish-on-accent, #ffffff);
+  --prefs-danger-bg: color-mix(in srgb, var(--cf-danger) 11%, transparent);
+  --prefs-warn-bg: color-mix(in srgb, var(--cf-warn) 13%, transparent);
+  --prefs-success-bg: color-mix(in srgb, var(--cf-success) 12%, transparent);
+  --prefs-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.035);
+  --prefs-shadow-ctrl: 0 1px 1.5px rgba(15, 23, 42, 0.055);
+  font: 13px/1.45 var(--cf-font); color: var(--cf-ink); text-align: left;
+  background: var(--pane-bg);
+  box-shadow: 0 0 0 1px var(--prefs-hair-strong), var(--cf-shadow-modal);
+  font-optical-sizing: auto;
+  -webkit-font-smoothing: antialiased;
+}
+html[data-fish=dark] dialog.fish-preferences {
+  --pane-bg: color-mix(in srgb, var(--cf-bg-canvas) 82%, var(--cf-surface-solid));
+  --prefs-side: color-mix(in srgb, var(--cf-bg-canvas) 94%, #000000);
+  --prefs-card: color-mix(in srgb, var(--cf-surface-solid) 76%, var(--cf-bg-canvas));
+  --prefs-control: color-mix(in srgb, var(--cf-ink) 8%, var(--cf-surface-solid));
+  --prefs-hover: color-mix(in srgb, var(--cf-ink) 7%, transparent);
+  --prefs-selection: color-mix(in srgb, var(--cf-ink) 13%, transparent);
+  --prefs-hair: color-mix(in srgb, var(--cf-ink) 11%, transparent);
+  --prefs-hair-strong: color-mix(in srgb, var(--cf-ink) 20%, transparent);
+  --prefs-switch-off: color-mix(in srgb, var(--cf-ink) 24%, transparent);
+  --prefs-muted: color-mix(in srgb, var(--cf-ink) 64%, var(--pane-bg));
+  --prefs-danger-bg: color-mix(in srgb, var(--cf-danger) 18%, transparent);
+  --prefs-warn-bg: color-mix(in srgb, var(--cf-warn) 17%, transparent);
+  --prefs-success-bg: color-mix(in srgb, var(--cf-success) 17%, transparent);
+  --prefs-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --prefs-shadow-ctrl: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .fish-preferences::backdrop {
-  background: rgba(20,24,35,.12); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  background: rgba(16, 20, 30, 0.18);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
 }
-.fish-preferences .prefs-layout { height: 100%; display: grid; grid-template-columns: clamp(177px, 18.6vw, 240px) minmax(0,1fr); }
+html[data-fish=dark] .fish-preferences::backdrop {
+  background: rgba(0, 0, 0, 0.42);
+}
+
+.fish-preferences .prefs-layout {
+  height: 100%;
+  display: grid;
+  grid-template-columns: clamp(184px, 19vw, 226px) minmax(0, 1fr);
+}
 .fish-preferences .prefs-sidebar {
-  padding: 11px 8px; border-right: 1px solid var(--cf-ring-strong); overflow: auto;
-  background: var(--prefs-side); color: var(--prefs-muted);
+  padding: 12px 10px 16px;
+  border-right: 1px solid var(--prefs-hair);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  background: var(--prefs-side);
+  color: var(--prefs-muted);
 }
-.prefs-sidebar nav { display: grid; gap: 3px; }
-.prefs-sidebar nav small { margin: 14px 9px 1px; font-size: 12px; font-weight: 520; }
-.prefs-sidebar nav small:has(+ button[hidden]) { display:none; }
+.prefs-sidebar nav { display: grid; gap: 2px; }
+.prefs-sidebar nav small {
+  margin: 14px 10px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--prefs-muted);
+  opacity: 0.88;
+}
+.prefs-sidebar nav small:first-child { margin-top: 6px; }
 .prefs-sidebar nav button, .prefs-title button, .prefs-sidebar .prefs-search {
-  display: flex; align-items: center; gap: 9px; padding: 0 11px; height: 33px;
+  display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 30px;
   background: transparent; color: inherit; cursor: pointer; font: inherit;
-  border: 0; border-radius: 9px; white-space: nowrap; text-align: left;
+  border: 0; border-radius: 7px; white-space: nowrap; text-align: left;
+  transition: transform 100ms var(--cf-ease-out);
 }
-.prefs-sidebar nav button:is(:hover,.focused), .prefs-title button:hover { background: var(--prefs-hover); color: var(--cf-ink); }
-.prefs-sidebar nav button[aria-current] { background: var(--prefs-selection); color: var(--cf-ink); font-weight: 550; }
-.prefs-sidebar svg, .prefs-title svg { width:16px; height:16px; flex:none; stroke:currentColor; stroke-width:1.65; fill:none; stroke-linecap:round; stroke-linejoin:round; }
-.prefs-sidebar .prefs-search { margin-bottom: 8px; cursor: text; }
-.prefs-sidebar .prefs-search:focus-within { box-shadow: 0 0 0 2px var(--cf-focus-ring); background: var(--pane-bg); }
+.prefs-sidebar nav button {
+  font-size: 13px; font-weight: 460; color: var(--cf-ink-secondary);
+}
+.prefs-sidebar nav button span {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+.prefs-sidebar nav button:is(:hover, .focused) {
+  background: var(--prefs-hover); color: var(--cf-ink);
+}
+.prefs-sidebar nav button:active { transform: scale(0.985); }
+.prefs-sidebar nav button[aria-current] {
+  background: var(--prefs-selection); color: var(--cf-ink); font-weight: 560;
+}
+.prefs-sidebar nav button[aria-current] svg { color: var(--cf-accent); opacity: 1; }
+.prefs-sidebar nav button:focus-visible,
+.prefs-title button:focus-visible {
+  outline: 2px solid var(--cf-accent); outline-offset: -2px;
+}
+.prefs-sidebar svg, .prefs-title svg {
+  width: 15px; height: 15px; flex: none;
+  stroke: currentColor; stroke-width: 1.7; fill: none;
+  stroke-linecap: round; stroke-linejoin: round; opacity: 0.86;
+}
+.prefs-sidebar .prefs-search {
+  margin-bottom: 10px; height: 30px; padding: 0 8px; cursor: text;
+  background: color-mix(in srgb, var(--cf-ink) 5.5%, transparent);
+  border: 1px solid var(--prefs-hair);
+  border-radius: 8px;
+}
+.prefs-sidebar .prefs-search:focus-within {
+  border-color: var(--cf-accent);
+  box-shadow: 0 0 0 3px var(--cf-focus-ring);
+  background: var(--prefs-control);
+}
 .prefs-sidebar .prefs-search input {
   appearance: none; background: transparent; border: none; border-radius: 0;
-  font: inherit; outline: none; height: auto; width: 100%; min-width: 0; padding: 0; color: var(--cf-ink);
+  font: inherit; font-size: 12.5px; outline: none; height: auto;
+  width: 100%; min-width: 0; padding: 0; color: var(--cf-ink);
 }
-.prefs-sidebar kbd { font: 12px/18px var(--cf-font); width: 18px; flex: none; text-align: center; border-radius: 4px; background: var(--prefs-hover); }
-.prefs-none { padding: 10px; font-size: 13px; }
-.prefs-content { display:flex; flex-direction:column; min-height:0; min-width:0; }
+.prefs-sidebar .prefs-search input::placeholder { color: var(--prefs-muted); }
+.prefs-sidebar kbd {
+  font: 500 11px/17px var(--cf-font); min-width: 17px; padding: 0 4px; flex: none;
+  text-align: center; border-radius: 4px; color: var(--prefs-muted);
+  background: color-mix(in srgb, var(--cf-ink) 6.5%, transparent);
+  border: 1px solid var(--prefs-hair);
+}
+.prefs-none { padding: 14px 10px; font-size: 12.5px; color: var(--prefs-muted); text-align: center; }
+
+.prefs-content { display: flex; flex-direction: column; min-height: 0; min-width: 0; background: var(--pane-bg); }
 .prefs-title {
-  height: 49px; flex: none; display:flex; align-items:center; padding: 0 11px 0 20px;
-  gap: 12px; border-bottom: 1px solid var(--cf-ring-strong); color: var(--prefs-muted);
+  height: 48px; flex: none; display: flex; align-items: center;
+  padding: 0 12px 0 24px; gap: 8px;
+  border-bottom: 1px solid var(--prefs-hair);
+  color: var(--prefs-muted); font-size: 13px;
 }
-.prefs-title strong { font-weight: 530; color: var(--cf-ink); }
-.prefs-title button { margin-left: auto; padding: 0 8px; }
+.prefs-title strong {
+  font-size: 14px; font-weight: 600; letter-spacing: -0.012em;
+  color: var(--cf-ink); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.prefs-title button {
+  margin-left: auto; width: 28px; height: 28px; padding: 0; justify-content: center;
+  border-radius: 7px; color: var(--prefs-muted);
+}
+.prefs-title button:hover { background: var(--prefs-hover); color: var(--cf-ink); }
+.prefs-title button:active { transform: scale(0.94); background: var(--prefs-selection); }
 .prefs-title button:focus:not(:focus-visible) { outline: none; }
-.prefs-title button:focus-visible { outline: 1px solid var(--cf-ring-strong); }
-.prefs-body { flex:1; min-height:0; }
-.prefs-body > [data-panel] { height:100%; overflow-y:auto; overscroll-behavior:contain; }
-.prefs-layout [hidden] { display:none !important; }
-.prefs-group { width: min(850px, 92%); margin: 30px auto; }
-.prefs-group h2 { font: 600 16px/1.5 var(--cf-font); margin: 0 14px 13px; }
-.prefs-group label {
-  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap: 12px;
-  padding: 16px; background: var(--prefs-side); border-radius: 12px; border: 1px solid var(--cf-ring);
+
+.prefs-body { flex: 1; min-height: 0; }
+.prefs-body > [data-panel] { height: 100%; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; }
+.prefs-layout [hidden] { display: none !important; }
+
+/* Inset grouped section rhythm */
+.prefs-group {
+  width: min(740px, calc(100% - 48px));
+  margin: 24px auto;
 }
-.prefs-group label small { display:block; margin-top:4px; font-size:12px; color:var(--prefs-muted); }
-.prefs-group label .cf-dropdown { flex: 0 1 170px; --cf-control-h: 30px; }
+.prefs-group + .prefs-group { margin-top: 22px; }
+.prefs-body > [data-panel] > .prefs-group:last-child,
+.prefs-body > [data-panel] > div:last-child > .prefs-group:last-child {
+  margin-bottom: 36px;
+}
+.prefs-group > h2 {
+  font: 600 13.5px/1.35 var(--cf-font);
+  letter-spacing: -0.01em;
+  color: var(--cf-ink);
+  margin: 0 4px 8px;
+}
+
+/* Direct-child row label ONLY — never pollute nested .cf-switch / .cp-field / .retention-label / .memory-toggle */
+.prefs-group > label {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 10px 16px;
+  min-height: 52px; padding: 12px 16px;
+  background: var(--prefs-card);
+  border: 1px solid var(--prefs-hair);
+  border-radius: 12px;
+  box-shadow: var(--prefs-shadow-card);
+  color: var(--cf-ink);
+  font-size: 13px;
+}
+.prefs-group > label + label {
+  margin-top: -1px;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.prefs-group > label:has(+ label) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.prefs-group > label > span:first-child {
+  flex: 1 1 220px; min-width: 0; font-weight: 500;
+}
+.prefs-group > label > span:first-child small {
+  display: block; margin-top: 2px;
+  font-size: 12px; font-weight: 400; line-height: 1.42; color: var(--prefs-muted);
+}
+.prefs-group > label > .cf-dropdown {
+  flex: 0 0 auto; width: min(210px, 100%); --cf-control-h: 28px;
+}
+.prefs-group > label > select:not(.cf-select-native) {
+  flex: 0 0 auto; width: min(210px, 100%);
+}
+
+/* Unified macOS control styling scoped strictly to the settings dialog */
+dialog.fish-preferences .cf-btn {
+  height: 30px; padding: 0 12px; border-radius: 7px;
+  font-size: 12.5px; font-weight: 520; letter-spacing: 0;
+  border: 1px solid transparent; box-shadow: none;
+  transition: transform 100ms var(--cf-ease-out);
+}
+dialog.fish-preferences .cf-btn.is-sm {
+  height: 28px; padding: 0 10px; border-radius: 7px; font-size: 12px;
+}
+dialog.fish-preferences .cf-btn.is-primary {
+  background: var(--cf-accent); color: var(--prefs-on-accent);
+  border-color: color-mix(in srgb, var(--cf-accent) 85%, #000000);
+  box-shadow: 0 1px 1.5px rgba(0, 0, 0, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+dialog.fish-preferences .cf-btn.is-primary:hover:enabled {
+  background: var(--cf-accent-hover);
+}
+dialog.fish-preferences .cf-btn.is-ghost {
+  background: var(--prefs-control); color: var(--cf-ink);
+  border: 1px solid var(--prefs-hair-strong);
+  box-shadow: var(--prefs-shadow-ctrl);
+}
+dialog.fish-preferences .cf-btn.is-ghost:hover:enabled {
+  background: color-mix(in srgb, var(--cf-ink) 5%, var(--prefs-control));
+}
+dialog.fish-preferences .cf-btn.is-secondary {
+  background: var(--cf-accent-soft); color: var(--cf-accent); border-color: transparent;
+}
+dialog.fish-preferences .cf-btn.is-danger {
+  background: var(--prefs-danger-bg); color: var(--cf-danger);
+  border: 1px solid color-mix(in srgb, var(--cf-danger) 24%, transparent);
+}
+dialog.fish-preferences .cf-btn:disabled { opacity: 0.44; cursor: not-allowed; }
+dialog.fish-preferences .cf-btn:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+
+/* Unified macOS Switch inside settings */
+dialog.fish-preferences .cf-switch {
+  display: inline-flex; align-items: center; justify-content: flex-start;
+  position: relative; width: 36px; height: 20px; padding: 0; margin: 0;
+  border: 0; border-radius: 999px; background: transparent; box-shadow: none;
+  flex: none; cursor: pointer;
+}
+dialog.fish-preferences .cf-switch input[type=checkbox] {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  margin: 0; opacity: 0; cursor: pointer; z-index: 1;
+}
+dialog.fish-preferences .cf-switch input[type=checkbox]:disabled { cursor: default; }
+dialog.fish-preferences .cf-switch-track {
+  width: 100%; height: 100%; padding: 2px; border-radius: 999px;
+  background: var(--prefs-switch-off);
+  box-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.08);
+  display: flex; align-items: center;
+  transition: background-color 180ms var(--cf-ease-out);
+}
+dialog.fish-preferences .cf-switch-knob {
+  width: 16px; height: 16px; border-radius: 50%; background: #ffffff;
+  box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  transition: transform 200ms var(--cf-ease-out), width 120ms var(--cf-ease-out);
+}
+dialog.fish-preferences .cf-switch input:checked + .cf-switch-track { background: var(--cf-accent); }
+dialog.fish-preferences .cf-switch input:checked + .cf-switch-track .cf-switch-knob {
+  transform: translateX(16px);
+  background: var(--prefs-on-accent, #ffffff);
+}
+dialog.fish-preferences .cf-switch:active input:enabled + .cf-switch-track .cf-switch-knob { width: 19px; }
+dialog.fish-preferences .cf-switch:active input:enabled:checked + .cf-switch-track .cf-switch-knob { transform: translateX(13px); }
+dialog.fish-preferences .cf-switch input:focus-visible + .cf-switch-track {
+  box-shadow: 0 0 0 3px var(--cf-focus-ring);
+}
+dialog.fish-preferences .cf-switch input:disabled + .cf-switch-track { opacity: 0.42; }
+
+/* Unified inputs, selects, textareas, pop-up buttons & sliders inside settings */
+dialog.fish-preferences :is(.cf-input, .cf-select) {
+  height: 30px; padding: 0 9px; border-radius: 7px;
+  border: 1px solid var(--prefs-hair-strong);
+  background: var(--prefs-control); color: var(--cf-ink);
+  font-size: 13px; font-weight: 450;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.03);
+}
+dialog.fish-preferences .cf-select {
+  padding-right: 28px;
+}
+html[data-fish=dark] dialog.fish-preferences .cf-select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23b5c4d6' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 6.2 8 3.2 11 6.2M5 9.8 8 12.8 11 9.8'/%3E%3C/svg%3E");
+}
+dialog.fish-preferences .cf-textarea {
+  height: auto; min-height: 68px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--prefs-hair-strong);
+  background: var(--prefs-control); color: var(--cf-ink);
+  font: 13px/1.48 var(--cf-font);
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.03);
+}
+dialog.fish-preferences :is(.cf-input, .cf-select, .cf-textarea)::placeholder { color: var(--prefs-muted); opacity: 0.8; }
+dialog.fish-preferences :is(.cf-input, .cf-select, .cf-textarea):disabled { opacity: 0.52; cursor: default; }
+dialog.fish-preferences :is(.cf-input, .cf-select, .cf-textarea):focus {
+  outline: none; border-color: var(--cf-accent); box-shadow: 0 0 0 3px var(--cf-focus-ring);
+}
+
+dialog.fish-preferences .cf-dropdown { --cf-control-h: 28px; }
+dialog.fish-preferences .cf-dropdown .cf-dropdown-trigger {
+  height: var(--cf-control-h, 28px);
+  padding: 0 6px 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--prefs-hair-strong);
+  background: var(--prefs-control);
+  color: var(--cf-ink);
+  font-size: 12.5px; font-weight: 480;
+  box-shadow: var(--prefs-shadow-ctrl);
+}
+dialog.fish-preferences .cf-dropdown .cf-dropdown-trigger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--cf-ink) 26%, transparent);
+}
+dialog.fish-preferences .cf-dropdown .cf-dropdown-trigger:focus-visible,
+dialog.fish-preferences .cf-dropdown.is-open .cf-dropdown-trigger {
+  border-color: var(--cf-accent);
+  box-shadow: 0 0 0 3px var(--cf-focus-ring);
+}
+dialog.fish-preferences .cf-dropdown-chevron {
+  width: 18px; height: 18px; border-radius: 5px;
+  background: transparent; color: var(--prefs-muted);
+}
+dialog.fish-preferences .cf-dropdown.is-open .cf-dropdown-chevron {
+  background: var(--cf-accent); color: var(--prefs-on-accent);
+}
+dialog.fish-preferences .cf-dropdown-menu {
+  background: var(--prefs-control);
+  border: 1px solid var(--prefs-hair-strong);
+}
+
+dialog.fish-preferences input[type=range] {
+  -webkit-appearance: none; appearance: none;
+  width: 100%; height: 4px; margin: 6px 0; padding: 0;
+  border: 0; border-radius: 999px;
+  background: var(--prefs-hair-strong);
+  accent-color: var(--cf-accent);
+  cursor: pointer;
+}
+dialog.fish-preferences input[type=range]:disabled { opacity: 0.45; cursor: default; }
+dialog.fish-preferences input[type=range]:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 4px; }
+dialog.fish-preferences input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 16px; height: 16px; border-radius: 50%;
+  background: #ffffff;
+  border: 0.5px solid rgba(0, 0, 0, 0.14);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  cursor: pointer;
+  transition: transform 100ms var(--cf-ease-out);
+}
+dialog.fish-preferences input[type=range]:enabled::-webkit-slider-thumb:active { transform: scale(1.1); }
+
+dialog.fish-preferences .cf-pill {
+  height: 22px; padding: 0 8px; border-radius: 999px;
+  font-size: 11px; font-weight: 560; line-height: 22px;
+  background: var(--prefs-hover); color: var(--prefs-muted);
+}
+dialog.fish-preferences .cf-pill.is-ok { background: var(--prefs-success-bg); color: var(--cf-success); }
+dialog.fish-preferences .cf-pill.is-warn { background: var(--prefs-warn-bg); color: var(--cf-warn); }
+dialog.fish-preferences .cf-pill.is-danger { background: var(--prefs-danger-bg); color: var(--cf-danger); }
+dialog.fish-preferences .cf-pill.is-accent { background: var(--cf-accent-soft); color: var(--cf-accent); }
+
 @media (max-width: 740px) {
-  .fish-preferences .prefs-layout { grid-template-columns: 140px minmax(0,1fr); }
+  .fish-preferences .prefs-layout { grid-template-columns: 152px minmax(0, 1fr); }
+  .prefs-sidebar { padding-inline: 7px; }
   .prefs-sidebar .prefs-search { padding-inline: 6px; }
+  .prefs-title { padding: 0 10px 0 16px; }
+  .prefs-group { width: calc(100% - 28px); margin: 18px auto; }
+  .prefs-group > label > .cf-dropdown,
+  .prefs-group > label > select:not(.cf-select-native) { width: min(190px, 100%); }
 }
 @media (max-width: 560px) {
-  .fish-preferences .prefs-layout { grid-template-columns: 100%; grid-template-rows: auto minmax(0,1fr); }
-  .fish-preferences .prefs-sidebar { padding-block: 5px; }
+  .fish-preferences .prefs-layout { grid-template-columns: 100%; grid-template-rows: auto minmax(0, 1fr); }
+  .fish-preferences .prefs-sidebar {
+    padding: 6px 8px; border-right: 0; border-bottom: 1px solid var(--prefs-hair);
+  }
   .prefs-sidebar nav small { display: none; }
-  .prefs-sidebar nav { display: flex; overflow-x: auto; }
-  .prefs-sidebar nav button { padding: 0 8px; font-size: 12px; gap: 4px; }
-  .prefs-sidebar .prefs-search { margin-bottom: 3px; height: 25px; }
-  .prefs-title { height: 36px; }
+  .prefs-sidebar nav { display: flex; overflow-x: auto; gap: 3px; scrollbar-width: none; }
+  .prefs-sidebar nav::-webkit-scrollbar { display: none; }
+  .prefs-sidebar nav button { padding: 0 9px; height: 28px; font-size: 12px; gap: 5px; flex: none; }
+  .prefs-sidebar .prefs-search { margin-bottom: 6px; height: 28px; }
+  .prefs-title { height: 42px; padding: 0 10px 0 14px; }
+  .prefs-group { width: calc(100% - 24px); margin: 14px auto; }
+  .prefs-group > label { padding: 11px 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog.fish-preferences .prefs-sidebar nav button,
+  dialog.fish-preferences .prefs-title button,
+  dialog.fish-preferences .cf-switch-track,
+  dialog.fish-preferences .cf-switch-knob,
+  dialog.fish-preferences input[type=range]::-webkit-slider-thumb {
+    transition: none !important;
+  }
+  dialog.fish-preferences .prefs-sidebar nav button:active,
+  dialog.fish-preferences .prefs-title button:active,
+  dialog.fish-preferences .cf-btn:active,
+  dialog.fish-preferences input[type=range]::-webkit-slider-thumb:active {
+    transform: none !important;
+  }
+  dialog.fish-preferences .cf-switch:active input:enabled + .cf-switch-track .cf-switch-knob {
+    width: 16px;
+  }
+  dialog.fish-preferences .cf-switch:active input:enabled:checked + .cf-switch-track .cf-switch-knob {
+    transform: translateX(16px);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .fish-preferences::backdrop {
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+    background: rgba(16, 20, 30, 0.34);
+  }
+  dialog.fish-preferences {
+    --pane-bg: var(--cf-surface-solid);
+    --prefs-side: color-mix(in srgb, var(--cf-ink) 5%, var(--cf-surface-solid));
+  }
+}
+@media (prefers-contrast: more) {
+  dialog.fish-preferences {
+    --prefs-hair: color-mix(in srgb, var(--cf-ink) 28%, transparent);
+    --prefs-hair-strong: color-mix(in srgb, var(--cf-ink) 46%, transparent);
+    --prefs-muted: color-mix(in srgb, var(--cf-ink) 78%, var(--pane-bg));
+    box-shadow: 0 0 0 2px var(--prefs-hair-strong), var(--cf-shadow-modal);
+  }
 }

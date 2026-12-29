@@ -7,6 +7,8 @@
 
 后续设计见[桌宠与工作台的公共会话界面及模型接入](desktop-conversation-design-v1.md)。其中桌宠主对话的「直连」统一经 Pi 连接模型，下面的 Pi 兼容驱动说明记录旧版实现。
 
+**关联导航（2026-12-29）**　桌面端最新产品定位（方案 B）、统一导航与设置、自由活动陪伴及文档总入口见[整体产品架构与文档入口](desktop-product-architecture-design-v1.md)、[统一导航与设置](desktop-navigation-settings-design-v1.md)与[全局陪伴与自由活动](desktop-companion-presence-design-v1.md)。
+
 ## 当前实现
 
 [macOS 使用说明](../app/macos/README.md)记录构建、启用和登录方式。[工作插件清单](../app/desktop/work/manifest.js)声明各项权限、依赖和启用关系。[内置目录](../app/desktop/modules/index.js)与原生构建共用插件标识和工厂键。新安装默认开启工作台、文件预览、内嵌浏览器和网页自动化。五种本机执行器默认开启，保留用户已有的开关设置。鱼鱼工作提醒和 Pi 兼容驱动仍需单独启用。用户更改开关后重启应用生效。

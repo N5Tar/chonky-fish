@@ -69,7 +69,9 @@
   // Verify initial Chinese state.
   check(document.documentElement.lang === 'zh-CN', 'initial html lang should be zh-CN')
   check(document.title === '工作台 · 大肥鱼', 'initial title should be Chinese')
-  check(get('draft').value === '未发送草稿', 'initial draft should load')
+  check(get('draft').value === '', 'legacy draft should not auto-load')
+  get('draft').value = '未发送草稿'
+  get('draft').dispatchEvent(new Event('input', { bubbles: true }))
   check(query('#projects .inbox-heading')?.textContent.startsWith('最近会话'), 'sidebar heading should be Chinese')
   check(query('.user-actions button[aria-label="复制消息"]'), 'user copy button should be Chinese')
   check(query('.user-actions button[aria-label="纠错"]'), 'user correct button should be Chinese')
