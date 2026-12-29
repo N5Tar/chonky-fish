@@ -1,5 +1,7 @@
 # 大肥鱼 · Hello 首次使用引导设计 v1
 
+> **历史记录**　本文涉及已退役的侧栏插件，原有宿主路径、命令和验收记录仅供追溯。当前桌面实现见[模块对照](feature-module-inventory.md)。
+
 > **实施修订（2026-11-13，以用户最新决定为准）**
 > 人格沿用现有静态主预设及 `state.prompt` 补充机制；Hello 只提供新手预设和补充文本编辑，不替换完整主预设，不新增人格 provider 或人格文件。
 > 已有非空人格设置原样保留，Hello 不覆盖。新手预设使用现有 `DEFAULT_PANEL_PROMPT`；保持默认文本时仍由现有静态预设生效，自定义文本仍是补充。
@@ -38,9 +40,9 @@
 
 ### 2.1 必须先解决的两个接入点
 
-**完整人格不是现有补充字段。** 当前装配入口见 [人格说明](../core/modules/persona/README.md)、[补充变量实现](../core/modules/persona/supplement.js) 和 [DSH 预设](../app/dsh/packaging/cordis.patch.yml)。现有装配中能力说明动态插入，不能在编辑人格时把实时能力描述复制成静态文本、丢弃模板变量或叠加第二份身份设定。完整人格编辑是拟新增能力，需先确定 Host 装配与存储契约。
+**完整人格不是现有补充字段。** 当前装配入口见 [人格说明](../core/modules/persona/README.md)、[补充变量实现](../core/modules/persona/supplement.js) 和 DSH 预设。现有装配中能力说明动态插入，不能在编辑人格时把实时能力描述复制成静态文本、丢弃模板变量或叠加第二份身份设定。完整人格编辑是拟新增能力，需先确定 Host 装配与存储契约。
 
-**隐藏开关不等于修改运行模式。** [ABS 配置](../core/modules/abs/config.js) 当前默认 `shadow`；[HTTP 适配](../app/dsh/adapters/abs/http.js) 对切换 `active` 仍要求 `confirmActive`。用户确认的是“不在 Hello 设置主动互动开关”，不是已验证仓库默认模式完成调整。Hello 不调用 mode 操作、不绕过现有条件；正式发版前须在 ABS / Host 的独立变更中决定并验证目标运行方式。
+**隐藏开关不等于修改运行模式。** [ABS 配置](../core/modules/abs/config.js) 当前默认 `shadow`；HTTP 适配 对切换 `active` 仍要求 `confirmActive`。用户确认的是“不在 Hello 设置主动互动开关”，不是已验证仓库默认模式完成调整。Hello 不调用 mode 操作、不绕过现有条件；正式发版前须在 ABS / Host 的独立变更中决定并验证目标运行方式。
 
 ## 3. 模块职责与边界
 
@@ -137,10 +139,10 @@ Hello 只负责“引导、校验、提交、确认结果”。不负责 Agent L
 
 | 能力 | 已核对源码 | 接入注意 |
 |---|---|---|
-| 面板状态 | [Host](../app/dsh/host/index.js) | 现有状态对象与 generation 冲突检查；保留钱包、账本、日记等无关字段 |
-| 感知状态/控制 | [感知 HTTP](../app/dsh/adapters/perception/http.js) | 状态查询；POST action 为 start/pause/stop；服务端执行后回读 |
-| ABS 流速/时段 | [ABS HTTP](../app/dsh/adapters/abs/http.js) | time-scale 传 timeScale；rest-hours 传 enabled/start/end；不调用 mode |
-| 钉钉配置/配对 | [社交 HTTP](../app/dsh/adapters/social/http.js) | 已有 configure/reload/pair_owner 等动作；具体负载遵循模块契约 |
+| 面板状态 | Host | 现有状态对象与 generation 冲突检查；保留钱包、账本、日记等无关字段 |
+| 感知状态/控制 | 感知 HTTP | 状态查询；POST action 为 start/pause/stop；服务端执行后回读 |
+| ABS 流速/时段 | ABS HTTP | time-scale 传 timeScale；rest-hours 传 enabled/start/end；不调用 mode |
+| 钉钉配置/配对 | 社交 HTTP | 已有 configure/reload/pair_owner 等动作；具体负载遵循模块契约 |
 | 完整人格读写 | 当前没有据此确认的完整覆盖接口 | 必须新增明确契约并验证动态变量装配，不能冒用 state.prompt |
 
 ### 6.2 拟议的 Hello 持久化状态
@@ -160,7 +162,7 @@ Hello 只负责“引导、校验、提交、确认结果”。不负责 Agent L
 
 ## 7. UI 约束与原型定位
 
-- 参考 [共享模块样式](../app/dsh/ui/module-surface.css) 与 [原聊天页面](../app/dsh/ui/original.html)：墨色 `#243b5e`、辅助色 `#627d9e`、主色 `#316da9`、边框 `#e8f1fb`、浅底 `#f4f8ff`。
+- 参考 共享模块样式 与 原聊天页面：墨色 `#243b5e`、辅助色 `#627d9e`、主色 `#316da9`、边框 `#e8f1fb`、浅底 `#f4f8ff`。
 - 白色卡片约 20px 圆角，控件约 11px 圆角，轻阴影；使用现有字体栈，避免另起高饱和营销视觉。
 - 桌面左侧流程、右侧角色与轻提示；窄屏以表单为主，角色不挤占必填操作区。角色使用共享素材，不引入新的宠物形象。
 - 键盘可操作、焦点可见、表单有标签，错误不只靠颜色；尊重减少动画偏好，长 Prompt 展开不遮住返回/保存操作。

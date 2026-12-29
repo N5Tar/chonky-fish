@@ -136,8 +136,7 @@ reopen the call. Hanging up does not cancel durable business tasks.
 speech invalidates old reply eligibility and stops the active output. The
 Web composition requires an actually enabled echo-cancellation track; it
 does not certify acoustic performance. Legacy `speaker-turn-taking` is an
-explicit compatibility mode; the DSH composition migrates that stored default
-to `speaker-duplex`.
+explicit compatibility mode.
 
 Committed events use the following payloads (in addition to stream identity):
 
@@ -171,13 +170,7 @@ task audio. A call reset never retargets an old task or notice.
 
 ## Host scheduling and task boundaries
 
-DSH-specific `steer`, conditional interruption and idle driver wake live in
-`app/dsh/adapters/voice/`; the core knows none of the DSH SDK. The Host first
-proves that the original accepted input remains unclaimed at the observed
-generation. An interruption is issued once; uncertain receipts are queried
-using the original interruption ID. A wake contains no message body. Host
-recreation may recover only proven local owned pending input; it must not
-replay submissions or wake social/unowned messages.
+[Desktop voice](../../../app/desktop/voice/bootstrap.js) uses the native speech bridge and the desktop conversation adapter. The host manages interruption, ownership and cancellation. Never replay an input with an uncertain receipt.
 
 `core/modules/tasks/service.js` is a separate portable lifecycle coordinator.
 Its injected repository owns durable namespace/conversation identity,

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 
-import { createAbsActivitiesHttpHandler } from '../../../../app/dsh/adapters/abs/http.js'
+import { createAbsActivitiesHttpHandler } from '../../../../app/shared/adapters/abs/http.js'
 
 const calls = []
 const service = {

@@ -32,7 +32,6 @@ const permissionLabels = {
 
 const statusMeta = {
   active: ['companion.plugins.status.active', 'is-ok'],
-  readonly: ['companion.plugins.status.readonly', 'is-accent'],
   disabled: ['companion.plugins.status.disabled', ''],
   blocked: ['companion.plugins.status.blocked', 'is-warn'],
   failed: ['companion.plugins.status.failed', 'is-danger'],
@@ -119,8 +118,8 @@ function pluginRow(plugin, plugins, byId, shell, t) {
   </div>`
 }
 
-export function pluginsPageHtml({ catalog, notice, hostMode }) {
-  const { t } = hostI18n(hostMode)
+export function pluginsPageHtml({ catalog, notice, hostContext }) {
+  const { t } = hostI18n(hostContext)
   const { plugins, revision } = catalog
   const byId = new Map(plugins.map(plugin => [plugin.id, plugin]))
   const groups = new Map()
@@ -130,15 +129,14 @@ export function pluginsPageHtml({ catalog, notice, hostMode }) {
   }
   const pending = plugins.filter(plugin => plugin.pendingRestart)
   const bodyHtml = `
-    <div id="plugin-bridge-note" class="info-banner" role="status">${escapeHtml(t('companion.plugins.bridgeNote', { shell: hostMode?.shell?.name || 'macOS' }))}</div>
-    ${catalog.interrupted ? `<div class="readonly-banner" role="status">${escapeHtml(t('companion.plugins.interrupted'))}</div>` : ''}
-    ${pending.length ? `<div class="readonly-banner" role="status">${escapeHtml(t('companion.plugins.pendingChanges', { count: pending.length }))}</div>` : ''}
+    <div id="plugin-bridge-note" class="info-banner" role="status">${escapeHtml(t('companion.plugins.bridgeNote', { shell: hostContext?.shell?.name || 'macOS' }))}</div>
+    ${catalog.interrupted ? `<div class="warning-banner" role="status">${escapeHtml(t('companion.plugins.interrupted'))}</div>` : ''}
+    ${pending.length ? `<div class="warning-banner" role="status">${escapeHtml(t('companion.plugins.pendingChanges', { count: pending.length }))}</div>` : ''}
     <div class="plugin-filters">
       <input id="plugin-search" type="search" aria-label="${escapeHtml(t('companion.plugins.searchLabel'))}" placeholder="${escapeHtml(t('companion.plugins.searchPlaceholder'))}">
       <select id="plugin-filter" aria-label="${escapeHtml(t('companion.plugins.filterLabel'))}">
         <option value="">${escapeHtml(t('companion.plugins.filterAll'))}</option>
         <option value="active">${escapeHtml(t('companion.plugins.status.active'))}</option>
-        <option value="readonly">${escapeHtml(t('companion.plugins.status.readonly'))}</option>
         <option value="disabled">${escapeHtml(t('companion.plugins.status.disabled'))}</option>
         <option value="issue">${escapeHtml(t('companion.plugins.filterIssue'))}</option>
         <option value="pending">${escapeHtml(t('companion.plugins.filterPending'))}</option>
@@ -147,7 +145,7 @@ export function pluginsPageHtml({ catalog, notice, hostMode }) {
     </div>
     ${Array.from(groups, ([group, items]) => `<section class="plugin-list">
       <h2>${escapeHtml(groupKeys[group] ? t(groupKeys[group]) : group)}<span>${items.length}</span></h2>
-      <div class="cf-group">${items.map(plugin => pluginRow(plugin, plugins, byId, hostMode?.shell, t)).join('')}</div>
+      <div class="cf-group">${items.map(plugin => pluginRow(plugin, plugins, byId, hostContext?.shell, t)).join('')}</div>
     </section>`).join('')}
     <div class="empty-state" id="plugin-empty" hidden>${escapeHtml(t('companion.plugins.empty'))}</div>`
 
@@ -175,7 +173,7 @@ export function pluginsPageHtml({ catalog, notice, hostMode }) {
     }
     search.addEventListener('input', updateList)
     filter.addEventListener('change', updateList)
-    if (typeof ${hostMode?.shell?.webview2 ? 'window.chrome?.webview' : 'window.webkit?.messageHandlers?.desktopPlugins'}?.postMessage === 'function') {
+    if (typeof ${hostContext?.shell?.webview2 ? 'window.chrome?.webview' : 'window.webkit?.messageHandlers?.desktopPlugins'}?.postMessage === 'function') {
       document.getElementById('plugin-bridge-note').hidden = true
       const revision = ${safeJsonScript(revision)}
       for (const button of document.querySelectorAll('button[data-plugin]')) {
@@ -183,7 +181,7 @@ export function pluginsPageHtml({ catalog, notice, hostMode }) {
         button.addEventListener('click', () => {
           const id = button.dataset.plugin
           const enabled = button.dataset.enabled === 'true'
-          ${hostMode?.shell?.webview2 ? "window.chrome.webview.postMessage({ type: 'plugins.set', id, enabled, revision })" : 'window.webkit.messageHandlers.desktopPlugins.postMessage({ id, enabled, revision })'}
+          ${hostContext?.shell?.webview2 ? "window.chrome.webview.postMessage({ type: 'plugins.set', id, enabled, revision })" : 'window.webkit.messageHandlers.desktopPlugins.postMessage({ id, enabled, revision })'}
         })
       }
     }
@@ -193,7 +191,7 @@ export function pluginsPageHtml({ catalog, notice, hostMode }) {
     title: t('companion.plugins.title'),
     eyebrow: t('companion.plugins.eyebrow'),
     heading: t('companion.plugins.title'),
-    lead: hostMode?.readOnly ? t('companion.plugins.leadReadonly') : t('companion.plugins.lead'),
-    bodyHtml, inlineScript, extraCss, notice, hostMode: hostMode?.catalog === catalog ? hostMode : { ...hostMode, catalog },
+    lead: t('companion.plugins.lead'),
+    bodyHtml, inlineScript, extraCss, notice, hostContext: hostContext?.catalog === catalog ? hostContext : { ...hostContext, catalog },
   })
 }

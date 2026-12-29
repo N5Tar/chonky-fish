@@ -90,31 +90,27 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
     companionMeta = meta
     shell?.setCompanionName(meta.petName || '')
     const active = meta.active || {}
-    const readOnly = Boolean(meta.readOnly)
     if (keepAwakeHost) {
       keepAwakeHost.hidden = !active.preferences
       if (active.preferences && !keepAwakeCtrl) {
         keepAwakeCtrl = mountKeepAwakeCard(keepAwakeHost, companionApi, { sleepDescription: meta.sleepDescription || '' })
       }
     }
-    const hasFeatures = ['proactive', 'eventEngine', 'diary', 'skills', 'perception', 'memory'].some(k => active[k])
+    const hasFeatures = ['proactive', 'diary', 'skills', 'perception', 'memory'].some(k => active[k])
     if (companionFeaturesPane) {
       companionFeaturesPane.dataset.available = String(hasFeatures)
       if (hasFeatures) {
         if (!companionFeaturesCtrl) {
-          companionFeaturesCtrl = mountCompanionFeatures(companionFeaturesPane, companionApi, {
-            active, readOnly, readOnlyReason: meta.readOnlyReason || '',
-          })
+          companionFeaturesCtrl = mountCompanionFeatures(companionFeaturesPane, companionApi, { active })
         } else {
-          companionFeaturesCtrl.updateContext({ active, readOnly, readOnlyReason: meta.readOnlyReason || '' })
+          companionFeaturesCtrl.updateContext({ active })
         }
       }
     }
     if (companionVoicePane) {
       companionVoicePane.dataset.available = String(Boolean(active.voice))
-      if (active.voice) {
-        if (!companionVoiceCtrl) companionVoiceCtrl = mountCompanionVoice(companionVoicePane, companionApi, { readOnly })
-        else companionVoiceCtrl.updateContext({ readOnly })
+      if (active.voice && !companionVoiceCtrl) {
+        companionVoiceCtrl = mountCompanionVoice(companionVoicePane, companionApi)
       }
     }
     if (companionSchedulePane) {
@@ -124,12 +120,10 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
       }
     }
     if (companionTransferPane) {
-      const canTransfer = Boolean(active.migration || active.migrationBlocked)
+      const canTransfer = Boolean(active.migration)
       companionTransferPane.dataset.available = String(canTransfer)
-      if (canTransfer) {
-        const ro = readOnly || Boolean(active.migrationBlocked)
-        if (!companionTransferCtrl) companionTransferCtrl = mountCompanionTransfer(companionTransferPane, companionApi, { readOnly: ro })
-        else companionTransferCtrl.updateContext({ readOnly: ro })
+      if (canTransfer && !companionTransferCtrl) {
+        companionTransferCtrl = mountCompanionTransfer(companionTransferPane, companionApi)
       }
     }
     if (companionMcpPane) {
@@ -250,7 +244,7 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
     if (noticeGroup) noticeGroup.hidden = !state.noticeEnabled
     settledRetentionSettings.sync({ ready, busy, state })
     general.dataset.available = 'true'
-    chat.dataset.available = String(!!state.followUpMode)
+    chat.dataset.available = String(!!chat.querySelector(':scope > .prefs-group:not([hidden])'))
     memoriesPane.dataset.available = String(!!ready)
     agentRolesPane.dataset.available = String(!!ready)
     trees.dataset.available = String(!!state.supportsWorktrees && ready)

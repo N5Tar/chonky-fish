@@ -29,7 +29,7 @@ internal record ShellConfig(string DataDir, string WebDataDir, Dictionary<string
 internal record Grant(string Id, string Title, string Version, string[] Permissions);
 internal record Plugin(string Id, string Title, string Version, string? Native, string[] Requires, string[] Views,
     string[] Permissions, Grant[] Includes, bool Required, bool Enabled);
-internal record Catalog(string Revision, string[] Active, Plugin[] Plugins, bool? ReadOnly = null)
+internal record Catalog(string Revision, string[] Active, Plugin[] Plugins)
 {
     public HashSet<string> Bind(Dictionary<string, Factory> factories)
     {
@@ -82,8 +82,6 @@ internal sealed class Companion : IDisposable
     public event Action<string>? WorkReportRead;
     public event Action? Disconnected;
     public bool Running => !closing && !child.Process.HasExited;
-    // Fail-closed: unknown or older launch handshakes stay read-only.
-    public bool IsReadOnly => Catalog?.ReadOnly != false;
     public bool Has(string native) => Catalog.Plugins.Any(p => p.Native == native && Activated.Contains(p.Id));
 
     public Companion(ShellConfig config, string home)

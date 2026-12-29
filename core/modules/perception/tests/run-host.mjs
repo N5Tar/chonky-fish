@@ -3,9 +3,9 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { join, resolve } from 'node:path'
-import { installPerception } from '../../../../app/dsh/adapters/perception/index.js'
+import { installPerception } from '../../../../app/shared/adapters/perception/index.js'
 import { createPerceptionService } from '../service.js'
-import { handlePerceptionRequest } from '../../../../app/dsh/adapters/perception/http.js'
+import { handlePerceptionRequest } from '../../../../app/shared/adapters/perception/http.js'
 import { createResources } from '../../../../app/shared/resources/index.js'
 import { perceptionTarget } from '../../../../app/shared/platform/index.js'
 
@@ -28,7 +28,7 @@ test('resources own route, paths, config and binary mapping', async () => {
   await temporary(async root => {
     const resources = createResources({ homeRoot: root }); await resources.ensureLayout()
     assert.equal(resources.routes.perception, '/chonkyfish/perception')
-    assert.equal(resources.paths.perceptionDatabase, join(root, 'chonkyfish', 'perception', 'activity.db'))
+    assert.equal(resources.paths.perceptionDatabase, join(root, 'companion', 'perception', 'activity.db'))
     assert.equal(resources.getConfig().perception.enabled, true)
     await resources.updateConfig({ perception: { enabled: false, rawTtlMs: 1, summaryTtlMs: 1 } })
     assert.deepEqual(resources.getConfig().perception, { enabled: false, rawTtlMs: 930000, summaryTtlMs: 60000 })

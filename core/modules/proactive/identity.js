@@ -1,15 +1,12 @@
 /**
  * 大肥鱼主动消息 · 会话身份判定（Host 侧）。
  *
- * 与模块 0 事件引擎保持同一条铁律：**联合判断**，鱼鱼会话 =（项目, preset）配对。
+ * 鱼鱼会话 =（项目, preset）配对。
  *
  *     cwd 落在鱼鱼工作区之内   且   header.agentPreset === 'chonkyfish'
  *     且不是 subagent 子会话
  *
- * 工作区根只认资源管理模块给出的那一个（`$DSH_HOME/chonkyfish/小鱼塘`），
- * 不做旧目录兼容。
- *
- * 判定规则必须和 core/modules/event-engine/engine.js 里的 isFishSession 保持一致。
+ * 工作区根只认资源管理模块提供的 paths.workspace。
  */
 import { resolve } from 'node:path'
 

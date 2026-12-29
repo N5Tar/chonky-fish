@@ -1,12 +1,8 @@
 /**
  * 桌面版首次设置（ROUTES.hello）：
- * 对齐 app/dsh/host/index.js 的 `chonkyfish: hello onboarding`、
- * app/shared/adapters/hello/http.js、core/modules/hello 与 app/shared/storage/hello。
- * 只读模式（hostMode.readOnly）下只允许 GET 读取状态，拒绝任何写入。
  */
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { initialHelloState } from '../../../core/modules/hello/schema.js'
 import { createHelloService } from '../../../core/modules/hello/service.js'
 import { validateTimeScale } from '../../../core/modules/abs/clock.js'
 import { validRestTime } from '../../../core/modules/abs/rest.js'
@@ -25,9 +21,8 @@ export function detectDesktopInstallation({ resources }) {
 }
 
 export async function install(runtime, context) {
-  const { resources, hostMode, ready = Promise.resolve(), absService, social, perception, isActive = () => true, logger } = context
+  const { resources, ready = Promise.resolve(), absService, social, perception, isActive = () => true, logger } = context
   const { routes, limits } = resources
-  const readOnly = Boolean(hostMode?.readOnly || runtime.readOnly)
   const warn = (...args) => { try { logger?.warn?.(...args) } catch { /* best effort */ } }
 
   let closed = false
@@ -55,8 +50,8 @@ export async function install(runtime, context) {
   async function inspectPerception() {
     const unsupported = { supported: false, requested: false, controlRevision: null, state: 'unsupported', reason: 'PERCEPTION_UNAVAILABLE' }
     if (!isActive('companion.perception')) return unsupported
-    if (!readOnly) await perception?.ready
-    const service = !readOnly && perception?.getService?.()
+    await perception?.ready
+    const service = perception?.getService?.()
     if (!service) {
       const requested = await createCollectionPreferences(resources.paths.perceptionPreferences, {
         syncDirectory: platform.syncDirectory,
@@ -108,18 +103,6 @@ export async function install(runtime, context) {
     kind: 'exact',
     path: routes.hello,
     handler: async (request, response) => {
-      if (readOnly && request.method !== 'GET' && request.method !== 'HEAD') {
-        response.writeHead(409, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-        response.end(JSON.stringify({
-          ok: false,
-          error: {
-            code: 'HELLO_HOSTED_BY_DSH',
-            message: hostMode?.reason || 'DSH 正在运行并托管首次设置',
-            retryable: false,
-          },
-        }))
-        return
-      }
       if (request.method === 'HEAD') {
         // 复用 GET 逻辑但只发响应头
         const headRes = {
@@ -136,38 +119,6 @@ export async function install(runtime, context) {
   const initialized = (async () => {
     await ready
     if (closed) return
-    if (readOnly) {
-      // 只读模式绝不写 hello/state.json；若文件不存在则在内存合成视图。
-      const diskStore = createHelloRepository({
-        path: resources.paths.hello,
-        withMigrationRead: resources.withMigrationRead,
-        withMigrationWrite: async () => { throw unavailable('HELLO_HOSTED_BY_DSH') },
-        syncDirectory: platform.syncDirectory,
-      })
-      const readOnlyStore = {
-        async read() {
-          const existing = await diskStore.read()
-          if (existing) return existing
-          const panel = await readPanel()
-          const abs = await readAbs()
-          return initialHelloState({ existing: true, panel: panel.state || {}, abs })
-        },
-        async write() {
-          throw unavailable('HELLO_HOSTED_BY_DSH')
-        },
-      }
-      helloService = createHelloService({
-        store: readOnlyStore,
-        isMigrationBusy: resources.isMigrationBusy,
-        installationExisting: true,
-        panel: { read: readPanel, patchIdentity: () => { throw unavailable('HELLO_HOSTED_BY_DSH') } },
-        abs: { readSettings: readAbs, updateSettings: () => { throw unavailable('HELLO_HOSTED_BY_DSH') } },
-        perception: { inspect: inspectPerception, setRequested: () => { throw unavailable('HELLO_HOSTED_BY_DSH') } },
-        social: { inspect: inspectSocial },
-      })
-      return
-    }
-
     const installationExisting = context.installationExisting ?? await detectDesktopInstallation({ resources })
     if (closed) return
     const store = createHelloRepository({

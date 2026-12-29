@@ -134,7 +134,6 @@ async function scanCategory(category, seenInodes, deadline, maxEntries, topLimit
     files: totalFiles,
     exists: anyExists,
     partial,
-    sharedWithDsh: Boolean(category.sharedWithDsh),
     manageSection: category.manageSection || '',
     cleanable: Boolean(category.cleanable),
     color: category.color,

@@ -1,6 +1,6 @@
 # Managed task core contract
 
-`createTaskService` is a portable ESM coordinator. It has no DSH, DOM, voice
+`createTaskService` is a portable ESM coordinator. It has no desktop host, DOM, voice
 lease or game dependency. The application composes it once per durable task
 repository and injects trusted external adapters.
 

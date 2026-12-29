@@ -22,7 +22,6 @@ function createFakeNode(tag = 'div', id = '') {
     style: { setProperty() {} },
     hidden: false,
     disabled: false,
-    readOnly: false,
     value: '',
     maxLength: -1,
     selectionStart: 0,
@@ -517,7 +516,6 @@ test('桌宠页集成：86 条历史不截断、同长流式原位更新、IME/�
   const { byId, win, page } = await installPageHarness({
     config: {
       view: 'chat',
-      readOnly: false,
       voiceEnabled: true,
       modelsEnabled: true,
       reportSession: true,
@@ -525,7 +523,7 @@ test('桌宠页集成：86 条历史不截断、同长流式原位更新、IME/�
       assets: { avatar: 'data:image/png;base64,a', poses: { eat: 'data:image/png;base64,b', think: 'data:image/png;base64,c', happy: 'data:image/png;base64,d', blush: 'data:image/png;base64,e' } },
       routes: ROUTES_TEST,
       limits: { maxDraftChars: 4000 },
-      stateBridge: { endpoint: ROUTES_TEST.state, sessionEndpoint: ROUTES_TEST.session, hostMode: { readOnly: false } },
+      stateBridge: { endpoint: ROUTES_TEST.state, sessionEndpoint: ROUTES_TEST.session },
     },
     fetcher,
     EventSourceCtor: FakeSSE,
@@ -639,7 +637,7 @@ test('桌宠页集成：86 条历史不截断、同长流式原位更新、IME/�
   }
   const lateHarness = await installPageHarness({
     config: {
-      view: 'chat', readOnly: false, voiceEnabled: false, modelsEnabled: false, reportSession: false,
+      view: 'chat', voiceEnabled: false, modelsEnabled: false, reportSession: false,
       sessionId: 'desktop', assets: { avatar: '', poses: {} }, routes: ROUTES_TEST, limits: { maxDraftChars: 4000 },
     },
     fetcher: lateFetcher,
@@ -662,41 +660,6 @@ test('桌宠页集成：86 条历史不截断、同长流式原位更新、IME/�
   assert.equal(voiceControlDisposed, true)
   assert.equal(sse.closed, true)
   assert.ok(calls.some(([m, u, b]) => m === 'PUT' && u === ROUTES_TEST.session && b.panelFocused === false))
-})
-
-test('只读模式不装配语音控制器，并禁用输入、发送、重置、喂食与模型切换', async () => {
-  let voiceCreated = false
-  const voiceBundle = {
-    createDesktopVoiceController() { voiceCreated = true; return { dispose() {} } },
-    createVoiceComposerControl() { voiceCreated = true; return { dispose() {} } },
-  }
-  const { byId, page } = await installPageHarness({
-    config: {
-      view: 'chat',
-      readOnly: true,
-      voiceEnabled: true,
-      modelsEnabled: true,
-      reportSession: false,
-      sessionId: 'desktop',
-      assets: { avatar: 'data:image/png;base64,a', poses: {} },
-      routes: ROUTES_TEST,
-      limits: { maxDraftChars: 4000 },
-    },
-    fetcher: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, sessionId: 'desktop', epoch: 'e1', running: false, status: { phase: 'ready' }, messages: [] }) }),
-    EventSourceCtor: class { close() {} },
-    voiceBundle,
-  })
-  await new Promise(r => setImmediate(r))
-  assert.equal(voiceCreated, false)
-  assert.equal(page.composer.textarea.readOnly, true)
-  assert.equal(page.composer.sendButton.disabled, true)
-  assert.equal(page.composer.stopButton, null)
-  assert.equal(byId.get('restart-button').disabled, true)
-  assert.equal(byId.get('feed-button').disabled, true)
-  assert.equal(page.composer.tools.children.find(c => c.id === 'desktop-model-select').disabled, true)
-  assert.equal(byId.get('chat-foot').hidden, false)
-  assert.equal(byId.get('cf-conv-empty').hidden, false)
-  page.dispose()
 })
 
 test('panel-state 真实协议：首次空对象按默认 128 扣款，保留人格字段，409 冲突重读不重复扣款，失败不覆盖', async () => {
@@ -735,9 +698,9 @@ test('panel-state 真实协议：首次空对象按默认 128 扣款，保留人
   failGet = true
   const failedHarness = await installPageHarness({
     config: {
-      view: 'chat', readOnly: false, voiceEnabled: false, modelsEnabled: false, reportSession: false,
+      view: 'chat', voiceEnabled: false, modelsEnabled: false, reportSession: false,
       sessionId: 'desktop', assets: { avatar: '', poses: {} }, routes: ROUTES_TEST, limits: { maxDraftChars: 4000 },
-      stateBridge: { endpoint: ROUTES_TEST.state, hostMode: { readOnly: false } },
+      stateBridge: { endpoint: ROUTES_TEST.state },
     },
     fetcher,
     EventSourceCtor: class { close() {} },
@@ -752,9 +715,9 @@ test('panel-state 真实协议：首次空对象按默认 128 扣款，保留人
   disk = {}
   const harness = await installPageHarness({
     config: {
-      view: 'chat', readOnly: false, voiceEnabled: false, modelsEnabled: false, reportSession: false,
+      view: 'chat', voiceEnabled: false, modelsEnabled: false, reportSession: false,
       sessionId: 'desktop', assets: { avatar: '', poses: {} }, routes: ROUTES_TEST, limits: { maxDraftChars: 4000 },
-      stateBridge: { endpoint: ROUTES_TEST.state, hostMode: { readOnly: false } },
+      stateBridge: { endpoint: ROUTES_TEST.state },
     },
     fetcher,
     EventSourceCtor: class { close() {} },
@@ -970,7 +933,7 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
   resolvePut = null
   const { page } = await installPageHarness({
     config: {
-      view: 'chat', readOnly: false, voiceEnabled: true, modelsEnabled: true, reportSession: false,
+      view: 'chat', voiceEnabled: true, modelsEnabled: true, reportSession: false,
       sessionId: 'desktop', assets: { avatar: '' }, routes: ROUTES_TEST, limits: { maxDraftChars: 4000 },
     },
     fetcher,
@@ -1085,7 +1048,7 @@ test('HTTP 202 异步失败草稿恢复：覆盖 202 先到/后到、编辑又�
 
   const { page, byId } = await installPageHarness({
     config: {
-      view: 'chat', readOnly: false, voiceEnabled: false, modelsEnabled: false, reportSession: false,
+      view: 'chat', voiceEnabled: false, modelsEnabled: false, reportSession: false,
       sessionId: 'desktop', assets: { avatar: '' }, routes: ROUTES_TEST, limits: { maxDraftChars: 4000 },
     },
     fetcher,

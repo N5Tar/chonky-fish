@@ -63,7 +63,6 @@ await test('三张桌面独立页返回 200、包含标题、顶栏导航且脚�
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-pages-'))
   const server = await startPageServer({
     homeRoot: home,
-    dshRunning: false,
     sendTurn: async () => ({ text: '好' }),
   })
   try {
@@ -87,7 +86,7 @@ await test('三张桌面独立页返回 200、包含标题、顶栏导航且脚�
         navId: 'preferences',
         title: '设置',
         markers: [
-          '通用开关', '主动搭话', '事件引擎', '日记', '技能', '感知', '记忆',
+          '通用开关', '主动搭话', '日记', '技能', '感知', '记忆',
           '锁屏保持运行（不休眠）', 'desktop-sleep-switch', DESKTOP.routes.preferences,
           '语音设置', '鱼鱼的日程', '资料导入 / 导出',
           ROUTES.config, ROUTES.voiceSettings, ROUTES.voiceCapabilities,
@@ -150,7 +149,6 @@ await test('日程页在有日程数据时能拉取并渲染每条日程的全�
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-pages-schedule-'))
   const server = await startPageServer({
     homeRoot: home,
-    dshRunning: false,
     sendTurn: async () => ({ text: '好' }),
   })
   try {
@@ -233,40 +231,10 @@ await test('日程页在有日程数据时能拉取并渲染每条日程的全�
   }
 })
 
-await test('DSH 只读观察模式下三页均显示只读提示并禁用写操作按钮', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'chonkyfish-pages-ro-'))
-  const ro = await startPageServer({
-    homeRoot: home,
-    dshRunning: true,
-    sendTurn: async () => ({ text: '好' }),
-  })
-  try {
-    assert.equal(ro.hostMode.readOnly, true)
-    const base = `http://127.0.0.1:${ro.port}`
-    for (const path of [DESKTOP.routes.schedulePage, DESKTOP.routes.skillsPage, DESKTOP.routes.settingsPage]) {
-      const res = await fetch(`${base}${path}`)
-      assert.equal(res.status, 200)
-      const html = await res.text()
-      assert.equal(html.includes('共用 DSH · 只读观察'), true, `${path} readonly banner`)
-    }
-    const skillsHtml = await (await fetch(`${base}${DESKTOP.routes.skillsPage}`)).text()
-    assert.equal(skillsHtml.includes('id="skills-import-btn" disabled'), true)
-
-    const settingsHtml = await (await fetch(`${base}${DESKTOP.routes.settingsPage}`)).text()
-    assert.equal(settingsHtml.includes('id="voice-save-btn" disabled'), true)
-    assert.equal(settingsHtml.includes('id="migration-export-btn" disabled'), true)
-    assert.equal(settingsHtml.includes('id="migration-import-btn" disabled'), true)
-  } finally {
-    await ro.close()
-    rmSync(home, { recursive: true, force: true })
-  }
-})
-
 await test('组件库 CSS Token 完整定义，且 /desktop/ui-kit 等待 defer 脚本后正确挂载', async () => {
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-uikit-'))
   const server = await startPageServer({
     homeRoot: home,
-    dshRunning: false,
     sendTurn: async () => ({ text: '好' }),
   })
   try {
@@ -315,7 +283,6 @@ await test('ChonkyFishUI.enhanceSelect 渐进增强下拉框：渲染菜单、�
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-dropdown-'))
   const server = await startPageServer({
     homeRoot: home,
-    dshRunning: false,
     sendTurn: async () => ({ text: '好' }),
   })
   try {
@@ -524,7 +491,6 @@ await test('/desktop/locale 支持查询、校验、切换英文并驱动主页/
   const changes = []
   const server = await startPageServer({
     homeRoot: home,
-    dshRunning: false,
     onLocaleChange: state => changes.push(state),
     sendTurn: async () => ({ text: '好' }),
   })

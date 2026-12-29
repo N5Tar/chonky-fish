@@ -1,5 +1,7 @@
 # 大肥鱼连续语音通话技术方案 v2 · DSH 插件实施与桌面端扩展
 
+> **历史记录**　本文涉及已退役的侧栏插件，原有宿主路径、命令和验收记录仅供追溯。当前桌面实现见[桌面语音接入与维护](voice-call-implementation-guide.md)。
+
 - 日期：2026-11-14；仓库基线 `3b5cd09`，插件版本 `0.4.10`。
 - 状态：已按单按钮 v3 实施并完成本次 DSH 验收。本文规定目标与接口；实际入口见[接入说明](voice-call-implementation-guide.md)，具体证据与未覆盖场景见[验收记录](voice-call-validation-2026-11-14.md)。
 - 产品依据：[单按钮通话设计 v3](windows-voice-call-design-v3.md)。本方案替代[技术方案 v1](windows-voice-call-technical-v1.md)，保留其连续自动发送与自动播报目标；下文涉及旧通话条的 UI 规划由 v3 替代，核心与适配契约继续有效。
@@ -28,12 +30,12 @@
 
 | 源码 | 事实 | 实施要求 |
 | --- | --- | --- |
-| [runtime.js](../app/dsh/ui/runtime.js) | 表单发送忙时直接返回并清草稿；真实发送失败后有 sendDemo 降级 | 语音使用独立投递用例；不调用表单、不退回假回复 |
-| [build.mjs](../app/dsh/build.mjs) 的 createFishChat | ensure 可回退最近工作区；send 只检查 prompt 的 ok；render 列表丢弃身份 | 暴露严格目标校验及原始事件端口；语音禁止工作区回退 |
+| runtime.js | 表单发送忙时直接返回并清草稿；真实发送失败后有 sendDemo 降级 | 语音使用独立投递用例；不调用表单、不退回假回复 |
+| build.mjs 的 createFishChat | ensure 可回退最近工作区；send 只检查 prompt 的 ok；render 列表丢弃身份 | 暴露严格目标校验及原始事件端口；语音禁止工作区回退 |
 | 同一构建文件 | 插件 apply 持有唯一 chatBridge；现有 shell.overlay 可跨页面 | 在同一生命周期装配核心与全局通话条，路由卸载只释放视图 |
 | [social/policy.js](../core/modules/social/policy.js) | 外部消息也可能是 source.kind=user，使用 Host 分配的 social-id 识别 | 来源分类在 DSH 适配器复用现有判定，禁止核心猜渠道 |
 | [resources/index.js](../app/shared/resources/index.js) | 已有配置串行写链、expectedRevision 检查与迁移写屏障 | voice 纳入现有 sanitize / merge / CAS，不另建竞争写入口 |
-| [migration/http.js](../app/dsh/adapters/migration/http.js) | 已使用 ctx.connection.requestRejection 对接宿主认证 | 新 voice Host 路由采用同一认证接入，不把“无插件私有 token”写成“无宿主认证” |
+| migration/http.js | 已使用 ctx.connection.requestRejection 对接宿主认证 | 新 voice Host 路由采用同一认证接入，不把“无插件私有 token”写成“无宿主认证” |
 | [平台入口](../app/shared/platform/index.js) | 文件系统只分 posix/win32，但原生能力还需 os/arch | TTS 新增单独能力选择，不能因 posix 就假定 macOS 语音可用 |
 
 上游以 `39163dd30f703a79079e2d2446545cff3c453738` 为核对基线：[Speech Remote](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/experimental/api-speech-to-text/src/index.ts)、[挂载实现](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/experimental/client-ui-voice-input/src/client/mount.ts)、[WAV 校验](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/experimental/speech-to-text/src/wave.ts)、[Session 契约](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/api/session-controller/src/client/contract/session.ts)。已有源码核对不等于当前安装版本兼容；阶段 A 必须对实际版本验证。

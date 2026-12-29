@@ -8,7 +8,7 @@ function swatch(name, value, hint) {
   return `<div class="kit-swatch"><span class="kit-swatch-chip" style="background:${value};"></span><div><strong>${name}</strong><small>${hint}</small></div></div>`
 }
 
-export function uiKitPageHtml({ notice = '', hostMode } = {}) {
+export function uiKitPageHtml({ notice = '', hostContext } = {}) {
   const bodyHtml = `<main class="cf-page-shell">
   <header class="cf-page-head">
     <div>
@@ -75,7 +75,7 @@ export function uiKitPageHtml({ notice = '', hostMode } = {}) {
       <div style="display:flex;flex-wrap:wrap;gap:8px;">
         <span class="cf-pill is-ok"><span class="cf-pill-dot" aria-hidden="true"></span>已接入</span>
         <span class="cf-pill is-accent"><span class="cf-pill-dot" aria-hidden="true"></span>运行中</span>
-        <span class="cf-pill is-warn"><span class="cf-pill-dot" aria-hidden="true"></span>只读观察</span>
+        <span class="cf-pill is-warn"><span class="cf-pill-dot" aria-hidden="true"></span>等待连接</span>
         <span class="cf-pill is-danger"><span class="cf-pill-dot" aria-hidden="true"></span>连接失败</span>
       </div>
     </article>
@@ -106,10 +106,6 @@ export function uiKitPageHtml({ notice = '', hostMode } = {}) {
     <div class="cf-group-row">
       <div class="cf-group-meta"><strong>Inset Grouped 设置行 · 主动陪伴</strong><span>Apple 设置风格分组容器，含 macOS 弹性开关</span></div>
       <label class="cf-switch"><input type="checkbox" checked id="kit-sw-1"/><span class="cf-switch-track"><span class="cf-switch-knob"></span></span></label>
-    </div>
-    <div class="cf-group-row">
-      <div class="cf-group-meta"><strong>事件引擎提取</strong><span>每轮对话结束后抽取结构化记忆事件</span></div>
-      <label class="cf-switch"><input type="checkbox" checked id="kit-sw-2"/><span class="cf-switch-track"><span class="cf-switch-knob"></span></span></label>
     </div>
     <div class="cf-group-row">
       <div class="cf-group-meta"><strong>输入表单与 Pop-Up 下拉</strong><span>自定义 macOS 风格毛玻璃下拉菜单，支持键盘导航、分组、自动防裁切翻转与动态同步</span></div>
@@ -149,7 +145,7 @@ export function uiKitPageHtml({ notice = '', hostMode } = {}) {
     <div style="display:flex;flex-wrap:wrap;gap:8px;">
       <button type="button" class="cf-btn is-ghost is-sm" data-kit-toast="|正在连接大脑…">Status 状态</button>
       <button type="button" class="cf-btn is-ghost is-sm" data-kit-toast="ok|保存成功，已立即生效">Completion 完成</button>
-      <button type="button" class="cf-btn is-ghost is-sm" data-kit-toast="warn|DSH 正在运行，已切只读">Warning 警告</button>
+      <button type="button" class="cf-btn is-ghost is-sm" data-kit-toast="warn|连接中断，正在重试">Warning 警告</button>
       <button type="button" class="cf-btn is-ghost is-sm" data-kit-toast="error|鉴权失败 (401)">Error 错误</button>
     </div>
   </section>
@@ -191,7 +187,7 @@ ${desktopUiHeadTags()}
 ${extraCss}
 </head>
 <body class="cf-app-body">
-${renderDesktopWindow({ activeId: 'ui-kit', title: '组件库', notice, hostMode, bodyHtml: bodyHtml + sheetMarkup })}
+${renderDesktopWindow({ activeId: 'ui-kit', title: '组件库', notice, hostContext, bodyHtml: bodyHtml + sheetMarkup })}
 <script>
 ;(function () {
   function bootKit() {

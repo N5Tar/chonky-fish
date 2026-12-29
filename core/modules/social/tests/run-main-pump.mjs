@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { createMainDeliveryPump } from '../main-delivery-pump.js'
-import { closeSocialDelivery } from '../../../../app/dsh/adapters/social/index.js'
 
 function fixture(view, processReplies) {
   let listener, id = 0, unsubscribed = false, enteredResolve
@@ -61,17 +60,6 @@ await Promise.resolve(); assert.equal(closed, false)
 release({ status: 'pending' })
 await running; await close
 assert.equal(draining.scheduled.size, 0)
-// Host integration must close the bridge before awaiting an in-flight resolve.
-let resolvePending, bridgeClosed = false, followups = 0
-const pendingResolve = new Promise(resolve => { resolvePending = resolve })
-const shutdown = fixture(async () => { await pendingResolve; if (!bridgeClosed) followups++; return { status: 'pending' } })
-const active = shutdown.pump.run()
-await shutdown.entered
-const stopping = closeSocialDelivery({ close() { bridgeClosed = true; return active } }, shutdown.pump)
-assert.equal(bridgeClosed, true, 'bridge is fenced synchronously, before the in-flight pump drains')
-resolvePending(); await stopping
-assert.equal(followups, 0)
-assert.equal(shutdown.scheduled.size, 0)
 // One uncertain source must not starve other conversations.
 let otherDelivered = false
 const isolated = fixture(async (input, rows) => {

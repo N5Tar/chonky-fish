@@ -3,7 +3,7 @@
 **可实现 · 2026-11-23 · 方案设计。未写代码。两轮评审缺口已补齐。**  
 **技术落地见：[fish-schedule-technical-v1](./fish-schedule-technical-v1.md)。**
 
-把「到点提醒」从 DSH 原生 `schedule_*` 收归大肥鱼自己的调度模块：鱼鱼用工具创建与维护，宿主到点只投面板会话，模型自己决定要不要行动。主人面板只读查看。
+大肥鱼使用内部调度模块处理到点提醒：鱼鱼用工具创建与维护，宿主到点只投面板会话，模型自己决定要不要行动。主人面板只读查看。
 
 ## 1. 目标与非目标
 
@@ -11,7 +11,6 @@
 
 - v1 只做**会话提醒**调度；数据上可带固定字段 `delivery: "session"`，**不**实现多态 handler / 插件式用途表。
 - 到点行为固定为**只投会话**（不静默跑 host job）。
-- 硬切换：`chonkyfish` preset 不再挂 `@deepseek-ai/dsh-tool-schedule`。
 - 控制面：仅鱼鱼工具可写；面板只读（文案提示「要改就跟鱼鱼说」）。
 - 漏触发：宿主关机/未运行期间已过的点**不补投**，只算下一次。
 - busy / 无面板会话：短退避后再试；**连续 busy 跨过下一逻辑槽位 = 丢弃当前槽，不补**。
@@ -20,7 +19,7 @@
 
 - 静默 `host_job`、handler 注册表、多投递面运行时（字段可写死 `session`，取值不可选）。
 - cron / RRULE / 按月按年 / 「过 N 分钟」相对触发。
-- 主人面板写入、自动迁移 DSH 侧已有提醒。
+- 主人面板写入、自动迁移外部提醒。
 - 纳入数据迁移导出包（与现「定时任务不迁移」一致）。
 - 与 ABS 唤醒合并成统一调度队列。
 - 复用或扭曲 `core/modules/tasks`（那是外部作业生命周期，不是日历）。
@@ -30,7 +29,7 @@
 | 项 | 选择 |
 | --- | --- |
 | 形态 | 独立模块（方案 A），不塞进 proactive / tasks |
-| 工具名 | 单工具 `fish_schedule`（多 action），避免与 DSH `schedule_*` 混淆 |
+| 工具名 | 单工具 `fish_schedule`（多 action） |
 | 投递 | proactive 同款：`resolveAgent` → idle → `followup` → `flush` |
 | source | `kind: 'chonkyfish-schedule'`，`form: 'notice'`（带 scheduleId / fireId / title） |
 | 时钟 | 真实墙钟；时区默认 `Asia/Shanghai`；**不跟** ABS `timeScale` |
@@ -61,7 +60,7 @@
 - **日记**：排期改走本模块；写日记仍是到点后模型自己调 `diary`。
 - **proactive**：复用「面板会话绑定 + followup 语义」；日程不并入 proactive 状态机。
 - **ABS**：欲望唤醒与日程并行；都不把 schedule 注入当成 `owner_message`。
-- **memory / 事件引擎**：跳过非 `user` 来源，提醒不记成主人说过的话。
+- **memory**：跳过非 `user` 来源，提醒不记成主人说过的话。
 - **tasks**：无关。
 
 ## 4. 数据模型
@@ -90,7 +89,7 @@
 
 另存 fire 尝试痕迹（同文件附属数组或旁路日志，实现自定，建议有界例如最近 200 条）：`fireId`、`scheduleId`、`attemptedAt`、`outcome`（`delivered` / `skipped_busy` / `skipped_no_session` / `flush_failed` / `skipped_missed_on_boot` / `dropped_crossed_slot` 等）。
 
-持久化：`$DSH_HOME/chonkyfish/schedule.json`（路径以实现为准），原子写（临时文件 + rename）。数量上限 **每鱼 ≤ 50** 条 enabled+disabled 合计。
+持久化：`<产品根>/companion/schedule.json`（路径以实现为准），原子写（临时文件 + rename）。数量上限 **每鱼 ≤ 50** 条 enabled+disabled 合计。
 
 ### `fireId` 生命周期（防双投）
 
@@ -181,50 +180,31 @@
 
 - 「鱼鱼的日程」只读列表/详情：标题、周期、下次/上次、开关、prompt 摘要、退避中状态（可选）。
 - HTTP 仅 `GET`；无写路由。
-- 挂载：设置页一节或独立入口（实现二选一，默认跟设置页其它鱼本地数据放一起）。
+- 挂载：[桌面日程页](../app/desktop/pages/schedule-page.js)。
 
-## 7. 硬切换与迁移
-
-实现时必须改到的文件/位置（清单）：
-
-| 位置 | 动作 |
-| --- | --- |
-| `app/dsh/packaging/cordis.patch.yml` | 去掉两处 `@deepseek-ai/dsh-tool-schedule` |
-| `README.md` | 定时任务章节改为 `fish_schedule` |
-| `core/modules/diary/README.md` | 排期说明改指向本模块 |
-| `core/modules/diary/tools.js` | tool description 去掉 `schedule_create` |
-| `core/modules/diary/persona.js` / `index.js` 注释 | 同上 |
-| `core/contracts/spec.js` | 日记相关文案 |
-| `core/modules/persona/tests/run-supplement.mjs` | 断言从 `schedule_create` 改为 `fish_schedule` |
-| 本设计与日记相关 docs | 交叉链接 |
-
-策略：
-
-1. **不**自动迁移 DSH 已有提醒；文档写明请鱼鱼用 `fish_schedule` 重建。
-2. 运维备注：DSH 全局里可能仍残留旧定时，可在 DSH 侧手动清理；鱼预设工具面不再暴露。
+## 7. 资料范围
 
 数据迁移包：v1 **不包含**本模块数据（与 [data-migration-design-v1](./data-migration-design-v1.md)「定时任务不迁移」一致）。
 
 ## 8. 验收
 
 - 工具 CRUD 与面板只读数据一致；工具名为 `fish_schedule`。
-- 到点投会话；source 可区分；memory/事件引擎不记成主人话。
+- 到点投会话；source 可区分；memory不记成主人话。
 - 关机错过不补；busy/无会话短退避后再试；**连续 busy 跨槽丢弃且不补**。
 - 同一逻辑 due 退避重试 **fireId 不变**；成功或丢槽后才换新 id。
 - 休眠醒来单次扫描成功投递 ≤ 5；剩余 due 后续轮次处理。
 - once：成功、启动漏点、宽限/跨槽放弃 → 均为关闭；`create` 拒绝过去时 once。
 - daily/weekly 正确推进 `nextFireAt`（含跨午夜、周几 `0–6`）。
-- preset 无 DSH schedule；§7 清单内文案/测试已替换；相关单测通过。
 - 模块 dispose 不留定时器。
 - **崩溃窗口（已知取舍）**：`followup` 已进 inbox、日程库尚未记 `delivered` 时进程崩溃 → 启动按漏点跳过 → **可能丢这一枪，但不会双投**；v1 不保证 crash 后补投。
 
-## 9. 建议落地结构（实现阶段）
+## 9. 实现位置
 
 ```text
 core/modules/schedule/     # nextFire 计算、校验、退避/跨槽纯函数
 app/shared/storage/...     # schedule.json 原子读写
-app/dsh/adapters/schedule/ # fish_schedule 工具、Host 装甲、HTTP
-app/dsh/ui/...             # 只读面板
+app/shared/adapters/schedule/   # 宿主定时器和 HTTP
+app/desktop/pages/schedule-page.js  # 只读日程页
 ```
 
 ## 10. 已拍板 / 仍可微调

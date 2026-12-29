@@ -9,7 +9,7 @@ function option(value, label, disabled = false) {
 }
 
 export function createModelSelector({
-  select, effortSelect, routes, readOnly = false, getExecutors = () => [],
+  select, effortSelect, routes, getExecutors = () => [],
   onChange, onSwitchingChange, onError, t, fetcher = (...args) => globalThis.fetch(...args),
 } = {}) {
   let providers = [], selection = null, unavailable = false, switching = false, disposed = false
@@ -47,7 +47,7 @@ export function createModelSelector({
     }
     select.replaceChildren(...options)
     select.value = available() && targets.has(current) ? current : ''
-    select.disabled = !!(readOnly || switching)
+    select.disabled = switching
     if (effortSelect) {
       effortSelect.hidden = !levels?.length
       effortSelect.disabled = select.disabled
@@ -82,7 +82,7 @@ export function createModelSelector({
     }
   }
   async function change(next) {
-    if (switching || disposed || readOnly || !next) return render()
+    if (switching || disposed || !next) return render()
     revision++
     switching = true
     render()

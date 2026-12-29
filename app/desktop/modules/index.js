@@ -28,7 +28,7 @@ import { install as installVoice } from './voice.js'
 import { install as installTasks } from './tasks.js'
 import { schedulePlugin, skillsPlugin, migrationPlugin, perceptionPlugin } from './services.js'
 import { statePlugin } from './panel-state.js'
-import { homePlugin, absPlugin, diaryPlugin, socialPlugin, eventsPlugin, connectionPlugin } from './desktop-services.js'
+import { homePlugin, absPlugin, diaryPlugin, socialPlugin, connectionPlugin } from './desktop-services.js'
 
 function scopedPorts({ registry, active, entry, track, signal }, declaredOptional = []) {
   const chat = active.get('companion.chat')
@@ -38,7 +38,7 @@ function scopedPorts({ registry, active, entry, track, signal }, declaredOptiona
     if (!allowedPeers.has(id)) throw new Error('未声明的插件依赖 ' + id)
     return active.get(id)
   }
-  const runtime = { notice: registry.notice, readOnly: registry.readOnly }
+  const runtime = { notice: registry.notice }
   const shim = registry.shim()
   const ctx = { logger: shim.logger, connection: shim.connection, get: shim.get }
   if (has('routes')) {
@@ -59,7 +59,7 @@ function scopedPorts({ registry, active, entry, track, signal }, declaredOptiona
     }
     ctx.off = shim.off
   }
-  if (has('tools') && !registry.readOnly) {
+  if (has('tools')) {
     ctx.tools = runtime.tools = {
       register(tool, options) {
         signal.throwIfAborted()
@@ -82,8 +82,8 @@ function scopedPorts({ registry, active, entry, track, signal }, declaredOptiona
     })
     runtime.isRunning = chat.isRunning
     if (has('chat.read')) runtime.getEntries = chat.getEntries
-    if (!registry.readOnly && has('chat.deliver')) runtime.deliver = chat.deliver
-    if (!registry.readOnly && has('chat.send')) {
+    if (has('chat.deliver')) runtime.deliver = chat.deliver
+    if (has('chat.send')) {
       runtime.send = chat.send
       runtime.stop = chat.stop
     }
@@ -100,8 +100,8 @@ function plugin(id, title, permissions, install, options = {}) {
     defaultEnabled: true, required: false, ...contributions(id), ...options,
     async start(host) {
       const { runtime, ctx, route, peer } = scopedPorts(host, declaredOptional)
-      const { resources, hostMode, logger, active, track, ready, entry } = host
-      const context = { resources, hostMode, logger, isActive: key => active.has(key) }
+      const { resources, hostContext, logger, active, track, ready, entry } = host
+      const context = { resources, hostContext, logger, isActive: key => active.has(key) }
       const ports = {
         runtime, ctx, route, peer, ...context, context, track, ready, signal: host.signal, notice: runtime.notice,
         ...(entry.id === 'desktop.preferences' && { desktopDir: host.desktopDir, onPreferenceChange: host.onPreferenceChange }),
@@ -115,7 +115,7 @@ function plugin(id, title, permissions, install, options = {}) {
         }),
         ...(entry.id === 'companion.chat' && {
           desktopDir: host.desktopDir,
-          createChatRuntime: opts => createFishRuntime({ ...opts, registry: host.registry, readOnly: host.registry.readOnly,
+          createChatRuntime: opts => createFishRuntime({ ...opts, registry: host.registry,
             sendTurn: host.sendTurn, getEpisodes: () => active.get('companion.memory')?.episodes,
             workMemory: companionWorkSearch(host.desktopDir, host.workMemory ?? {
               enabled: () => active.has('work.memories') && active.has('companion.memory') &&
@@ -127,11 +127,11 @@ function plugin(id, title, permissions, install, options = {}) {
               origin: { sessionId, epoch, messageId },
               signal,
               onReadTurns: host.onWorkReadTurns,
-              enabled: () => !host.signal.aborted && !host.registry.readOnly &&
+              enabled: () => !host.signal.aborted &&
                 active.has(DESKTOP.work.companion.pluginId) &&
                 active.has('work.workspace') &&
                 active.has('companion.chat') &&
-                host.hostMode?.catalog?.plugins?.find(p => p.id === DESKTOP.work.companion.pluginId)?.enabled === true,
+                host.hostContext?.catalog?.plugins?.find(p => p.id === DESKTOP.work.companion.pluginId)?.enabled === true,
             }) }),
         }),
         ...(['companion.proactive', 'companion.schedule'].includes(entry.id) && { desktopResources: host.desktopResources }),
@@ -158,10 +158,10 @@ function persona({ resources, isActive }) {
   }
 }
 
-async function chatPlugin({ runtime, logger, notice, peer, desktopDir, hostMode, createChatRuntime }) {
+async function chatPlugin({ runtime, logger, notice, peer, desktopDir, hostContext, createChatRuntime }) {
   const chat = createChatRuntime({
     logger, notice,
-    desktopName: hostMode?.shell?.name,
+    desktopName: hostContext?.shell?.name,
     sessionFile: join(desktopDir, DESKTOP.files.session),
     getProvider: () => peer('connections.models')?.getProvider(),
     getCodex: target => peer('connections.models')?.selectedAdapter(target),
@@ -217,19 +217,19 @@ export const desktopPlugins = [
   plugin('companion.persona', '鱼鱼人格', ['profile.read'], persona, { requires: ['companion.state'], views: ['settings'] }),
   plugin('companion.pi', 'Pi 全权限兼容驱动', ['full-access', 'process'], ({ peer, desktopDir }) =>
     createPiHost({ sessionDir: join(desktopDir, DESKTOP.files.piSessions), personaContext: peer('companion.persona') }),
-    { requires: ['companion.persona', 'connections.models'], writeOnly: true, defaultEnabled: false }),
+    { requires: ['companion.persona', 'connections.models'], defaultEnabled: false }),
   plugin('companion.codex', '桌宠 Codex CLI', ['process', 'network', 'models.use'], () => companionCodexPool(),
-    { requires: ['connections.models'], writeOnly: true, defaultEnabled: false }),
+    { requires: ['connections.models'], defaultEnabled: false }),
   plugin('companion.chat', '悄悄话', ['routes', 'session.write', 'models.use'], chatPlugin,
     { requires: ['companion.persona'], optional: ['connections.models', 'companion.codex'], views: ['chat'] }),
   plugin('companion.tools', '内置工具', ['tools', 'full-access', 'process', 'network'], feature(installTools),
-    { requires: chat, writeOnly: true }),
+    { requires: chat }),
   plugin('companion.mcp-tools', 'MCP 工具', ['tools', 'events', 'network', 'process'], feature(installMcpTools),
-    { requires: [...chat, 'connections.mcp'], writeOnly: true }),
+    { requires: [...chat, 'connections.mcp'] }),
   plugin('companion.mcp-manager', '鱼鱼管理 MCP', ['tools', 'mcp.manage', 'network', 'process'], installMcpManager,
-    { requires: ['companion.mcp-tools'], defaultWith: 'companion.mcp-tools', introducedAfter: DESKTOP.plugins.preMcpSchema, writeOnly: true }),
+    { requires: ['companion.mcp-tools'], defaultWith: 'companion.mcp-tools', introducedAfter: DESKTOP.plugins.preMcpSchema }),
   plugin('companion.cua-tools', '陪伴桌面操控（Cua）', ['tools', 'events', 'cua.use', 'process'], feature(installCuaTools),
-    { requires: [...chat, 'connections.cua'], writeOnly: true, defaultEnabled: false, introducedAfter: DESKTOP.plugins.preCuaSchema }),
+    { requires: [...chat, 'connections.cua'], defaultEnabled: false, introducedAfter: DESKTOP.plugins.preCuaSchema }),
   plugin('companion.proactive', '主动搭话', ['routes', 'chat.deliver'], ({ runtime, context, desktopResources }) =>
     installProactive(runtime, { ...context, desktopResources }), { requires: chat }),
   plugin('companion.schedule', '日程', ['routes', 'tools', 'chat.deliver', 'timer'], ports =>
@@ -239,12 +239,10 @@ export const desktopPlugins = [
   plugin('companion.memory', '记忆', ['events', 'chat.read', 'memory.write'], ({ runtime, context, episodeMemory, createEpisodes }) =>
     installMemory(runtime, { ...context, episodeMemory, createEpisodes }),
     { requires: chat, optional: ['connections.models', 'companion.pi'] }),
-  plugin('companion.events', '感知记录', ['routes', 'events', 'chat.read', 'models.use', 'timer'], eventsPlugin,
-    { requires: chat, optional: ['connections.models'], views: ['sense'] }),
-  plugin('companion.perception', '本机感知', ['routes', 'tools', 'perception', 'process'], perceptionPlugin, { writeOnly: true }),
+  plugin('companion.perception', '本机感知', ['routes', 'tools', 'perception', 'process'], perceptionPlugin),
   plugin('desktop.migration', '导入与导出', ['routes', 'migration'], ports =>
     migrationPlugin({ ...ports, perception: ports.peer('companion.perception') }),
-    { writeOnly: true, optional: ['companion.perception'] }),
+    { optional: ['companion.perception'] }),
   plugin('companion.abs', '自主行为', ['routes', 'events', 'chat.deliver', 'tools.inspect', 'timer'], absPlugin,
     { requires: chat, views: ['abs'] }),
   plugin('companion.social', '社交', ['routes', 'tools', 'events', 'chat.read', 'chat.deliver', 'network'], socialPlugin,
@@ -256,7 +254,7 @@ export const desktopPlugins = [
   plugin('companion.voice', '语音', ['routes', 'events', 'chat.read', 'chat.send', 'microphone', 'network'],
     ({ runtime, context, ready, ctx }) => installVoice(runtime, { ...context, ctx, ready }), { requires: chat }),
   plugin('companion.tasks', '陪伴任务', ['tools', 'tools.inspect', 'tools.execute', 'events', 'chat.read', 'chat.deliver', 'models.use'],
-    ({ runtime, context, peer }) => installTasks(runtime, { ...context, getProvider: () => peer('connections.models')?.getProvider() }), { requires: [...chat, 'connections.models'], writeOnly: true }),
+    ({ runtime, context, peer }) => installTasks(runtime, { ...context, getProvider: () => peer('connections.models')?.getProvider() }), { requires: [...chat, 'connections.models'] }),
   ...workPlugins.map(entry => plugin(entry.id, entry.title, entry.permissions, null,
     { ...native(entry.native, entry.requires), ...entry, activation: 'window' })),
   plugin('pet.avatar', '桌面大肥鱼', ['native.avatar'], null, native('avatar')),

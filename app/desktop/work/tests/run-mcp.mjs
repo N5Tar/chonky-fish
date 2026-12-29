@@ -30,7 +30,7 @@ test('旧服务只供陪伴使用，两侧独立启停、工具开关、密钥�
   let active
   t.after(async () => { await active?.close() })
   const { file, home, plan } = fixture(t)
-  const host = active = await startPageServer({ homeRoot: home, dshRunning: false, logger: {} })
+  const host = active = await startPageServer({ homeRoot: home, logger: {} })
   const url = 'http://127.0.0.1:' + host.port + ROUTES.mcp
   const work = url + '?scope=work'
   const read = async path => (await fetch(path)).json()
@@ -44,6 +44,7 @@ test('旧服务只供陪伴使用，两侧独立启停、工具开关、密钥�
   const config = { mcpServers: { foo: { url: 'https://example.invalid/mcp', headers: { Authorization: 'SENSITIVE' } } } }
   assert.ok((await change(work, { action: 'import', config })).ok)
   const snapshot = await read(work)
+  assert.equal(Object.hasOwn(snapshot, 'readOnly'), false)
   const row = snapshot.servers[1]
   assert.equal(row.enabled, true)
   assert.equal((await read(url)).servers[1].enabled, false)
@@ -68,7 +69,7 @@ test('旧服务只供陪伴使用，两侧独立启停、工具开关、密钥�
   delete prev.selection[workMcp.id]
   delete prev.selection['companion.mcp-manager']
   writeFileSync(grants, JSON.stringify(prev))
-  const reopened = active = await startPageServer({ homeRoot: home, dshRunning: false, logger: {} })
+  const reopened = active = await startPageServer({ homeRoot: home, logger: {} })
   assert(reopened.catalog.active.includes(workMcp.id))
   assert(reopened.runtime.tools.has('fish_mcp_configure'))
   const restored = await read('http://127.0.0.1:' + reopened.port + ROUTES.mcp + '?scope=work')

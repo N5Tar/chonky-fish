@@ -1,22 +1,13 @@
 /**
  * 大肥鱼主动消息 · 服务编排（Host 侧）。
- *
- * 这里只保留「主动发送」这一条能力，**没有任何定时器/自动触发**：
- *
- *   - 大肥鱼面板（client.js）绑上鱼鱼会话后，会 PUT /chonkyfish/session 把
- *     sessionId 报给 Host，Host 记进 proactive.json 的 activeSessionId；
- *   - 任何地方想让她先开口（以后接空闲/回访/外部事件，或手动调试），调用
- *     POST /chonkyfish/proactive（或本模块的 send()）即可；
- *   - Host 只往「面板当前会话」里注入旁白，所以消息会出现在大肥鱼面板的
- *     对话里，而不是新建或另找一个会话。
- *
- * 路径、preset、工作区根、开关全部来自DSH 资源适配器（app/shared/resources/），
- * 本文件不再自己拼 home / 文件名 / preset 名等硬编码。
- *
- * 投递路径仍是 delivery.js 的 followup + flush（和 DSH 内置定时提醒同一套）。
- * 自动调度（空闲问候、事件回访）暂时移除；回访计划器 revisit.js 先保留但不接线。
+ * 桌面宿主登记当前陪伴会话并注入投递能力。无有效绑定时拒绝投递。
  */
 import { defaultNarration } from './narration.js'
+import { shiftPastQuietHours } from './algorithms/active-window.js'
+
+export function clampToActiveWindow(dueAt, { quietStart = '23:30', quietEnd = '08:30' } = {}) {
+  return shiftPastQuietHours(dueAt, { quietStart, quietEnd })
+}
 
 /**
  * @param {{

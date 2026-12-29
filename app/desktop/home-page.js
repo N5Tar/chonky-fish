@@ -16,7 +16,7 @@ function escapeHtml(text) {
 }
 
 function pageChoices(menus, petSrc, shell, t) {
-  const pet = menus.find(([id]) => ['chat', 'wallet', 'settings', 'sense', 'diary', 'social'].includes(id))
+  const pet = menus.find(([id]) => ['chat', 'wallet', 'settings', 'diary', 'social'].includes(id))
   const href = pet ? `${DESKTOP.routes.page}?view=${pet[0]}` : DESKTOP.routes.plugins
   const art = readFileSync(new URL('./ui/work/folder.svg', import.meta.url), 'utf8')
   const bubbles = '<span class="sparkles" aria-hidden="true"><i></i><i></i><i></i><i></i><b>✦</b><b>✦</b></span>'
@@ -36,12 +36,12 @@ function pageChoices(menus, petSrc, shell, t) {
   </section>`
 }
 
-export function homePageHtml({ notice, avatarSrc, petSrc, hostMode = null }) {
-  const { t } = hostI18n(hostMode)
-  const locale = hostLocale(hostMode)
-  const work = hostMode?.catalog?.active.includes(workWindow.id)
+export function homePageHtml({ notice, avatarSrc, petSrc, hostContext = null }) {
+  const { t } = hostI18n(hostContext)
+  const locale = hostLocale(hostContext)
+  const work = hostContext?.catalog?.active.includes(workWindow.id)
   const chevron = '<svg class="card-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>'
-  const menus = activeMenus(hostMode)
+  const menus = activeMenus(hostContext)
   const visible = new Set(menus.map(([view]) => view))
   const safeNotice = escapeHtml(notice)
   const avatarImg = avatarSrc
@@ -56,9 +56,9 @@ export function homePageHtml({ notice, avatarSrc, petSrc, hostMode = null }) {
   const card = ([view, title, detail, iconKey, href]) => {
     let badge = ''
     if (view === 'ui-kit') badge = `<span class="card-badge is-ready">${escapeHtml(t('companion.home.badgeUiKit'))}</span>`
-    else if (view === 'plugins' && hostMode?.catalog) {
-      const pending = hostMode.catalog.plugins.some(plugin => plugin.pendingRestart)
-      badge = `<span class="card-badge is-ready">${escapeHtml(pending ? t('companion.home.badgePendingRestart') : t('companion.home.badgeLoadedCount', { count: hostMode.catalog.active.length }))}</span>`
+    else if (view === 'plugins' && hostContext?.catalog) {
+      const pending = hostContext.catalog.plugins.some(plugin => plugin.pendingRestart)
+      badge = `<span class="card-badge is-ready">${escapeHtml(pending ? t('companion.home.badgePendingRestart') : t('companion.home.badgeLoadedCount', { count: hostContext.catalog.active.length }))}</span>`
     } else if (badgeRoutes[view]) {
       badge = `<span class="card-badge" data-count-for="${view}" aria-live="polite"></span>`
     }
@@ -294,7 +294,6 @@ ${desktopUiHeadTags()}
   .icon-chat { background: #e8f3ff; color: #2669b0; }
   .icon-wallet { background: #fef4e4; color: #b7741d; }
   .icon-settings { background: #eef1fb; color: #4a62a8; }
-  .icon-sense { background: #f2edfe; color: #7152b8; }
   .icon-diary { background: #e8f8f0; color: #248259; }
   .icon-social { background: #eaf4fa; color: #25769c; }
   .icon-schedule { background: #eef6ff; color: #2b68b3; }
@@ -405,10 +404,10 @@ ${renderDesktopWindow({
   activeId: 'home',
   title: t('companion.nav.homeShort'),
   notice,
-  hostMode,
+  hostContext,
   rightExtra: !work && visible.has('chat') ? `<a class="cf-btn is-primary is-sm" href="${DESKTOP.routes.page}?view=chat"><span>${escapeHtml(t('companion.menu.chat.title'))}</span></a>` : '',
   bodyHtml: `<div class="cf-main-scroll"><main>
-  ${work ? pageChoices(menus, petSrc || avatarSrc, hostMode?.shell, t) : `<section class="hero" aria-label="${escapeHtml(t('companion.home.welcomeAria'))}">
+  ${work ? pageChoices(menus, petSrc || avatarSrc, hostContext?.shell, t) : `<section class="hero" aria-label="${escapeHtml(t('companion.home.welcomeAria'))}">
     <div class="hero-main">
       ${avatarImg}
       <div class="hero-copy">
@@ -459,11 +458,11 @@ ${renderDesktopWindow({
   })}
   function fmt(tpl, count) { return tpl.replace('{count}', String(count)) }
   ${work ? `var openWork = document.getElementById('open-work')
-  if (typeof ${hostMode?.shell?.webview2 ? 'window.chrome?.webview' : 'window.webkit?.messageHandlers?.openWork'}?.postMessage === 'function') {
+  if (typeof ${hostContext?.shell?.webview2 ? 'window.chrome?.webview' : 'window.webkit?.messageHandlers?.openWork'}?.postMessage === 'function') {
     openWork.disabled = false
     document.getElementById('open-work-label').textContent = L.openWork
     openWork.addEventListener('click', function () {
-      ${hostMode?.shell?.webview2 ? "window.chrome.webview.postMessage({ type: 'work.open' })" : 'window.webkit.messageHandlers.openWork.postMessage({})'}
+      ${hostContext?.shell?.webview2 ? "window.chrome.webview.postMessage({ type: 'work.open' })" : 'window.webkit.messageHandlers.openWork.postMessage({})'}
     })
   }` : ''}
   var R = ${JSON.stringify(badgeRoutes)}

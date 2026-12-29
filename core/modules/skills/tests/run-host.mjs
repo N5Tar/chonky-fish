@@ -3,7 +3,7 @@ import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { createResources } from '../../../../app/shared/resources/index.js'
-import { installSkills } from '../../../../app/dsh/adapters/skills/index.js'
+import { installSkills } from '../../../../app/shared/adapters/skills/index.js'
 import { createSkillTools } from '../tools.js'
 
 const temporaryRoot = await realpath(tmpdir())
@@ -91,7 +91,7 @@ try {
     assert.equal(recorded.data.experience.status, 'observed')
   })
   await test('transfer tools use the same complete archive contract as HTTP', async () => {
-    const { handleSkillsRequest } = await import('../../../../app/dsh/adapters/skills/http.js')
+    const { handleSkillsRequest } = await import('../../../../app/shared/adapters/skills/http.js')
     const exported = await read.tool.execute({ action: 'export', skillId: 'demo-skill' }, { agent })
     assert.equal(exported.ok, true)
     assert.equal(exported.data.snapshots.length, 3)

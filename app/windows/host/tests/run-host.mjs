@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP, HOME_DIR, ROUTES } from '../../../../core/contracts/spec.js'
+import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.js'
 import { createPluginHost, createPluginGrantReader } from '../../../desktop/plugin-host.js'
 import { desktopPlugins } from '../../../desktop/modules/index.js'
 import { startPageServer } from '../../../desktop/page-server.js'
@@ -23,8 +23,8 @@ function fixture(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const home = join(dir, '独立 资料')
   const dsh = join(dir, 'DSH')
-  mkdirSync(join(dsh, HOME_DIR), { recursive: true })
-  writeFileSync(join(dsh, HOME_DIR, 'marker'), 'untouched')
+  mkdirSync(join(dsh, 'profile'), { recursive: true })
+  writeFileSync(join(dsh, 'profile', 'marker'), 'untouched')
   return { dir, home, dsh, env: { CHONKYFISH_DESKTOP_HOME: home, DSH_HOME: dsh } }
 }
 
@@ -54,15 +54,15 @@ test('reject missing or overlapping homes, junctions and protected children befo
   const alias = join(dir, 'alias')
   symlinkSync(dsh, alias, 'junction')
   for (const path of [undefined, '', 'relative', 'C:', dir, dsh.toUpperCase(), join(dsh, 'missing'),
-    alias, join(alias, HOME_DIR), join(alias, 'new', 'home')]) {
+    alias, join(alias, 'profile'), join(alias, 'new', 'home')]) {
     assert.throws(() => requireWindowsDesktopHome({ ...env, CHONKYFISH_DESKTOP_HOME: path }))
   }
   assert.equal(requireWindowsDesktopHome(env), home)
-  symlinkSync(join(dsh, HOME_DIR), join(home, DESKTOP.dataDir), 'junction')
+  symlinkSync(join(dsh, 'profile'), join(home, DESKTOP.dataDir), 'junction')
   assert.throws(() => requireWindowsDesktopHome(env))
-  assert.deepEqual(readdirSync(dsh), [HOME_DIR])
-  assert.deepEqual(readdirSync(join(dsh, HOME_DIR)), ['marker'])
-  assert.equal(readFileSync(join(dsh, HOME_DIR, 'marker'), 'utf8'), 'untouched')
+  assert.deepEqual(readdirSync(dsh), ['profile'])
+  assert.deepEqual(readdirSync(join(dsh, 'profile')), ['marker'])
+  assert.equal(readFileSync(join(dsh, 'profile', 'marker'), 'utf8'), 'untouched')
 })
 
 test('independent local host, panel registration, streaming chat, recovery and native-only grants', win, async t => {
@@ -88,7 +88,6 @@ test('independent local host, panel registration, streaming chat, recovery and n
     headers: { 'content-type': 'application/json' }, body: JSON.stringify(value) })
   try {
     host = await startPageServer(options)
-    assert.equal(host.hostMode.sharedWithDsh, false)
     assert.deepEqual(host.catalog.plugins.filter(p => p.status !== 'active').map(p => p.id).sort(),
       ['companion.codex', 'connections.cua', 'work.cua', 'work.notice'])
     assert.deepEqual((await (await get(routes.chat)).json()).executors, ['pi'])
@@ -138,6 +137,9 @@ test('independent local host, panel registration, streaming chat, recovery and n
     assert.deepEqual(await (await send(routes.turn, { text: '一轮测试' })).json(), { ok: true, text: '欢迎回来' })
     assert.match(requests[0].messages[0].content, /Windows 桌面版/)
     assert.equal(requests[0].stream, true)
+    assert.equal((await send(ROUTES.state, { state: { name: '隔离测试鱼' } }, 'PUT')).status, 204)
+    assert.equal(JSON.parse(readFileSync(join(home, 'companion', 'state.json'), 'utf8')).state.name, '隔离测试鱼')
+    assert.ok(existsSync(join(home, 'desktop', 'chat-session.json')))
     const { revision } = host.catalog
     host.setEnabled({ id: 'work.workspace', enabled: false, revision })
     assert.throws(() => host.setEnabled({ id: 'work.workspace', enabled: true, revision }), /状态已变更/)
@@ -151,7 +153,7 @@ test('independent local host, panel registration, streaming chat, recovery and n
     host = await startPageServer(windowsHostOptions(env))
     assert.deepEqual(host.catalog.active, ['desktop.plugins'])
     assert.equal((await get(routes.chat)).status, 404)
-    assert.deepEqual(readdirSync(join(dsh, HOME_DIR)), ['marker'])
+    assert.deepEqual(readdirSync(join(dsh, 'profile')), ['marker'])
   } finally {
     await host?.close()
     await new Promise(done => mock.close(done))

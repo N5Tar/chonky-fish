@@ -1,39 +1,23 @@
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import known from './known-undefined.json' with { type: 'json' }
 
 const config = fileURLToPath(new URL('../../.oxlintrc.json', import.meta.url))
 
 export function lintSources(paths) {
   return paths.filter(file => /\.(?:[mc]?[jt]s|[jt]sx)$/.test(file) &&
-    file !== 'client.js' && !file.endsWith('.min.js') && !file.split('/').includes('vendor'))
+    !file.endsWith('.min.js') && !file.split('/').includes('vendor'))
 }
 
-// The baseline is four exact lines, not a blanket exception for a file or a variable.
-// Consume a line only once so that even a newly duplicated occurrence fails.
-export function classify(diagnostics, read = file => readFileSync(file, 'utf8')) {
-  const remaining = structuredClone(known)
-  const errors = [], warnings = [], existing = []
+function classify(diagnostics) {
+  const errors = [], warnings = []
   for (const diagnostic of diagnostics) {
     const { filename, labels, code, message, severity } = diagnostic
     const { line, column } = labels?.[0]?.span ?? {}
-    const entry = remaining[filename]
     const text = [filename, line, column].filter(Boolean).join(':') + '  ' + (code || 'parse') + '  ' + message
-    if (code === 'eslint(no-undef)' && entry && message === "'" + entry.identifier + "' is not defined.") {
-      const source = read(filename).split(/\r?\n/)[line - 1]?.trim()
-      const i = entry.lines.indexOf(source)
-      if (i >= 0) {
-        entry.lines.splice(i, 1)
-        existing.push(text)
-        continue
-      }
-    }
     if (severity === 'warning') warnings.push(text)
     else errors.push(text)
   }
-  return { errors, warnings, existing }
+  return { errors, warnings }
 }
 
 export function lint(files, { arch = false, cwd = process.cwd(), configPath = config } = {}) {
@@ -61,20 +45,18 @@ export function lint(files, { arch = false, cwd = process.cwd(), configPath = co
     findings.push(...report.diagnostics)
     start = end
   }
-  return classify(findings, file => readFileSync(join(cwd, file), 'utf8'))
+  return classify(findings)
 }
 
-export function reportLint(paths, { arch, strict, verbose, cwd, configPath } = {}) {
+export function reportLint(paths, { arch, verbose, cwd, configPath } = {}) {
   const files = lintSources(paths)
   if (!files.length) {
     console.log('未匹配 JS / TS 源码，跳过 lint。')
     return []
   }
-  const { errors, warnings, existing } = lint(files, { arch, cwd, configPath })
-  console.log('Oxlint · ' + files.length + ' 个文件，新增错误 ' + errors.length +
-    '，已知问题 ' + existing.length + '，审查提示 ' + warnings.length)
-  if (!strict) for (const message of existing) console.log('已知  ' + message)
+  const { errors, warnings } = lint(files, { arch, cwd, configPath })
+  console.log('Oxlint · ' + files.length + ' 个文件，错误 ' + errors.length + '，审查提示 ' + warnings.length)
   if (verbose) for (const message of warnings) console.log('提示  ' + message)
   else if (warnings.length) console.log('用 --verbose 查看平台判断和路由提示。')
-  return strict ? errors.concat(existing) : errors
+  return errors
 }

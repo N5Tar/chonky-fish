@@ -54,16 +54,6 @@ function petFingerprint(config) {
 }
 
 export async function install(runtime, context = {}) {
-  const readOnly = Boolean(context.hostMode?.readOnly || runtime.readOnly)
-  if (readOnly) {
-    return {
-      refresh: async () => [],
-      changed: async () => [],
-      listRegistered: () => [],
-      close() {},
-    }
-  }
-
   const cuaFile = context.resources?.paths?.cua
   const now = context.now || Date.now
   const spawnImpl = context.spawnImpl

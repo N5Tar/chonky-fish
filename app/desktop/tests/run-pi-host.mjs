@@ -119,9 +119,6 @@ await test('默认全权限，没有只读开关和确认弹窗开关', () => {
   assert.match(host.notice, /没有沙箱/)
   const pkg = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'))
   assert.equal(pkg.dependencies['@earendil-works/pi-coding-agent'], undefined)
-  assert.equal(pkg.files.some(item => item.startsWith('app/dsh/')), true)
-  assert.equal(pkg.files.includes('app/shared/**'), true)
-  assert.equal(pkg.files.some(item => String(item).includes('app/desktop')), false)
 })
 
 await test('人格文本来自 core，不在桌面里再写一份', () => {
@@ -181,10 +178,12 @@ await test('停用 Pi 或模型连接后不拉起进程，也不创建会话目�
   }
 })
 
-await test('默认会话目录不落在 DSH home', () => {
-  const dir = defaultSessionDir()
-  assert.equal(dir.includes(`${homedir()}/.dsh`), false)
-  assert.equal(dir.endsWith(`${join('.chonkyfish', 'desktop', 'pi-sessions')}`), true)
+await test('会话目录固定在产品根下的 desktop，不继承 CLI 资料根', () => {
+  const env = { HOME: tmpdir(), DSH_HOME: join(tmpdir(), 'cli') }
+  assert.equal(defaultSessionDir({ env, host: 'darwin' }), join(tmpdir(), '.chonkyfish', 'desktop', 'pi-sessions'))
+  env.CHONKYFISH_DESKTOP_HOME = join(tmpdir(), 'custom')
+  assert.equal(defaultSessionDir({ env }), join(env.CHONKYFISH_DESKTOP_HOME, 'desktop', 'pi-sessions'))
+  assert.equal(defaultSessionDir({ env, homeRoot: tmpdir() }), join(tmpdir(), 'desktop', 'pi-sessions'))
 })
 
 for (const item of results) {

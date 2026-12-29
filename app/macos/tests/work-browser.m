@@ -18,7 +18,6 @@ NSNotificationName const ChonkyFishHostStoppedNotification = @"testHostStopped";
 }
 - (NSInteger)currentPort { return hostPort; }
 - (BOOL)isPluginActive:(NSString *)name { return YES; }
-- (BOOL)isCompanionReadOnly { return NO; }
 @end
 
 @interface BrowserHandler : NSObject <WKScriptMessageHandlerWithReply>

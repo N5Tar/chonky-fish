@@ -5,16 +5,16 @@
 import { DESKTOP, ROUTES } from '../../core/contracts/spec.js'
 import { createI18n } from '../shared/i18n/index.js'
 
-export function hostLocale(hostMode) {
-  return hostMode?.localeState?.().resolvedLocale || 'zh-CN'
+export function hostLocale(hostContext) {
+  return hostContext?.localeState?.().resolvedLocale || 'zh-CN'
 }
 
-export function hostI18n(hostMode) {
-  return createI18n(hostLocale(hostMode))
+export function hostI18n(hostContext) {
+  return createI18n(hostLocale(hostContext))
 }
 
 const MENU_I18N_KEY = {
-  chat: 'chat', wallet: 'wallet', settings: 'settings', sense: 'sense', diary: 'diary', social: 'social',
+  chat: 'chat', wallet: 'wallet', settings: 'settings', diary: 'diary', social: 'social',
   schedule: 'schedule', skills: 'skills', abs: 'abs', preferences: 'preferences', models: 'models',
   mcp: 'mcp', cua: 'cua', plugins: 'plugins', 'ui-kit': 'uiKit',
 }
@@ -30,7 +30,6 @@ export const MENUS = [
   ['chat', '悄悄话', '和鱼鱼说话，实时对话与陪伴', 'chat'],
   ['wallet', '零花钱', '贝壳余额、小卖部与收支账本', 'wallet'],
   ['settings', '人格设定', '名字、补充人格与个人档案目录', 'settings'],
-  ['sense', '感知', '鱼鱼从对话里记住的生活事件', 'sense'],
   ['diary', '日记', '鱼鱼自己写下的每日记录', 'diary'],
   ['social', '社交', '钉钉、Discord 与访客会话', 'social'],
   ['schedule', '日程', '鱼鱼给自己排的提醒与到点安排', 'schedule', DESKTOP.routes.schedulePage],
@@ -43,11 +42,11 @@ export const MENUS = [
   ['plugins', '插件管理', '管理桌面插件、权限与运行状态', 'plugins', DESKTOP.routes.plugins],
   ['ui-kit', '组件库', 'Apple 桌面设计规范与交互组件预览', 'uikit', DESKTOP.routes.uiKitPage],
 ]
-export const VIEWS = ['chat', 'wallet', 'settings', 'sense', 'diary', 'social', 'abs']
+export const VIEWS = ['chat', 'wallet', 'settings', 'diary', 'social', 'abs']
 
 export const SIDEBAR_GROUPS = [
   { label: '概览', ids: ['home'] },
-  { label: '日常陪伴', ids: ['chat', 'wallet', 'settings', 'sense', 'diary', 'social'] },
+  { label: '日常陪伴', ids: ['chat', 'wallet', 'settings', 'diary', 'social'] },
   { label: '驱动与日程', ids: ['schedule', 'skills', 'abs'] },
   { label: '系统与接入', ids: ['mcp', 'cua', 'plugins', 'ui-kit'] },
 ]
@@ -57,7 +56,6 @@ export const MENU_ICONS = {
   chat: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7A8.4 8.4 0 0 1 4 11.5a8.5 8.5 0 0 1 4.7-7.6A8.4 8.4 0 0 1 12.5 3h.5a8.5 8.5 0 0 1 8 8v.5Z"/></svg>',
   wallet: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M3 10V7a3 3 0 0 1 3-3h10"/><circle cx="16.5" cy="13" r="1.2" fill="currentColor" stroke="none"/></svg>',
   settings: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06-1.9 1.9-.06-.06A1.65 1.65 0 0 0 16 18.4a1.65 1.65 0 0 0-1 1.52V20h-2.7v-.09A1.65 1.65 0 0 0 11 18.4a1.65 1.65 0 0 0-1.82.33l-.06.06-1.9-1.9.06-.06A1.65 1.65 0 0 0 7.6 15a1.65 1.65 0 0 0-1.52-1H6v-2.7h.09A1.65 1.65 0 0 0 7.6 10a1.65 1.65 0 0 0-.33-1.82l-.06-.06 1.9-1.9.06.06A1.65 1.65 0 0 0 11 6.6a1.65 1.65 0 0 0 1-1.52V5h2.7v.09A1.65 1.65 0 0 0 16 6.6a1.65 1.65 0 0 0 1.82-.33l.06-.06 1.9 1.9-.06.06A1.65 1.65 0 0 0 19.4 10a1.65 1.65 0 0 0 1.52 1H21v2.7h-.09A1.65 1.65 0 0 0 19.4 15Z"/></svg>',
-  sense: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 3l1.7 5.1L18 10l-5.3 1.9L11 17l-1.7-5.1L4 10l5.3-1.9Z"/><path d="M18.5 15.5l.65 1.85L21 18l-1.85.65-.65 1.85-.65-1.85L16 18l1.85-.65Z"/></svg>',
   diary: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h11a2 2 0 0 1 2 2v16H8a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3Z"/><path d="M8 3v18M11 8h6M11 12h6M11 16h4"/></svg>',
   social: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="10" r="2.4"/><path d="M15.8 18.8a4.2 4.2 0 0 1 5-3.2"/></svg>',
   schedule: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M8 3v4M16 3v4M3.5 10h17M8 14h3M8 17h6"/></svg>',
@@ -73,18 +71,18 @@ export const MENU_ICONS = {
 }
 
 // 启停选择须重启后生效，页面入口只使用此刻已经加载的贡献。
-export function isPluginActive(hostMode, id) {
-  return !hostMode?.catalog || hostMode.catalog.active.includes(id)
+export function isPluginActive(hostContext, id) {
+  return !hostContext?.catalog || hostContext.catalog.active.includes(id)
 }
 
-export function isViewActive(hostMode, view) {
-  const catalog = hostMode?.catalog
+export function isViewActive(hostContext, view) {
+  const catalog = hostContext?.catalog
   return !catalog || catalog.plugins.some(plugin => catalog.active.includes(plugin.id) && plugin.views.includes(view))
 }
 
-export function activeMenus(hostMode) {
-  const { t } = hostI18n(hostMode)
-  return MENUS.filter(([view]) => view !== 'models' && isViewActive(hostMode, view)).map(item => {
+export function activeMenus(hostContext) {
+  const { t } = hostI18n(hostContext)
+  return MENUS.filter(([view]) => view !== 'models' && isViewActive(hostContext, view)).map(item => {
     const [id, title, detail, icon, href] = item
     const key = MENU_I18N_KEY[id]
     if (!key) return item
@@ -92,20 +90,20 @@ export function activeMenus(hostMode) {
   })
 }
 
-export function renderNavItems(activeView, hostMode) {
-  return activeMenus(hostMode).filter(([id]) => id !== 'preferences').map(([id, title, _detail, _icon, href]) => {
+export function renderNavItems(activeView, hostContext) {
+  return activeMenus(hostContext).filter(([id]) => id !== 'preferences').map(([id, title, _detail, _icon, href]) => {
     const target = href || `${DESKTOP.routes.page}?view=${id}`
     const current = id === activeView ? ' aria-current="page"' : ''
     return `<a class="desktop-nav-pill${id === activeView ? ' is-active' : ''}" href="${target}"${current}>${title}</a>`
   }).join('')
 }
 
-export function renderSidebarGroups(activeView, hostMode) {
-  const { t } = hostI18n(hostMode)
-  const byId = new Map(activeMenus(hostMode).map(item => [item[0], item]))
+export function renderSidebarGroups(activeView, hostContext) {
+  const { t } = hostI18n(hostContext)
+  const byId = new Map(activeMenus(hostContext).map(item => [item[0], item]))
   return SIDEBAR_GROUPS.map(group => {
     const items = group.ids.map(id => {
-      if (id === 'home' && isViewActive(hostMode, id)) {
+      if (id === 'home' && isViewActive(hostContext, id)) {
         const active = activeView === 'home'
         return `<a class="cf-sidebar-item${active ? ' is-active' : ''}" href="${DESKTOP.routes.page}"${active ? ' aria-current="page"' : ''}>${MENU_ICONS.home}<span>${t('companion.nav.home')}</span></a>`
       }

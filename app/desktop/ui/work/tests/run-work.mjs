@@ -129,7 +129,7 @@ const fixture = (state = { projects: [project], threads: [thread('a'), thread('b
 
 test('主页仅在工作台已加载时展示双入口，切换页面的消息不携带数据', () => {
   const catalog = { active: [], plugins: [{ ...workWindow, views: [], enabled: true, pendingRestart: true }] }
-  const render = () => homePageHtml({ hostMode: { catalog } })
+  const render = () => homePageHtml({ hostContext: { catalog } })
   assert.doesNotMatch(render(), /id="open-work"|openWork\.postMessage/)
   catalog.active.push(workWindow.id)
   const html = render()
@@ -193,7 +193,7 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.ok(html.includes(`maxlength="${DESKTOP.work.maxDraftChars}"`))
     assert.match(html, /使用本机 CLI 登录状态/)
     assert.doesNotMatch(html, /暂时不能发送或执行|执行器尚未通过|隔离登录|写入需确认|npm run|navigator\.clipboard\??\.read/)
-    for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agyPermission', 'permissionMenu', 'settledRetentionDays', 'saveSettledRetention', 'settledRetentionWarning', 'agentAvatar']) assert.ok(html.includes('id="' + id + '"'), id)
+    for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agyPermission', 'permissionMenu', 'agentAvatar']) assert.ok(html.includes('id="' + id + '"'), id)
     assert.doesNotMatch(html, /--cf-main-avatar/)
     assert.doesNotMatch(html, /\.msg-avatar-art/)
     assert.match(html, /id="companion"[\s\S]*?<img src="data:image\/(?:webp|png);base64,[A-Za-z0-9+/=]+"/)
@@ -230,7 +230,12 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.match(timelineSource, /get\('companion'\)\?\.querySelector\('img'\)\?\.getAttribute\('src'\)/)
     assert.match(timelineSource, /\.\.\/conversation\/timeline\.js/)
     assert.match(timelineSource, /\.\.\/conversation\/row\.js/)
-    assert.match(html, /保留天数/)
+    const chatPanel = html.match(/<section data-panel="chat"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? ''
+    for (const id of ['settledRetentionGroup', 'settledRetentionDays', 'saveSettledRetention', 'settledRetentionWarning']) {
+      assert.equal(html.split('id="' + id + '"').length - 1, 1, id)
+      assert.ok(chatPanel.includes('id="' + id + '"'), id + ' 应在工作台聊天设置中')
+    }
+    assert.match(chatPanel, /保留天数/)
     assert.match(html, /默认开启，开启或缩短保留天数后，已有且到期的收尾会话也会被永久删除/)
     assert.match(html, /保留项目文件及 Git 工作树/)
     assert.doesNotMatch(html, /__SETTLED_RETENTION__/)

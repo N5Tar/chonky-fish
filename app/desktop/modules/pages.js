@@ -58,8 +58,8 @@ export function installPage(runtime, context, view) {
   if (!registration) throw new Error(`未知的桌面独立页：${view}`)
   const [path, render] = registration
   const notice = runtime.notice || context?.notice || FULL_ACCESS_NOTICE
-  const hostMode = context?.hostMode || { readOnly: Boolean(runtime.readOnly) }
-  const close = registerHtmlRoute(runtime, path, () => render({ notice, hostMode, catalog: hostMode.catalog }))
+  const hostContext = context?.hostContext || {}
+  const close = registerHtmlRoute(runtime, path, () => render({ notice, hostContext, catalog: hostContext.catalog }))
   return { close }
 }
 
@@ -82,7 +82,7 @@ export function installUiAssets(runtime, context) {
           return
         }
         try {
-          const bundle = context?.hostMode?.shell?.settingsBundle
+          const bundle = context?.hostContext?.shell?.settingsBundle
           const code = bundle
             ? await bundle()
             : (await import('../ui/settings/companion-build.mjs')).buildCompanionSettingsBundle()

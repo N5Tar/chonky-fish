@@ -313,7 +313,7 @@ test('window and persisted grants, stdio, project, draft, history, revoke and pr
 
 test('Windows passes Codex account actions and status through the desktop settings protocol', async t => {
   const directory = base()
-  const runner = workRunner(directory, () => false, false)
+  const runner = workRunner(directory, () => false)
   // No real authentication, browser, user credentials or CLI update in this test.
   let status = { plugin: true, available: true }
   runner.status = id => id === 'codex' ? status : { plugin: false }
@@ -347,7 +347,7 @@ test('macOS workspace controller drives the Windows store through draft, follow-
   const directory = join(temp, 'data'), path = join(temp, '项目')
   mkdirSync(directory)
   mkdirSync(path)
-  const runner = workRunner(directory, () => false, false)
+  const runner = workRunner(directory, () => false)
   const calls = []
   // Only the CLI is simulated. Use real store transactions, request validation,
   // response projections and the unmodified macOS client state machine.

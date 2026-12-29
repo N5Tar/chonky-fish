@@ -8,7 +8,7 @@ const pr = { pr: true, platform: 'win32' }
 
 test('文档和空变更免业务测试，对等清单和运行时 Markdown 仍需验证', () => {
   for (const paths of [[], ['docs/guide.md', 'README.md', 'core/modules/abs/README.md']]) {
-    assert.deepEqual(selectTests(paths, pr), { scripts: [], manual: [], buildClient: false })
+    assert.deepEqual(selectTests(paths, pr), { scripts: [], manual: [] })
   }
   assert.deepEqual(selectTests(['docs/workbench-feature-parity.md']).scripts, ['test:parity'])
   assert.ok(selectTests(['app/desktop/work/AGENTS.md']).scripts.includes('test:desktop:work'))
@@ -18,20 +18,34 @@ test('文档和空变更免业务测试，对等清单和运行时 Markdown 仍�
 test('跨层改动合并套件，PR 涉及多个业务模块才升级到 npm test', () => {
   const diary = ['core/modules/diary/date.js', 'app/shared/storage/diary.js']
   assert.deepEqual(selectTests(diary, pr).scripts, [...guards, 'test:diary'])
-  const paths = [...diary, 'app/dsh/adapters/event-engine/index.js']
-  assert.deepEqual(selectTests(paths).scripts, [...guards, 'test:diary', 'test:event-engine:all'])
+  const paths = [...diary, 'app/shared/adapters/perception/http.js']
+  assert.deepEqual(selectTests(paths).scripts, [...guards, 'test:diary', 'test:perception'])
   assert.deepEqual(selectTests(paths, pr).scripts.sort(), ['test'])
 })
 
-test('仅构建真实客户端输入和生成物，不为测试文件触发构建', () => {
-  for (const file of ['client.js', 'app/dsh/build.mjs', 'app/dsh/ui/runtime.js', 'app/dsh/client/voice/bootstrap.js',
-    'app/dsh/adapters/voice/conversation.js', 'core/contracts/spec.js', 'core/modules/avatar/algorithms/player.js',
-    'core/modules/voice/service.js', 'app/shared/audio/web/capture.js', 'assets/avatar/random/manifest.json']) {
-    assert.equal(selectTests([file]).buildClient, true, file)
+test('共享资源、桌面独立用例和业务代码直接选中对应套件', () => {
+  for (const [path, suite] of [
+    ['core/contracts/spec.js', 'test:parity'],
+    ['core/modules/avatar/algorithms/player.js', 'test:avatar'],
+    ['assets/avatar/random/manifest.json', 'test:avatar'],
+    ['scripts/avatar/import-random.py', 'test:avatar'],
+    ['core/modules/voice/service.js', 'test:voice'],
+    ['app/shared/audio/web/capture.js', 'test:voice'],
+    ['app/desktop/tests/run-abs-activity.mjs', 'test:abs'],
+    ['app/desktop/ui/tests/run-social.mjs', 'test:social'],
+    ['app/desktop/ui/companion/tests/run-voice-composer.mjs', 'test:voice'],
+  ]) {
+    assert.deepEqual(selectTests([path]), { scripts: [...guards, suite], manual: [] }, path)
   }
-  const { scripts, buildClient } = selectTests(['app/dsh/ui/hello/tests/run-client.mjs', 'app/dsh/host/index.js'])
-  assert.ok(scripts.includes('test:hello'))
-  assert.equal(buildClient, false)
+})
+
+test('删除已登记模块仍选测，未登记的删除只提示一次', () => {
+  const paths = ['core/modules/diary/date.js', 'old/one.js', 'old/two.js']
+  const statuses = new Map(paths.map(path => [path, 'D']))
+  const { scripts, manual } = selectTests(paths, { statuses })
+  assert.deepEqual(scripts, [...guards, 'test:diary'])
+  assert.equal(manual.length, 1)
+  assert.match(manual[0], /已删除/)
 })
 
 test('桌面增量按功能选测，PR 通过聚合脚本去重', () => {

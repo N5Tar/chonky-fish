@@ -677,7 +677,6 @@ await test('桌面语音宿主模块 reset 时清理来源登记且 close 释放
   let entries = []
   const runtime = {
     sessionId: DESKTOP.sessionId,
-    readOnly: false,
     routes: {
       register({ path, handler }) {
         registeredRoutes.set(path, handler)
@@ -844,7 +843,6 @@ await test('真实桌面语音 HTTP 路由隔离集成（capabilities/lease/sour
   }
   const runtime = {
     sessionId: DESKTOP.sessionId,
-    readOnly: false,
     routes: {
       register({ path, handler }) {
         registeredRoutes.set(path, handler)

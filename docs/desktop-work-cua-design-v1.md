@@ -5,7 +5,7 @@
 
 大肥鱼已有面向内嵌浏览器的「网页自动化」（`FishBrowser`），以及依赖本机 Codex 原生插件的 Computer Use 展示。但 agy、Cursor、Grok、DSH 与大肥鱼陪伴对话尚不具备统一的 macOS 原生桌面 App 操控能力。
 
-本设计将 `trycua/cua` 的 **`cua-driver`** 以大肥鱼原生插件体系接入，让**工作台全执行器**和**宠物陪伴对话**都能在显式授权后，通过 macOS 无障碍树与后台投递（`delivery_mode: "background"`）安全操控本机原生应用，同时与工作台/陪伴的隔离边界、只读模式和插件启停规范保持一致。
+本设计将 `trycua/cua` 的 **`cua-driver`** 以大肥鱼原生插件体系接入，让**工作台全执行器**和**宠物陪伴对话**都能在显式授权后，通过 macOS 无障碍树与后台投递（`delivery_mode: "background"`）安全操控本机原生应用，同时与工作台/陪伴的隔离边界和插件启停规范保持一致。
 
 ---
 
@@ -13,7 +13,7 @@
 
 ### 1.1 一期目标（`cua-driver` 本机桌面操控）
 
-1. **全执行器统一桌面操控**：工作台内的 Codex、agy、Cursor、Grok、DSH（不接入 Claude Code）均可通过受控 MCP 桥接调用 `cua-driver`，无需逐个 CLI 手动改配置文件。
+1. **全执行器统一桌面操控**：工作台内的 Codex、agy、Cursor、Grok、DeepSeek Harness CLI（DSH）均可通过受控 MCP 桥接调用 `cua-driver`（不接入 Claude Code），无需逐个 CLI 手动改配置文件。
 2. **陪伴与工作台双端独立开关**：共用一套本机 `cua-driver` 驱动探测与权限引导，但「工作台是否暴露给 CLI」和「陪伴对话是否注册给鱼鱼」由各自独立插件控制，互不隐式连带。
 3. **不捆绑重运行时、不破坏 TCC 签名**：大肥鱼开发版使用 adhoc 签名，每次重编译签名都会变化。沿用 `cua-driver` 官方架构，由用户本机安装其签名守护应用 `CuaDriver.app` 承接 macOS 辅助功能与录屏权限，大肥鱼只负责探测、诊断、引导授权和受控桥接。
 4. **后台优先、不抢占焦点与桌宠**：默认使用 `cua-driver` 的无障碍树 + 后台投递模式，操控目标 App 时不强抢物理光标，也不干扰浮在桌面的大肥鱼桌宠。
@@ -23,7 +23,6 @@
 
 - **隔离虚拟机沙箱（`cua-sandbox` + `lume`）**：不在一期捆绑或调度 Apple Silicon macOS/Linux VM，但后端注册表和路由契约预留 `backend: 'driver' | 'sandbox'` 扩展位，二期可无缝扩展到右侧栏「沙箱桌面」实时画面与接管。
 - **自动下载安装脚本**：大肥鱼不在后台静默执行 `curl | sh`；未安装时只展示官方安装命令、状态检测与一键复制/终端打开指引。
-- **DSH 浏览器插件端**：桌面原生能力仅面向 macOS 桌面端（`platforms: ['macos']`），DSH 插件端不加载。
 
 ---
 
@@ -41,7 +40,6 @@
 
 - **原生确认弹窗**（[PetMenu.m](../app/macos/Sources/Pet/PetMenu.m)）：启用任意含 `cua.use` / `cua.manage` 的插件时，显式说明：
   > 桌面操控通过本机 `CuaDriver.app` 读取窗口无障碍树与屏幕画面，并向本机应用发送点击、输入或快捷键。屏幕内容与界面结构可能发送给当前所选模型。请仅在可信场景启用，可随时在插件管理或设置页关闭。
-- **只读共建模式（`hostMode.readOnly`）**：与运行中的 DSH 共用陪伴目录时，`companion.cua-tools` 不注册工具，`connections.cua` 拒绝写配置或发起授权命令；`work.cua` 不受陪伴只读模式影响。
 - **跨站与入口保护**：`connections.cua` 的 HTTP 管理路由沿用 [desktop-services.js](../app/desktop/modules/desktop-services.js) 的 loopback + 同源校验，原生设置弹窗通过可信主文档桥转发，不暴露无保护公网接口。
 - **数据隔离**：屏幕截图与无障碍树仅作为当轮工具输出返回给调用方模型，**不落盘**到工作库、陪伴记忆或日记；`cua.json` 只存用户偏好（启停状态、投递模式、禁用工具列表、Codex 防冲突策略、自定义二进制路径）。
 

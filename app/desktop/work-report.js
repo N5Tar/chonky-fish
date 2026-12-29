@@ -26,7 +26,6 @@ function errorResult(code, message) {
 export function createWorkReportBridge({
   send,
   isEnabled = () => false,
-  isReadOnly = () => true,
   timeoutMs = limits.timeoutMs,
 } = {}) {
   const pending = new Map()
@@ -50,7 +49,7 @@ export function createWorkReportBridge({
   return {
     read(reportRef, { signal } = {}) {
       if (closed) return Promise.resolve(errorResult('WORK_UNAVAILABLE', '汇报桥接已关闭。'))
-      if (isReadOnly() || !isEnabled()) return Promise.resolve(errorResult('REPORT_DISABLED', '工作结果主动汇报未启用。'))
+      if (!isEnabled()) return Promise.resolve(errorResult('REPORT_DISABLED', '工作结果主动汇报未启用。'))
       if (typeof send !== 'function') return Promise.resolve(errorResult('WORK_BRIDGE_UNAVAILABLE', '当前环境未接通工作台桥接。'))
       if (signal?.aborted) return Promise.resolve(errorResult('CANCELLED', '汇报读取已取消。'))
       const requestId = 'wr-' + randomUUID()
@@ -110,7 +109,6 @@ export function createWorkReportCoordinator({
   runtime,
   bridge,
   isEnabled = () => false,
-  isReadOnly = () => true,
   getActiveSessionId = () => null,
   isQuiet = () => false,
   buildBasePrompt = () => '',
@@ -157,7 +155,7 @@ export function createWorkReportCoordinator({
   }
 
   function canRun() {
-    return Boolean(!closed && runtime && bridge && !isReadOnly() && isEnabled())
+    return Boolean(!closed && runtime && bridge && isEnabled())
   }
 
   function targetSessionId() {

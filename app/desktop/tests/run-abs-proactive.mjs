@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -293,14 +293,14 @@ await test('ABS 观测与活动：工具事件产出探索观测，且与 absSer
   }
 })
 
-await test('Proactive 模块：路由投递、未读计数、panelFocused 清零与只读拦截', async () => {
+await test('Proactive 模块：路由投递、未读计数、panelFocused 清零', async () => {
   const home = mkdtempSync(join(tmpdir(), 'cf-proactive-page-'))
   const model = await fakeModel([
     { text: '主人，刚刚想到一件事' },
     { text: '专注中也要记得喝水呀' },
     { text: '切走之后我又悄悄冒个泡' },
   ])
-  const server = await startPageServer({ homeRoot: home, dshRunning: false, logger: { warn() {} } })
+  const server = await startPageServer({ homeRoot: home, logger: { warn() {} } })
   try {
     const base = `http://127.0.0.1:${server.port}`
     await fetch(`${base}/chonkyfish/models`, {
@@ -391,7 +391,7 @@ await test('Proactive 模块：路由投递、未读计数、panelFocused 清零
   }
 })
 
-await test('Proactive 模块：无活跃会话时拒绝（不猜会话），且 readOnly 模式禁止写入', async () => {
+await test('Proactive 模块：无活跃会话时拒绝（不猜会话）', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cf-proactive-no-session-'))
   try {
     const resources = createResources({ env: {}, homeRoot: dir })
@@ -413,38 +413,6 @@ await test('Proactive 模块：无活跃会话时拒绝（不猜会话），且 
     runtime.close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
-  }
-
-  // 只读模式：不落盘写入、不装触发写路由，GET 只读可用
-  const roHome = mkdtempSync(join(tmpdir(), 'cf-proactive-ro-'))
-  mkdirSync(join(roHome, 'chonkyfish'), { recursive: true })
-  writeFileSync(join(roHome, 'chonkyfish', 'proactive.json'), JSON.stringify({ version: 2, activeSessionId: 'dsh-fish', unreadCount: 2 }))
-  const roServer = await startPageServer({ homeRoot: roHome, dshRunning: true, sendTurn: async () => ({ text: 'ok' }) })
-  try {
-    const base = `http://127.0.0.1:${roServer.port}`
-    const getRes = await (await fetch(`${base}${ROUTES.proactive}`)).json()
-    assert.equal(getRes.readOnly, true)
-    assert.equal(getRes.activeSessionId, 'dsh-fish')
-    assert.equal(getRes.unreadCount, 2)
-    assert.equal(existsSync(join(roHome, 'desktop', 'proactive.json')), false)
-
-    const postRes = await fetch(`${base}${ROUTES.proactive}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({}),
-    })
-    assert.equal(postRes.status, 409)
-    assert.equal((await postRes.json()).error, 'PROACTIVE_HOSTED_BY_DSH')
-
-    const sessionRes = await fetch(`${base}${ROUTES.session}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'desktop', panelFocused: true }),
-    })
-    assert.equal(sessionRes.status, 409)
-  } finally {
-    await roServer.close()
-    rmSync(roHome, { recursive: true, force: true })
   }
 })
 

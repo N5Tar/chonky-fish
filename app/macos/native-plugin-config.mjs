@@ -84,6 +84,7 @@ export function petBuildConfig() {
   }
   const config = {
     NODE: process.execPath,
+    PRODUCT_DIR: DESKTOP.productDir,
     APPEARANCE_DIR: DESKTOP.appearance.directory,
     APPEARANCE_STATE: DESKTOP.appearance.state,
     APPEARANCE_IMAGES: DESKTOP.appearance.images,

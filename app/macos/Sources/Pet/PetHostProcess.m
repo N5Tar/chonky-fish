@@ -142,6 +142,14 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     void (^_workReportReadHandler)(NSDictionary *request, void (^reply)(NSDictionary *result));
 }
 
++ (NSString *)productRoot {
+    NSDictionary *env = NSProcessInfo.processInfo.environment;
+    NSString *override = [env[@"CHONKYFISH_DESKTOP_HOME"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (override.length) return override;
+    NSString *home = env[@"HOME"];
+    return [(home.length ? home : NSHomeDirectory()) stringByAppendingPathComponent:@CHONKYFISH_PRODUCT_DIR];
+}
+
 + (instancetype)shared {
     static PetHostProcess *host;
     static dispatch_once_t once;
@@ -229,7 +237,7 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                     : nil;
                 NSString *requestId = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : nil;
                 if (!ValidHandoffId(requestId)) continue;
-                BOOL allowed = _port && _catalog[@"readOnly"] == (__bridge id)kCFBooleanFalse &&
+                BOOL allowed = _port &&
                     [_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF] &&
                     [_active containsObject:@CHONKYFISH_PLUGIN_WORK] &&
                     [_active containsObject:@CHONKYFISH_PLUGIN_CHAT] &&
@@ -247,7 +255,7 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                 }
                 void (^handler)(NSDictionary *, void (^)(NSDictionary *)) = _workHandoffHandler;
                 if (!allowed) {
-                    SendCommand(task, HandoffFailure(requestId, @"HANDOFF_DISABLED", @"桌宠访问工作台未授权、已停用或当前为只读模式。"));
+                    SendCommand(task, HandoffFailure(requestId, @"HANDOFF_DISABLED", @"桌宠访问工作台未授权或已停用。"));
                 } else if (!validShape) {
                     SendCommand(task, HandoffFailure(requestId, @"INVALID_REQUEST", @"工作台转交请求格式无效。"));
                 } else if (!handler) {
@@ -273,7 +281,7 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                     : nil;
                 NSString *requestId = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : nil;
                 if (!ValidHandoffId(requestId)) continue;
-                BOOL allowed = _port && _catalog[@"readOnly"] == (__bridge id)kCFBooleanFalse &&
+                BOOL allowed = _port &&
                     [_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT] &&
                     [_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF] &&
                     [_active containsObject:@CHONKYFISH_PLUGIN_WORK] &&
@@ -283,7 +291,7 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                 BOOL validShape = request != nil && request.count == 2 && ValidReportToken(request[@"reportRef"], @"rr_");
                 void (^handler)(NSDictionary *, void (^)(NSDictionary *)) = _workReportReadHandler;
                 if (!allowed) {
-                    SendCommand(task, ReportReadFailure(requestId, @"REPORT_DISABLED", @"工作结果主动汇报未授权、已停用或当前为只读模式。"));
+                    SendCommand(task, ReportReadFailure(requestId, @"REPORT_DISABLED", @"工作结果主动汇报未授权或已停用。"));
                 } else if (!validShape) {
                     SendCommand(task, ReportReadFailure(requestId, @"INVALID_REQUEST", @"汇报读取请求格式无效。"));
                 } else if (!handler) {
@@ -320,6 +328,7 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     task.executableURL = [NSURL fileURLWithPath:@CHONKYFISH_NODE];
     task.arguments = @[@CHONKYFISH_PAGE_SERVER];
     NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
+    environment[@"CHONKYFISH_DESKTOP_HOME"] = PetHostProcess.productRoot;
     environment[@"CHONKYFISH_DESKTOP_PARENT"] = @"1";
     NSString *systemLocale = environment[@"CHONKYFISH_SYSTEM_LOCALE"] ?: NSLocale.preferredLanguages.firstObject;
     if (systemLocale.length) environment[@"CHONKYFISH_SYSTEM_LOCALE"] = systemLocale;
@@ -430,13 +439,6 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     }
 }
 
-- (BOOL)isCompanionReadOnly {
-    @synchronized (_stateLock) {
-        // Unknown or older launch handshakes cannot enable cross-domain notices.
-        return ![self currentPort] || _catalog[@"readOnly"] != (__bridge id)kCFBooleanFalse;
-    }
-}
-
 - (NSString *)currentLocale {
     @synchronized (_stateLock) {
         return _currentLocale ?: @"zh-CN";
@@ -465,7 +467,7 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
 - (void)ifPetAvailable:(void (^)(void))show {
     NSString *token = NSUUID.UUID.UUIDString;
     @synchronized (_stateLock) {
-        if (_availabilityID || self.isCompanionReadOnly || ![self isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE]) return;
+        if (_availabilityID || ![self isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE]) return;
         if (!SendCommand(_task, @{@"type":@"pet.availability", @"requestId":token})) return;
         _availabilityID = token;
         _whenAvailable = [show copy];
@@ -506,7 +508,7 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     NSData *encoded = [NSJSONSerialization dataWithJSONObject:frame options:0 error:NULL];
     if (!encoded || encoded.length > CHONKYFISH_WORK_REPORT_MAX_EVENT_BYTES) return;
     @synchronized (_stateLock) {
-        if (_shuttingDown || !_task.running || !_port || _catalog[@"readOnly"] != (__bridge id)kCFBooleanFalse) return;
+        if (_shuttingDown || !_task.running || !_port) return;
         if (![_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT] ||
             ![_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF] ||
             ![_active containsObject:@CHONKYFISH_PLUGIN_WORK] ||

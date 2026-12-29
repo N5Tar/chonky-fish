@@ -101,7 +101,7 @@ class Fixture {
 
 async function testPluginsAndHttp() {
   const home = join(root, 'home-http')
-  const server = await startPageServer({ homeRoot: home, dshRunning: false, logger })
+  const server = await startPageServer({ homeRoot: home, logger })
   try {
     // Default disabled: all three Cua plugins inactive, routes return 404
     for (const id of ['connections.cua', 'work.cua', 'companion.cua-tools']) {
@@ -119,7 +119,7 @@ async function testPluginsAndHttp() {
     await server.close()
   }
 
-  const server2 = await startPageServer({ homeRoot: home, dshRunning: false, logger })
+  const server2 = await startPageServer({ homeRoot: home, logger })
   try {
     assert.equal(server2.catalog.active.includes('connections.cua'), true)
     assert.equal(server2.catalog.active.includes('work.cua'), true)
@@ -182,23 +182,6 @@ async function testPluginsAndHttp() {
     assert.deepEqual(toolsData.tools.map(t => t.name), ['list_apps', 'get_window_state', 'click', 'kill_app'])
   } finally {
     await server2.close()
-  }
-
-  // Read-only mode blocks writes with 409
-  const roServer = await startPageServer({ homeRoot: home, dshRunning: true, logger })
-  try {
-    const getRo = await fetch(`http://127.0.0.1:${roServer.port}${ROUTES.cua}`)
-    assert.equal(getRo.status, 200)
-    assert.equal((await getRo.json()).readOnly, true)
-
-    const putRo = await fetch(`http://127.0.0.1:${roServer.port}${ROUTES.cua}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ deliveryMode: 'foreground' }),
-    })
-    assert.equal(putRo.status, 409)
-  } finally {
-    await roServer.close()
   }
 }
 
@@ -276,7 +259,6 @@ async function testCompanionTools() {
   const registered = new Map()
   const listeners = new Map()
   const runtime = {
-    readOnly: false,
     tools: {
       register(def) {
         registered.set(def.name, def)
@@ -291,7 +273,6 @@ async function testCompanionTools() {
 
   const handle = await installCuaTools(runtime, {
     resources: { paths: { cua: cfgFile } },
-    hostMode: { readOnly: false },
     cuaIdleMs: 5000,
     logger,
   })

@@ -124,7 +124,7 @@ await test('mode transitions keep unlocked playback while disposal still release
   assert.ok(playbackReleases > 0, 'real disposal always releases preserved playback resources');
 });
 
-await test('fake non-DSH conversation auto-submits twenty ordered rounds with released audio', async () => {
+await test('fake conversation auto-submits twenty ordered rounds with released audio', async () => {
   const f = fixture(); await f.begin();
   for (let i = 0; i < 20; i++) {
     await f.speak();

@@ -90,15 +90,6 @@ function withTimeoutSignal(externalSignal, timeoutMs) {
 }
 
 export async function install(runtime, context = {}) {
-  const readOnly = Boolean(context.hostMode?.readOnly || runtime.readOnly)
-  if (readOnly) {
-    return {
-      refresh: async () => [],
-      listRegistered: () => [],
-      close() {},
-    }
-  }
-
   const mcpFile = context.resources?.paths?.mcp
   const fetchImpl = context.fetchImpl || fetch
   const spawnImpl = context.spawnImpl

@@ -1,10 +1,6 @@
 /**
  * 桌面版鱼鱼的运行时：一条持久会话 + 工具登记 + 路由登记 + 投递。
  *
- * DSH 里这些由 Harness 提供（Agent、会话日志、ctx.tools、ctx.webServer）。
- * 桌面没有 Harness，这里给出同形的最小实现，让 core 模块和 DSH 适配器里
- * 宿主无关的部分可以原样装上来：
- *
  *   runtime.tools.register(def, { when })   与 ctx.tools.register 同形
  *   runtime.routes.register({ kind, path, handler })  与 ctx.webServer.register 同形
  *   runtime.shim()                          给 installXxx(ctx, …) 用的 ctx
@@ -153,7 +149,7 @@ function toModelMessage(entry) {
 }
 
 /**
- * 桌面宿主只听 127.0.0.1。给需要 ctx.connection 的 DSH 适配器（导入导出）一个同形检查：
+ * 桌面宿主只听 127.0.0.1。导入导出等接口还会检查请求来源。
  * Host 必须是回环地址；带 Origin 时也必须是回环来源，挡住别的网页跨站调用。
  */
 export function loopbackRejection(request) {
@@ -181,7 +177,7 @@ async function drainDisposers(disposers, logger) {
 }
 
 /** 通用登记不创建会话、读写文件或启动模型。宿主持有的登记可跨聊天插件重启继续服务。 */
-export function createDesktopRegistry({ logger, notice = '', readOnly = false } = {}) {
+export function createDesktopRegistry({ logger, notice = '' } = {}) {
   const eventListeners = new Map()
   const toolDefs = new Map()
   const routeTable = []
@@ -288,7 +284,6 @@ export function createDesktopRegistry({ logger, notice = '', readOnly = false } 
     tools,
     routes,
     emit,
-    readOnly,
     notice,
     bindSession(read) {
       assertOpen()
@@ -312,7 +307,7 @@ export function createDesktopRegistry({ logger, notice = '', readOnly = false } 
       return () => { if (services.get(name) === record) services.delete(name) }
     },
 
-    /** 给 DSH 适配器 installXxx(ctx, …) 用的最小 ctx。 */
+    /** 供桌面模块注册路由和工具的最小 ctx。 */
     shim({ on = registry.on, track = registry.track } = {}) {
       return {
         logger: { warn, info: () => {}, debug: () => {}, error: warn },
@@ -369,7 +364,6 @@ export function createDesktopRegistry({ logger, notice = '', readOnly = false } 
  *   logger?: { warn?: Function },
  *   fetchImpl?: typeof fetch,
  *   notice?: string,
- *   readOnly?: boolean,
  * }} options
  */
 export function createFishRuntime({
@@ -390,10 +384,8 @@ export function createFishRuntime({
   fetchImpl,
   registry: suppliedRegistry,
   notice = suppliedRegistry?.notice ?? '',
-  readOnly: sessionReadOnly = false,
 } = {}) {
-  const readOnly = sessionReadOnly || suppliedRegistry?.readOnly === true
-  const registry = suppliedRegistry || createDesktopRegistry({ logger, readOnly, notice })
+  const registry = suppliedRegistry || createDesktopRegistry({ logger, notice })
   const { tools, routes, emit } = registry
   const limits = DESKTOP.chat
   let session = readSession(sessionFile)
@@ -411,7 +403,7 @@ export function createFishRuntime({
   let codexProbeTimer = null
 
   function activeCodexAdapter(target) {
-    if (readOnly || closing) return null
+    if (closing) return null
     try {
       const adapter = getCodex?.(target)
       return adapter && typeof adapter.run === 'function' && typeof adapter.available === 'function' ? adapter : null
@@ -487,7 +479,6 @@ export function createFishRuntime({
   }
 
   function persist() {
-    if (readOnly) return
     try { writeJsonAtomic(sessionFile, session) }
     catch (error) { warn('[desktop/runtime] 会话写盘失败', error) }
   }
@@ -840,11 +831,10 @@ export function createFishRuntime({
     get sessionId() { return session.sessionId },
     get epoch() { return session.epoch },
     notice,
-    readOnly,
     tools,
     routes,
 
-    /** 按需离线探测指定执行器可用性（仅在已授权启用且非只读时运行）。 */
+    /** 按需离线探测指定执行器可用性（仅在已授权启用时运行）。 */
     async ensureExecutor(name) {
       if (name === 'codex') return probeCodex()
       return name === 'pi'
@@ -870,7 +860,6 @@ export function createFishRuntime({
     /** 同步校验并受理主人发言，锁定执行器与模型快照，返回用户消息 ID。 */
     acceptSend(text, options = {}) {
       if (closing) return { ok: false, status: 503, code: 'CLOSED', error: 'closed', message: '会话已关闭。' }
-      if (readOnly) return { ok: false, status: 409, code: 'READ_ONLY', error: 'read-only', message: '只读模式下不能发送消息。' }
       const mismatch = validateTarget(options)
       if (mismatch) return mismatch
       const value = String(text || '').trim()
@@ -921,7 +910,6 @@ export function createFishRuntime({
     /** 主人发言。返回整轮完成后的结果。 */
     async send(text, options = {}) {
       if (closing) return { ok: false, error: 'closed' }
-      if (readOnly) return { ok: false, error: 'read-only' }
       const value = String(text || '').trim()
       if (!value) return { ok: false, error: 'empty-text' }
       const prepared = runtime.prepareSend(options)
@@ -931,12 +919,10 @@ export function createFishRuntime({
     },
 
     /**
-     * 旁白投递：与 DSH createDeliverer.deliver 同一契约。
      * 正在跑一轮时返回 agent-busy，由调用方（日程 / ABS / 主动消息）按自己的规则重试。
      */
     async deliver(sessionId, text, options = {}) {
       if (closing) return { ok: false, error: 'closed' }
-      if (readOnly) return { ok: false, error: 'read-only' }
       if (typeof sessionId !== 'string' || !sessionId.trim()) return { ok: false, error: 'missing-session-id' }
       if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'empty-text' }
       if (sessionId !== session.sessionId) return { ok: false, error: 'no-agent' }
@@ -962,7 +948,6 @@ export function createFishRuntime({
       canCommit = () => true,
     } = {}) {
       if (closing) return { ok: false, error: 'closed' }
-      if (readOnly) return { ok: false, error: 'read-only' }
       if (typeof sessionId !== 'string' || !sessionId.trim()) return { ok: false, error: 'missing-session-id' }
       if (sessionId !== session.sessionId) return { ok: false, error: 'no-agent' }
       if (typeof promptText !== 'string' || !promptText.trim()) return { ok: false, error: 'empty-text' }
@@ -1034,7 +1019,7 @@ export function createFishRuntime({
       }
 
       try {
-        if (closing || readOnly || session.epoch !== startEpoch || session.sessionId !== startSessionId || localController.signal.aborted || externalSignal?.aborted || !canCommit()) {
+        if (closing || session.epoch !== startEpoch || session.sessionId !== startSessionId || localController.signal.aborted || externalSignal?.aborted || !canCommit()) {
           return { ok: false, error: 'revoked' }
         }
         if (!finalText) {
@@ -1075,7 +1060,6 @@ export function createFishRuntime({
 
     reset(options = {}) {
       if (closing) return { ok: false, error: 'closed' }
-      if (readOnly) return { ok: false, error: 'read-only' }
       const mismatch = validateTarget(options)
       if (mismatch) return mismatch
       runtime.stop()
@@ -1122,7 +1106,7 @@ export function createFishRuntime({
       return list
     },
 
-    /** 完整日志（含旁白、工具），给事件引擎 / 记忆用。 */
+    /** 完整日志（含旁白、工具），供记忆等模块使用。 */
     getEntries() {
       return session.entries.slice()
     },
@@ -1181,7 +1165,7 @@ export function createFishRuntime({
     },
   }
 
-  if (!readOnly && !existsSync(sessionFile)) persist()
+  if (!existsSync(sessionFile)) persist()
   if (activeCodexAdapter()) {
     codexProbeTimer = setImmediate(() => {
       codexProbeTimer = null

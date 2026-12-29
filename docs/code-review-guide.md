@@ -30,8 +30,8 @@
 ## 三、核心必查清单
 
 ### 1. 架构分层与依赖方向
-- **`core/` 纯度**：不反向 import `app/` 或已删除遗留目录；不直接触碰 DSH `ctx`、HTTP 服务器、`ws` / 网络传输、`node:fs`、`process.platform` 或 DOM。
-- **`app/shared/` 边界**：只放宿主无关的存储、平台、渠道、协议与 API 实现；**严禁**放 HTML/CSS/DOM 页面或反向 import 具体应用目录（`app/dsh`、`app/desktop`、`app/macos`、`app/windows`）。
+- **`core/` 纯度**：不反向 import `app/` 或已删除遗留目录；不直接触碰 宿主 `ctx`、HTTP 服务器、`ws` / 网络传输、`node:fs`、`process.platform` 或 DOM。
+- **`app/shared/` 边界**：只放宿主无关的存储、平台、渠道、协议与 API 实现；**严禁**放 HTML/CSS/DOM 页面或反向 import 具体应用目录（`app/desktop`、`app/macos`、`app/windows`）。
 - **`app/desktop/` 跨端纯度**：不反向 import `app/macos/` 或 `app/windows/`；不在 `app/desktop/` 中用 `process.platform === 'win32' / 'darwin'` 门控共享功能；平台差异经启动入口或桥接注入。
 - **单一事实源**：新增文件名、HTTP 路由、限额、schema 版本、preset 名统一写入 [core/contracts/spec.js](../core/contracts/spec.js)，不在各应用层硬编码 `/chonkyfish/*` 或重复常量。
 - **登记与算法分离（§6.4）**：新写或改动的计算公式放入该能力自己的 `algorithms/`，登记文件只保留身份、条件、绑定与参数。
@@ -50,7 +50,7 @@
 ### 4. 冗余、死代码与测试收口
 - **清理伴随残留**：删除或替换功能后，检查是否残留旧参数分支、一行转发壳、无调用文件、CSS 重复覆写或悬空文档链接。
 - **测试接线与守卫**：新增测试文件必须接入 `package.json`（及适用时的 [app/windows/tests/run.mjs](../app/windows/tests/run.mjs)），不留孤儿测试。
-- **禁止手改生成物**：不手改根目录 `client.js`；改动 DSH Client 源码后执行 `npm run build` 验证生成。
+- **构建与资源**　检查两端都从 `app/desktop/` 加载共享 UI，构建入口分别是 `npm run build:macos` 与 `npm run build:windows`。不手改生成物。
 
 ---
 

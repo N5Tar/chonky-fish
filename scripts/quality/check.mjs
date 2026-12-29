@@ -43,11 +43,10 @@ function main() {
     console.log('无匹配改动，未执行检查。')
     return
   }
-  const { scripts, manual, buildClient } = selectTests(paths, { pr })
+  const { scripts, manual } = selectTests(paths, { pr, statuses: files })
   const allSources = paths.some(file => file === '.oxlintrc.json' || file.startsWith('scripts/quality/'))
   const candidates = allSources ? sources([]) : paths.filter(file => files.get(file) !== 'D')
   const steps = scripts.map(name => 'npm run ' + name)
-  if (buildClient) steps.unshift('node app/dsh/build.mjs --check')
   console.log('差异检查 · lint ' + lintSources(candidates).length + ' 个文件 · ' +
     (steps.join(' → ') || '无需业务测试'))
   for (const line of manual) console.log('待验证  ' + line)
@@ -55,7 +54,6 @@ function main() {
 
   const errors = checkDiff(snapshot, scope).concat(reportLint(candidates, values))
   if (errors.length) throw new Error(errors.join('\n') + '\n静态检查未通过，未启动后续测试。')
-  if (buildClient) run('node app/dsh/build.mjs --check', ['app/dsh/build.mjs', '--check'])
   for (const name of scripts) {
     if (!process.env.npm_execpath) throw new Error('请通过 npm run 调用检查命令。')
     run('npm run ' + name, [process.env.npm_execpath, 'run', name])

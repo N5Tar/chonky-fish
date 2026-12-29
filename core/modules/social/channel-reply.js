@@ -109,8 +109,7 @@ export async function createChannelReply({ file, service, storage }) {
       if (!validTurn(data?.turn)) { poisoned = 'SOCIAL_REPLY_TURN_INVALID'; return }
       const existing = state.turns.find(row => row.sessionId === sessionId && row.turn === data.turn)
       if (existing) return // Replayed starts never reset a turn or resurrect a completed route.
-      // No external admission is pending: this is an ordinary DSH turn, not an
-      // outbox record. Local chat must not consume the channel ledger capacity.
+      // Local chat must not consume the channel ledger capacity.
       if (!state.routes.some(target => target.sessionId === sessionId && target.turn === undefined)) return
       if (state.turns.length >= MAX_TURNS) { poisoned = 'SOCIAL_REPLY_CAPACITY'; return }
       const previous = current.get(sessionId)
@@ -119,7 +118,7 @@ export async function createChannelReply({ file, service, storage }) {
       state.turns.push(row); current.set(sessionId, row); await persist(); return
     }
     const row = current.get(sessionId)
-    if (!row || row.ended) return // No active turn means DSH-only, never guess a previous target.
+    if (!row || row.ended) return // Never infer a previous target for local messages.
     if (event.type === 'user/message') {
       if (!isConversationalUserMessage(data)) return
       if (!text(data.id)) { cancel(row, 'SOCIAL_REPLY_MIXED_TURN'); await persist(); return }
@@ -156,7 +155,7 @@ export async function createChannelReply({ file, service, storage }) {
       row.ended = true; current.delete(sessionId)
       if (row.status === 'canceled') { await persist(); return }
       if (data.reason?.kind !== 'completed') cancel(row, 'SOCIAL_REPLY_TURN_INTERRUPTED')
-      else if (!row.routeKeys.length) cancel(row, 'SOCIAL_REPLY_DSH_ONLY')
+      else if (!row.routeKeys.length) cancel(row, 'SOCIAL_REPLY_LOCAL_ONLY')
       else if (!row.last?.valid) cancel(row, 'SOCIAL_REPLY_FINAL_MISSING')
       else {
         row.assistantMessageId = row.last.id; row.output = row.last.text; delete row.last

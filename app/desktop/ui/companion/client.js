@@ -62,12 +62,11 @@ function createVoiceButton(disabled) {
   return btn
 }
 
-function createModelSelectElement(readOnly) {
+function createModelSelectElement() {
   const select = document.createElement('select')
   select.id = 'desktop-model-select'
   select.className = 'desktop-model-select'
   select.setAttribute('aria-label', t('companion.model.selectLabel'))
-  if (readOnly) select.disabled = true
   const option = document.createElement('option')
   option.value = ''
   option.textContent = t('companion.model.loading')
@@ -89,7 +88,6 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
   syncLocale(config)
 
   const get = id => document.getElementById(id)
-  const readOnly = Boolean(config.readOnly)
   const avatarSrc = typeof config.assets?.avatar === 'string' ? config.assets.avatar : ''
   const routes = config.routes || {}
   const stateBridge = globalThis.__CHONKYFISH_STATE__ || null
@@ -169,7 +167,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
   }
 
   function syncFeedButton() {
-    if (feedButton) feedButton.disabled = Boolean(readOnly || !stateBridge?.endpoint || feeding)
+    if (feedButton) feedButton.disabled = Boolean(!stateBridge?.endpoint || feeding)
   }
 
   // Matches app/desktop/modules/panel-state.js: GET returns { generation, state } or {}.
@@ -199,8 +197,8 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
 
   // Matches panel-state.js PUT { version: 1, generation, savedAt, state } -> 204 increments generation.
   async function feedFish() {
-    if (readOnly || !stateBridge?.endpoint || feeding) {
-      if (readOnly || !stateBridge?.endpoint) toast(t('companion.readOnlyNotice'))
+    if (!stateBridge?.endpoint || feeding) {
+      if (!stateBridge?.endpoint) toast(t('companion.pet.stateUnavailable'))
       return
     }
     feeding = true
@@ -298,23 +296,17 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
   const chat = createCompanionChat({
     routes,
     initialSessionId: config.sessionId || 'desktop',
-    readOnly,
     reportSession: Boolean(config.reportSession),
     sessionEndpoint: stateBridge?.sessionEndpoint || routes.session || null,
     fetcher,
     EventSourceCtor,
   })
 
-  // Only show status line on demand: read-only, connecting, error, or active voice call.
+  // Only show status line on demand: connecting, error, or active voice call.
   function renderStatus() {
     if (!footEl) return
     const status = chat.getStatus()
     footEl.classList.remove('is-error', 'is-call')
-    if (readOnly) {
-      footEl.hidden = false
-      footEl.textContent = t('companion.readOnlyNotice')
-      return
-    }
     if (status.phase === 'connecting') {
       footEl.hidden = false
       footEl.textContent = t('companion.foot.connecting')
@@ -348,7 +340,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
   }
 
   let modelSelector = null
-  const modelSelect = config.modelsEnabled ? (get('desktop-model-select') || createModelSelectElement(readOnly)) : null
+  const modelSelect = config.modelsEnabled ? (get('desktop-model-select') || createModelSelectElement()) : null
   const effortSelect = document.createElement('select')
   effortSelect.setAttribute('aria-label', t('models.effort'))
   effortSelect.hidden = true
@@ -356,23 +348,20 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
 
   const composer = createComposerElement({
     inputId: 'chat-input',
-    placeholder: readOnly ? t('companion.readOnlyPlaceholder') : t('companion.chat.placeholder'),
+    placeholder: t('companion.chat.placeholder'),
     ariaLabel: t('companion.chat.inputLabel'),
     maxLength: config.limits?.maxDraftChars || 32768,
-    showStop: !readOnly,
     sendLabel: t('composer.send'),
     stopLabel: t('composer.stop'),
     toolsStart: modelSelect ? [...(!get('desktop-model-select') ? [modelSelect] : []), effortSelect] : [],
     toolsEnd: voiceButton ? [voiceButton] : [],
   })
   if (composerMount) composerMount.replaceChildren(composer.root)
-  if (readOnly) composer.textarea.readOnly = true
 
   modelSelector = config.modelsEnabled
     ? createModelSelector({
       select: modelSelect, effortSelect,
       routes,
-      readOnly,
       getExecutors: () => chat.getExecutors(),
       onChange() {
         renderStatus()
@@ -410,7 +399,6 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
   let offVoiceState = null
   if (
     config.voiceEnabled &&
-    !readOnly &&
     voiceButton &&
     typeof voiceBundle?.createDesktopVoiceController === 'function' &&
     typeof voiceBundle?.createVoiceComposerControl === 'function'
@@ -450,17 +438,15 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
     const hasText = Boolean(composer.textarea.value.trim())
     const state = composer.setButtons({
       running,
-      canSend: !readOnly && ready && !running && !sending && !switching && executorAvailable && hasText,
+      canSend: ready && !running && !sending && !switching && executorAvailable && hasText,
       sending: sending || switching,
-      disabled: readOnly,
     })
-    if (composer.stopButton) composer.stopButton.disabled = readOnly || !running || !ready
-    if (restartButton) restartButton.disabled = readOnly
+    if (composer.stopButton) composer.stopButton.disabled = !running || !ready
     return state
   }
 
   async function submitTyped() {
-    if (readOnly || sending || chat.isRunning() || modelSelector?.isSwitching?.()) return
+    if (sending || chat.isRunning() || modelSelector?.isSwitching?.()) return
     if (!chat.isReady()) {
       composer.setNotice(t('companion.foot.connecting'), true)
       return
@@ -537,7 +523,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
 
   composer.sendButton.addEventListener('click', () => { void submitTyped() })
   composer.stopButton?.addEventListener('click', () => {
-    if (readOnly || !chat.isRunning()) return
+    if (!chat.isRunning()) return
     chat.stop().catch(error => {
       toast(error?.message || t('companion.chat.stopFailed'))
     })
@@ -545,9 +531,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
 
   const chips = Array.from(document.querySelectorAll('[data-suggest]'))
   for (const chip of chips) {
-    if (readOnly) chip.disabled = true
     chip.addEventListener('click', () => {
-      if (readOnly) return
       inputRevision += 1
       lastClearedSend = null
       composer.textarea.value = chip.dataset.suggest || ''
@@ -560,7 +544,6 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
   feedButton?.addEventListener('click', () => { void feedFish() })
 
   restartButton?.addEventListener('click', async () => {
-    if (readOnly) return
     const ok = await ask(t('companion.chat.resetConfirm'))
     if (!ok || disposed) return
     try {

@@ -5,12 +5,12 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createInterface } from 'node:readline'
 import { DESKTOP, LIMITS } from '../../core/contracts/spec.js'
-import { clampToActiveWindow } from '../../core/modules/proactive/revisit.js'
+import { clampToActiveWindow } from '../../core/modules/proactive/proactive.js'
 import { isLocalePreference } from '../shared/i18n/index.js'
 import { readResolvedLocale, writeLocalePreference } from '../shared/i18n/storage.js'
 import { createResources } from '../shared/resources/index.js'
 import { createMigrationRepository } from '../shared/storage/migration/repository.js'
-import { detectSharedHostMode, desktopDataDirectory } from './host-lock.js'
+import { desktopHomeRoot, desktopDataDirectory } from './host-lock.js'
 import { FULL_ACCESS_NOTICE } from './pi-host.js'
 import { createDesktopRegistry, loopbackRejection } from './fish-runtime.js'
 import { createWorkHandoffBridge } from './chat-work.js'
@@ -26,7 +26,7 @@ const pluginVersion = JSON.parse(readFileSync(new URL('../../package.json', impo
 // 原生气泡只查询当前能否打扰。管道不接收任何工作状态或任务内容。
 export function petAvailable({ catalog, modules }, now = Date.now()) {
   try {
-    if (catalog.readOnly !== false || !catalog.active.includes('work.notice')) return false
+    if (!catalog.active.includes('work.notice')) return false
     if (clampToActiveWindow(now) !== now || modules.chat?.isRunning()) return false
     if (modules.voice?.isConversationActive(modules.chat?.sessionId || DESKTOP.sessionId)) return false
     return !modules.abs?.service.inspect().clockView.rest.resting
@@ -67,7 +67,7 @@ function readJsonBody(request, limit) {
   })
 }
 
-function createTransport(registry, hostMode, localeFile, onLocaleChange) {
+function createTransport(registry, hostContext, localeFile, onLocaleChange) {
   const inFlight = new Set()
   async function dispatch(request, response) {
     function reply(status, body, head = false, headers = {}) {
@@ -75,13 +75,10 @@ function createTransport(registry, hostMode, localeFile, onLocaleChange) {
       response.end(head ? undefined : JSON.stringify(body))
     }
     try {
-      if (hostMode.shell?.allowRequest && !hostMode.shell.allowRequest(request)) {
+      if (hostContext.shell?.allowRequest && !hostContext.shell.allowRequest(request)) {
         return reply(403, { ok: false, error: 'forbidden' })
       }
       const { pathname } = new URL(request.url || '/', 'http://127.0.0.1')
-      if (pathname === DESKTOP.routes.hostStatus && ['GET', 'HEAD'].includes(request.method)) {
-        return reply(200, { ok: true, hostMode }, request.method === 'HEAD')
-      }
       if (pathname === DESKTOP.routes.locale) {
         if (request.method === 'GET' || request.method === 'HEAD') {
           return reply(200, { ok: true, ...readResolvedLocale(localeFile) }, request.method === 'HEAD')
@@ -132,7 +129,6 @@ function createTransport(registry, hostMode, localeFile, onLocaleChange) {
 function handoffEnabled(host) {
   return Boolean(
     host &&
-    !host.hostMode.readOnly &&
     host.catalog.active.includes(DESKTOP.work.companion.pluginId) &&
     host.catalog.active.includes('work.workspace') &&
     host.catalog.active.includes('companion.chat') &&
@@ -148,18 +144,15 @@ function reportEnabled(host) {
   )
 }
 
-export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning, logger = console, onPreferenceChange,
+export async function startPageServer({ homeRoot, sendTurn, port = 0, logger = console, onPreferenceChange,
   onLocaleChange, definitions = desktopPlugins, shell, episodeMemory, workMemory, workHandoffBridge, workReportBridge,
   getActiveSessionId, isReportQuiet, reportCoalesceMs, reportRetryDelayMs } = {}) {
-  const hostMode = detectSharedHostMode({ homeRoot, dshRunning })
-  if (shell) Object.defineProperty(hostMode, 'shell', { value: shell })
-  const { readOnly } = hostMode
-  const desktopDir = desktopDataDirectory(hostMode)
+  const root = desktopHomeRoot({ homeRoot })
+  const desktopDir = desktopDataDirectory({ homeRoot: root })
   const localeFile = join(desktopDir, DESKTOP.files.locale)
-  Object.defineProperty(hostMode, 'localeState', { value: () => readResolvedLocale(localeFile) })
   const release = acquireDesktopLock(desktopDir)
   const running = join(desktopDir, DESKTOP.files.running)
-  const registry = createDesktopRegistry({ logger, readOnly, notice: shell?.notice || FULL_ACCESS_NOTICE })
+  const registry = createDesktopRegistry({ logger, notice: shell?.notice || FULL_ACCESS_NOTICE })
   const { promise: ready, resolve: resume } = Promise.withResolvers()
   let plugins, transport, workReport, closing
   function close() {
@@ -180,38 +173,33 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning
     })()
   }
   try {
-    plugins = createPluginHost({ definitions, directory: desktopDir, readOnly, logger })
+    plugins = createPluginHost({ definitions, directory: desktopDir, logger })
     const { active, catalog } = plugins
-    catalog.readOnly = readOnly
-    Object.defineProperty(hostMode, 'catalog', { value: catalog })
+    const hostContext = { shell, catalog, localeState: () => readResolvedLocale(localeFile) }
     catalog.interrupted = existsSync(running)
     writeFileSync(running, JSON.stringify({ pid: process.pid }), { mode: 0o600 })
-    const resources = createResources({ env: {}, homeRoot: hostMode.homeRoot })
+    const resources = createResources({ env: {}, homeRoot: root })
     let installationExisting
     if (plugins.needsData) {
       try {
-        const repository = createMigrationRepository({ resources })
-        if (readOnly) await repository.readCommittedImport()
-        else {
-          await repository.recover()
-          if (plugins.planned.has('desktop.hello')) {
-            installationExisting = await detectDesktopInstallation({ resources })
-          }
-          await resources.ensureLayout({ logger, include: plugins.layout })
+        await createMigrationRepository({ resources }).recover()
+        if (plugins.planned.has('desktop.hello')) {
+          installationExisting = await detectDesktopInstallation({ resources })
         }
+        await resources.ensureLayout({ logger, include: plugins.layout })
       } catch (error) {
         logger.warn?.('[desktop] 数据准备失败', error)
         plugins.freeze('数据恢复未完成，业务已暂停。请检查数据目录并重启。')
       }
     }
     await plugins.start({
-      resources, desktopResources: withDesktopPaths(resources, desktopDir), desktopDir, registry, hostMode,
+      resources, desktopResources: withDesktopPaths(resources, desktopDir), desktopDir, registry, hostContext,
       logger, onPreferenceChange, installationExisting, ready, pluginVersion, sendTurn, episodeMemory, workMemory, workHandoffBridge,
       onWorkReadTurns: readTurns => workReport?.markReadReported(readTurns),
     })
     resume()
     await plugins.settle()
-    transport = createTransport(registry, hostMode, localeFile, onLocaleChange)
+    transport = createTransport(registry, hostContext, localeFile, onLocaleChange)
     const { server } = transport
     await new Promise((done, reject) => {
       server.once('error', reject)
@@ -219,7 +207,7 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning
     })
     const modules = Object.fromEntries([...active].map(([id, api]) => [id.split('.')[1], api]))
     const hostHandle = {
-      port: server.address().port, notice: registry.notice, hostMode, catalog,
+      port: server.address().port, notice: registry.notice, hostContext, catalog,
       setEnabled(input) {
         const revision = plugins.setEnabled(input)
         if (!reportEnabled(hostHandle)) workReport?.revoke()
@@ -234,7 +222,6 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning
         runtime: modules.chat,
         bridge: workReportBridge,
         isEnabled: () => reportEnabled(hostHandle),
-        isReadOnly: () => hostHandle.hostMode.readOnly,
         getActiveSessionId: getActiveSessionId ?? (() => {
           if (modules.proactive?.service?.activeSessionId) {
             return modules.proactive.service.activeSessionId()
@@ -256,7 +243,7 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, dshRunning
       })
       hostHandle.workReport = workReport
     }
-    installViewRouter({ registry, resources, hostMode, home: active.get('desktop.home'), isActive: id => active.has(id) })
+    installViewRouter({ registry, resources, hostContext, home: active.get('desktop.home'), isActive: id => active.has(id) })
     return hostHandle
   } catch (error) {
     await close()
@@ -272,12 +259,10 @@ export async function runDesktopParent(options = {}) {
   const workHandoffBridge = options.workHandoffBridge ?? createWorkHandoffBridge({
     send: frame => output('WORK_HANDOFF', frame),
     isEnabled: () => handoffEnabled(host),
-    isReadOnly: () => !host || host.hostMode.readOnly,
   })
   const workReportBridge = options.workReportBridge ?? createWorkReportBridge({
     send: frame => output('WORK_REPORT_READ', frame),
     isEnabled: () => reportEnabled(host),
-    isReadOnly: () => !host || host.hostMode.readOnly,
   })
   host = await startPageServer({ ...options, onPreferenceChange, onLocaleChange, workHandoffBridge, workReportBridge })
   const extension = options.shell?.attach?.(host.catalog, output)

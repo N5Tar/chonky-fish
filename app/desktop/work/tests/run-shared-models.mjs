@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.js'
 import { createResources } from '../../../shared/resources/index.js'
-import { desktopDataDirectory, detectSharedHostMode } from '../../host-lock.js'
+import { desktopDataDirectory } from '../../host-lock.js'
 import { createDesktopLlm } from '../../modules/events.js'
 import { startPageServer } from '../../page-server.js'
 import { companionModels } from '../../providers/companion.js'
@@ -29,10 +29,12 @@ function isolated(t) {
   const homeRoot = join(root, 'home'), project = join(root, 'project')
   mkdirSync(homeRoot, { mode: 0o700 })
   mkdirSync(project)
-  const directory = desktopDataDirectory(detectSharedHostMode({ homeRoot, dshRunning: false }))
+  const directory = desktopDataDirectory({ homeRoot })
   mkdirSync(directory, { mode: 0o700, recursive: true })
   const modelsFile = createResources({ homeRoot, env: {} }).paths.models
   const dbFile = join(directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore)
+  assert.equal(modelsFile, join(homeRoot, 'companion', 'models.json'))
+  assert.equal(dbFile, join(homeRoot, 'desktop', 'work', 'workspace.sqlite'))
   const runner = { configure() {}, notices: () => false, inspect: () => ({ available: true, modelsStatus: 'ready', models: [] }),
     run() { throw new Error('unexpected work CLI') } }
   let workspace, server, authorized = true
@@ -40,7 +42,7 @@ function isolated(t) {
     workspace = openWorkspace({ directory, modelsFile, runner, protectedRoots: [], modelsEnabled: () => authorized })
     return workspace
   }
-  const start = async () => { server = await startPageServer({ homeRoot, dshRunning: false }) }
+  const start = async () => { server = await startPageServer({ homeRoot }) }
   const stop = async () => {
     await server?.close()
     server = undefined
@@ -265,6 +267,7 @@ test('v50 文本生成器和旧厂商同 ID 同名分开导入，失败原子回
   verify.close()
   writeFileSync(f.modelsFile, valid)
   const keyFile = join(dirname(f.dbFile), DESKTOP.files.workProviderKey)
+  assert.equal(keyFile, join(f.homeRoot, 'desktop', 'work', 'provider.key'))
   renameSync(keyFile, keyFile + '.bak')
   await assert.rejects(f.companion().menu(), /恢复同一份备份/)
   assert.equal(existsSync(keyFile), false)
@@ -300,13 +303,11 @@ test('v50 文本生成器和旧厂商同 ID 同名分开导入，失败原子回
   assert.equal((await f.companion().menu()).providers.length, 1)
 })
 
-test('独立陪伴可管理直连；只读、跨站、无授权和越权的工作操作被拒绝', async t => {
+test('独立陪伴可管理直连；跨站、无授权和越权的工作操作被拒绝', async t => {
   const f = isolated(t)
   assert.equal(existsSync(f.dbFile), false)
   assert.deepEqual((await f.companion().menu()).providers, [])
   assert.equal(existsSync(f.dbFile), false)
-  const readOnly = f.companion({ readOnly: true })
-  await assert.rejects(readOnly.settings(apiInput('connect')), /只读/)
   await f.start()
   const legacy = await f.http(ROUTES.modelsPage)
   assert.match(legacy, /data-open-settings="providers"/)
@@ -380,6 +381,7 @@ test('Pi 错误和跨帧回显不进入会话或工作记录，已锁定的请�
   assert.throws(locked.validateTarget)
   assert.equal((await f.http(DESKTOP.routes.turn, { text: '旧目标', selection: ref }, 'POST', 409)).ok, false)
   assert.equal(calls.length, 3)
+  assert.equal(join(f.directory, DESKTOP.files.session), join(f.homeRoot, 'desktop', 'chat-session.json'))
   for (const file of [f.dbFile, join(f.directory, DESKTOP.files.session)]) {
     assert.equal(readFileSync(file).includes(key.slice(0, 18)), false)
   }

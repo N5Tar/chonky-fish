@@ -1,6 +1,6 @@
 /**
  * connections.cua 插件的本地 HTTP 管理处理器。
- * 路由归属 core/contracts/spec.js 的 ROUTES.cua 前缀，严格执行 loopback + 同源与只读保护。
+ * 路由归属 core/contracts/spec.js 的 ROUTES.cua 前缀，严格执行 loopback + 同源保护。
  */
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -57,7 +57,7 @@ function readJsonBody(request, maxBytes) {
   })
 }
 
-export function cuaPlugin({ resources, hostMode, route, notice, signal, onChange }) {
+export function cuaPlugin({ resources, hostContext, route, notice, signal, onChange }) {
   const cuaFile = resources.paths.cua
   let lastDoctor = null
 
@@ -77,9 +77,6 @@ export function cuaPlugin({ resources, hostMode, route, notice, signal, onChange
     if (isCrossSite(request)) {
       return sendJson(response, 403, { ok: false, error: '拒绝跨站访问' })
     }
-    if (hostMode.readOnly && !['GET', 'HEAD'].includes(request.method)) {
-      return sendJson(response, 409, { ok: false, error: 'HOSTED_BY_DSH', reason: hostMode.reason })
-    }
 
     const url = new URL(request.url, 'http://127.0.0.1')
     const pathname = url.pathname
@@ -92,7 +89,7 @@ export function cuaPlugin({ resources, hostMode, route, notice, signal, onChange
         activeId: 'cua',
         title: '桌面操控',
         notice,
-        hostMode,
+        hostContext,
         headExtra: '<style>' + css + '</style>',
         bodyHtml: '<main id="cuaPage"></main>',
         tailHtml: `<script>(${mountCuaPanel})(document.getElementById('cuaPage'), (${petCuaRequest})(${JSON.stringify(cuaRoutes)}))()</script>`,
@@ -113,9 +110,8 @@ export function cuaPlugin({ resources, hostMode, route, notice, signal, onChange
         toolGroups: cuaRegistry.toolGroups,
         installCommand: process.platform === 'win32' ? DESKTOP.windows.workTools.cuaInstall : DESKTOP.cua.installCommand,
         windows: process.platform === 'win32',
-        workActive: hostMode.catalog?.active?.includes('work.cua') ?? false,
-        companionActive: hostMode.catalog?.active?.includes('companion.cua-tools') ?? false,
-        readOnly: Boolean(hostMode.readOnly),
+        workActive: hostContext.catalog?.active?.includes('work.cua') ?? false,
+        companionActive: hostContext.catalog?.active?.includes('companion.cua-tools') ?? false,
       })
     }
 

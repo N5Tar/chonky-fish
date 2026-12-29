@@ -1,5 +1,7 @@
 # 音色与情绪表达设计方案
 
+> **历史记录**　本文涉及已退役的侧栏插件，原有宿主路径、命令和验收记录仅供追溯。当前桌面实现见[桌面语音接入与维护](voice-call-implementation-guide.md)。
+
 **状态：IN REVIEW，尚未实施。** 日期：2026-11-17。
 
 语音是独立模块，统一支持云端、本地和自托管的不同提供方。首期先接阿里云百炼，对话模型根据已有上下文直接生成所选厂商支持的情绪标签，语音模块负责说明、校验、合成、保存和播放。
@@ -31,16 +33,16 @@
 
 | 当前事实 | 源码及处理 |
 | --- | --- |
-| prompt 能力说明动态装配，但模块读取目前忽略请求上下文 | [persona](../core/modules/persona/README.md)、[modules.js](../core/modules/persona/modules.js)、[Host](../app/dsh/host/index.js)。将请求上下文传入语音说明贡献 |
-| 现有电话策略以通话开启为条件 | [phone-policy.js](../app/dsh/adapters/tasks/phone-policy.js)。情绪说明使用更窄的语音 run 条件 |
-| 现有 Client 提交只传正文与 requestId；来源元数据在目标实现中沿插件链路传递 | [conversation.js](../app/dsh/adapters/voice/conversation.js)。目标实现中，prompt 适配边界按既有 requestId 从内存关联取回来源，Host 按现有消费事件关联实际输入 |
-| 回复正文可按 DSH 会话事件序号读取，`sessionId + seq` 是稳定引用 | [dsh-history.js](../app/dsh/adapters/event-engine/dsh-history.js)、[contracts.js](../core/modules/event-engine/domain/contracts.js)。归档身份复用现有事件引用，不与输入来源合并 |
+| prompt 能力说明动态装配，但模块读取目前忽略请求上下文 | [persona](../core/modules/persona/README.md)、[modules.js](../core/modules/persona/modules.js)、Host。将请求上下文传入语音说明贡献 |
+| 现有电话策略以通话开启为条件 | phone-policy.js。情绪说明使用更窄的语音 run 条件 |
+| 现有 Client 提交只传正文与 requestId；来源元数据在目标实现中沿插件链路传递 | conversation.js。目标实现中，prompt 适配边界按既有 requestId 从内存关联取回来源，Host 按现有消费事件关联实际输入 |
+| 回复正文可按 DSH 会话事件序号读取，`sessionId + seq` 是稳定引用 | dsh-history.js、[contracts.js](../core/modules/event-engine/domain/contracts.js)。归档身份复用现有事件引用，不与输入来源合并 |
 | 当前按提交事件播放，输出仍逐句合成、用内存保存后释放 | [service.js](../core/modules/voice/service.js)、[音频存储](../app/shared/audio/clips.js)。改为等待每条消息完整提交后一次合成，移除该回复路径中的逐句循环 |
-| 现有 Host 合成返回完整 base64 音频，没有持续转发播放通道 | [http.js](../app/dsh/adapters/voice/http.js)、[客户端适配](../app/dsh/client/voice/host.js)。为同一次请求增加连续音频传输与播放，不能只修改厂商流式参数 |
+| 现有 Host 合成返回完整 base64 音频，没有持续转发播放通道 | http.js、客户端适配。为同一次请求增加连续音频传输与播放，不能只修改厂商流式参数 |
 | 现有播放器只接受完整 clip，播放 Promise 在实际结束或停止时完成 | [playback.js](../app/shared/audio/playback.js)、[核心契约](../core/modules/voice/CONTRACT.md)。扩展第 8.3 节流式输入契约，保留实际播完才释放输出和麦克风门禁的规则 |
-| Host 合成路由依赖通话租约，只接文字、音色与 rate | [http.js](../app/dsh/adapters/voice/http.js)、[客户端适配](../app/dsh/client/voice/host.js)。区分对话请求与独立试听入口 |
+| Host 合成路由依赖通话租约，只接文字、音色与 rate | http.js、客户端适配。区分对话请求与独立试听入口 |
 | 现有 replayReply 重新合成且依赖当前通话 | [核心契约](../core/modules/voice/CONTRACT.md)。文件回放使用单独入口 |
-| 聊天视图缺少稳定音频附件引用 | [runtime.js](../app/dsh/ui/runtime.js)、[构建入口](../app/dsh/build.mjs)。消息投影补充源消息身份和可选 audio 摘要 |
+| 聊天视图缺少稳定音频附件引用 | runtime.js、构建入口。消息投影补充源消息身份和可选 audio 摘要 |
 | 配置与路由由 resources 管理，HTTP 无插件私有鉴权 | [resources](../app/shared/resources/index.js)、[README](../README.md)。沿用现有所有者及宿主访问边界 |
 
 这些是当前实现事实，不代表目标功能已经支持。目标实现中，source 元数据从输入入口随提交在插件链路传递；只在 DSH prompt 适配边界按 requestId 取回，不做再次识别或网络/数据库查询。回复归档使用已有完整消息事件身份，surface replacement/revoke 后使旧关联失效。[历史调研](natural-voice-tts-research-2026-11-15.md)保留为背景，不作为当前实现状态。
@@ -453,7 +455,7 @@ voice/
 
 通话中手动回放停止当前自动播报，并在回放期间挂起新自动播放；不积压旧回复等结束后补播。用户讲话、新输入、挂断、重置、切页/切会话停止手动播放；这些停止不取消外部业务任务。现有应用级通话跨页生命周期不因消息视图卸载改变。
 
-[聊天源文件](../app/dsh/ui/runtime.js)与消息桥接增加稳定 source 引用及可选 audio 摘要，按钮调共享输出控制器；client.js 由正常构建生成。按钮提供键盘、可见焦点和含回复定位的可访问名称。
+聊天源文件与消息桥接增加稳定 source 引用及可选 audio 摘要，按钮调共享输出控制器；client.js 由正常构建生成。按钮提供键盘、可见焦点和含回复定位的可访问名称。
 
 ## 13. 兼容与交付
 

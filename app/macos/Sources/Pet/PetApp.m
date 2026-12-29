@@ -121,12 +121,11 @@ static void PetInstallMainMenu(void) {
     [self unloadContributions];
     if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_AVATAR]) [self showAvatar];
     BOOL quickChat = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_QUICK_CHAT];
-    BOOL notices = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE] && !PetHostProcess.shared.isCompanionReadOnly;
+    BOOL notices = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE];
     if (_view && (quickChat || notices)) [self startBubblesWithChat:quickChat notices:notices];
     if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF] &&
         [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK] &&
-        [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_CHAT] &&
-        !PetHostProcess.shared.isCompanionReadOnly) {
+        [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_CHAT]) {
         [PetHostProcess.shared setWorkHandoffHandler:^(NSDictionary *request, void (^reply)(NSDictionary *result)) {
             ForwardWorkHandoff(request, reply);
         }];

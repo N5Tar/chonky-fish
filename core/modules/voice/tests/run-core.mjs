@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import { createTurnState } from '../turns.js';
 import { DEFAULT_VOICE_CONFIG, validateVoiceConfig } from '../config.js';
-import { parseSpeechReply } from '../speech-text.js';
+import { messageText, parseSpeechReply } from '../speech-text.js';
 import { VOICE_LIMITS } from '../limits.js';
 
 let groups = 0;
 function test(name, run) { run(); groups++; console.log(`ok ${groups} - ${name}`); }
+
+test('voice source text preserves strings and joins only text blocks with newlines', () => {
+  assert.equal(messageText('  原文  '), '  原文  ');
+  assert.equal(messageText([{ type: 'text', text: '第一段' }, null, { type: 'tool', text: '隐藏' },
+    { type: 'text', text: 42 }, { type: 'text', text: '第二段' }]), '第一段\n第二段');
+  assert.equal(messageText({ text: '忽略' }), '');
+});
 
 test('voice config accepts supported defaults and rejects unsupported versions', () => {
   assert.deepEqual(validateVoiceConfig({ version: 1 }), { ...DEFAULT_VOICE_CONFIG, tts: { ...DEFAULT_VOICE_CONFIG.tts } });

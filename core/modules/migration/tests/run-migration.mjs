@@ -5,13 +5,15 @@ import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createResources } from '../../../../app/shared/resources/index.js'
+import { validatePreferences } from '../policy.js'
 import { createMigrationService } from '../core.js'
 import { createMigrationRepository } from '../../../../app/shared/storage/migration/repository.js'
 import * as archiveCodec from '../../../../app/shared/storage/migration/archive.js'
 
 const temporary = await mkdtemp(join(tmpdir(), 'chonkyfish-migration-'))
 try {
-  const resources = createResources({ homeRoot: temporary })
+  const resources = createResources({ env: { CHONKYFISH_DESKTOP_HOME: temporary, DSH_HOME: join(temporary, 'cli') } })
+  assert.equal(resources.paths.state, join(temporary, 'companion', 'state.json'))
   await resources.ensureLayout()
   await mkdir(resources.paths.voice, { recursive: true })
   await writeFile(resources.paths.voiceCredentials, JSON.stringify({ version: 1, keys: { 'cn-beijing': 'sk-never-export-test-key' } }))
@@ -59,19 +61,18 @@ try {
   await writeFile(schemaResources.paths.state, JSON.stringify({ version: 1, state: { name: 'Legacy fish' } }))
   for (const invalidConfig of [
     { version: 1, diary: { maxContentChars: -1 } },
-    { version: 1, eventEngine: { extractTickMs: 'bad' } },
     { version: 1, abs: { restHours: { start: '99:00' } } },
   ]) {
     await writeFile(schemaResources.paths.config, JSON.stringify(invalidConfig))
     await assert.rejects(() => schemaService.prepareExport(), error => error.code === 'INVALID_DATA')
   }
-  await writeFile(schemaResources.paths.config, JSON.stringify({ version: 1, diary: { enabled: true }, eventEngine: { extractBatch: 2 } }))
+  await writeFile(schemaResources.paths.config, JSON.stringify({ version: 1, diary: { enabled: false } }))
   let releaseConfigWrite, configWriteStarted
   const configWriteReady = new Promise(resolve => { configWriteStarted = resolve })
   const pendingConfigWrite = schemaResources.withMigrationWrite(async () => {
     configWriteStarted()
     await new Promise(resolve => { releaseConfigWrite = resolve })
-    await writeFile(schemaResources.paths.config, JSON.stringify({ version: 1, diary: { enabled: true }, eventEngine: { extractBatch: 7 } }))
+    await writeFile(schemaResources.paths.config, JSON.stringify({ version: 1, diary: { enabled: true }, eventEngine: { extractTickMs: 'bad' } }))
   })
   await configWriteReady
   const pendingExport = schemaService.prepareExport()
@@ -83,10 +84,11 @@ try {
   const schemaEntries = archiveCodec.readZip(schemaArchive)
   const exportedPreferences = JSON.parse(schemaEntries.get('preferences.json').toString('utf8'))
   assert.equal(exportedPreferences.diary.enabled, true)
-  assert.equal(exportedPreferences.eventEngine.extractBatch, 7)
+  assert.equal(Object.hasOwn(exportedPreferences, 'eventEngine'), false)
+  assert.deepEqual(validatePreferences({ ...exportedPreferences, eventEngine: { enabled: true } }), validatePreferences(exportedPreferences))
   const badPreferenceEntries = new Map(schemaEntries)
   const badPreferences = JSON.parse(badPreferenceEntries.get('preferences.json').toString('utf8'))
-  badPreferences.skills.extractBatch = 3
+  badPreferences.skills.unknown = 3
   const badPreferenceBytes = Buffer.from(JSON.stringify(badPreferences))
   badPreferenceEntries.set('preferences.json', badPreferenceBytes)
   const badPreferenceManifest = JSON.parse(badPreferenceEntries.get('manifest.json').toString('utf8'))

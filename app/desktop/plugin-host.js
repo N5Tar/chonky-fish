@@ -10,7 +10,7 @@ const grant = entry => createHash('sha256').update(JSON.stringify([
   entry.id, entry.version, policy.api, [...entry.permissions].sort(),
 ])).digest('hex')
 
-/** SQLite's OS lock is released even on SIGKILL. This file never touches shared DSH data. */
+/** SQLite's OS lock is released even on SIGKILL. */
 export function acquireDesktopLock(directory) {
   mkdirSync(directory, { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(join(directory, DESKTOP.files.pluginLock))
@@ -26,7 +26,7 @@ export function acquireDesktopLock(directory) {
 export function planPlugins(definitions) {
   const byId = new Map()
   const claims = new Set()
-  const paths = [DESKTOP.routes.page, DESKTOP.routes.runtime, DESKTOP.routes.hostStatus].map(path => ({ path, kind: 'exact' }))
+  const paths = [DESKTOP.routes.page, DESKTOP.routes.runtime].map(path => ({ path, kind: 'exact' }))
   for (const entry of definitions) {
     if (entry.api !== policy.api || !/^\d+\.\d+\.\d+$/.test(entry.version) || !entry.id || byId.has(entry.id)
         || typeof entry.start !== 'function' || ![entry.permissions, entry.views, entry.requires].every(Array.isArray)) {
@@ -112,12 +112,12 @@ function readSelection(file, entries) {
   try {
     const { schema, revision, selection } = JSON.parse(readFileSync(file, 'utf8'))
     if (typeof revision !== 'string' || !revision ||
-        !selection || typeof selection !== 'object' || Array.isArray(selection) ||
-        Object.values(selection).some(value => value !== false &&
-          (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)))) throw new Error()
-    // Retiring a contribution must not grant its permissions to another plugin.
+        !selection || typeof selection !== 'object' || Array.isArray(selection)) throw new Error()
+    // Ignore obsolete values before validating grants for the remaining plugins.
     const retired = policy.retiredIds.filter(id => Object.hasOwn(selection, id))
     for (const id of retired) delete selection[id]
+    if (Object.values(selection).some(value => value !== false &&
+        (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)))) throw new Error()
     // Only the desktop host under its exclusive lock may upgrade the file.
     if (schema === policy.legacySchema && entries.length) {
       upgradeLegacySelection(selection, entries)
@@ -195,7 +195,7 @@ function granted(selection, entry, definitions) {
     child.follows !== entry.id || granted(selection, child, definitions))
 }
 
-export function createPluginHost({ definitions, directory, readOnly, logger, recoveryReason }) {
+export function createPluginHost({ definitions, directory, logger, recoveryReason }) {
   const entries = planPlugins(definitions)
   const file = join(directory, DESKTOP.files.pluginState)
   const state = readSelection(file, entries)
@@ -243,7 +243,7 @@ export function createPluginHost({ definitions, directory, readOnly, logger, rec
   updateOffers()
   const planned = new Set()
   for (const entry of entries) {
-    if ((!state.recovery || entry.recovery) && selected(entry) && !(readOnly && entry.writeOnly)
+    if ((!state.recovery || entry.recovery) && selected(entry)
         && entry.requires.every(key => planned.has(key))) planned.add(entry.id)
   }
   const original = new Map(catalog.plugins.map(row => [row.id, row.enabled]))
@@ -287,9 +287,9 @@ export function createPluginHost({ definitions, directory, readOnly, logger, rec
       const row = rows.get(entry.id)
       if (!row.enabled) continue
       const missing = entry.requires.find(key => !active.has(key))
-      if (((recoveryReason || state.recovery) && !entry.recovery) || missing || (readOnly && entry.writeOnly)) {
+      if (((recoveryReason || state.recovery) && !entry.recovery) || missing) {
         row.status = 'blocked'
-        row.error = recoveryReason || (state.recovery && '启用记录损坏，需重新授权') || (missing ? `依赖不可用：${rows.get(missing)?.title || missing}` : '由 DSH 托管，当前不可用')
+        row.error = recoveryReason || (state.recovery && '启用记录损坏，需重新授权') || `依赖不可用：${rows.get(missing)?.title || missing}`
         continue
       }
       const lifetime = new AbortController()
@@ -313,7 +313,7 @@ export function createPluginHost({ definitions, directory, readOnly, logger, rec
         if (api.close) track(() => api.close())
         active.set(entry.id, api)
         catalog.active.push(entry.id)
-        row.status = readOnly && !entry.local ? 'readonly' : 'active'
+        row.status = 'active'
         disposers.set(entry.id, async () => {
           active.delete(entry.id)
           disposers.delete(entry.id)

@@ -1,4 +1,4 @@
-/** Windows-only packaging. The Mac and DSH build pipelines never import this file. */
+/** Windows-only packaging. */
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -146,8 +146,8 @@ export function buildAppIcon(path) {
   writeFileSync(path, Buffer.concat([header, ...frames]))
 }
 
-export function copyRuntime(stage, config) {
-  const res = join(stage, 'resources')
+// Stage the Node host and its browser assets independently of Windows native tools.
+export function stageHostResources(res) {
   const copy = (path, dest = path) => cpSync(join(root, path), join(res, dest), {
     recursive: true, filter(src) {
       const item = relative(root, src).replaceAll('\\', '/')
@@ -156,19 +156,11 @@ export function copyRuntime(stage, config) {
         !/\.(?:log|pem|key|sqlite|bak|pfx|zip|tgz)$/i.test(item)
     },
   })
-  // Only the existing desktop template and runtime are required from the DSH client.
   for (const path of ['core', 'app/shared', 'app/desktop', 'app/windows/host',
-    'app/dsh/ui/original.html', 'app/dsh/ui/runtime.js', ASSETS.file, 'assets/avatar/random']) copy(path)
+    ASSETS.file, 'assets/avatar/random']) copy(path)
   if (existsSync(join(here, 'work'))) copy('app/windows/work')
   copy('app/desktop/ui/work/folder.svg')
   copy('app/desktop/ui/work/T3-LICENSE.txt', 'notices/T3-LICENSE.txt')
-  copyJevRuntime(res, cache)
-  buildPiSdk(join(res, 'app/desktop/companion'))
-  for (const build of [buildWorkIssue, buildWorkMemory, buildWorkPanel, buildWorkBrowser, buildWorkWait, buildWorkAgent]) build(res)
-  writeFileSync(join(res, DESKTOP.files.workVisual), "import './app/windows/work/visual-cli.js'\n")
-  buildAppearance(res, readFileSync(join(here, 'ui/appearance.js'), 'utf8'))
-  buildWelcome(res, readFileSync(join(here, 'ui/welcome.js'), 'utf8'))
-  buildWindowsWorkPage(join(res, 'app/windows/ui/index.html'))
   // The workspace verifies selected issue excerpts using the same Markdown
   // engine as the page, including the vendored, lockfile-pinned words build.
   const { packages } = read(join(root, 'package-lock.json'))
@@ -178,14 +170,26 @@ export function copyRuntime(stage, config) {
     if (info.version !== packages[path].version) throw new Error('请安装锁文件指定的版本 ' + name)
     copy(path)
   }
-  for (const frame of config.avatar.frames) {
-    const bytes = readFileSync(join(res, 'assets/avatar/random', frame.file))
-    if (createHash('sha256').update(bytes).digest('hex') !== frame.sha256) throw new Error('头像文件校验失败 ' + frame.file)
-  }
   writeFileSync(join(res, 'package.json'), JSON.stringify({ type: 'module', private: true, version: pkg.version }))
   writeFileSync(join(res, 'app/windows/voice.js'), buildVoiceBundle())
   writeFileSync(join(res, 'app/windows/companion.js'), buildCompanionBundle())
   writeFileSync(join(res, 'app/windows/settings.js'), buildCompanionSettingsBundle())
+}
+
+export function copyRuntime(stage, config) {
+  const res = join(stage, 'resources')
+  stageHostResources(res)
+  copyJevRuntime(res, cache)
+  buildPiSdk(join(res, 'app/desktop/companion'))
+  for (const build of [buildWorkIssue, buildWorkMemory, buildWorkPanel, buildWorkBrowser, buildWorkWait, buildWorkAgent]) build(res)
+  writeFileSync(join(res, DESKTOP.files.workVisual), "import './app/windows/work/visual-cli.js'\n")
+  buildAppearance(res, readFileSync(join(here, 'ui/appearance.js'), 'utf8'))
+  buildWelcome(res, readFileSync(join(here, 'ui/welcome.js'), 'utf8'))
+  buildWindowsWorkPage(join(res, 'app/windows/ui/index.html'))
+  for (const frame of config.avatar.frames) {
+    const bytes = readFileSync(join(res, 'assets/avatar/random', frame.file))
+    if (createHash('sha256').update(bytes).digest('hex') !== frame.sha256) throw new Error('头像文件校验失败 ' + frame.file)
+  }
   writeFileSync(join(stage, 'shell.json'), JSON.stringify(config))
   const runtime = process.env.WINDOWS_NODE_DIR || optionalTool(join(cache, 'node-v' + nodeVersion + '-win-x64'), dirname(process.execPath))
   const node = join(runtime, 'node.exe')

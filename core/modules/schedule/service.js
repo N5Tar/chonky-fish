@@ -68,7 +68,7 @@ export function createScheduleService({
 
   function projectItem(item) {
     // daysOfWeek 仅 weekly 有值；once/daily 必须是 null，不能是 undefined
-    // （DSH tool 输出要求 lossless JSON，undefined 会触发 invalid output）
+    // （工具输出要求 lossless JSON，undefined 会触发 invalid output）
     return {
       id: item.id,
       version: item.version,

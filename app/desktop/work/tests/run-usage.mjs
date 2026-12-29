@@ -165,7 +165,7 @@ test('cache survives work host restarts without original paths, message bodies, 
 
 test('usage bridge works without a thread and restores period, metric, filters and custom prices', async t=>{
   const directory = temp(t, () => ws.close())
-  const open = () => openWorkspace({directory,protectedRoots:[],runner:workRunner(directory,p=>p.id==='work.usage',true)})
+  const open = () => openWorkspace({directory,protectedRoots:[],runner:workRunner(directory,p=>p.id==='work.usage')})
   let ws=open()
   const command = args=>ws.handle({type:'providerSettings',requestId:randomUUID(),input:{action:'usage',...args}})
   const value = {metric:'tokens',days:30,hidden:['grok'],prices:{custom:{

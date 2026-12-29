@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { DESKTOP, HOME_DIR } from '../../../../core/contracts/spec.js'
 import {
@@ -29,8 +29,7 @@ test('storage pure algorithms format sizes, build non-overlapping plans, filter 
 
   const plan = buildStoragePlan({
     desktopDir: '/tmp/cf/desktop',
-    homeRoot: '/tmp/dsh',
-    sharedWithDsh: true,
+    homeRoot: '/tmp/cf',
     quickHome: '/tmp/cf/desktop',
     appearanceDir: '/tmp/cf/appearance',
     attachmentsDir: '/tmp/app/Attachments',
@@ -40,7 +39,7 @@ test('storage pure algorithms format sizes, build non-overlapping plans, filter 
   assert.ok(other.excludeRoots.some(p => p.endsWith(join('desktop', DESKTOP.files.workDirectory))))
   assert.ok(other.excludeRoots.some(p => p.endsWith(join('desktop', DESKTOP.work.jevModel.directory))))
   const companion = plan.categories.find(c => c.id === 'companion')
-  assert.equal(companion.sharedWithDsh, true)
+  assert.deepEqual(companion.roots, [resolve('/tmp/cf', 'companion')])
 
   assert.equal(isSafeCacheFilename(DESKTOP.files.workUsageCache, 'work'), true)
   assert.equal(isSafeCacheFilename('codex' + DESKTOP.files.workModelCacheSuffix, 'work'), true)
@@ -71,7 +70,7 @@ test('storage pure algorithms format sizes, build non-overlapping plans, filter 
 test('storage worker scans accurately without double-counting, ignores symlinks, deduplicates hardlinks, and clearCache only removes safe caches', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cf-storage-test-'))
   try {
-    const cfRoot = join(root, '.chonkyfish')
+    const cfRoot = join(root, DESKTOP.productDir)
     const desktopDir = join(cfRoot, 'desktop')
     const workDir = join(desktopDir, DESKTOP.files.workDirectory)
     const memoriesDir = join(workDir, DESKTOP.files.workMemories)
@@ -79,7 +78,7 @@ test('storage worker scans accurately without double-counting, ignores symlinks,
     const scratchDir = join(cfRoot, DESKTOP.files.workScratch)
     const jevDir = join(desktopDir, DESKTOP.work.jevModel.directory)
     const appearanceDir = join(cfRoot, 'appearance')
-    const homeRoot = join(root, '.dsh')
+    const homeRoot = cfRoot
     const companionDir = join(homeRoot, HOME_DIR)
     const attachmentsDir = join(root, 'Attachments')
     const cacheDir = join(root, 'Caches')
@@ -116,7 +115,6 @@ test('storage worker scans accurately without double-counting, ignores symlinks,
     const service = createStorageService({
       desktopDir,
       homeRoot,
-      sharedWithDsh: true,
       quickHome: desktopDir,
       appearanceDir,
       attachmentsDir,
@@ -141,7 +139,6 @@ test('storage worker scans accurately without double-counting, ignores symlinks,
       // Hardlink counted once.
       assert.equal(byId.worktrees.files, 1)
       assert.equal(byId.worktrees.topItems[0].name, 'proj-a')
-      assert.equal(byId.companion.sharedWithDsh, true)
       assert.ok(byId.jevModel.bytes >= 24_576)
       assert.ok(byId.attachments.bytes >= 4_096)
       assert.ok(byId.browserCache.bytes >= 4_096)
@@ -182,7 +179,7 @@ test('storage worker scans accurately without double-counting, ignores symlinks,
 
 test('companion HTTP /desktop/storage serves scan & clearCache with CSRF guard and renders storage section on settings page', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cf-storage-http-'))
-  const host = await startPageServer({ homeRoot: root, dshRunning: false })
+  const host = await startPageServer({ homeRoot: root })
   try {
     const base = `http://127.0.0.1:${host.port}`
     const workDir = join(root, DESKTOP.dataDir, DESKTOP.files.workDirectory)

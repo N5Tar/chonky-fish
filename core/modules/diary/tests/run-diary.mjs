@@ -1,5 +1,5 @@
 /**
- * 大肥鱼 · 日记模块测试（不连接 DSH，不花 token）。
+ * 大肥鱼 · 日记模块测试（使用隔离存储，不调用模型）。
  *
  *   node core/modules/diary/tests/run-diary.mjs
  *

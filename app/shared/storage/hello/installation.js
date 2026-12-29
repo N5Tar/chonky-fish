@@ -32,7 +32,7 @@ export async function initializeHelloInstallation({ resources, syncDirectory }) 
     await store.write(state, revision)
     return state.entryKind === 'existing'
   }
-  for (const key of ['config', 'state', 'proactive', 'events', 'tasks', 'abs', 'skills', 'diary', 'personalProfile', 'perceptionPreferences', 'social', 'workspace']) {
+  for (const key of ['config', 'state', 'proactive', 'tasks', 'abs', 'skills', 'diary', 'personalProfile', 'perceptionPreferences', 'social', 'workspace']) {
     if (await hasData(resources.paths[key])) return true
   }
   await store.write(initialHelloState({ abs: resources.spec.DEFAULT_CONFIG.abs }), null)

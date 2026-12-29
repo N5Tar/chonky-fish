@@ -16,7 +16,7 @@ function stream(delta, usage) {
 test('默认桌宠装配、自动提取、明确更正、跨会话读取与遗忘', async t => {
   const homeRoot = realpathSync(mkdtempSync(join(tmpdir(), 'fish-memory-default-')))
   const resources = createResources({ homeRoot, env: {} })
-  const start = () => startPageServer({ homeRoot, dshRunning: false, logger: { warn() {}, info() {} } })
+  const start = () => startPageServer({ homeRoot, logger: { warn() {}, info() {} } })
   let host
   const realFetch = globalThis.fetch
   const writes = [], reads = [], tools = []

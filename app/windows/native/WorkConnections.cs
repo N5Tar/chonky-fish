@@ -21,13 +21,10 @@ internal sealed partial class Workspace
     private readonly Action? closeSettingsOverlay;
     private bool pickingMigration;
 
-    private (bool ReadOnly, JsonObject? Meta) ReadCompanionMeta()
+    private JsonObject? ReadCompanionMeta()
     {
-        var metaObj = companionMeta?.Invoke();
-        if (metaObj == null) return (true, null);
-        var metaJson = JsonSerializer.SerializeToNode(metaObj)?.AsObject();
-        bool readOnly = metaJson?["readOnly"]?.GetValue<bool>() != false;
-        return (readOnly, metaJson);
+        var meta = companionMeta?.Invoke();
+        return meta == null ? null : JsonSerializer.SerializeToNode(meta)?.AsObject();
     }
 
     private static async Task<byte[]?> ReadBoundedBytesAsync(HttpContent content, long maxBytes)
@@ -98,7 +95,7 @@ internal sealed partial class Workspace
             }
             if (action == "meta")
             {
-                var (_, metaJson) = ReadCompanionMeta();
+                var metaJson = ReadCompanionMeta();
                 metaJson ??= new JsonObject { ["ok"] = false };
                 if (metaJson["active"]?["state"]?.GetValue<bool>() == true && connections != null && limits.TryGetProperty("routeState", out var stateRoute))
                 {
@@ -123,7 +120,7 @@ internal sealed partial class Workspace
             }
             if (action is "mcp" or "cua")
             {
-                var (_, metaJson) = ReadCompanionMeta();
+                var metaJson = ReadCompanionMeta();
                 if (metaJson?["active"]?[action]?.GetValue<bool>() != true)
                 {
                     Reply(new { requestId, ok = false, error = action == "mcp" ? "陪伴 MCP 插件未启用。" : "陪伴桌面操控插件未启用。" });
@@ -174,10 +171,10 @@ internal sealed partial class Workspace
             }
             if (action == "voiceSynthesize")
             {
-                var (readOnly, metaJson) = ReadCompanionMeta();
-                if (readOnly || metaJson?["active"]?["voice"]?.GetValue<bool>() != true || connections == null)
+                var metaJson = ReadCompanionMeta();
+                if (metaJson?["active"]?["voice"]?.GetValue<bool>() != true || connections == null)
                 {
-                    Reply(new { requestId, ok = true, data = new { ok = false, status = 403, error = readOnly ? "只读模式下已停用试听。" : "语音插件未启用。" } });
+                    Reply(new { requestId, ok = true, data = new { ok = false, status = 403, error = "语音插件未启用。" } });
                     return;
                 }
                 if (!request.TryGetProperty("input", out var vInput) || vInput.ValueKind != JsonValueKind.Object ||
@@ -295,10 +292,10 @@ internal sealed partial class Workspace
             }
             if (action == "migrationDownload")
             {
-                var (readOnly, metaJson) = ReadCompanionMeta();
-                if (readOnly || metaJson?["active"]?["migration"]?.GetValue<bool>() != true || connections == null)
+                var metaJson = ReadCompanionMeta();
+                if (metaJson?["active"]?["migration"]?.GetValue<bool>() != true || connections == null)
                 {
-                    Reply(new { requestId, ok = true, data = new { ok = false, error = "只读模式或迁移插件未启用。" } });
+                    Reply(new { requestId, ok = true, data = new { ok = false, error = "迁移插件未启用。" } });
                     return;
                 }
                 if (!CanPromptSettings || pickingMigration)
@@ -375,10 +372,10 @@ internal sealed partial class Workspace
             }
             if (action == "migrationInspectPick")
             {
-                var (readOnly, metaJson) = ReadCompanionMeta();
-                if (readOnly || metaJson?["active"]?["migration"]?.GetValue<bool>() != true || connections == null)
+                var metaJson = ReadCompanionMeta();
+                if (metaJson?["active"]?["migration"]?.GetValue<bool>() != true || connections == null)
                 {
-                    Reply(new { requestId, ok = true, data = new { ok = false, error = "只读模式或迁移插件未启用。" } });
+                    Reply(new { requestId, ok = true, data = new { ok = false, error = "迁移插件未启用。" } });
                     return;
                 }
                 if (!CanPromptSettings || pickingMigration)

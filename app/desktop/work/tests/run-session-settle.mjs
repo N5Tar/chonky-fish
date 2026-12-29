@@ -582,7 +582,6 @@ test('chat-work 边界：预览超时不锁写、执行超时返回 OUTCOME_UNKN
   const seen = []
   const bridge = createWorkHandoffBridge({
     isEnabled: () => true,
-    isReadOnly: () => false,
     timeoutMs: 60,
     send(frame) {
       seen.push(frame)
@@ -711,7 +710,6 @@ test('turnWorkHandoff 经真实 bridge 端到端收尾、非主人来源拒调�
   let bridgeCalls = 0
   const bridge = createWorkHandoffBridge({
     isEnabled: () => true,
-    isReadOnly: () => false,
     send(frame) {
       bridgeCalls += 1
       const reply = f.workspace.handleCompanion({ type: 'companionHandoff', ...frame })

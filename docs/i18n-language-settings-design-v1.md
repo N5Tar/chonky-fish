@@ -118,9 +118,8 @@ export function resolveLocale(preference, systemLocale = 'zh-CN') {
 2. **Windows 原生壳**（`app/windows/native/`）：托盘菜单、确认框、WPF 插件管理窗口双语化。
 3. **宠物陪伴页面**（`app/desktop/pages/`、`app/desktop/home-page.js`、`abs-page.js` 等）：导航、主页、聊天、人格、日记、感知、社交、设置页双语化。
 
-### Phase 3（按需）：DSH 插件与残余报错收尾
+### Phase 3（按需）：残余报错收尾
 1. 后端低频错误提示全面补齐英文词典。
-2. DSH 插件面板（`app/dsh/ui/`）接入同一 `app/shared/i18n/` 词典。
 
 ---
 

@@ -1,5 +1,7 @@
 # 大肥鱼 · Windows 连续语音通话技术方案 v1
 
+> **历史记录**　本文涉及已退役的侧栏插件，原有宿主路径、命令和验收记录仅供追溯。当前桌面实现见[桌面语音接入与维护](voice-call-implementation-guide.md)。
+
 > 2026-11-14 修订：当前实施依据为[技术方案 v2：DSH 插件实施与桌面端扩展](voice-call-technical-v2.md)，评审见[v2 review](voice-call-technical-review-v2.md)。本页保留初稿；其中核心端口、目录、租约保证范围、音频保留和 Host API 认证说明均以 v2 为准。
 
 - 日期：2026-11-14；项目基线 `3b5cd09` / `0.4.10`。
@@ -11,10 +13,10 @@
 
 | 位置 | 现状 | 本次改造 |
 | --- | --- | --- |
-| [runtime.js](../app/dsh/ui/runtime.js) `send` / `sendReal` | 表单忙时返回，清空输入框；真实发送失败后调用 `sendDemo` | 语音绕开表单和演示降级；复用抽出的真实投递端口 |
-| [build.mjs](../app/dsh/build.mjs) `createFishChat` | 使用 `binding.session.prompt([{type:'text',text}], 'queue')`，只判断 `result.ok`；send 未返回身份回执 | 暴露绑定 Session 身份与结构化接收结果，不把 resolve 当作回复结束 |
+| runtime.js `send` / `sendReal` | 表单忙时返回，清空输入框；真实发送失败后调用 `sendDemo` | 语音绕开表单和演示降级；复用抽出的真实投递端口 |
+| build.mjs `createFishChat` | 使用 `binding.session.prompt([{type:'text',text}], 'queue')`，只判断 `result.ok`；send 未返回身份回执 | 暴露绑定 Session 身份与结构化接收结果，不把 resolve 当作回复结束 |
 | 同上 `getMessages` | 渲染 `user/message` 与 `assistant/message`，丢弃 event seq、turn、source 等信息 | 新增原始事件投影，不用消息长度或最后一条文本检测播报 |
-| [dsh-source.js](../app/dsh/adapters/event-engine/dsh-source.js) | 已处理 `turn/start`、`assistant/message`、`turn/end`，保留 seq 和来源 | 复用事件语义，不把语音接到语义抽取任务上 |
+| dsh-source.js | 已处理 `turn/start`、`assistant/message`、`turn/end`，保留 seq 和来源 | 复用事件语义，不把语音接到语义抽取任务上 |
 | [资源规格](../core/contracts/spec.js) | 集中管理路径、路由、默认配置与构建投影 | 新增 voice 资源规格，禁止散落硬编码 |
 
 宿主识别：`ctx.remote.speech` 是可选的实验性 Remote，不属于稳定 Remote 的默认保证。需要核对当前版本中由谁挂载生成的 contribution，并在本插件注入前观察其存在；若不由已有语音 Bundle 挂载，适配层应按该版本生成机制自行挂载并持有 disposer，避免重复挂载。不能仅在 UI 中调用一个假定存在的属性。

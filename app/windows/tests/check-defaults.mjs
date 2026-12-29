@@ -17,7 +17,7 @@ async function defaults(root) {
     mkdirSync(directory)
     const path = join(directory, DESKTOP.files.pluginState)
     if (data) writeFileSync(path, data)
-    const instance = createPluginHost({ directory, definitions: desktopPlugins, readOnly: false })
+    const instance = createPluginHost({ directory, definitions: desktopPlugins })
     const selected = instance.catalog.plugins.map(p => [p.id, p.enabled, p.version, p.requires, p.permissions])
     const selection = name === 'corrupt' ? null : JSON.parse(readFileSync(path, 'utf8')).selection
     return { selected, selection, planned: [...instance.planned] }

@@ -6,7 +6,7 @@
  *     `SOCIAL_TOOL_NAMES`（`social_list_identities` / `social_list_inbox` / `social_read_messages` / `social_send_message`）；
  *   - 通过 `createMainDeliveryPump` 监听收件箱未读通知，主人私聊投递到桌面主会话（`runtime.deliver`），
  *     正常纯文本最终回复由 `createChannelReply` 自动回投原渠道；若该轮已调用 `social_send_message` 回复则不重复自动回投；
- *   - 不重复注册 `/chonkyfish/social`（已由 page-server 注册）；只读模式（social 为 null）不装任何工具或循环。
+ *   - 不重复注册 `/chonkyfish/social`（已由 page-server 注册）；缺少社交服务时不装任何工具或循环。
  */
 import { createChannelReply } from '../../shared/storage/social/index.js'
 import { digest, fail, plain, publicError, serial, text } from '../../../core/modules/social/core.js'
@@ -397,8 +397,7 @@ async function createDesktopSocialBridge({ runtime, service, peers, resources })
 
 export async function install(runtime, context = {}) {
   const social = context.social
-  const readOnly = Boolean(context.hostMode?.readOnly ?? runtime.readOnly)
-  if (!social || readOnly) {
+  if (!social) {
     return {
       close() {},
     }

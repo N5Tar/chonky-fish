@@ -18,7 +18,12 @@ const native = desktopPlugins.filter(plugin => plugin.native)
 const config = nativePluginConfig(native)
 assert.throws(() => nativePluginConfig([...native, native[0]]), /duplicate/)
 assert.throws(() => nativePluginConfig(native.slice(1)), /Missing/)
-const pages = petBuildConfig().match(/^#define CHONKYFISH_PANEL_PAGES (.+)$/m)[1]
+const buildConfig = petBuildConfig()
+assert.ok(buildConfig.includes('#define CHONKYFISH_PRODUCT_DIR ".chonkyfish"'))
+const server = JSON.parse(buildConfig.match(/^#define CHONKYFISH_PAGE_SERVER (.+)$/m)[1])
+assert.equal(server, fileURLToPath(new URL('../../desktop/page-server.js', import.meta.url)))
+const pages = buildConfig.match(/^#define CHONKYFISH_PANEL_PAGES (.+)$/m)[1]
+assert.doesNotMatch(pages, /view=sense|companion\.events/)
 const { routes } = DESKTOP
 const expected = {
   home: routes.page, plugins: routes.plugins, schedule: routes.schedulePage, skills: routes.skillsPage,
@@ -36,6 +41,7 @@ const file = name => join(temp, name)
 try {
   writeFileSync(file('PetBuildConfig.h'), [
     '#define CHONKYFISH_NODE ' + JSON.stringify(process.execPath),
+    '#define CHONKYFISH_PRODUCT_DIR ' + JSON.stringify(DESKTOP.productDir),
     '#define CHONKYFISH_PAGE_SERVER ' + JSON.stringify(file('fixture.mjs')),
     '#define CHONKYFISH_ROUTE_PREFERENCES ' + JSON.stringify(DESKTOP.routes.preferences),
     config,
@@ -93,6 +99,8 @@ for await (const line of createInterface({ input: process.stdin })) {
 #import "PetPowerGuard.h"
 int main(void) {
     @autoreleasepool {
+        NSString *home = NSProcessInfo.processInfo.environment[@"HOME"];
+        assert([PetHostProcess.productRoot isEqualToString:[home stringByAppendingPathComponent:@".chonkyfish"]]);
         PetHostProcess *host = [PetHostProcess new];
         assert([host ensureRunningPort] == 0);
         assert(![host isPluginActive:@"pet.avatar"]);
@@ -137,7 +145,8 @@ int main(void) {
     '-framework', 'Foundation', '-framework', 'IOKit', '-o', file('test'),
     file('main.m'), join(src, 'PetHostProcess.m'), join(src, 'PetPowerGuard.m'),
   ])
-  execFileSync(file('test'), [], { cwd: temp, timeout: 10000 })
+  execFileSync(file('test'), [], { cwd: temp, timeout: 10000,
+    env: { ...process.env, HOME: temp, CFFIXED_USER_HOME: temp, DSH_HOME: file('cli'), CHONKYFISH_DESKTOP_HOME: '' } })
   assert.deepEqual(JSON.parse(readFileSync(file('drained.json'), 'utf8')), [
     { type: 'plugins.set', id: 'pet.avatar', enabled: false, revision: 'a' },
     { type: 'plugins.set', id: 'pet.avatar', enabled: true, revision: 'b' },

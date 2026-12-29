@@ -1,6 +1,19 @@
 const CONTROL_TAG = /\[([a-z][a-z0-9_-]{0,31})\]/giu
 const HIDDEN_BLOCK = /<think\b[^>]*>[\s\S]*?<\/think>|<\|(?:think|analysis|tool|hidden)[^|]*\|>[\s\S]*?<\|end[^|]*\|>/gi
 
+/** 语音来源校验与朗读共用同一份原文，文本块之间保留换行。 */
+export function messageText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts = []
+  for (const block of content) {
+    if (block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+      parts.push(block.text)
+    }
+  }
+  return parts.join('\n')
+}
+
 function isQuotedLine(line) { return /^\s*>/.test(line) }
 
 function lineRanges(text) {

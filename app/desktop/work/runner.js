@@ -6,7 +6,7 @@ import { createTurnExecutor } from './turn-executor.js'
 import { Connection } from './protocol/rpc.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 
-export function workRunner(directory, enabled, muted, broker, mcpFile, cuaFile) {
+export function workRunner(directory, enabled, broker, mcpFile, cuaFile) {
   let usage
   async function usagePlugin() {
     const { usageService } = await import('./usage/service.js')
@@ -120,7 +120,7 @@ export function workRunner(directory, enabled, muted, broker, mcpFile, cuaFile) 
       return allowed() ? rows : null
     },
     background: () => enabled(workBackground),
-    notices: () => !muted && enabled(workNotice),
+    notices: () => enabled(workNotice),
     async generateText({ provider, model, prompt, signal, timeoutMs, maxOutputChars, maxTokens, onStep, memory }) {
       const runtime = catalog.runtime(provider)
       const info = catalog.inspect(provider)

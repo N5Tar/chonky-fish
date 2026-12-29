@@ -3,7 +3,7 @@
   "categories": { "correctness": "off" },
   "env": { "builtin": true, "node": true, "browser": true, "worker": true },
   "jsPlugins": ["./scripts/quality/architecture.mjs"],
-  "ignorePatterns": ["/client.js", "**/vendor/**", "**/*.min.js", "**/.build/**", "**/.build-cache/**"],
+  "ignorePatterns": ["**/vendor/**", "**/*.min.js", "**/.build/**", "**/.build-cache/**"],
   "rules": {
     "fish/layers": "error",
     "fish/review": "warn",
@@ -23,16 +23,6 @@
     "valid-typeof": "error"
   },
   "overrides": [
-    {
-      "files": ["app/dsh/ui/**/*.js", "app/dsh/client/voice/bootstrap.js"],
-      "globals": {
-        "React": "readonly", "h": "readonly", "en": "readonly", "zh": "readonly",
-        "RESOURCES": "readonly", "AVATAR_ASSET": "readonly", "ChonkyFishAvatar": "readonly",
-        "ChonkyFishVoiceBundle": "readonly", "ICON_SKILLS": "readonly", "ICON_SENSE": "readonly",
-        "MODULE_SURFACE": "readonly", "AbsEventsPanel": "readonly", "AbsOwnerStatePanel": "readonly",
-        "AbsActivityPanel": "readonly", "createMigrationSettings": "readonly", "fishChat": "readonly"
-      }
-    },
     {
       "files": ["app/desktop/ui/companion/client.js"],
       "globals": { "__COMPANION_CSS__": "readonly", "__COMPANION_ICONS__": "readonly" }

@@ -1,5 +1,7 @@
 # 大肥鱼内部日程 · 技术方案 V1
 
+> **历史记录**　本文涉及已退役的侧栏插件，原有宿主路径、命令和验收记录仅供追溯。当前桌面实现见[模块对照](feature-module-inventory.md)。
+
 - 日期：2026-11-23
 - 状态：技术方案（三轮评审缺口已锁死），尚未实现；下文「新增/拟议」路径与接口均不存在于当前交付
 - 产品依据：[大肥鱼内部日程设计 V1](./fish-schedule-design-v1.md)
@@ -20,15 +22,15 @@
 
 | 现有位置 | 当前职责 | 本方案如何接入 |
 |---|---|---|
-| [Host 入口](../app/dsh/host/index.js) | 模块 install、layoutReady、dispose | `installSchedule`：ready 后 hydrate → miss-scan → arm；dispose 停表 |
+| Host 入口 | 模块 install、layoutReady、dispose | `installSchedule`：ready 后 hydrate → miss-scan → arm；dispose 停表 |
 | [资源规格](../core/contracts/spec.js) | 路径/路由/限额单一事实源 | 增 `FILES.schedule`、`ROUTES.schedule`、`LIMITS.schedule`、`SCHEMA_VERSION.schedule = 1` |
 | [资源管理器](../app/shared/resources/index.js) | home 布局、paths、config | `paths.schedule`；ensureLayout 可不预建文件（缺则 hydrate 空文档） |
-| [投递](../app/dsh/adapters/proactive/delivery.js) | 会话 followup + flush | **复用** `createDeliverer`；扩展可选 `source`（见 §6） |
+| 投递 | 会话 followup + flush | **复用** `createDeliverer`；扩展可选 `source`（见 §6） |
 | [proactive 状态](../app/shared/resources) `proactive.json` | `activeSessionId` | 与 ABS 相同：只读该字段；无会话 → `skipped_no_session` + 退避 |
 | [memory 时区](../core/modules/memory/core.js) | `Intl` + `Asia/Shanghai` | `next-fire` 复用同一模式，按条目 `timezone` 参数化 |
 | [日记工具](../core/modules/diary/tools.js) | 文案引用 `schedule_create` | 改为 `fish_schedule` |
-| [cordis 补丁](../app/dsh/packaging/cordis.patch.yml) | preset 挂 DSH schedule | 删除两处 `@deepseek-ai/dsh-tool-schedule` |
-| [客户端构建](../app/dsh/build.mjs) | 面板拼装 | 设置页加「鱼鱼的日程」只读区块；不手改生成产物 |
+| cordis 补丁 | preset 挂 DSH schedule | 删除两处 `@deepseek-ai/dsh-tool-schedule` |
+| 客户端构建 | 面板拼装 | 设置页加「鱼鱼的日程」只读区块；不手改生成产物 |
 | [migration](../core/modules/migration) | 资料包白名单 | **确认不加入** schedule.json |
 | [tasks / ABS](../core/modules/tasks) | 外部作业 / 内在时钟 | **不**复用、不合并队列 |
 

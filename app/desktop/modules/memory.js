@@ -1,8 +1,7 @@
 import { subscribeEpisodeEvents } from '../../shared/adapters/memory/episode-events.js'
 
-export async function install(runtime, { resources, hostMode, ready, logger, episodeMemory, createEpisodes }) {
+export async function install(runtime, { resources, ready, logger, episodeMemory, createEpisodes }) {
   const inactive = { close: async () => {} }
-  if (hostMode?.readOnly || runtime.readOnly) return inactive
   await ready
   let episodes
   try { episodes = episodeMemory ?? createEpisodes?.() }

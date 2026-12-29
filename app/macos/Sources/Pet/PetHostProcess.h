@@ -9,12 +9,12 @@ extern NSNotificationName const ChonkyFishLocaleChangedNotification;
 
 @interface PetHostProcess : NSObject
 + (instancetype)shared;
++ (NSString *)productRoot;
 - (void)startInBackground;
 - (NSInteger)currentPort;
 - (NSInteger)ensureRunningPort;
 - (void)prepareWithCompletion:(void (^)(NSInteger port))completion;
 - (BOOL)isPluginActive:(NSString *)identifier;
-- (BOOL)isCompanionReadOnly;
 - (NSString *)currentLocale;
 - (BOOL)isEnglish;
 - (void)updateLocale:(NSString *)locale source:(NSString *)source;

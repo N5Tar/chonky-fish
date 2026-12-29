@@ -38,7 +38,6 @@ export function timeBucket(ms) {
 
 /**
  * 默认旁白：调用方没有指定「为什么这时候说话」时使用。
- * 之后接入空闲/回访等触发点时，可以按触发原因传入更具体的旁白。
  * @param {{ now?: number }} [options]
  * @returns {string}
  */

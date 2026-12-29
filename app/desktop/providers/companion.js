@@ -18,7 +18,7 @@ const stale = () => rejectModel('selection')
 const same = (a,b) => a && b && a.provider === b.provider && a.generation === b.generation &&
   a.model === b.model && (a.effort || '') === (b.effort || '')
 
-export function companionModels({ directory, modelsFile, enabled, codex, readOnly = false, standalone = () => false, signal }) {
+export function companionModels({ directory, modelsFile, enabled, codex, standalone = () => false, signal }) {
   const file = join(directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore)
   const exists = path => path && lstatSync(path, { throwIfNoEntry: false })
   function check() {
@@ -26,7 +26,6 @@ export function companionModels({ directory, modelsFile, enabled, codex, readOnl
   }
   function openWriter() {
     check()
-    if (readOnly) rejectModel('readOnly')
     const database = openDatabase(directory, { configurationOnly: true })
     const api = apiConnections({ ...database, directory })
     try { api.migrate(modelsFile) } catch (error) { database.close(); throw error }
@@ -37,8 +36,8 @@ export function companionModels({ directory, modelsFile, enabled, codex, readOnl
     const stat = exists(file)
     if (!stat && !exists(modelsFile)) return fn(null, null)
     // Upgrade old POSIX permissions through the same checked writer used for
-    // schema upgrades. Read-only sessions never modify the database.
-    const upgrade = stat && !readOnly && process.getuid && (stat.mode & 0o077)
+    // schema upgrades.
+    const upgrade = stat && process.getuid && (stat.mode & 0o077)
     if (stat && !upgrade) {
       const verify = inspectPrivateDatabase(file)
       const db = new DatabaseSync(file, { readOnly: true })
@@ -46,7 +45,7 @@ export function companionModels({ directory, modelsFile, enabled, codex, readOnl
         verify()
         db.exec(`PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=${EPISODES.busyMs}; BEGIN`)
         const version = db.prepare('PRAGMA user_version').get().user_version
-        if (version === DESKTOP.work.schema && (!exists(modelsFile) || choice(db, 'imported') || readOnly)) {
+        if (version === DESKTOP.work.schema && (!exists(modelsFile) || choice(db, 'imported'))) {
           const result = fn(db, apiConnections({ db, directory }))
           verify()
           return result
@@ -54,7 +53,6 @@ export function companionModels({ directory, modelsFile, enabled, codex, readOnl
         if (version > DESKTOP.work.schema) rejectModel('schema')
       } finally { db.close() }
     }
-    if (readOnly) return fn(null, null)
     const writer = openWriter()
     try { return fn(writer.db, writer.api) } finally { writer.close() }
   }

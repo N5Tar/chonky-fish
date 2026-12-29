@@ -5,30 +5,26 @@ import { DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.js'
 import { hostI18n, isPluginActive } from '../nav.js'
 import { SCHEDULE_LIST_CLIENT_JS, escapeHtml, renderPageShell, safeJsonScript } from './page-shell.js'
 
-export function settingsPageHtml({ notice, hostMode }) {
-  const { t } = hostI18n(hostMode)
-  const localeState = hostMode?.localeState?.() || { locale: 'system', resolvedLocale: 'zh-CN' }
-  const readOnly = Boolean(hostMode?.readOnly)
-  const active = id => isPluginActive(hostMode, id)
+export function settingsPageHtml({ notice, hostContext }) {
+  const { t } = hostI18n(hostContext)
+  const localeState = hostContext?.localeState?.() || { locale: 'system', resolvedLocale: 'zh-CN' }
+  const active = id => isPluginActive(hostContext, id)
   const preferences = active('desktop.preferences')
   const voice = active('companion.voice')
   const schedule = active('companion.schedule')
   const migration = active('desktop.migration')
-  const transfer = migration || (readOnly && hostMode?.catalog?.plugins.some(plugin =>
-    plugin.id === 'desktop.migration' && plugin.enabled && plugin.status === 'blocked'))
   const tabs = [
     ['voice', t('companion.settings.tabVoice'), voice],
     ['schedule', t('companion.settings.tabSchedule'), schedule],
-    ['transfer', t('companion.settings.tabTransfer'), transfer],
+    ['transfer', t('companion.settings.tabTransfer'), migration],
   ].filter(([, , available]) => available)
   const switches = [
     { key: 'proactive', title: t('companion.settings.switch.proactive.title'), desc: t('companion.settings.switch.proactive.desc') },
-    { key: 'eventEngine', title: t('companion.settings.switch.eventEngine.title'), desc: t('companion.settings.switch.eventEngine.desc') },
     { key: 'diary', title: t('companion.settings.switch.diary.title'), desc: t('companion.settings.switch.diary.desc') },
     { key: 'skills', title: t('companion.settings.switch.skills.title'), desc: t('companion.settings.switch.skills.desc') },
     { key: 'perception', title: t('companion.settings.switch.perception.title'), desc: t('companion.settings.switch.perception.desc') },
     { key: 'memory', title: t('companion.settings.switch.memory.title'), desc: t('companion.settings.switch.memory.desc') },
-  ].filter(item => active('companion.' + (item.key === 'eventEngine' ? 'events' : item.key)))
+  ].filter(item => active('companion.' + item.key))
   const extraCss = `
   .switches-grid {
     display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;
@@ -204,7 +200,7 @@ ${preferences ? `  <section class="card section-main" aria-label="${escapeHtml(t
     <div class="switch-card" id="desktop-sleep-card">
       <div class="switch-copy">
         <strong>${escapeHtml(t('companion.settings.keepAwake'))}</strong>
-        <span>${hostMode?.shell?.sleepDescription ? escapeHtml(hostMode.shell.sleepDescription) : escapeHtml(t('companion.settings.keepAwakeDesc'))}</span>
+        <span>${hostContext?.shell?.sleepDescription ? escapeHtml(hostContext.shell.sleepDescription) : escapeHtml(t('companion.settings.keepAwakeDesc'))}</span>
       </div>
       <button type="button" class="switch-btn" role="switch" id="desktop-sleep-switch" aria-checked="false" aria-label="${escapeHtml(t('companion.settings.keepAwake'))}" disabled></button>
     </div>
@@ -327,7 +323,7 @@ ${voice ? `    <!-- Tab 1: 语音设置 -->
           <span class="field-hint" id="voice-dirty-note">设置已同步</span>
           <div class="head-controls">
             <button type="button" class="btn btn-ghost btn-compact" id="voice-check-btn">检查本地配置</button>
-            <button type="button" class="btn btn-primary" id="voice-save-btn"${readOnly ? ' disabled' : ''}>保存语音设置</button>
+            <button type="button" class="btn btn-primary" id="voice-save-btn">保存语音设置</button>
           </div>
         </div>
       </div>
@@ -349,7 +345,7 @@ ${schedule ? `    <!-- Tab 2: 鱼鱼的日程 -->
       <div id="settings-schedule-list"><div class="empty-state">正在读取日程…</div></div>
     </div>` : ''}
 
-${transfer ? `    <!-- Tab 3: 资料导入 / 导出 -->
+${migration ? `    <!-- Tab 3: 资料导入 / 导出 -->
     <div id="panel-transfer" role="tabpanel" aria-labelledby="tab-btn-transfer" hidden>
       <div class="form-stack">
         <div>
@@ -358,15 +354,15 @@ ${transfer ? `    <!-- Tab 3: 资料导入 / 导出 -->
         </div>
         <div class="info-banner" role="note">
           可以带走身份与人格、钱包与账本、日记、活动技能库、通用偏好和旧版记忆文件。<br/>
-          桌宠和工作台的新长期记忆、聊天、工作区、事件库、会话索引、社交连接和定时任务留在本机。请妥善保管导出的私人资料。
+          桌宠和工作台的新长期记忆、聊天、工作区、会话索引、社交连接和定时任务留在本机。请妥善保管导出的私人资料。
         </div>
-        <div id="migration-status-note" class="field-hint">${!migration ? '只读模式下无法检查或迁移资料。' : ''}</div>
+        <div id="migration-status-note" class="field-hint"></div>
         <div id="migration-error" class="error-banner" role="alert" hidden></div>
         <div id="migration-notice" class="info-banner" role="status" hidden></div>
 
         <div class="head-controls">
-          <button type="button" class="btn btn-primary" id="migration-export-btn"${readOnly ? ' disabled' : ''}>导出资料</button>
-          <button type="button" class="btn btn-ghost" id="migration-import-btn"${readOnly ? ' disabled' : ''}>导入资料（.fishpack）</button>
+          <button type="button" class="btn btn-primary" id="migration-export-btn">导出资料</button>
+          <button type="button" class="btn btn-ghost" id="migration-import-btn">导入资料（.fishpack）</button>
           <button type="button" class="btn btn-ghost btn-compact" id="migration-status-btn"${!migration ? ' disabled' : ''}>检查迁移状态</button>
           <input type="file" id="migration-file-input" accept=".fishpack,application/zip" hidden aria-label="选择 .fishpack 文件"/>
         </div>
@@ -378,12 +374,12 @@ ${transfer ? `    <!-- Tab 3: 资料导入 / 导出 -->
           </div>
           <div class="transfer-counts" id="migration-preview-counts"></div>
           <p class="field-hint" id="migration-preview-warnings" style="margin-top:10px"></p>
-          <div id="migration-replace-warn" class="readonly-banner" style="margin-top:10px" hidden>
+          <div id="migration-replace-warn" class="warning-banner" style="margin-top:10px" hidden>
             导入前会先备份现有资料，再替换迁移包内的项目。桌宠切换身份后不会沿用原身份的长期记忆。工作台记忆不受影响。
           </div>
           <div class="head-controls" style="margin-top:12px">
             <button type="button" class="btn btn-primary" id="migration-download-btn" hidden>下载资料包</button>
-            <button type="button" class="btn btn-primary" id="migration-commit-btn" hidden${readOnly ? ' disabled' : ''}>确认替换</button>
+            <button type="button" class="btn btn-primary" id="migration-commit-btn" hidden>确认替换</button>
             <button type="button" class="btn btn-ghost" id="migration-cancel-btn" hidden>取消</button>
           </div>
         </div>
@@ -397,7 +393,6 @@ ${transfer ? `    <!-- Tab 3: 资料导入 / 导出 -->
   var DESKTOP_LOCALE_URL = ${safeJsonScript(DESKTOP.routes.locale)}
   var SETTINGS_L = ${safeJsonScript({
     configUnavailable: t('companion.settings.configUnavailable'),
-    configReadonly: t('companion.settings.configReadonly'),
     configConnected: t('companion.settings.configConnected'),
     configUpdated: t('companion.settings.configUpdated'),
     keepAwakeOn: t('companion.settings.keepAwakeOn'),
@@ -417,7 +412,6 @@ ${transfer ? `    <!-- Tab 3: 资料导入 / 导出 -->
       nothingToClean: t('settings.storage.nothingToClean'),
       cleanFailed: t('settings.storage.cleanFailed'),
       scanFailed: t('settings.storage.scanFailed'),
-      sharedWithDsh: t('settings.storage.sharedWithDsh'),
       partial: t('settings.storage.partial'),
       filesCount: t('settings.storage.filesCount'),
       details: t('settings.storage.details'),
@@ -471,11 +465,11 @@ ${migration ? `  var MIGRATION_EXPORT_URL = ${safeJsonScript(ROUTES.migrationExp
       return
     }
     pill.className = 'pill is-ok'
-    pill.textContent = HOST_MODE.readOnly ? SETTINGS_L.configReadonly : SETTINGS_L.configConnected
+    pill.textContent = SETTINGS_L.configConnected
     container.innerHTML = SWITCH_ITEMS.map(function (item) {
       var section = configState.config[item.key]
       var on = !section || section.enabled !== false
-      var disabled = HOST_MODE.readOnly || Boolean(configState.busyKey)
+      var disabled = Boolean(configState.busyKey)
       return '<div class="switch-card">'
         + '<div class="switch-copy"><strong>' + esc(item.title) + '</strong><span>' + esc(item.desc) + '</span></div>'
         + '<button type="button" class="switch-btn" role="switch" data-config-key="' + esc(item.key) + '" aria-checked="' + (on ? 'true' : 'false') + '" aria-label="' + esc(item.title) + '"' + (disabled ? ' disabled' : '') + '></button>'
@@ -510,7 +504,7 @@ ${migration ? `  var MIGRATION_EXPORT_URL = ${safeJsonScript(ROUTES.migrationExp
 
   document.getElementById('config-switches').addEventListener('click', async function (event) {
     var btn = event.target.closest('[data-config-key]')
-    if (!btn || HOST_MODE.readOnly || configState.busyKey || !configState.config) return
+    if (!btn || configState.busyKey || !configState.config) return
     var key = btn.getAttribute('data-config-key')
     if (!SWITCH_ITEMS.some(function (item) { return item.key === key })) return
     var current = !configState.config[key] || configState.config[key].enabled !== false
@@ -653,7 +647,6 @@ ${preferences ? `  /* ---------------- 桌面端防休眠开关 ----------------
       var hasChildren = Array.isArray(item.topItems) && item.topItems.length > 0
       var open = Boolean(storageState.expanded[item.id])
       var badges = ''
-      if (item.sharedWithDsh) badges += '<span class="pill is-muted">' + esc(L.sharedWithDsh) + '</span>'
       if (item.partial) badges += '<span class="pill is-muted">' + esc(L.partial) + '</span>'
       var childrenHtml = ''
       if (hasChildren && open) {
@@ -834,7 +827,7 @@ ${voice ? `  /* ---------------- 语音设置 ---------------- */
         + (v.language ? ' <span class="pill" style="padding:2px 7px;font-size:10.5px">' + esc(v.language) + '</span>' : '')
         + '<div class="field-hint">' + esc(v.description || id) + '</div>'
         + '</div>'
-        + '<button type="button" class="btn btn-ghost btn-compact" data-pick-voice="' + esc(id) + '"' + (HOST_MODE.readOnly || chosen ? ' disabled' : '') + '>' + (chosen ? '已选用' : '选用') + '</button>'
+        + '<button type="button" class="btn btn-ghost btn-compact" data-pick-voice="' + esc(id) + '"' + (chosen ? ' disabled' : '') + '>' + (chosen ? '已选用' : '选用') + '</button>'
         + '</div>'
     }).join('')
   }
@@ -857,7 +850,7 @@ ${voice ? `  /* ---------------- 语音设置 ---------------- */
 
     document.querySelectorAll('.provider-card').forEach(function (card) {
       card.classList.toggle('is-selected', card.getAttribute('data-provider') === d.providerId)
-      card.disabled = HOST_MODE.readOnly || voiceState.busy
+      card.disabled = voiceState.busy
     })
     document.getElementById('voice-aliyun-fields').hidden = !aliyun
     document.getElementById('voice-model').value = d.modelId || 'qwen-audio-3.1-tts-flash'
@@ -867,9 +860,9 @@ ${voice ? `  /* ---------------- 语音设置 ---------------- */
     document.getElementById('voice-rate').value = String(Number.isInteger(d.rate) ? d.rate : 0)
     document.getElementById('voice-rate-val').textContent = String(Number.isInteger(d.rate) ? d.rate : 0)
     ;['voice-model', 'voice-region', 'voice-workspace', 'voice-manual-id', 'voice-rate'].forEach(function (id) {
-      document.getElementById(id).disabled = HOST_MODE.readOnly || voiceState.busy
+      document.getElementById(id).disabled = voiceState.busy
     })
-    document.getElementById('voice-save-btn').disabled = HOST_MODE.readOnly || voiceState.busy
+    document.getElementById('voice-save-btn').disabled = voiceState.busy
     document.getElementById('voice-dirty-note').textContent = isVoiceDirty() ? '草稿尚未保存；保存后将应用到对话回复。' : '语音设置已保存。'
     renderVoiceCatalog()
   }
@@ -947,7 +940,7 @@ ${voice ? `  /* ---------------- 语音设置 ---------------- */
 
   document.querySelectorAll('.provider-card').forEach(function (card) {
     card.addEventListener('click', function () {
-      if (HOST_MODE.readOnly || !voiceState.draft) return
+      if (!voiceState.draft) return
       var id = card.getAttribute('data-provider')
       if (id === voiceState.draft.providerId) return
       voiceState.draft.providerId = id
@@ -996,7 +989,7 @@ ${voice ? `  /* ---------------- 语音设置 ---------------- */
   document.getElementById('voice-catalog-refresh').addEventListener('click', refreshVoiceCatalog)
   document.getElementById('voice-catalog-list').addEventListener('click', function (e) {
     var btn = e.target.closest('[data-pick-voice]')
-    if (!btn || HOST_MODE.readOnly || !voiceState.draft) return
+    if (!btn || !voiceState.draft) return
     voiceState.draft.voiceId = btn.getAttribute('data-pick-voice')
     renderVoice()
   })
@@ -1012,7 +1005,7 @@ ${voice ? `  /* ---------------- 语音设置 ---------------- */
     n.hidden = false
   })
   document.getElementById('voice-save-btn').addEventListener('click', async function () {
-    if (HOST_MODE.readOnly || !voiceState.draft || voiceState.busy) return
+    if (!voiceState.draft || voiceState.busy) return
     var errEl = document.getElementById('voice-error')
     var noteEl = document.getElementById('voice-notice')
     errEl.hidden = true
@@ -1203,7 +1196,7 @@ ${migration ? `  /* ---------------- 导入导出 ---------------- */
     document.getElementById('migration-replace-warn').hidden = Boolean(migState.exportId)
     document.getElementById('migration-download-btn').hidden = !migState.exportId
     document.getElementById('migration-commit-btn').hidden = !migState.importId
-    document.getElementById('migration-commit-btn').disabled = HOST_MODE.readOnly || migState.busy
+    document.getElementById('migration-commit-btn').disabled = migState.busy
     document.getElementById('migration-cancel-btn').hidden = !migState.importId
     card.hidden = false
   }
@@ -1236,7 +1229,7 @@ ${migration ? `  /* ---------------- 导入导出 ---------------- */
 
   document.getElementById('migration-status-btn').addEventListener('click', loadMigrationStatus)
   document.getElementById('migration-export-btn').addEventListener('click', async function () {
-    if (HOST_MODE.readOnly || migState.busy) return
+    if (migState.busy) return
     migState.busy = true
     migState.exportId = null
     migState.importId = null
@@ -1283,14 +1276,14 @@ ${migration ? `  /* ---------------- 导入导出 ---------------- */
   })
 
   document.getElementById('migration-import-btn').addEventListener('click', function () {
-    if (HOST_MODE.readOnly || migState.busy) return
+    if (migState.busy) return
     document.getElementById('migration-file-input').click()
   })
 
   document.getElementById('migration-file-input').addEventListener('change', async function (event) {
     var file = event.target.files && event.target.files[0]
     event.target.value = ''
-    if (!file || HOST_MODE.readOnly) return
+    if (!file) return
     if (file.size > MIGRATION_MAX_BYTES) {
       setMigrationNotice('资料包超过大小限制。', true)
       return
@@ -1327,7 +1320,7 @@ ${migration ? `  /* ---------------- 导入导出 ---------------- */
   })
 
   document.getElementById('migration-commit-btn').addEventListener('click', async function () {
-    if (HOST_MODE.readOnly || !migState.importId || migState.busy) return
+    if (!migState.importId || migState.busy) return
     migState.busy = true
     renderMigrationPreview()
     setMigrationNotice('正在提交替换资料…', false)
@@ -1428,6 +1421,6 @@ ${migration ? `  /* ---------------- 导入导出 ---------------- */
     extraCss,
     inlineScript,
     notice,
-    hostMode,
+    hostContext,
   })
 }

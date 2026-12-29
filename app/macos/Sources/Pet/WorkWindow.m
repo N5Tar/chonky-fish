@@ -775,7 +775,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 - (BOOL)allowsNotice:(WorkNoticeKind)kind {
     if (self != CurrentWork || !NoticeHandler || self.isForeground || NSApp.modalWindow || _quitting || _disconnected) return NO;
     if (![_noticeLevel isEqual:@"all"] && !(kind == WorkNoticeAttention && [_noticeLevel isEqual:@"attention"])) return NO;
-    return WorkEnabled() && !PetHostProcess.shared.isCompanionReadOnly &&
+    return WorkEnabled() &&
         [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE] && [self desktopAvailable];
 }
 
@@ -1027,12 +1027,10 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 
 - (void)companionSettingsMeta:(void (^)(id, NSString *))reply {
     PetHostProcess *host = PetHostProcess.shared;
-    BOOL readOnly = host.isCompanionReadOnly;
     NSDictionary *active = @{
         @"state": @([host isPluginActive:@"companion.state"]),
         @"preferences": @([host isPluginActive:@CHONKYFISH_PLUGIN_PREFERENCES]),
         @"proactive": @([host isPluginActive:@"companion.proactive"]),
-        @"eventEngine": @([host isPluginActive:@"companion.events"]),
         @"diary": @([host isPluginActive:@"companion.diary"]),
         @"skills": @([host isPluginActive:@"companion.skills"]),
         @"perception": @([host isPluginActive:@"companion.perception"]),
@@ -1040,13 +1038,12 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         @"voice": @([host isPluginActive:@"companion.voice"]),
         @"schedule": @([host isPluginActive:@"companion.schedule"]),
         @"migration": @([host isPluginActive:@"desktop.migration"]),
-        @"migrationBlocked": @(readOnly),
         @"mcp": @([host isPluginActive:@"connections.mcp"]),
         @"cua": @([host isPluginActive:@"connections.cua"]),
     };
     NSInteger port = host.currentPort;
     if (!port || ![host isPluginActive:@"companion.state"]) {
-        reply(@{@"ok": @YES, @"readOnly": @(readOnly), @"petName": @"", @"active": active}, nil);
+        reply(@{@"ok": @YES, @"petName": @"", @"active": active}, nil);
         return;
     }
     NSString *url = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@", (long)port, @CHONKYFISH_ROUTE_STATE];
@@ -1064,7 +1061,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
             safeName = cleaned;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
-            reply(@{@"ok": @YES, @"readOnly": @(readOnly), @"petName": safeName, @"active": active}, nil);
+            reply(@{@"ok": @YES, @"petName": safeName, @"active": active}, nil);
         });
     }] resume];
 }
@@ -1113,8 +1110,8 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     if ([action isEqual:@"voiceSynthesize"]) {
         PetHostProcess *host = PetHostProcess.shared;
         NSInteger port = host.currentPort;
-        if (host.isCompanionReadOnly || ![host isPluginActive:@"companion.voice"] || !port) {
-            reply(@{@"ok": @NO, @"status": @403, @"error": host.isCompanionReadOnly ? @"只读模式下已停用试听。" : @"语音插件未启用。"}, nil);
+        if (![host isPluginActive:@"companion.voice"] || !port) {
+            reply(@{@"ok": @NO, @"status": @403, @"error": @"语音插件未启用。"}, nil);
             return;
         }
         NSDictionary *input = [body[@"input"] isKindOfClass:NSDictionary.class] ? body[@"input"] : nil;
@@ -1201,8 +1198,8 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     }
     if ([action isEqual:@"migrationDownload"]) {
         PetHostProcess *host = PetHostProcess.shared;
-        if (host.isCompanionReadOnly || ![host isPluginActive:@"desktop.migration"]) {
-            reply(@{@"ok": @NO, @"error": @"只读模式或迁移插件未启用"}, nil);
+        if (![host isPluginActive:@"desktop.migration"]) {
+            reply(@{@"ok": @NO, @"error": @"迁移插件未启用"}, nil);
             return;
         }
         NSString *exportId = body[@"id"];
@@ -1239,8 +1236,8 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     }
     if ([action isEqual:@"migrationInspectPick"]) {
         PetHostProcess *host = PetHostProcess.shared;
-        if (host.isCompanionReadOnly || ![host isPluginActive:@"desktop.migration"]) {
-            reply(@{@"ok": @NO, @"error": @"只读模式或迁移插件未启用"}, nil);
+        if (![host isPluginActive:@"desktop.migration"]) {
+            reply(@{@"ok": @NO, @"error": @"迁移插件未启用"}, nil);
             return;
         }
         if (_pickingMigration) { reply(@{@"ok": @NO, @"cancelled": @YES}, nil); return; }
@@ -1546,7 +1543,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         [self respond:@{@"requestId":identifier, @"ok":@NO, @"error":@"这项确认已失效，请刷新工作台。"}];
         return;
     } else if ([type isEqual:@"setNotice"] && ![body[@"level"] isEqual:@"off"]) {
-        if (PetHostProcess.shared.isCompanionReadOnly || ![PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE]) {
+        if (![PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE]) {
             [self respond:@{@"requestId":identifier, @"ok":@NO, @"error":@"当前无法启用工作提醒。"}];
             return;
         }
@@ -1623,12 +1620,12 @@ void ForwardWorkHandoff(NSDictionary *request, void (^reply)(NSDictionary *resul
     NSString *requestId = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : @"";
     if (!reply) return;
     PetHostProcess *companion = PetHostProcess.shared;
-    if (!WorkEnabled() || companion.isCompanionReadOnly ||
+    if (!WorkEnabled() ||
         ![companion isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF] ||
         ![companion isPluginActive:@CHONKYFISH_PLUGIN_CHAT]) {
         reply(@{
             @"type": @"work.handoff.result", @"requestId": requestId, @"ok": @NO,
-            @"error": @{ @"code": @"HANDOFF_DISABLED", @"message": @"桌宠访问工作台未授权、已停用或当前为只读模式。" },
+            @"error": @{ @"code": @"HANDOFF_DISABLED", @"message": @"桌宠访问工作台未授权或已停用。" },
         });
         return;
     }
@@ -1665,13 +1662,13 @@ void ForwardWorkReportRead(NSDictionary *request, void (^reply)(NSDictionary *re
     NSString *requestId = [request[@"requestId"] isKindOfClass:NSString.class] ? request[@"requestId"] : @"";
     if (!reply) return;
     PetHostProcess *companion = PetHostProcess.shared;
-    if (!WorkEnabled() || companion.isCompanionReadOnly ||
+    if (!WorkEnabled() ||
         ![companion isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF] ||
         ![companion isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF_REPORT] ||
         ![companion isPluginActive:@CHONKYFISH_PLUGIN_CHAT]) {
         reply(@{
             @"type": @"work.report.read.result", @"requestId": requestId, @"ok": @NO,
-            @"error": @{ @"code": @"REPORT_DISABLED", @"message": @"工作结果主动汇报未授权、已停用或当前为只读模式。" },
+            @"error": @{ @"code": @"REPORT_DISABLED", @"message": @"工作结果主动汇报未授权或已停用。" },
         });
         return;
     }

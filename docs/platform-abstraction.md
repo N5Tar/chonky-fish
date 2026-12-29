@@ -2,13 +2,14 @@
 
 ## 目的
 
-同一个插件要跑在 macOS / Windows / Linux 上。凡是 **文件系统与路径语义** 上会随操作系统变化的
+桌面应用支持 macOS 和 Windows x64。凡是 **文件系统与路径语义** 上会随操作系统变化的
 行为，集中放在 `app/shared/platform/`，业务模块只调用能力，不判断 `process.platform`、不自己写兼容分支。
 
 ## 布局
 
 ```
 app/shared/platform/
+  desktop-home.js  解析产品根与受保护的独立 CLI 目录
   index.js         选路：process.platform → 具体实现；导出 createPlatform/platform/describePlatform
   posix.js         文件系统语义（macOS / Linux / *BSD）
   win32.js         Windows 语义
@@ -60,7 +61,7 @@ export const platform = platformNameFor() === 'win32' ? win32Platform : posixPla
 - 业务模块不允许自己 `open(dir).sync()`，也不允许用 `relative(resolve(...))` 之类的字符串前缀判断路径归属。
 - 路径归属判断必须走 `platform.isWithin`；目录持久化必须走 `platform.syncDirectory`。
 
-`app/shared/platform/tests/run-platform.mjs` 会扫描 `core/modules/**/*.js`（跳过 `tests/`）执行上述检查，确认没有平台分支或直接依赖应用适配；同时验证路径语义和目录同步的注入边界。测试在任何 host 上都能跑（win32 的 `isWithin` 是纯字符串实现，不需要真的在 Windows 上）。
+`npm run test:platform` 核对核心模块的平台边界和路径语义，同时扫描 `app/`、`core/` 下的源码、测试与构建脚本，以及 `package.json` 的命令，避免重新依赖已退役的插件目录。Windows 文件身份和访问权限仍须在 Windows 上验证。
 
 ## 路径与依赖边界补充
 

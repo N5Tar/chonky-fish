@@ -4,8 +4,7 @@
 import { LIMITS, ROUTES } from '../../../core/contracts/spec.js'
 import { renderPageShell, safeJsonScript } from './page-shell.js'
 
-export function skillsPageHtml({ notice, hostMode }) {
-  const readOnly = Boolean(hostMode?.readOnly)
+export function skillsPageHtml({ notice, hostContext }) {
   const extraCss = `
   .skills-layout {
     display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 20px; align-items: start;
@@ -82,7 +81,7 @@ export function skillsPageHtml({ notice, hostMode }) {
 
   const headControlsHtml = `
     <button type="button" class="btn btn-ghost" id="skills-refresh">刷新</button>
-    <button type="button" class="btn btn-primary" id="skills-import-btn"${readOnly ? ' disabled' : ''}>导入技能</button>
+    <button type="button" class="btn btn-primary" id="skills-import-btn">导入技能</button>
     <input type="file" id="skills-file-input" accept=".json,application/json" hidden aria-label="导入技能 JSON 文件"/>
   `
 
@@ -445,7 +444,6 @@ export function skillsPageHtml({ notice, hostMode }) {
       + '<dt>技能 ID</dt><dd>' + esc(tr.archive.skillId) + '</dd>'
       + '<dt>历史版本数</dt><dd>' + esc(tr.archive.snapshots.length) + '</dd>'
       + '<dt>当前经验数</dt><dd>' + esc(tr.experienceCount) + '</dd>'
-    document.getElementById('transfer-confirm').disabled = HOST_MODE.readOnly
     box.hidden = false
   }
 
@@ -528,7 +526,6 @@ export function skillsPageHtml({ notice, hostMode }) {
     }
   })
   document.getElementById('skills-import-btn').addEventListener('click', function () {
-    if (HOST_MODE.readOnly) return
     document.getElementById('skills-file-input').click()
   })
   document.getElementById('skills-file-input').addEventListener('change', async function (event) {
@@ -561,7 +558,7 @@ export function skillsPageHtml({ notice, hostMode }) {
     renderTransferBox()
   })
   document.getElementById('transfer-confirm').addEventListener('click', async function () {
-    if (HOST_MODE.readOnly || !state.pendingTransfer) return
+    if (!state.pendingTransfer) return
     var btn = document.getElementById('transfer-confirm')
     btn.disabled = true
     setGlobalError('')
@@ -581,7 +578,7 @@ export function skillsPageHtml({ notice, hostMode }) {
     } catch (error) {
       setGlobalError(error.message || '导入技能失败')
     } finally {
-      btn.disabled = HOST_MODE.readOnly
+      btn.disabled = false
     }
   })
 
@@ -599,6 +596,6 @@ export function skillsPageHtml({ notice, hostMode }) {
     extraCss,
     inlineScript,
     notice,
-    hostMode,
+    hostContext,
   })
 }

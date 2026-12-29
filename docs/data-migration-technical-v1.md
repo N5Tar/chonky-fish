@@ -1,5 +1,7 @@
 # 大肥鱼资料导入 / 导出技术方案 V1
 
+> **历史记录**　本文涉及已退役的侧栏插件，原有宿主路径、命令和验收记录仅供追溯。当前桌面实现见[模块对照](feature-module-inventory.md)。
+
 - 日期：2026-11-11
 - 状态：V1 实现中；技术契约与实际代码差异以当前实现及测试为准
 - 对应需求：[资料迁移方案 V1](<data-migration-design-v1.md>)
@@ -18,13 +20,13 @@
 
 | 现有位置 | 当前职责 | 本方案如何接入 |
 |---|---|---|
-| [Host 入口](<../app/dsh/host/index.js>) | 状态路由、配置路由、模块安装 | 安装 migration；接入维护门禁、恢复顺序与状态版本 |
+| Host 入口 | 状态路由、配置路由、模块安装 | 安装 migration；接入维护门禁、恢复顺序与状态版本 |
 | [资源规格](<../core/contracts/spec.js>) | 路径、路由、限制的单一事实源 | 新增迁移路径、路由、格式版本与限额 |
 | [资源管理器](<../app/shared/resources/index.js>) | 解析 home、配置读写 | 提供迁移目录；配置写入接入统一门禁 |
-| [客户端构建](<../app/dsh/build.mjs>) | 生成客户端并注册平级菜单 | 新增设置页组件与菜单，不手工维护生成产物 |
-| [面板控制器](<../app/dsh/ui/runtime.js>) | 人格、钱包等状态编辑与整份状态保存 | 携带状态版本；处理维护、过期和导入后重新读取 |
+| 客户端构建 | 生成客户端并注册平级菜单 | 新增设置页组件与菜单，不手工维护生成产物 |
+| 面板控制器 | 人格、钱包等状态编辑与整份状态保存 | 携带状态版本；处理维护、过期和导入后重新读取 |
 | [日记核心](<../core/modules/diary/core.js>) | 日记校验与服务 | 复用业务校验；写操作参与维护门禁 |
-| [技能适配器](<../app/dsh/adapters/skills/index.js>) | 技能服务、HTTP、工具生命周期 | 复用存档校验；所有修改参与维护门禁 |
+| 技能适配器 | 技能服务、HTTP、工具生命周期 | 复用存档校验；所有修改参与维护门禁 |
 
 特别说明：现有 `view: 'settings'` 对应的是「人格」页面，并不是通用设置中心。本次保留它的旧标识以避免无关重构，新增页面使用 `view: 'preferences'`。
 
@@ -126,7 +128,6 @@ skills/<skillId>.json
 |---|---|
 | 日记 | `diary.enabled`、`diary.maxContentChars` |
 | 技能 | `skills.enabled` |
-| 事件引擎 | `eventEngine.enabled`、`extractTickMs`、`extractBatch`、`maxRecordsPerTurn` |
 | 感知 | `perception.enabled`、`rawTtlMs`、`summaryTtlMs` |
 | ABS | `timeScale`、`restHours`、`reviewIntervalMinutes`、`reviewMinRealGapMinutes`、`activationCooldownMinutes`、`feedback`、`drives` 中当前支持的显式叶子字段 |
 
@@ -251,7 +252,7 @@ $DSH_HOME/chonkyfish/migration/
 在另一台电脑上继续保留大肥鱼的养成资料。
 
 包含：身份与人格 · 钱包与账本 · 日记 · 活动技能库 · 通用偏好
-不包含：聊天、工作区、事件记忆、社交连接和定时任务
+不包含：聊天、工作区、社交连接和定时任务
 
 [导出资料]    [导入资料]
 

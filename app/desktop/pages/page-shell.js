@@ -72,7 +72,7 @@ const BASE_CSS = `
   .btn-danger { background: #fff5f6; color: var(--danger); border-color: rgba(180, 60, 68, 0.25); }
   .btn-compact { height: 29px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
 
-  .error-banner, .readonly-banner, .info-banner {
+  .error-banner, .warning-banner, .info-banner {
     padding: 12px 15px; border-radius: 14px;
     font-size: 13px; font-weight: 560; line-height: 1.55;
   }
@@ -80,7 +80,7 @@ const BASE_CSS = `
     background: var(--danger-bg); color: var(--danger);
     box-shadow: inset 0 0 0 1px rgba(180, 60, 68, 0.20);
   }
-  .readonly-banner {
+  .warning-banner {
     background: var(--warn-bg); color: var(--warn);
     box-shadow: inset 0 0 0 1px rgba(173, 123, 38, 0.22);
   }
@@ -321,14 +321,10 @@ export function renderPageShell({
   extraCss = '',
   inlineScript = '',
   notice,
-  hostMode,
+  hostContext,
 }) {
-  const { t } = hostI18n(hostMode)
-  const locale = hostLocale(hostMode)
-  const readOnly = Boolean(hostMode?.readOnly)
-  const roText = hostMode?.reason
-    ? t('companion.shell.readonlyWithReason', { reason: hostMode.reason })
-    : t('companion.shell.readonlyDefault')
+  const { t } = hostI18n(hostContext)
+  const locale = hostLocale(hostContext)
   const httpErrors = {
     e404: t('companion.shell.err404'),
     e503: t('companion.shell.err503'),
@@ -351,7 +347,6 @@ export function renderPageShell({
     <div class="head-controls">${headControlsHtml}</div>
   </header>
 
-  <div id="page-readonly" class="readonly-banner" role="status"${readOnly ? '' : ' hidden'}>${readOnly ? escapeHtml(roText) : ''}</div>
   <div id="page-error" class="error-banner" role="alert" hidden></div>
 
   ${bodyHtml}
@@ -373,7 +368,7 @@ ${renderDesktopWindow({
   activeId: activeNav,
   title,
   notice: notice || FULL_ACCESS_NOTICE,
-  hostMode,
+  hostContext,
   bodyHtml: mainBlock,
 })}
 
@@ -381,7 +376,6 @@ ${renderDesktopWindow({
 
 <script>
 (function () {
-  var HOST_MODE = ${safeJsonScript({ readOnly, label: hostMode?.label || '', reason: hostMode?.reason || '' })}
   var HTTP_ERRORS = ${safeJsonScript(httpErrors)}
   ${SHARED_CLIENT_JS}
   ${inlineScript}

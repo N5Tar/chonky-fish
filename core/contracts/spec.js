@@ -1,9 +1,7 @@
 /**
  * ChonkyFish（大肥鱼）· 资源规格（single source of truth）。
  *
- * 这个文件只放**纯数据**，不 import 任何 node 模块：Host 侧
- * （app/dsh/host / app/shared/resources / 事件引擎 / 主动消息）与 client 构建
- * （build.mjs → client.js）共同读取同一份规格，避免两边各写一套常量。
+ * 桌面宿主和共享资源管理器使用同一份路径、路由与配置规格。
  *
  * 新增/修改 home 布局、文件名、路由、请求体上限、schema 版本、
  * localStorage key、preset 名或素材目录时，**只改这里**，其它模块不许再硬编码。
@@ -14,13 +12,13 @@ import { ABS_DEFAULTS } from '../modules/abs/config.js'
 import { ABS_ACTION_VIEWS } from '../modules/abs/actions.js'
 import { DEFAULT_VOICE_CONFIG } from '../modules/voice/config.js'
 
-/** 插件自己的 home 目录名：$DSH_HOME/chonkyfish/ */
-export const HOME_DIR = 'chonkyfish'
+/** 产品根下的陪伴资料目录，与桌面工作台的 desktop/ 同级。 */
+export const HOME_DIR = 'companion'
 
-/** 鱼鱼工作区目录名：$DSH_HOME/chonkyfish/小鱼塘/ */
+/** 陪伴资料下的鱼鱼工作区。 */
 export const WORKSPACE_DIR = '小鱼塘'
 
-/** 日记目录名：$DSH_HOME/chonkyfish/日记/（一天一个 YYYY-MM-DD.md） */
+/** 日记目录名（一天一个 YYYY-MM-DD.md） */
 export const DIARY_DIR = '日记'
 
 /** 人格页默认个人档案目录，独立于日记与会话工作区。 */
@@ -70,8 +68,7 @@ export const EPISODES = Object.freeze({
 })
 
 /**
- * 插件 home 下的固定文件名。
- * events.db 是 SQLite 库；其它都是 UTF-8 JSON（写入一律 2 空格缩进 + 换行）。
+ * 陪伴资料目录下的固定文件名。
  */
 export const FILES = Object.freeze({
   config: 'config.json',
@@ -89,7 +86,6 @@ export const FILES = Object.freeze({
   voice: 'voice',
   voiceDatabase: 'index.sqlite',
   voiceCredentials: 'credentials.json',
-  events: 'events.db',
   tasks: 'tasks.db',
   migration: 'migration',
   memory: 'memory',
@@ -111,7 +107,6 @@ export const PERCEPTION_ASSETS = Object.freeze({
 export const ROUTES = Object.freeze({
   state: '/chonkyfish/state',
   hello: '/chonkyfish/hello',
-  events: '/chonkyfish/events',
   session: '/chonkyfish/session',
   proactive: '/chonkyfish/proactive',
   proactiveUnreadClear: '/chonkyfish/proactive/unread/clear',
@@ -171,13 +166,10 @@ const JEV_MODEL = Object.freeze({
   ].map(Object.freeze)),
 })
 
-/**
- * 桌面宿主自己的路由、文件与对话参数。桌面会话日志不落在 DSH home：
- * 与 DSH 共用数据目录时放到 ~/.chonkyfish/desktop/，独立数据时放到 home 下的 desktop/。
- */
+/** 产品根下的桌面数据与陪伴资料分别管理。 */
 export const DESKTOP = Object.freeze({
   sessionId: 'desktop',
-  sharedDataDir: Object.freeze(['.chonkyfish', 'desktop']),
+  productDir: '.chonkyfish',
   windows: Object.freeze({
     dataDir: 'ChonkyFish',
     webDataDir: 'WebView2',
@@ -580,13 +572,13 @@ export const DESKTOP = Object.freeze({
     maxTitleChars: 48,
   }),
   appearance: Object.freeze({
-    directory: '.chonkyfish/appearance', state: 'state.json', images: 'images', published: 'themes',
+    directory: 'appearance', state: 'state.json', images: 'images', published: 'themes',
     resources: 'Appearance', script: 'appearance.js', scheme: 'fish-skin', schema: 1,
     maxBytes: 16 * 1024 * 1024, maxPixels: 64 * 1024 * 1024, maxStateBytes: 256 * 1024,
     maxThemes: 32, nameLength: 48, maxBlur: 32, thumbEdge: 384,
   }),
   welcome: Object.freeze({
-    directory: '.chonkyfish/welcome', state: 'state.json',
+    directory: 'welcome', state: 'state.json',
     resources: 'Welcome', script: 'welcome.js', schema: 1,
     maxStateBytes: 4096, minLoadingMs: 1150, maxLoadingMs: 3600, fadeOutMs: 280,
     surfaces: Object.freeze(['companion', 'work']),
@@ -611,7 +603,7 @@ export const DESKTOP = Object.freeze({
     preMcpSchema: 11,
     preIssuesSchema: 10,
     preCleanupSchema: 9,
-    retiredIds: Object.freeze(['work.computer', 'work.tasks']),
+    retiredIds: Object.freeze(['work.computer', 'work.tasks', 'companion.events']),
     preBackgroundSchema: 8,
     preProvidersSchema: 7,
     preUsageSchema: 6,
@@ -627,7 +619,6 @@ export const DESKTOP = Object.freeze({
   routes: Object.freeze({
     page: '/page',
     plugins: '/desktop/plugins',
-    hostStatus: '/desktop/host-status',
     preferences: '/desktop/preferences',
     storage: '/desktop/storage',
     locale: '/desktop/locale',
@@ -760,12 +751,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   skills: Object.freeze({ enabled: true }),
   perception: Object.freeze({ enabled: true, rawTtlMs: 3600000, summaryTtlMs: 604800000 }),
   proactive: Object.freeze({ enabled: true }),
-  eventEngine: Object.freeze({
-    enabled: true,
-    extractTickMs: 5000,
-    extractBatch: 2,
-    maxRecordsPerTurn: 400,
-  }),
   /**
    * 日记模块：同一个大肥鱼会话里写日记，正文落本地 Markdown。
    * - maxContentChars：单篇日记正文上限
@@ -777,7 +762,7 @@ export const DEFAULT_CONFIG = Object.freeze({
     enabled: true,
     maxContentChars: 50000,
   }),
-  /** 桌面端控制桌宠长期记忆与工作台只读查询，DSH 使用自己的会话索引和技能。 */
+  /** 控制桌宠长期记忆与工作台只读查询。 */
   memory: Object.freeze({ enabled: true }),
   voice: DEFAULT_VOICE_CONFIG,
 })

@@ -1530,8 +1530,8 @@ test('独立文件助手校验路径、内容和授权，工作台不向原生 C
   assert.equal(readFileSync(file, 'utf8'), '最终版本')
 })
 
-test('查看可打扰状态时只依赖本机陪伴状态，通话、休息、聊天忙、只读与静音都不弹窗', () => {
-  const host = { catalog: { readOnly: false, active: ['work.notice'] }, modules: {} }
+test('查看可打扰状态时只依赖本机陪伴状态，通话、休息、聊天忙与静音都不弹窗', () => {
+  const host = { catalog: { active: ['work.notice'] }, modules: {} }
   const day = new Date(2026, 1, 1, 12).getTime()
   assert(petAvailable(host, day))
   assert(!petAvailable(host, new Date(2026, 1, 1, 2).getTime()))
@@ -1539,9 +1539,7 @@ test('查看可打扰状态时只依赖本机陪伴状态，通话、休息、�
     { chat: { isRunning: () => true } }, { voice: { isConversationActive: () => true } },
     { abs: { service: { inspect: () => ({ clockView: { rest: { resting: true } } }) } } },
   ]) assert(!petAvailable({ ...host, modules }, day))
-  host.catalog.readOnly = true
-  assert(!petAvailable(host, day))
-  host.catalog = { readOnly: false, active: [] }
+  host.catalog = { active: [] }
   assert(!petAvailable(host, day))
 })
 

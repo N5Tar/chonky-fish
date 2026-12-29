@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { spawn, spawnSync } from 'node:child_process'
@@ -8,22 +7,24 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { defaultDesktopHomeRoot } from '../../../shared/platform/desktop-home.js'
+import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
 import { DESKTOP, HOME_DIR, ROUTES } from '../../../../core/contracts/spec.js'
 import { startPageServer } from '../../page-server.js'
 import { openWorkspace } from '../store.js'
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'cf-private-work-')))
-const data = join(home, 'independent'), dsh = join(home, 'shared')
+const data = join(home, 'independent'), dsh = join(home, 'cli-home')
 const directory = join(data, DESKTOP.dataDir)
 const privateData = join(directory, DESKTOP.files.workDirectory)
 const folder = join(home, '客户 《访谈》 & 报告')
 const personal = join(data, HOME_DIR)
 const worker = fileURLToPath(new URL('../host.js', import.meta.url))
-const env = { SystemRoot: process.env.SystemRoot, USERPROFILE: home, TEMP: home, TMP: home, CHONKYFISH_WORK_PLUGINS: 'work.workspace,work.visual,work.inspector', HOME: home, TMPDIR: home, DSH_HOME: dsh, CHONKYFISH_DESKTOP_HOME: data, PATH: home }
+const env = { SystemRoot: process.env.SystemRoot, USERPROFILE: home, LOCALAPPDATA: join(home, 'Local'), TEMP: home, TMP: home, CHONKYFISH_WORK_PLUGINS: 'work.workspace,work.visual,work.inspector', HOME: home, TMPDIR: home, DSH_HOME: dsh, CHONKYFISH_DESKTOP_HOME: data, PATH: home }
 const draft = '仅工作窗口可见\n整理访谈提纲 🐳 <img onerror="alert(1)">'
 const snapshot = { type: 'snapshot', requestId: 'S' }
 const quiet = { warn() {}, info() {} }
-const first = () => startPageServer({ homeRoot: data, dshRunning: false, logger: quiet })
+const first = () => startPageServer({ homeRoot: data, logger: quiet })
 function control(s, id, enabled) {
   s.setEnabled({ id, enabled, revision: s.catalog.revision })
 }
@@ -71,6 +72,9 @@ function launch(plugins = env.CHONKYFISH_WORK_PLUGINS) {
 
 try {
   mkdirSync(folder)
+  const product = defaultDesktopHomeRoot({ env })
+  const protectedDirs = [personal, join(product, HOME_DIR), join(product, DESKTOP.dataDir), dsh, join(home, DESKTOP.files.dshHome)]
+  for (const dir of protectedDirs) mkdirSync(dir, { recursive: true })
   const notes = join(folder, '原始记录.md')
   writeFileSync(notes, '保留原始记录')
   const start = await first()
@@ -105,7 +109,8 @@ try {
     assert.equal(refreshed.revision, empty.revision)
     denied() // SQLite 单写
     inspectPrivateDirectory(privateData)
-    for (const path of [home, directory, personal, privateData, '.', notes]) {
+    assert.ok(existsSync(join(data, 'desktop', 'work', 'workspace.sqlite')))
+    for (const path of [home, directory, ...protectedDirs, privateData, '.', notes]) {
       const refused = await request('openProject', { path }, false)
       assert.ok(!refused.error.includes(home))
     }
@@ -151,7 +156,7 @@ try {
     await request('saveSessionDraft', { ...local, threadId: agy.threadId })
     await request('deleteThread', { threadId: agy.threadId })
     assert.deepEqual((await request('snapshot')).state.threads.map(item => item.id), [threadId])
-    for (const route of [DESKTOP.routes.chat, ROUTES.state, DESKTOP.routes.hostStatus, DESKTOP.routes.plugins, DESKTOP.routes.page]) {
+    for (const route of [DESKTOP.routes.chat, ROUTES.state, DESKTOP.routes.plugins, DESKTOP.routes.page]) {
       const text = await fetch('http://127.0.0.1:' + companion.port + route).then(r => r.text())
       for (const value of [threadId, projectId, folder, '整理访谈提纲']) assert.ok(!text.includes(value), route)
     }

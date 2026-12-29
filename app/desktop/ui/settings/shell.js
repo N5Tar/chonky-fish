@@ -48,19 +48,19 @@ const GROUP_DEFS = [
 
 const sections = [
   // 公共配置 (shared across both surfaces; each appears once)
-  ['general', 'shared', 'settings.section.general', '语言 language english 中文 鱼鱼提醒 工作通知 notifications 待我处理 结束 收尾 归档 清理 物理清理 保留 天数 到期 自动清理 settled archived retention cleanup purge days 防休眠 锁屏 睡眠 keep awake sleep idle'],
+  ['general', 'shared', 'settings.section.general', '语言 language english 中文 鱼鱼提醒 工作通知 notifications 待我处理 结束 防休眠 锁屏 睡眠 keep awake sleep idle'],
   ['appearance', 'shared', 'settings.section.appearance', '主题 theme appearance 皮肤 背景 壁纸 图片 深色 dark 浅色 light 系统 配色 透明度 玻璃 模糊 遮罩 材质 导入 导出'],
   ['providers', 'shared', 'settings.section.providers', '智能体提供方 providers Codex Antigravity agy Cursor Grok DSH DeepSeek CLI 登录 login 认证 账号 模型 model 环境变量 启动参数 运行环境 用量 配额 后台检查 CODEX_HOME API 密钥 连接 厂商 文本生成器 用途 版本控制 语音后处理 记忆整理 模型厂商 vendors purposes connections text generators'],
   ['storage', 'shared', 'settings.section.storage', '存储空间 磁盘 占用 storage disk usage space cache 缓存 清理 clean worktrees 模型 资料'],
   // 陪伴配置 (label follows current pet name safely)
-  ['companionFeatures', 'companion', 'settings.section.companionFeatures', '功能开关 主动搭话 proactive 事件引擎 event engine 日记 diary 技能 skills 感知 perception 记忆 memory 陪伴 companion 月月 鱼鱼'],
+  ['companionFeatures', 'companion', 'settings.section.companionFeatures', '功能开关 主动搭话 proactive 日记 diary 技能 skills 感知 perception 记忆 memory 陪伴 companion 月月 鱼鱼'],
   ['companionVoice', 'companion', 'settings.section.companionVoice', '语音 voice tts 音色 语速 阿里云 百炼 系统语音 试听 preview'],
   ['companionSchedule', 'companion', 'settings.section.companionSchedule', '日程 schedule 提醒 闹钟 定时 重复'],
   ['companionTransfer', 'companion', 'settings.section.companionTransfer', '导入 导出 迁移 migration transfer fishpack 备份 恢复 backup export import'],
   ['companionMcp', 'companion', 'settings.section.companionMcp', 'MCP 服务 servers 工具 tools 陪伴 companion 外部连接 HTTP stdio Google 导入 JSON'],
   ['companionCua', 'companion', 'settings.section.companionCua', '桌面操控 desktop control Cua cua-driver 陪伴 companion 辅助功能 录屏 无障碍 自动化'],
   // 工作台配置
-  ['chat', 'work', 'settings.section.chat', '聊天 chat 插话 steer 运行中 按键 Enter 发送 排队 queue 下一轮 工作台'],
+  ['chat', 'work', 'settings.section.chat', '聊天 chat 插话 steer 运行中 按键 Enter 发送 排队 queue 下一轮 工作台 收尾会话清理 归档 物理清理 保留天数 到期 自动清理 settled session cleanup archived session cleanup retention days automatic cleanup auto cleanup auto-cleanup purge'],
   ['agentRoles', 'work', 'settings.section.agentRoles', '子智能体 分工 agent roles coding ui review provider model effort 自动 跟随 记忆 固定'],
   ['monitor', 'work', 'settings.section.monitor', '监控 工具 技能 调用 次数 耗时 tools skills duration calls'],
   ['memories', 'work', 'settings.section.memories', '记忆 memories 工作台 会话 偏好 memory 长期记忆 查看记忆 记忆列表 saved memories'],

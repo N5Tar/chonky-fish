@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DESKTOP, ROUTES } from '../../../core/contracts/spec.js'
@@ -85,7 +85,7 @@ async function startMockOpenAiServer() {
 
 await test('config GET/PUT 支持修订号 CAS 校验', async () => {
   const home = mkdtempSync(join(tmpdir(), 'cf-desktop-config-'))
-  const server = await startPageServer({ homeRoot: home, dshRunning: false, sendTurn: async () => ({ text: '好' }) })
+  const server = await startPageServer({ homeRoot: home, sendTurn: async () => ({ text: '好' }) })
   try {
     const base = `http://127.0.0.1:${server.port}`
     const initialRes = await fetch(`${base}${ROUTES.config}`)
@@ -127,7 +127,7 @@ await test('config GET/PUT 支持修订号 CAS 校验', async () => {
 
 await test('hello GET 返回首次设置引导状态并支持保存草稿与提交', async () => {
   const home = mkdtempSync(join(tmpdir(), 'cf-desktop-hello-'))
-  const server = await startPageServer({ homeRoot: home, dshRunning: false, sendTurn: async () => ({ text: '好' }) })
+  const server = await startPageServer({ homeRoot: home, sendTurn: async () => ({ text: '好' }) })
   try {
     const base = `http://127.0.0.1:${server.port}`
     const res = await fetch(`${base}${ROUTES.hello}`)
@@ -176,7 +176,7 @@ await test('hello GET 返回首次设置引导状态并支持保存草稿与提�
 
 await test('voice capabilities / settings / preview catalog / assets / bundle 路由可用', async () => {
   const home = mkdtempSync(join(tmpdir(), 'cf-desktop-voice-'))
-  const server = await startPageServer({ homeRoot: home, dshRunning: false, sendTurn: async () => ({ text: '好' }) })
+  const server = await startPageServer({ homeRoot: home, sendTurn: async () => ({ text: '好' }) })
   try {
     const base = `http://127.0.0.1:${server.port}`
     const capsRes = await fetch(`${base}${ROUTES.voiceCapabilities}`)
@@ -299,61 +299,10 @@ await test('voice capabilities / settings / preview catalog / assets / bundle �
   }
 })
 
-await test('只读模式下 config/hello/voice 仅可读且不安装 tasks', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'cf-desktop-ro-'))
-  const seed = await startPageServer({ homeRoot: home, dshRunning: false, sendTurn: async () => ({ text: '好' }) })
-  await seed.close()
-  for (const suffix of ['', '-wal', '-shm']) {
-    rmSync(join(home, 'chonkyfish', `tasks.db${suffix}`), { force: true })
-  }
-
-  const ro = await startPageServer({ homeRoot: home, dshRunning: true, sendTurn: async () => ({ text: '好' }) })
-  try {
-    const base = `http://127.0.0.1:${ro.port}`
-    assert.equal(ro.hostMode.readOnly, true)
-
-    const cfgGet = await fetch(`${base}${ROUTES.config}`)
-    assert.equal(cfgGet.status, 200)
-    assert.equal((await cfgGet.json()).readOnly, true)
-    const cfgPut = await fetch(`${base}${ROUTES.config}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ proactive: { enabled: false } }),
-    })
-    assert.equal(cfgPut.status, 409)
-
-    const helloGet = await fetch(`${base}${ROUTES.hello}`)
-    assert.equal(helloGet.status, 200)
-    assert.equal((await helloGet.json()).ok, true)
-    const helloPost = await fetch(`${base}${ROUTES.hello}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'skip-dingtalk', expectedRevision: 0 }),
-    })
-    assert.equal(helloPost.status, 409)
-
-    const voiceCaps = await fetch(`${base}${ROUTES.voiceCapabilities}`)
-    assert.equal(voiceCaps.status, 200)
-    assert.equal((await voiceCaps.json()).readOnly, true)
-    const voiceSettingsPut = await fetch(`${base}${ROUTES.voiceSettings}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ tts: { providerId: 'windows-system-speech' } }),
-    })
-    assert.equal(voiceSettingsPut.status, 409)
-
-    assert.equal(ro.runtime.tools.has('fish_task_start'), false)
-    assert.equal(existsSync(join(home, 'chonkyfish', 'tasks.db')), false)
-  } finally {
-    await ro.close()
-    rmSync(home, { recursive: true, force: true })
-  }
-})
-
 await test('fish_task_start 用假模型在独立后台循环跑完并用 runtime.deliver 投回旁白', async () => {
   const home = mkdtempSync(join(tmpdir(), 'cf-desktop-tasks-'))
   const mockApi = await startMockOpenAiServer()
-  const server = await startPageServer({ homeRoot: home, dshRunning: false })
+  const server = await startPageServer({ homeRoot: home })
   try {
     const base = `http://127.0.0.1:${server.port}`
     server.runtime.tools.register({
@@ -408,6 +357,7 @@ await test('fish_task_start 用假模型在独立后台循环跑完并用 runtim
     const listOut = JSON.parse(await server.runtime.tools.execute('fish_task_list', {}))
     assert.equal(listOut.ok, true)
     assert.equal(listOut.tasks.length, 1)
+    assert.equal(listOut.tasks[0].adapter, 'desktop-loop')
     assert.equal(listOut.tasks[0].status, 'completed')
     assert.equal(listOut.tasks[0].result.text, '后台拿到：小鱼干')
   } finally {
@@ -451,7 +401,7 @@ await test('主会话忙碌时后台任务旁白排队并在 turn/end 后投递'
   })
   await new Promise(resolve => busyMockApi.listen(0, '127.0.0.1', resolve))
   const mockUrl = `http://127.0.0.1:${busyMockApi.address().port}`
-  const server = await startPageServer({ homeRoot: home, dshRunning: false })
+  const server = await startPageServer({ homeRoot: home })
   try {
     const base = `http://127.0.0.1:${server.port}`
     await fetch(`${base}${ROUTES.models}`, {

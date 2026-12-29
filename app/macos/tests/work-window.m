@@ -593,7 +593,6 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK([worker.environment[@"CHONKYFISH_WORK_BROWSER"] hasSuffix:@"/" CHONKYFISH_WORK_BROWSER_TOOL]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_VISUAL"] hasSuffix:@"/" CHONKYFISH_WORK_VISUAL_TOOL]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_ISSUE"] hasSuffix:@"/" CHONKYFISH_WORK_ISSUE_TOOL]);
-    CHECK(!worker.environment[@"CHONKYFISH_WORK_MUTE"] && !companion.isCompanionReadOnly);
     CHECK([script(work,@"const receive=window.receiveWork;window.receiveWork=r=>{if(r.requestId==='integration')window.sample=r;else receive(r)};true") boolValue]);
 
     NSDictionary *response = request(work,@{@"type":@"openProject", @"path":project.path});
@@ -972,16 +971,15 @@ static int runWorktreeBridge(WKWebView *web) {
     return 0;
 }
 
-static int runBridge(BOOL muted) {
+static int runBridge(void) {
     PetHostProcess *companion = PetHostProcess.shared;
-    CHECK(companion.ensureRunningPort && companion.isCompanionReadOnly == muted);
+    CHECK(companion.ensureRunningPort);
     CurrentWork = [TestController new];
     [CurrentWork show];
     WKWebView *web = CurrentWork.web;
     CHECK(waitUntil(^BOOL {return web.URL && !web.loading;}, 5));
     CHECK([snapshot(web, @"initial")[@"ok"] boolValue]);
     NSTask *worker = [CurrentWork.host valueForKey:@"task"];
-    CHECK([worker.environment[@"CHONKYFISH_WORK_MUTE"] boolValue] == muted);
     CHECK(!worker.environment[@"FIXTURE_MODE"] && !worker.environment[@"COMPANION_TEST_ONLY"]);
     CHECK([worker.environment[@"CHONKYFISH_WORK_PLUGINS"] isEqual:@"work.workspace,work.memories,work.visual,work.inspector,work.files,work.browser,work.browser.automation,work.background,work.usage,work.codex,work.agy,work.dsh,work.grok,work.cursor,work.notice,work.attachments,work.dictation,work.details,work.terminal,work.issues"]);
 
@@ -989,15 +987,6 @@ static int runBridge(BOOL muted) {
     __block WorkNoticeKind received;
     SetWorkNoticeHandler(^(WorkNoticeKind kind) { received = kind; count++; });
     NSDictionary *enable = @{@"type":@"setNotice", @"level":@"all"};
-    if (muted) {
-        CHECK([request(web,enable)[@"ok"] isEqual:@NO]);
-        CurrentWork.noticeLevel = @"all"; // Even a stale preference must not bypass DSH read-only.
-        testWindowKey = NO;
-        snapshot(web, @"notice.completed");
-        CHECK(!waitUntil(^BOOL {return count > 0;}, .15));
-        NSLog(@"PASS shared DSH mode mutes work host and native notices");
-        return 0;
-    }
     NSString *input = NSUUID.UUID.UUIDString;
     NSDictionary *start = @{@"type":@"startTurn", @"threadId":@"codex", @"inputId":input, @"draft":@"private input"};
     NSDictionary *answer = @{@"type":@"answer", @"threadId":@"codex", @"turnId":@"turn", @"approvalId":@"approval", @"optionId":@"allow"};
@@ -1289,7 +1278,7 @@ static int runRestore(void) {
     CHECK([script(CurrentWork.web, @"window.__ovReplies.every(r=>r.ok===false && r.error==='请在工作台前台操作。')") boolValue]);
     script(CurrentWork.web, @"window.webkit.messageHandlers.work.postMessage({type:'openCompanion'});window.receiveWork=window.__ovOrigReceive;true");
     CHECK(CurrentWork.isOverlayVisible && HomeWindow.contentView == CompanionWeb);
-    // Voice preview UI exists and respects bridge/readOnly; invalid synthesis/migration actions fail closed.
+    // Voice preview UI exists and respects plugin grants; invalid synthesis/migration actions fail closed.
     BOOL hasCompanionVoice = [script(CurrentWork.web, @"document.querySelector('[data-panel=companionVoice]')?.dataset.available==='true'") boolValue];
     if (hasCompanionVoice) {
         CHECK([script(CurrentWork.web, @"document.querySelector('[data-setting=companionVoice]').click();true") boolValue]);
@@ -1614,7 +1603,6 @@ static int runMemories(void) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
-        BOOL muted = strcmp(argv[1],"muted") == 0;
         int result;
         if (strcmp(argv[1],"restore") == 0) result = runRestore();
         else if (strcmp(argv[1],"chat") == 0) result = runChatRestore();
@@ -1623,7 +1611,7 @@ int main(int argc, const char *argv[]) {
         else if (strcmp(argv[1],"files") == 0) result = runPanelPlugins(YES, NO);
         else if (strcmp(argv[1],"manual") == 0) result = runPanelPlugins(NO, YES);
         else if (strcmp(argv[1],"none") == 0) result = runPanelPlugins(NO, NO);
-        else if (muted || strcmp(argv[1],"bridge") == 0) result = runBridge(muted);
+        else if (strcmp(argv[1],"bridge") == 0) result = runBridge();
         else result = run(strcmp(argv[1],"enabled") == 0,[NSURL fileURLWithPath:@(argv[2]) isDirectory:YES]);
         [NSUserDefaults.standardUserDefaults synchronize];
         PetClosePages();

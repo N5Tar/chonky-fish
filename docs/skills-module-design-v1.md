@@ -16,7 +16,7 @@
   → 下次使用改进后的技能
 ```
 
-本版不引入授权状态、审批队列、逐次确认、发布额度配置或授权管理页面。按最新要求，整个插件的私有 HTTP token 和工具 preset／会话访问门禁已移除；`skills.enabled` 仅保留模块总开关。DSH 宿主认证、外部服务连接凭证与社交消息目标绑定保留。能访问 DSH 服务地址的客户端可以读取或修改插件数据。
+桌面插件授权与模块 `skills.enabled` 开关分别生效。外部服务凭证和社交消息目标绑定保持独立。技能接口仅供本机使用，禁止暴露到公网。
 
 技能内容不是系统指令，也不改变运行环境原有规则。没有配置的网址、源码或发布环境要如实说明，不能把「不用授权状态」理解成「缺少环境时也能发布」。
 
@@ -96,7 +96,7 @@
 
 实现组织：
 
-- [模块装配](<../app/dsh/adapters/skills/index.js>)：模块启停、全局工具注册与卸载清理，不检查调用会话身份。
+- [技能适配器](../app/shared/adapters/skills/index.js)由[桌面模块](../app/desktop/modules/services.js)装配。
 - [模型工具](<../core/modules/skills/tools.js>)：参数与结构化输出。
 - [技能核心](<../core/modules/skills/core.js>)：目录、读取、记录、修订、回退与持久化。
 - 技能目录：扫描 `<skills>/` 下已创建的 JSON 文件。
@@ -105,7 +105,7 @@
 拟运行位置（不在源码目录写运行数据）：
 
 ```text
-$DSH_HOME/chonkyfish/skills/
+<产品根>/companion/skills/
   <skillId>.json
 ```
 

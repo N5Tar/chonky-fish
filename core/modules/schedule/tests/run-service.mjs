@@ -41,7 +41,7 @@ function assertLosslessJson(value, label) {
 }
 
 {
-  // once/daily 的 tool 返回不得含 undefined（DSH：value is not lossless JSON）
+  // once/daily 的 tool 返回不得含 undefined（工具输出必须可无损序列化）
   const once = await service.create({
     title: '临时',
     prompt: 'once',

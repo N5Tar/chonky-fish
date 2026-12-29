@@ -184,7 +184,6 @@ html[data-fish] .companion-preferences {
   color: var(--cf-ink-secondary); font: 500 13px var(--cf-font); margin-top:auto;
 }
 html[data-fish] .companion-preferences:hover { background: var(--cf-surface-subtle); }
-html[data-fish] .companion-preferences + .cf-sidebar-foot { margin-top:0; }
 html[data-fish] .desktop-right .companion-preferences { margin-top:0; padding:5px; font-size:0; gap:0; }
 html[data-fish] .rail-bottom .companion-preferences {
   width: 32px; height: 32px; padding: 0; gap: 0; font-size: 0; line-height: 0;

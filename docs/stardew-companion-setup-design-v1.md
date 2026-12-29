@@ -1,5 +1,7 @@
 # 星露谷陪玩环境检测、安装与 MCP 生命周期设计 V1
 
+> **历史记录**　本文涉及已退役的侧栏插件，原有宿主路径、命令和验收记录仅供追溯。当前桌面实现见[模块对照](feature-module-inventory.md)。
+
 - 日期：2026-11-16
 - 状态：**DRAFT / 待评审，未实施**。
 - 目标：用户无需手工编辑 profile，即可在大肥鱼设置页检测并准备星露谷陪玩环境；环境就绪后，大肥鱼可通过专用工具启动陪玩 MCP 服务。
@@ -19,9 +21,9 @@
 | MCP 客户端具备连接、工具同步和重连生命周期 | 具体实现由 DSH 所有；大肥鱼不应另写一套重连器 |
 | 本地 DSH 文档描述 stdio 协商可能先启动临时探测进程 | MCP 入口不能因进程启动而自动安装组件、启动游戏或加入农场；必须核对目标 DSH 版本的实际行为 |
 | 当前陪玩使用 `stardew` 与 `stardew2` 两个别名 | 前者读取主人主机，后者控制 AI 客户端；bridge 与动作目录必须隔离 |
-| 大肥鱼目前按已注册工具发现后台任务协议 | [任务协议适配](../app/dsh/adapters/tasks/protocols.js)；不是依赖安装器或 MCP 服务管理器 |
-| 当前设置页只有资料迁移能力，没有星露谷环境管理 | [设置页实现](../app/dsh/ui/settings/panel.js) |
-| 原生陪玩会话禁止任意 shell、文件写入、桌面输入等绕行能力 | [陪玩执行门禁](../app/dsh/adapters/tasks/companion-policy.js)；新增管理工具必须显式接入边界 |
+| 大肥鱼目前按已注册工具发现后台任务协议 | 任务协议适配；不是依赖安装器或 MCP 服务管理器 |
+| 当前设置页只有资料迁移能力，没有星露谷环境管理 | 设置页实现 |
+| 原生陪玩会话禁止任意 shell、文件写入、桌面输入等绕行能力 | 陪玩执行门禁；新增管理工具必须显式接入边界 |
 | 游戏侧已有真实 LAN、独立玩家与输入隔离验收记录 | [原生陪玩说明](stardew-native-companion-2026-11-15.md)；属于特定版本与场景的记录，不能外推成所有版本均支持 |
 
 本次未定位到对应 Stardew MCP 服务端和 Mod 的完整源码、发布清单及安装包。因此不能认定已有 dependency/doctor 工具，也不能猜测必须安装 Python、Node、.NET SDK 或某个额外 Mod。实际运行依赖须由对应发布物确认；构建依赖不能直接当成玩家依赖。
@@ -295,7 +297,7 @@ MCP 启动成功的最低证据是握手完成且必需工具发现完成。仅�
 - [原生星露谷陪玩配置与验收](stardew-native-companion-2026-11-15.md)
 - [后台任务与通话集成说明](voice-call-implementation-guide.md)
 - [资源管理](../app/shared/resources/index.js)
-- [原生陪玩能力门禁](../app/dsh/adapters/tasks/companion-policy.js)
+- 原生陪玩能力门禁
 - DSH 源码：`packages/mcp/mcp-client/src/index.ts`、`src/transport.ts`、`README.zh.md`；`packages/boot/app-boot/README.zh.md`。这些文件位于独立 DSH 仓库，不属于本插件发布内容。
 - [SMAPI 官方发布与兼容说明](https://smapi.io/)：安装时以已验证兼容清单为准，不将页面上的最新版本直接固化为本方案要求。
 

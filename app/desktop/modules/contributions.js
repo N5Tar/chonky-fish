@@ -20,7 +20,6 @@ const routes = {
   'companion.skills': ['skills', 'skillsPage'],
   'companion.diary': ['diary'],
   'companion.abs': ['abs', 'absActivities'],
-  'companion.events': ['events'],
   'companion.perception': ['perception'],
   'companion.social': ['social'],
   'companion.voice': ['voiceBundle', 'voiceCapabilities', 'voiceSettings', 'voiceSources', 'voicePreview', 'voiceAudio',

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -94,12 +94,12 @@ test('PR 绑定合并基点和 HEAD，捕获测试失败及检查中工作区变
   assert.match(check(1, 'pr'), /未提交/)
 })
 
-test('只改说明文档不运行行为套件，生成物检查失败不改写 client.js', t => {
-  const { put, check, cwd } = fixture(t)
+test('说明文档免行为测试，变更共享音频无需额外构建入口', t => {
+  const { put, check } = fixture(t)
   put('README.md', '标题\n=======\n')
   assert.doesNotMatch(check(0, 'changed'), /ran test:/)
-  put('client.js', 'unchanged')
-  put('app/dsh/build.mjs', "if (process.argv.includes('--check')) process.exit(1)\n")
-  assert.match(check(1, 'changed'), /--check 失败/)
-  assert.equal(readFileSync(join(cwd, 'client.js'), 'utf8'), 'unchanged')
+  put('app/shared/audio/web/capture.js', 'export const sampleRate = 16000\n')
+  const output = check(0, 'changed')
+  assert.match(output, /ran test:voice/)
+  assert.doesNotMatch(output, /build\.mjs|npm run build/)
 })

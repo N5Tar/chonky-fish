@@ -6,12 +6,10 @@
 
 ## 一、回归原则与环境边界
 
-1. **绝不污染真实数据**：所有自动化测试必须使用临时目录（`mkdtempSync(join(tmpdir(), ...))`）和本地假 HTTP/SSE 服务；严禁在测试中修改 `~/.dsh/chonkyfish/` 或 `~/.chonkyfish/`。
+1. 自动化测试使用临时目录和本地模拟服务，隔离 `HOME`、`CHONKYFISH_DESKTOP_HOME`、`TMPDIR` 和外部 CLI 环境。Windows 同步隔离 `USERPROFILE`、`LOCALAPPDATA`、`TMP`、`TEMP`。禁止读写真实资料、凭证和备份。
 2. **先单测、再联调、后实机**（遵循 `AGENTS.md`）：
-   - 单测只证明逻辑和本地契约通过，**不能替代**真实 DSH 插件重载或 macOS 桌宠窗口实机验收。
-   - 改动 DSH Client UI（`app/dsh/ui/**` 或 `app/dsh/build.mjs`）后，必须执行 `npm run build` 重新生成 `client.js`。
-   - 改动 DSH Host / 核心模块后，必须重启 DeepSeek Harness；改动桌面端或 macOS 原生壳后，必须重启 `ChonkyFishPet.app`（改动 `.m` 原生源码时需先 `node app/macos/build.mjs`）。
-3. **单宿主互斥必测**：共用 `~/.dsh/chonkyfish/` 目录时，若 DSH 正在运行，桌面端必须进入只读观察模式且禁止一切写入。
+   - 单测、构建、原生窗口和真实服务分别记录。真实设备、登录和云端调用需独立验收。
+3. 同一资料根禁止重复启动。外部 CLI 是否安装或运行不改变陪伴写入权限。验证 `companion/state.json` 与 `desktop/work/workspace.sqlite` 相对产品根的位置，保留受保护目录和 Windows 别名检查。无项目会话的正向用例要求临时资料目录及其祖先没有 Git 元数据。
 
 ---
 
@@ -38,9 +36,8 @@ npm run check:pr -- --base origin/main
 
 - `--plan` 仅预览选测。PR 预览只取已提交的差异。实际 PR 检查要求存在提交差异，不允许指定部分文件。请先确认本地基准引用已更新，命令不会联网刷新 Git。
 - 新增测试入口（`tests/**/run-*.mjs`、`run.mjs`、`*.test.mjs` 等）需在 npm 脚本或 Windows 套件中显式列出路径。检查也会拦截常见本机凭证文件名、冲突标记和 Git 报告的空白错误。文件名检查无法识别源码中的所有密钥。
-- 修改 DSH 客户端输入时会运行 `node app/dsh/build.mjs --check`，只读比对构建结果。发生漂移时运行 `npm run build` 并复核 `client.js`。
 - [选测规则](../scripts/quality/algorithms/select-tests.mjs) 会去重组合套件。普通文档免业务测试。修改质量工具或配置会复查全仓源码。命令遇到阻断项返回非零，原生窗口、真实宿主和外部服务仍需单独验收。
-- [历史未定义引用](../scripts/quality/known-undefined.json) 按文件、变量和原语句逐条匹配，保留提示。用 `npm run lint -- --strict` 将它们也视为失败。修复后同步移除对应记录。用 `npm run test:quality` 验证规则和命令行为。
+- `npm run test:quality` 验证选测、lint 和检查入口。`npm run test:platform` 检查平台边界、业务代码与测试和打包入口的独立性。
 
 ### 可选的 pre-commit
 
@@ -52,15 +49,15 @@ npm run check:pr -- --base origin/main
 
 | 改动区域 | 必跑命令 | 说明 |
 | --- | --- | --- |
-| 桌面端全部模块（对话 / 工具 / ABS / 主动 / 日程 / 页面） | `npm run test:desktop` | 覆盖 `run-pi-host`、`run-runtime`、`run-tools`、`run-abs-proactive`、`run-memory-events`、`run-settings-voice-tasks`、`run-pages`、`run-page`（含前端挂载检查） |
+| 桌面端全部模块（对话 / 工具 / ABS / 主动 / 日程 / 页面） | `npm run test:desktop` | 覆盖 `run-pi-host`、`run-runtime`、`run-tools`、`run-abs-proactive`、`run-memory`、`run-settings-voice-tasks`、`run-pages`、`run-page`（含前端挂载检查） |
 | 模型厂商 / 外部 MCP / Google OAuth | `npm run test:connections` | 校验流式解析、模型目录拉取、密钥脱敏保留、MCP JSON-RPC 与 OAuth PKCE |
 | 路径 / 路由 / 配置常量 (`core/contracts/spec.js`) | `npm run test:resources` | 校验资源规格投影与配置消毒 |
 | 内部日程 (`core/modules/schedule` / `adapters/schedule`) | `npm run test:schedule` | `next-fire`、退避算法、服务持久化、定时器投递 |
 | 日记 (`core/modules/diary`) | `npm run test:diary` | 每日 Markdown 读写与字数上限 |
-| 主动消息 (`core/modules/proactive`) | `npm run test:proactive` | Revisit 规划 + 活跃会话投递与未读计数边界 |
-| ABS 行为引擎 (`core/modules/abs`) | `npm run test:abs` | 休息/时钟/免疫曲线/行动选择/活动库/HTTP/Client 全套 |
-| 事件引擎 / 记忆 / 技能 / 感知 / 社交 / 迁移 | `npm run test:event-engine:all` / `test:memory` / `test:skills` / `test:perception` / `test:social` / `test:migration` | 按改动模块对应执行 |
-| 语音 / 后台任务 / 首次设置 / 人格 / 头像 | `npm run test:voice` / `test:tasks` / `test:hello` / `test:persona` / `test:avatar` | 注：`test:hello` 与 `test:voice` 各有 1 个 DSH 仓内既有基线失败项，见第六节 |
+| 主动消息 (`core/modules/proactive`) | `npm run test:proactive` | 免打扰时段 + 活跃会话投递与未读计数边界 |
+| ABS 行为引擎 (`core/modules/abs`) | `npm run test:abs` | 休息/时钟/免疫曲线/行动选择/活动库与 HTTP 接口 |
+| 记忆 / 技能 / 感知 / 社交 / 迁移 | `npm run test:memory` / `test:skills` / `test:perception` / `test:social` / `test:migration` | 按改动模块对应执行 |
+| 语音 / 后台任务 / 首次设置 / 人格 / 头像 | `npm run test:voice` / `test:tasks` / `test:hello` / `test:persona` / `test:avatar` | 桌面语音另见 `npm run test:desktop:voice` |
 | 跨多模块重大改动 | `npm test && npm run test:desktop` | 全量回归（耗时较长，按需执行） |
 
 ---
@@ -72,7 +69,7 @@ npm run check:pr -- --base origin/main
 ### 1. 模型接入、外部 MCP 与基础设施（`INF-01` ~ `INF-06`）
 
 - **自动化**：`npm run test:connections && npm run test:resources && npm run test:platform`
-- **实机回归（桌面端 & DSH）**：
+- **实机回归（桌面端）**：
   1. 打开「模型厂商」页：选中 DeepSeek 卡片，按 `⌘V` 粘贴真实 `sk-...` 密钥，确认实时出现「已输入新密钥 …（N 位）」指纹提示，点「隐藏/显示」核对无误。
   2. 点击「拉取模型」能拉出可用模型列表；点「保存配置」后再点「试一句」，返回成功回复且无卡片横向溢出。
   3. 修改「API 根地址」或切换模型名且密钥框留空保存时，仍沿用已保存密钥。
@@ -113,12 +110,12 @@ npm run check:pr -- --base origin/main
   2. 发送唤醒动作（`wake`）触发一次社交/探索行动：若当前未在忙碌对话，鱼鱼在悄悄话回复且动作记录落地；确认内部行动提示未冒充主人气泡。
   3. 触发 `POST /chonkyfish/proactive` 主动搭话：悄悄话页聚焦时未读不自增；离开主聊天或后台聚焦变化符合预期；无活跃会话时返回拒绝。
 
-### 6. 技能、事件引擎与记忆（`MOD-07`、`MOD-08`、`MOD-09`）
+### 6. 技能与记忆（`MOD-07`、`MOD-09`）
 
-- **自动化**：`npm run test:skills && npm run test:event-engine:all && npm run test:memory && node app/desktop/tests/run-memory-events.mjs`
+- **自动化**：`npm run test:skills && npm run test:memory && node app/desktop/tests/run-memory.mjs`
 - **实机回归**：
-  1. 打开「技能」独立页（`/desktop/skills`），能查看含 `memory` 在内的技能列表、正文与历史版本，并测试导出/导入 JSON。
-  2. 进行几轮包含生活事件的对话并等待提取周期后，打开「感知」页（`/page?view=sense`），能看到新抽取的事件记忆。
+  1. 打开「技能」独立页（`/desktop/skills`），能查看已创建的技能列表、正文与历史版本，并测试导出/导入 JSON。
+  2. 在隔离资料根中验证长期记忆的写入与跨会话读取，确认本机感知开关独立可用。
 
 ### 7. 社交、桌面活动感知与后台任务（`MOD-10`、`MOD-11`、`MOD-15`）
 
@@ -129,40 +126,24 @@ npm run check:pr -- --base origin/main
 
 ### 8. 设置、迁移导入导出与语音（`MOD-12`、`MOD-13`）
 
-- **自动化**：`npm run test:migration && npm run test:voice`（排除既有基线问题）、`node app/desktop/tests/run-pages.mjs`、`node app/desktop/tests/run-settings-voice-tasks.mjs`
+- **自动化**：`npm run test:migration && npm run test:voice`、`node app/desktop/tests/run-pages.mjs`、`node app/desktop/tests/run-settings-voice-tasks.mjs`
 - **实机回归**：
   1. 打开「设置」独立页（`/desktop/settings`）：
      - 通用开关可切换并持久化。
      - 语音 Tab 可保存配置；如配置了阿里云 `aliyun-qwen-tts`，试听按钮可发声。
      - 导入导出 Tab 可导出 `.fishpack` 并可校验/取消导入。
 
-### 9. macOS 桌宠壳与双宿主互斥（`MOD-17`、数据隔离）
+### 9. 桌宠原生壳与桌面单实例（`MOD-17`、数据隔离）
 
-- **自动化**：`npm run test:avatar`、`node app/desktop/tests/run-page.mjs`
+- **自动化**　`npm run test:avatar`、`node app/desktop/tests/run-plugins.mjs`、`node app/desktop/tests/run-page.mjs`、`npm run test:parity`
 - **实机回归**：
   1. 桌面悬浮立绘拖拽、点击打开主页、菜单栏「显示大肥鱼 / 退出」与头像动画切换流畅。
-  2. **共用 DSH 只读验证**：在 DSH 打开时启动桌面宠，主页徽章显示「共用 DSH · 只读观察」，状态/ABS/设置/日程/技能页均可看不可改（写接口返回 409）。关闭 DSH 后重启桌宠，恢复「共用 DSH · 桌面托管」。
+  2. 在隔离根启动桌面宿主，确认已授权功能可用、第二个实例被拒绝、过期状态保存返回 409。关闭插件后确认功能停用且资料保留。
 
 ---
 
-## 四、DSH 仓内既有基线差异说明
+## 四、构建和原生回归
 
-以下两项为本仓库在接入桌面版之前即存在的既有基线失败，回归判断时需知悉：
-
-1. `app/dsh/ui/hello/tests/run-gate.mjs`（`npm run test:hello` 最后一步）：`app/dsh/build.mjs` 当前已注册 10 个面板，该旧测试断言数量为 8。
-2. `app/dsh/client/voice/tests/run-client-startup.mjs`（`npm run test:voice` 中途项）：在 Node 环境加载 `client.js` 报 `ReferenceError: setInterval is not defined`。
-
----
-
-## 五、标准发版前一键执行命令
-
-```bash
-# 1. 如改过 DSH UI：重新构建 client.js
-npm run build
-
-# 2. 桌面版 + 连接 + 核心基础回归
-npm run test:desktop && npm run test:connections && npm run test:resources && npm run test:schedule && npm run test:diary && npm run test:proactive && npm run test:abs
-
-# 3. 仅改过 app/macos/Sources 时：重新编译安装桌面端
-node app/macos/build.mjs && rm -rf "$HOME/Applications/ChonkyFishPet.app" && cp -R app/macos/.build/ChonkyFishPet.app "$HOME/Applications/ChonkyFishPet.app"
-```
+- macOS 上使用 `npm run build:macos`。已登录图形会话可单独运行 `node app/macos/tests/run-plugin-window.mjs` 和 `node app/macos/tests/run-work-window.mjs` 验证 WKWebView 桥及插件启停。
+- `node app/windows/tests/run-settings-packaging.mjs` 在临时目录暂存 Windows 资源并探测宿主。`npm run test:parity` 核对两端清单和工作页。这两项无法代替 Windows 原生打包验收。
+- Windows x64 上使用 `npm run build:windows`、`npm run test:windows`，发布包另见 [Windows 构建与验收](../app/windows/README.md)。

@@ -1,28 +1,25 @@
-/**
- * 桌面端嵌入式视图页（/page?view=chat|wallet|settings|sense|diary|social）：
- * - chat 视图使用共享会话模块与独立 companionBundle（单列极简桌面聊天，不加载旧 DSH original.html / runtime.js）。
- * - 其余视图沿用原 DSH 模板与 runtime.js 装配。
- */
-import { DESKTOP, ROUTES } from '../../core/contracts/spec.js'
+/** 聊天页由 companionBundle 驱动，其余独立页使用桌面 sections 脚本。 */
+import { readFileSync } from 'node:fs'
+import { DEFAULT_PANEL_PROMPT, DESKTOP, PERSONAL_PROFILE_OVERVIEW_FILE, ROUTES, STORAGE_KEYS } from '../../core/contracts/spec.js'
 import { activeMenus, hostI18n, hostLocale, isPluginActive, isViewActive } from './nav.js'
-import { safeJsonScript } from './pages/page-shell.js'
-import { desktopUiHeadTags, renderDesktopDocument, renderDesktopSidebar, renderDesktopToolbar } from './ui/shell.js'
+import { escapeHtml, safeJsonScript } from './pages/page-shell.js'
+import { desktopUiHeadTags, renderDesktopDocument, renderDesktopWindow } from './ui/shell.js'
+import { sectionHtml } from './ui/sections/page.js'
 
-function companionChatPageHtml({ bridge, notice, hostMode, resources, readOnly, voice, models, reportSession, viewTitle }) {
-  const { t } = hostI18n(hostMode)
-  const resolvedLocale = hostLocale(hostMode)
-  const showWallet = isViewActive(hostMode, 'wallet')
+function companionChatPageHtml({ bridge, notice, hostContext, avatarSrc, voice, models, reportSession, viewTitle }) {
+  const { t } = hostI18n(hostContext)
+  const resolvedLocale = hostLocale(hostContext)
+  const showWallet = isViewActive(hostContext, 'wallet')
   const config = {
     view: 'chat',
-    locale: hostMode?.localeState?.().locale || resolvedLocale,
+    locale: hostContext?.localeState?.().locale || resolvedLocale,
     resolvedLocale,
-    readOnly,
     voiceEnabled: voice,
     modelsEnabled: models,
     reportSession,
     sessionId: DESKTOP.sessionId,
     assets: {
-      avatar: resources?.assets?.avatar || '',
+      avatar: avatarSrc || '',
     },
     routes: {
       chat: DESKTOP.routes.chat,
@@ -42,9 +39,9 @@ function companionChatPageHtml({ bridge, notice, hostMode, resources, readOnly, 
   }
   const toolbarControls = [
     showWallet
-      ? `<button type="button" class="cf-companion-feed-tool" id="feed-button" title="${t('companion.pet.feedTitle')}" aria-label="${t('companion.pet.feedTitle')}"${readOnly ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16a8 8 0 0 1-16 0ZM8 8.5c0-1.5 1-2.5 2-2.5m4 2.5c0-1.5 1-2.5 2-2.5"/></svg><span id="top-balance">128</span></button>`
+      ? `<button type="button" class="cf-companion-feed-tool" id="feed-button" title="${t('companion.pet.feedTitle')}" aria-label="${t('companion.pet.feedTitle')}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16a8 8 0 0 1-16 0ZM8 8.5c0-1.5 1-2.5 2-2.5m4 2.5c0-1.5 1-2.5 2-2.5"/></svg><span id="top-balance">128</span></button>`
       : '',
-    `<button type="button" class="tool-icon" id="restart-button" title="${t('companion.chat.newChat')}" aria-label="${t('companion.chat.newChat')}"${readOnly ? ' disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M17 4a2 2 0 0 1 3 3l-8 8-4 1 1-4Z"/></svg></button>`,
+    `<button type="button" class="tool-icon" id="restart-button" title="${t('companion.chat.newChat')}" aria-label="${t('companion.chat.newChat')}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7M17 4a2 2 0 0 1 3 3l-8 8-4 1 1-4Z"/></svg></button>`,
   ].filter(Boolean).join('')
   const chips = [
     t('companion.chip.howAreYou'),
@@ -84,37 +81,39 @@ ${voice ? `<script src="${DESKTOP.routes.voiceBundle}"></script>` : ''}
     activeId: 'chat',
     title: viewTitle,
     notice,
-    hostMode,
+    hostContext,
     rightExtra: toolbarControls,
     bodyHtml,
     tailHtml,
   }).replace('<body class="cf-app-body">', '<body class="cf-app-body cf-companion-body">')
 }
 
-export function embeddedPageHtml({ view, stateBridge, notice, hostMode = null, resources, templateHtml }) {
-  const chat = view === 'chat' && isViewActive(hostMode, 'chat')
-  const readOnly = Boolean(hostMode?.readOnly || stateBridge?.hostMode?.readOnly)
-  const voice = chat && isPluginActive(hostMode, 'companion.voice')
-  const models = chat && isViewActive(hostMode, 'models')
-  const reportSession = !readOnly && isPluginActive(hostMode, 'companion.proactive')
-  const routes = {}
-  for (const [key, target] of [['events', 'sense'], ['diary', 'diary'], ['social', 'social']]) {
-    if (isViewActive(hostMode, target)) routes[key] = stateBridge?.routes?.[key] || ROUTES[key]
+export function embeddedPageHtml({ view, stateBridge, notice, hostContext = null, avatarSrc }) {
+  if (!isViewActive(hostContext, view)) throw new Error('Inactive desktop view')
+  const reportSession = isPluginActive(hostContext, 'companion.proactive')
+  const hasState = stateBridge && isPluginActive(hostContext, 'companion.state')
+  const viewTitle = activeMenus(hostContext).find(item => item[0] === view)?.[1] || ''
+  if (view === 'chat') {
+    const voice = isPluginActive(hostContext, 'companion.voice')
+    const models = isViewActive(hostContext, 'models')
+    const bridge = hasState ? {
+      endpoint: stateBridge.endpoint,
+      sessionEndpoint: reportSession ? stateBridge.sessionEndpoint : undefined,
+    } : null
+    return companionChatPageHtml({ bridge, notice, hostContext, avatarSrc, voice, models, reportSession, viewTitle })
   }
-  const bridge = stateBridge && isPluginActive(hostMode, 'companion.state')
-    ? {
-        endpoint: stateBridge.endpoint, paths: stateBridge.paths, routes, hostMode: { readOnly },
-        eventsEndpoint: routes.events, sessionEndpoint: reportSession ? stateBridge.sessionEndpoint : undefined,
-      }
-    : null
-  const viewTitle = activeMenus(hostMode).find(item => item[0] === view)?.[1] || ''
-  if (chat) {
-    return companionChatPageHtml({ bridge, notice, hostMode, resources, readOnly, voice, models, reportSession, viewTitle })
+
+  const config = { view }
+  if (view === 'wallet' || view === 'settings') {
+    config.endpoint = hasState ? stateBridge.endpoint : undefined
+    config.panelStateKey = STORAGE_KEYS.panelState
+    config.defaultPanelPrompt = DEFAULT_PANEL_PROMPT
+    config.profileDirectory = hasState ? stateBridge.paths?.personalProfile : undefined
+    config.profileOverviewFile = PERSONAL_PROFILE_OVERVIEW_FILE
+  } else if (hasState) {
+    config.endpoint = stateBridge.routes?.[view] || ROUTES[view]
   }
-  const controls = new Map([
-    ['wallet-button', 'wallet'], ['pet-wallet', 'wallet'], ['feed-button', 'wallet'],
-    ['sense-button', 'sense'], ['diary-button', 'diary'], ['social-button', 'social'], ['settings-button', 'settings'],
-  ])
+  const sectionStyle = readFileSync(new URL('./ui/sections/sections.css', import.meta.url), 'utf8')
   const desktopPolishStyle = `
 <style id="desktop-shell-style">
   body {
@@ -135,15 +134,6 @@ export function embeddedPageHtml({ view, stateBridge, notice, hostMode = null, r
     display: flex;
     flex-direction: column;
     overflow: hidden;
-  }
-  #cf-content-host > .app {
-    flex: 1;
-    height: auto !important;
-    min-height: 0 !important;
-  }
-  #cf-content-host.cf-section-view > .app,
-  #cf-content-host.cf-section-view > .modal-backdrop {
-    display: none !important;
   }
   @keyframes riseIn {
     from { opacity: 0; transform: translateY(7px); }
@@ -233,33 +223,20 @@ export function embeddedPageHtml({ view, stateBridge, notice, hostMode = null, r
     #cf-content-host.cf-section-view .cf-page { padding: 18px 14px 36px; }
     #cf-content-host.cf-section-view .cf-page-body { padding: 18px 16px 22px; border-radius: 16px; }
   }
-  .top-action, .new-chat, .chip, .send-button, .voice-button, .feed-button, .float-wallet,
-  .cf-btns button, .cf-item button, .cf-refresh, .cf-ghost, .primary, .cf-diary-date, .cf-social-row button, .reply-audio-button {
+  .cf-btns button, .cf-item button, .cf-refresh, .cf-ghost, .primary, .cf-diary-date, .cf-social-row button {
     transition: transform 160ms var(--cf-ease-out), background-color 150ms ease, border-color 150ms ease, box-shadow 180ms ease;
   }
-  .top-action:active, .new-chat:active, .chip:active, .send-button:active, .voice-button:active,
-  .feed-button:active, .float-wallet:active, .cf-btns button:active, .cf-item button:active,
-  .cf-refresh:active, .cf-ghost:active, .primary:active, .cf-diary-date:active, .cf-social-row button:active, .reply-audio-button:active {
+  .cf-btns button:active, .cf-item button:active, .cf-refresh:active, .cf-ghost:active,
+  .primary:active, .cf-diary-date:active, .cf-social-row button:active {
     transform: scale(0.97);
   }
   .toast { transition: opacity 400ms ease, transform 400ms ease; }
-  .modal {
-    transform-origin: center;
-    animation: modalIn 220ms var(--cf-ease-out) both;
-  }
-  @keyframes modalIn {
-    from { opacity: 0; transform: scale(0.96); }
-    to { opacity: 1; transform: scale(1); }
-  }
   @media (prefers-reduced-motion: reduce) {
-    .modal, #cf-content-host.cf-section-view .cf-page-inner { animation: none; }
-    .top-action:active, .new-chat:active, .chip:active, .send-button:active, .voice-button:active,
-    .feed-button:active, .float-wallet:active, #cf-content-host.cf-section-view .cf-social-card:active { transform: none !important; }
+    #cf-content-host.cf-section-view .cf-page-inner { animation: none; }
+    #cf-content-host.cf-section-view .cf-social-card:active { transform: none !important; }
   }
 </style>`
   const boot = `
-<script>window.__CHONKYFISH_STATE__ = ${safeJsonScript(bridge)}</script>
-<script>var RESOURCES = ${safeJsonScript({ ...resources, routes })}; var ChonkyFishVoiceBundle = window.ChonkyFishVoiceBundle || {}</script>
 <script src="${DESKTOP.routes.runtime}"></script>
 <script>
 ${reportSession ? `fetch(${JSON.stringify(ROUTES.session)}, {
@@ -268,20 +245,21 @@ ${reportSession ? `fetch(${JSON.stringify(ROUTES.session)}, {
   body: JSON.stringify({ sessionId: ${JSON.stringify(DESKTOP.sessionId)}, panelFocused: false }),
   keepalive: true,
 }).catch(function () {})` : ''}
-mountChonkyFishPage(document.getElementById('cf-content-host') || document.body, null, { view: '${view}' })
+mountDesktopSection(document.getElementById('cf-content-host'), ${safeJsonScript(config)})
 </script>`
-  const windowPrefix = `<div class="cf-window">${renderDesktopSidebar({ activeId: view, hostMode })}<div class="cf-main">${renderDesktopToolbar({ activeId: view, title: viewTitle, notice, hostMode })}<div id="cf-content-host">`
-  const windowSuffix = `</div></div></div>`
-  const confirmMarkup = `<div class="dfy-confirm" id="dfy-confirm" hidden><div class="dfy-confirm-card" role="dialog" aria-modal="true" aria-labelledby="dfy-confirm-text"><p id="dfy-confirm-text"></p><div class="dfy-confirm-actions"><button type="button" class="ghost-btn" id="dfy-confirm-cancel">取消</button><button type="button" class="primary" id="dfy-confirm-ok">确定</button></div></div></div>`
-  // 共享模板中的按钮会直接打开弹窗，需与桌面导航一起裁剪。保留面板供共享脚本初始化。
-  return templateHtml
-    .replace(/<button\b[^>]*\bid="([^"]+)"[^>]*>[\s\S]*?<\/button>/g, (html, id) => {
-      if (id === 'voice-button') return ''
-      return controls.has(id) && !isViewActive(hostMode, controls.get(id)) ? '' : html
-    })
-    .replace(/id="(wallet|settings|sense|diary|social)-panel"/g, (html, id) =>
-      isViewActive(hostMode, id) ? html : html + ' inert')
-    .replace('</head>', desktopUiHeadTags() + '\n' + desktopPolishStyle + '</head>')
-    .replace('<body>', '<body>' + windowPrefix)
-    .replace('</body>', windowSuffix + confirmMarkup + boot + '</body>')
+  const bodyHtml = sectionHtml(view)
+  return `<!doctype html>
+<html lang="${hostLocale(hostContext)}">
+<head>
+<meta charset="utf-8"/>
+<title>大肥鱼 · ${escapeHtml(viewTitle)}</title>
+<style>${sectionStyle}</style>
+${desktopUiHeadTags()}
+${desktopPolishStyle}
+</head>
+<body>
+${renderDesktopWindow({ activeId: view, title: viewTitle, notice, hostContext, bodyHtml })}
+${boot}
+</body>
+</html>`
 }

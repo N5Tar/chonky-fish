@@ -1,5 +1,5 @@
 /**
- * 大肥鱼主动消息 · 核心逻辑测试（不连接 DSH，不花 token）。
+ * 大肥鱼主动消息 · 核心逻辑测试（本地投递夹具）。
  *
  *   node core/modules/proactive/tests/run-proactive.mjs
  *
@@ -11,12 +11,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createDeliverer, createNudgeMessage } from '../../../../app/dsh/adapters/proactive/delivery.js'
+import { FILES, HOME_DIR } from '../../../contracts/spec.js'
+import { clampToActiveWindow } from '../proactive.js'
 import { isFishHeader } from '../identity.js'
 import { defaultNarration, NUDGE_SOURCE, timeBucket } from '../narration.js'
-import { createProactiveService as createCoreProactiveService } from '../../../../app/shared/storage/proactive.js'
+import { createProactiveService, createProactiveStore } from '../../../../app/shared/storage/proactive.js'
 import { platform } from '../../../../app/shared/platform/index.js'
-import { createProactiveStore } from '../../../../app/shared/storage/proactive.js'
 import { dateKey } from '../store.js'
 import { formatProactiveNavLabel } from '../unread-label.js'
 
@@ -37,16 +37,84 @@ function test(name, fn) {
   return Promise.resolve()
 }
 
+/** 本地时间构造：月份从 1 开始，避免手写 monthIndex 出错。 */
+function localTime(year, month, day, hour, minute = 0) {
+  return new Date(year, month - 1, day, hour, minute, 0, 0).getTime()
+}
+
+test('免打扰：02:00 → 当天 08:30', () => {
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 2, 0)), localTime(2026, 10, 26, 8, 30))
+  // 08:00 仍在 23:30–08:30 的免打扰内，同样推到 08:30。
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 8, 0)), localTime(2026, 10, 26, 8, 30))
+})
+
+test('免打扰：23:45 → 次日 08:30', () => {
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 23, 45)), localTime(2026, 10, 27, 8, 30))
+})
+
+test('免打扰：恰好在 quietStart 23:30 → 次日 08:30', () => {
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 23, 30)), localTime(2026, 10, 27, 8, 30))
+})
+
+test('免打扰：恰好在 quietEnd 08:30 → 原样（结束边界算活跃）', () => {
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 8, 30)), localTime(2026, 10, 26, 8, 30))
+})
+
+test('免打扰之外原样返回', () => {
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 12, 0)), localTime(2026, 10, 26, 12, 0))
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 23, 0)), localTime(2026, 10, 26, 23, 0))
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 22, 0)), localTime(2026, 10, 26, 22, 0))
+})
+
+test('quietStart === quietEnd → 视为无免打扰', () => {
+  assert.equal(
+    clampToActiveWindow(localTime(2026, 10, 26, 2, 0), { quietStart: '22:00', quietEnd: '22:00' }),
+    localTime(2026, 10, 26, 2, 0),
+  )
+  assert.equal(
+    clampToActiveWindow(localTime(2026, 10, 26, 2, 0), { quietStart: '08:30', quietEnd: '08:30' }),
+    localTime(2026, 10, 26, 2, 0),
+  )
+})
+
+test('非法 quiet 配置 / 非法 dueAt → 原样返回', () => {
+  assert.equal(
+    clampToActiveWindow(localTime(2026, 10, 26, 2, 0), { quietStart: '25:00', quietEnd: '08:30' }),
+    localTime(2026, 10, 26, 2, 0),
+  )
+  assert.equal(
+    clampToActiveWindow(localTime(2026, 10, 26, 2, 0), { quietStart: 'abc', quietEnd: '08:30' }),
+    localTime(2026, 10, 26, 2, 0),
+  )
+  assert.equal(clampToActiveWindow(null), null)
+  assert.equal(clampToActiveWindow('not-a-number'), 'not-a-number')
+  assert.ok(Number.isNaN(clampToActiveWindow(Number.NaN)))
+})
+
+test('非跨午夜免打扰：12:00–14:00 内 13:00 → 当天 14:00，外加原地不动', () => {
+  const quiet = { quietStart: '12:00', quietEnd: '14:00' }
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 13, 0), quiet), localTime(2026, 10, 26, 14, 0))
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 12, 0), quiet), localTime(2026, 10, 26, 14, 0))
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 11, 0), quiet), localTime(2026, 10, 26, 11, 0))
+  assert.equal(clampToActiveWindow(localTime(2026, 10, 26, 14, 0), quiet), localTime(2026, 10, 26, 14, 0))
+})
+
+test('自定义跨午夜免打扰：00:00–06:00 内 01:00 → 当天 06:00', () => {
+  assert.equal(
+    clampToActiveWindow(localTime(2026, 10, 26, 1, 0), { quietStart: '00:00', quietEnd: '06:00' }),
+    localTime(2026, 10, 26, 6, 0),
+  )
+})
+
 const POND = '/tmp/pond'
 
 function makeHome() {
   const root = mkdtempSync(join(tmpdir(), 'chonkyfish-proactive-'))
-  const home = join(root, 'home')
-  mkdirSync(join(home, 'chonkyfish'), { recursive: true })
-  mkdirSync(join(home, '小鱼塘'), { recursive: true })
+  const home = join(root, HOME_DIR)
+  mkdirSync(home, { recursive: true })
   return {
     home,
-    storePath: join(home, 'chonkyfish', 'proactive.json'),
+    storePath: join(home, FILES.proactive),
     cleanup() {
       rmSync(root, { recursive: true, force: true })
     },
@@ -64,61 +132,19 @@ function fishHeader(overrides = {}) {
   }
 }
 
-function makeAgent(sessionId, { status = 'idle', header = fishHeader({ id: sessionId }) } = {}) {
+function makeService({ home, storePath }, { enabled = true, now, error } = {}) {
   const calls = []
-  const session = { id: sessionId, header }
-  const agent = {
-    session,
-    status,
-    followup(message) {
-      calls.push(message)
+  const service = createProactiveService({
+    resources: { home, paths: { proactive: storePath }, getConfig: () => ({ proactive: { enabled } }) },
+    now,
+    deliverer: {
+      async deliver(sessionId, text) {
+        calls.push({ sessionId, text })
+        return error ? { ok: false, error } : { ok: true, sessionId, messageId: 'test-' + calls.length }
+      },
     },
-  }
-  return { agent, calls, session }
-}
-
-/** 假 Host ctx：sessionController 按 id 返回对应 agent；sessions.flush 可配置成败。 */
-function makeCtx({ agents = {}, resolveError = null, flushResult = true } = {}) {
-  const resolved = []
-  const ctx = {
-    logger: { warn() {}, info() {} },
-    get(name) {
-      if (name === 'sessionController') {
-        return {
-          async resolveAgent(sessionId) {
-            resolved.push(sessionId)
-            if (resolveError) return { error: resolveError }
-            const agent = agents[sessionId]
-            if (!agent) return { error: { code: 'session-not-found' } }
-            return { agent }
-          },
-        }
-      }
-      if (name === 'sessions') {
-        return { async flush() { return flushResult } }
-      }
-      return undefined
-    },
-  }
-  return { ctx, resolved }
-}
-
-/**
- * 资源管理模块的测试替身：服务只消费 paths.proactive / paths.workspace / spec / getConfig。
- */
-function makeResources({ storePath = POND + '/proactive.json', config = { proactive: { enabled: true } }, workspace = POND } = {}) {
-  return {
-    home: POND,
-    paths: { proactive: storePath, workspace },
-    spec: { PRESET: 'chonkyfish' },
-    getConfig: () => config,
-  }
-}
-
-// Integration fixture: core receives the same delivery port the DSH adapter provides.
-function createProactiveService({ ctx, resources, ...options }) {
-  const deliverer = createDeliverer({ ctx, workspaceRoot: resources.paths.workspace, preset: resources.spec.PRESET, logger: options.logger })
-  return createCoreProactiveService({ ...options, resources, deliverer })
+  })
+  return { service, calls }
 }
 
 /* ------------------------------------------------------------ identity */
@@ -154,14 +180,10 @@ await test('narration: 默认旁白有「不是主人的话」与不要提系统
   assert.ok(text.includes('不要假装主人刚刚说了什么'))
 })
 
-await test('narration: 旁白消息是 user 角色但 source 不是 user', () => {
-  const message = createNudgeMessage('测试旁白')
-  assert.equal(message.role, 'user')
-  assert.equal(message.id.length > 20, true)
-  assert.deepEqual(message.content, [{ type: 'text', text: '测试旁白' }])
-  assert.equal(message.source.kind, NUDGE_SOURCE.kind)
-  assert.equal(message.source.form, 'notice')
-  assert.equal(message.source.summary, '大肥鱼主动来找你了')
+await test('narration: 主动消息来源与主人发言分离', () => {
+  assert.equal(NUDGE_SOURCE.kind, 'chonkyfish-nudge')
+  assert.equal(NUDGE_SOURCE.form, 'notice')
+  assert.equal(NUDGE_SOURCE.summary, '大肥鱼主动来找你了')
 })
 
 /* --------------------------------------------------------------- store */
@@ -261,66 +283,16 @@ await test('store: unreadCount 落盘；panelFocused 仅内存；缺字段默认
   }
 })
 
-/* ------------------------------------------------------------ delivery */
-
-await test('delivery: 投递 = followup + flush，消息带来源', async () => {
-  const sessionId = 's1'
-  const { agent, calls } = makeAgent(sessionId)
-  const { ctx, resolved } = makeCtx({ agents: { [sessionId]: agent } })
-  const deliverer = createDeliverer({ ctx, workspaceRoot: POND })
-  const result = await deliverer.deliver(sessionId, '主动说点什么')
-  assert.equal(result.ok, true)
-  assert.deepEqual(resolved, [sessionId])
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].source.kind, NUDGE_SOURCE.kind)
-  assert.equal(result.messageId, calls[0].id)
-})
-
-await test('delivery: 会话正在跑 / 身份不符 / 解析失败 / flush 未确认 都不算成功', async () => {
-  const sessionId = 's1'
-  const busyAgent = makeAgent(sessionId, { status: 'running' })
-  const busyCtx = makeCtx({ agents: { [sessionId]: busyAgent.agent } })
-  const busyDeliverer = createDeliverer({ ctx: busyCtx.ctx, workspaceRoot: POND })
-  assert.equal((await busyDeliverer.deliver(sessionId, 'x')).error, 'agent-busy')
-  assert.equal(busyAgent.calls.length, 0)
-
-  const wrongAgent = makeAgent(sessionId, { header: fishHeader({ id: sessionId, agentPreset: 'default' }) })
-  const wrongCtx = makeCtx({ agents: { [sessionId]: wrongAgent.agent } })
-  const wrongDeliverer = createDeliverer({ ctx: wrongCtx.ctx, workspaceRoot: POND })
-  assert.equal((await wrongDeliverer.deliver(sessionId, 'x')).error, 'identity-mismatch')
-  assert.equal(wrongAgent.calls.length, 0)
-
-  const errorCtx = makeCtx({ resolveError: { code: 'session-not-found' } })
-  const errorDeliverer = createDeliverer({ ctx: errorCtx.ctx, workspaceRoot: POND })
-  assert.equal((await errorDeliverer.deliver(sessionId, 'x')).ok, false)
-
-  const flushAgent = makeAgent(sessionId)
-  const flushCtx = makeCtx({ agents: { [sessionId]: flushAgent.agent }, flushResult: false })
-  const flushDeliverer = createDeliverer({ ctx: flushCtx.ctx, workspaceRoot: POND })
-  const flushed = await flushDeliverer.deliver(sessionId, 'x')
-  assert.equal(flushed.ok, false)
-  assert.equal(flushed.error, 'persistence-unacknowledged')
-})
-
-await test('delivery: 空会话 id / 空文本直接拒绝，不碰 DSH API', async () => {
-  const { ctx, resolved } = makeCtx({})
-  const deliverer = createDeliverer({ ctx, workspaceRoot: POND })
-  assert.equal((await deliverer.deliver('', 'x')).error, 'missing-session-id')
-  assert.equal((await deliverer.deliver('s1', '   ')).error, 'empty-text')
-  assert.deepEqual(resolved, [])
-})
-
 /* ------------------------------------------------------------ service */
 
 await test('service: 没有面板会话时拒绝发送，绝不猜一条会话', async () => {
   const workspace = makeHome()
   try {
-    const { ctx, resolved } = makeCtx({})
-    const service = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }) })
+    const { service, calls } = makeService(workspace)
     const result = await service.send({})
     assert.equal(result.ok, false)
     assert.equal(result.error, 'no-panel-session')
-    assert.deepEqual(resolved, [])
+    assert.deepEqual(calls, [])
     assert.equal(service.inspect().automatic, false)
     service.dispose()
   } finally {
@@ -331,21 +303,12 @@ await test('service: 没有面板会话时拒绝发送，绝不猜一条会话',
 await test('service: 配置里关掉主动消息时拒绝发送', async () => {
   const workspace = makeHome()
   try {
-    const panel = makeAgent('session-panel')
-    const { ctx, resolved } = makeCtx({ agents: { 'session-panel': panel.agent } })
-    const service = createProactiveService({
-      ctx,
-      resources: makeResources({
-        storePath: workspace.storePath,
-        config: { proactive: { enabled: false } },
-      }),
-    })
+    const { service, calls } = makeService(workspace, { enabled: false })
     service.registerActiveSession('session-panel')
     const result = await service.send({})
     assert.equal(result.ok, false)
     assert.equal(result.error, 'proactive-disabled')
-    assert.deepEqual(resolved, [])
-    assert.equal(panel.calls.length, 0)
+    assert.deepEqual(calls, [])
     service.dispose()
   } finally {
     workspace.cleanup()
@@ -357,18 +320,13 @@ await test('service: 只投面板当前会话，成功后才计数', async () =>
   try {
     const now = new Date(2026, 9, 28, 15, 0).getTime()
     const panelSession = 'session-panel'
-    const otherSession = 'session-other'
-    const panel = makeAgent(panelSession)
-    const other = makeAgent(otherSession)
-    const { ctx, resolved } = makeCtx({ agents: { [panelSession]: panel.agent, [otherSession]: other.agent } })
-    const service = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }), now: () => now })
+    const { service, calls } = makeService(workspace, { now: () => now })
     service.registerActiveSession(panelSession)
     const result = await service.send({})
     assert.equal(result.ok, true)
-    assert.deepEqual(resolved, [panelSession], '只投面板会话')
-    assert.equal(panel.calls.length, 1)
-    assert.equal(other.calls.length, 0)
-    assert.ok(panel.calls[0].content[0].text.includes('鱼塘旁白'))
+    assert.deepEqual(calls.map(call => call.sessionId), [panelSession], '只投面板会话')
+    assert.ok(calls[0].text.includes('鱼塘旁白'))
+    assert.equal(service.inspect().store.recent[0].messageId, result.messageId)
     assert.equal(service.inspect().store.recent.length, 1)
     assert.equal(service.inspect().store.recent[0].kind, 'manual')
     assert.equal(service.inspect().activeSessionId, panelSession)
@@ -381,42 +339,30 @@ await test('service: 只投面板当前会话，成功后才计数', async () =>
 await test('service: 显式 sessionId 可以覆盖面板会话', async () => {
   const workspace = makeHome()
   try {
-    const panel = makeAgent('session-panel')
-    const explicit = makeAgent('session-explicit')
-    const { ctx, resolved } = makeCtx({ agents: { 'session-panel': panel.agent, 'session-explicit': explicit.agent } })
-    const service = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }) })
+    const { service, calls } = makeService(workspace)
     service.registerActiveSession('session-panel')
     const result = await service.send({ sessionId: 'session-explicit', narration: '自定义旁白' })
     assert.equal(result.ok, true)
-    assert.deepEqual(resolved, ['session-explicit'])
-    assert.equal(explicit.calls.length, 1)
-    assert.equal(explicit.calls[0].content[0].text, '自定义旁白')
-    assert.equal(panel.calls.length, 0)
+    assert.deepEqual(calls, [{ sessionId: 'session-explicit', text: '自定义旁白' }])
+    assert.equal(service.inspect().activeSessionId, 'session-panel')
     service.dispose()
   } finally {
     workspace.cleanup()
   }
 })
 
-await test('service: 面板会话解析不到 / 不是鱼鱼会话 时失败且不计数', async () => {
+await test('service: 投递失败透传原因，不另选会话，不记发送和未读', async () => {
   const workspace = makeHome()
   try {
-    const { ctx } = makeCtx({})
-    const service = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }) })
-    service.registerActiveSession('missing-session')
-    const result = await service.send({})
-    assert.equal(result.ok, false)
-    assert.equal(result.error.startsWith('resolve-refused'), true)
-    assert.equal(service.inspect().store.recent.length, 0)
-    service.dispose()
-
-    const wrong = makeAgent('not-fish', { header: fishHeader({ id: 'not-fish', agentPreset: 'default' }) })
-    const { ctx: wrongCtx } = makeCtx({ agents: { 'not-fish': wrong.agent } })
-    const wrongService = createProactiveService({ ctx: wrongCtx, resources: makeResources({ storePath: workspace.storePath }) })
-    wrongService.registerActiveSession('not-fish')
-    assert.equal((await wrongService.send({})).error, 'identity-mismatch')
-    assert.equal(wrong.calls.length, 0)
-    wrongService.dispose()
+    for (const error of ['resolve-refused', 'identity-mismatch', 'agent-busy', 'delivery-unconfirmed']) {
+      const { service, calls } = makeService(workspace, { error })
+      service.registerActiveSession('session-panel')
+      assert.deepEqual(await service.send({ narration: 'hi' }), { ok: false, error })
+      assert.deepEqual(calls, [{ sessionId: 'session-panel', text: 'hi' }])
+      assert.equal(service.inspect().store.recent.length, 0)
+      assert.equal(service.inspect().unreadCount, 0)
+      service.dispose()
+    }
   } finally {
     workspace.cleanup()
   }
@@ -425,16 +371,14 @@ await test('service: 面板会话解析不到 / 不是鱼鱼会话 时失败且�
 await test('service: 面板会话 id 跨服务实例保留（Host 重启后仍能投）', async () => {
   const workspace = makeHome()
   try {
-    const panel = makeAgent('session-panel')
-    const { ctx } = makeCtx({ agents: { 'session-panel': panel.agent } })
-    const first = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }) })
+    const { service: first } = makeService(workspace)
     first.registerActiveSession('session-panel')
     first.dispose()
 
-    const second = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }) })
+    const { service: second, calls } = makeService(workspace)
     assert.equal(second.inspect().activeSessionId, 'session-panel')
     assert.equal((await second.send({ narration: 'hi' })).ok, true)
-    assert.equal(panel.calls.length, 1)
+    assert.deepEqual(calls, [{ sessionId: 'session-panel', text: 'hi' }])
     second.dispose()
   } finally {
     workspace.cleanup()
@@ -444,8 +388,7 @@ await test('service: 面板会话 id 跨服务实例保留（Host 重启后仍�
 await test('service: 只保留能力，不再暴露任何定时器入口', () => {
   const workspace = makeHome()
   try {
-    const { ctx } = makeCtx({})
-    const service = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }) })
+    const { service } = makeService(workspace)
     assert.equal(typeof service.start, 'undefined')
     assert.equal(typeof service.tick, 'undefined')
     assert.equal(typeof service.forceNudge, 'undefined')
@@ -460,9 +403,7 @@ await test('service: 只保留能力，不再暴露任何定时器入口', () =>
 await test('service: send 成功且未 focus 时 unread+1；focused 时不加；focus true 清零', async () => {
   const workspace = makeHome()
   try {
-    const panel = makeAgent('session-panel')
-    const { ctx } = makeCtx({ agents: { 'session-panel': panel.agent } })
-    const service = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }) })
+    const { service } = makeService(workspace)
     const bound = service.registerActiveSession('session-panel')
     assert.equal(bound.ok, true)
     assert.equal(service.inspect().unreadCount, 0)
@@ -480,20 +421,6 @@ await test('service: send 成功且未 focus 时 unread+1；focused 时不加；
     const cleared = service.clearUnread()
     assert.equal(cleared.unreadCount, 0)
     assert.equal(cleared.panelFocused, true)
-    service.dispose()
-  } finally {
-    workspace.cleanup()
-  }
-})
-
-await test('service: 投递失败不增加 unread', async () => {
-  const workspace = makeHome()
-  try {
-    const { ctx } = makeCtx({})
-    const service = createProactiveService({ ctx, resources: makeResources({ storePath: workspace.storePath }) })
-    service.registerActiveSession('missing')
-    assert.equal((await service.send({})).ok, false)
-    assert.equal(service.inspect().unreadCount, 0)
     service.dispose()
   } finally {
     workspace.cleanup()

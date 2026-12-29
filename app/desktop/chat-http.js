@@ -85,9 +85,6 @@ export function registerChatRoutes(runtime, { onOwnerText, routes: routeTable } 
   const register = ({ handler, ...spec }) => targetRoutes.register({
     ...spec,
     handler(request, response) {
-      if (runtime.readOnly && request.method === 'POST') {
-        return sendJson(response, 409, { ok: false, error: 'CHAT_HOSTED_BY_DSH', code: 'CHAT_HOSTED_BY_DSH', message: '当前为只读模式，对话由 DSH 托管。' })
-      }
       return handler(request, response)
     },
   })

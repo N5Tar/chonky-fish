@@ -1,5 +1,5 @@
 /**
- * 桌面版鱼鱼的内置工具集：对齐 DSH / Pi 的工具名、参数和输出结构，
+ * 桌面版鱼鱼的内置工具集：对齐 Pi 的工具名、参数和输出结构，
  * 让 ABS 探索证据识别（browseEvidenceKey、read/write/edit/web_search/read_image）可直接复用。
  *
  * 全权限执行：按启动用户权限直接运行，没有沙箱或交互确认，仅保留超时、输出截断与取消保护。
@@ -19,7 +19,6 @@ const MAX_READ_FILE_BYTES = 2 * 1024 * 1024
 const MAX_READ_OUTPUT_CHARS = 12_000
 const MAX_FETCH_BYTES = 1024 * 1024
 
-const READ_ONLY_TOOL_NAMES = new Set(['read', 'read_image', 'web_search', 'web_fetch'])
 
 function resolveUserPath(rawPath, workspace) {
   if (typeof rawPath !== 'string' || !rawPath.trim()) return ''
@@ -778,7 +777,6 @@ export function createBuiltinTools({
 }
 
 export function install(runtime, context = {}) {
-  const readOnly = Boolean(context.hostMode?.readOnly ?? runtime.readOnly)
   const workspace = context.resources?.paths?.workspace || process.cwd()
   const allTools = createBuiltinTools({
     workspace,
@@ -787,10 +785,9 @@ export function install(runtime, context = {}) {
     maxBashTimeoutMs: context.maxBashTimeoutMs ?? MAX_BASH_TIMEOUT_MS,
     webTimeoutMs: context.webTimeoutMs ?? DEFAULT_WEB_TIMEOUT_MS,
   })
-  const selected = readOnly ? allTools.filter(tool => READ_ONLY_TOOL_NAMES.has(tool.name)) : allTools
-  const disposers = selected.map(tool => runtime.tools.register(tool))
+  const disposers = allTools.map(tool => runtime.tools.register(tool))
   return {
-    tools: selected.map(tool => tool.name),
+    tools: allTools.map(tool => tool.name),
     close() {
       while (disposers.length) {
         const dispose = disposers.pop()

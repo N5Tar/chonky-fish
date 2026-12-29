@@ -17,8 +17,7 @@ static NSString *Assets(void) {
     return [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@CHONKYFISH_APPEARANCE_RESOURCES];
 }
 static NSString *Home(void) {
-    NSString *home = NSProcessInfo.processInfo.environment[@"HOME"] ?: NSHomeDirectory();
-    return [home stringByAppendingPathComponent:@CHONKYFISH_APPEARANCE_DIR];
+    return [PetHostProcess.productRoot stringByAppendingPathComponent:@CHONKYFISH_APPEARANCE_DIR];
 }
 static NSString *StateFile(void) { return [Home() stringByAppendingPathComponent:@CHONKYFISH_APPEARANCE_STATE]; }
 static NSString *Images(void) { return [Home() stringByAppendingPathComponent:@CHONKYFISH_APPEARANCE_IMAGES]; }

@@ -6,7 +6,7 @@ import { summarizeChatOwner } from './lib/summarize-chat-owner.mjs'
 import { formatCycleFragment } from './lib/format-cycle-fragment.mjs'
 
 const USAGE = `Usage: node scripts/abs-iteration/snapshot.mjs --date YYYY-MM-DD [--cycle ID] [--out path.json]
-Requires env CHONKYFISH_HTTP_BASE (e.g. http://127.0.0.1:<dsh-port>), no default.`
+Requires env CHONKYFISH_HTTP_BASE (e.g. http://127.0.0.1:<desktop-port>), no default.`
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '../..')
 

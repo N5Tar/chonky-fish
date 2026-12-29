@@ -165,7 +165,6 @@ const StorageSettings = forwardRef(function StorageSettings({ workspace, openSec
             <div className="storage-item-copy">
               <div className="storage-item-title">
                 <strong>{t(`settings.storage.cat.${item.id}.title`)}</strong>
-                {item.sharedWithDsh && <span className="cf-pill">{t('settings.storage.sharedWithDsh')}</span>}
                 {item.partial && <span className="cf-pill is-warn">{t('settings.storage.partial')}</span>}
               </div>
               <small>{t(`settings.storage.cat.${item.id}.desc`)}</small>

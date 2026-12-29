@@ -10,7 +10,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, resolve } from 'node:path'
 import { ABS_ACTION_INTENTS, ABS_NO_FEEDBACK_INTENTS } from '../../core/modules/abs/actions.js'
-import { DESKTOP, PERSONAL_PROFILE_CDP_TOOL } from '../../core/contracts/spec.js'
+import { DESKTOP, FILES, HOME_DIR, PERSONAL_PROFILE_CDP_TOOL } from '../../core/contracts/spec.js'
 import { browseEvidenceKey, shellWords } from '../shared/adapters/abs/browser-evidence.js'
 import { platform } from '../shared/platform/index.js'
 
@@ -66,7 +66,8 @@ function resolveMaybeRelative(raw, workdir) {
 function isAbsOwnPath(path, absDir) {
   if (!path) return false
   if (absDir && platform.isWithin(absDir, path)) return true
-  return /(?:^|[\\/])chonkyfish[\\/]abs(?:[\\/]|$)/.test(path)
+  const parts = path.split(/[\\/]/)
+  return parts.some((part, index) => part === HOME_DIR && parts[index + 1] === FILES.abs)
 }
 
 function extractHttpUrls(text) {
@@ -159,7 +160,7 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
   const absDir = typeof resources?.paths?.abs === 'string'
     ? resolve(resources.paths.abs)
     : typeof resources?.paths?.proactive === 'string'
-      ? resolve(dirname(resources.paths.proactive), 'abs')
+      ? resolve(dirname(resources.paths.proactive), FILES.abs)
       : null
   const memoryRoot = typeof resources?.paths?.memory === 'string' ? resolve(resources.paths.memory) : null
   const workspaceRoot = typeof resources?.paths?.workspace === 'string' ? resolve(resources.paths.workspace) : null

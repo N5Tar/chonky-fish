@@ -11,19 +11,11 @@ Prompt 分为两个概念：
 
 ## 装配方式
 
-```text
-预设人格
-  + {{chonkyfish_supplement}}：面板补充人格
-  + {{chonkyfish_modules}}：能力说明
-  → 每次模型请求组装时动态读取
-```
+[桌面提示词装配](../../../app/desktop/companion/prompt.js)合并内置行为指南、面板人格、职责协调、动态能力、常驻记忆和宿主上下文。普通聊天与 Pi 驱动复用同一份装配逻辑。
 
-保留 `chonkyfish_modules`、`createModulePrompt` 等现有代码标识，避免破坏已安装预设与第三方调用；文档和模型可见名称统一为“能力说明”。这两个变量仍渲染在完整persona内，不另造第二份冲突人格，不拼接到用户消息里。
 
-- [supplement.js](<supplement.js>) 读取面板状态，按文件元数据缓存补充人格及个人资料目录。
+- [人格存储](../../../app/shared/storage/persona.js)提供面板补充资料，[个人档案](../../../app/shared/resources/profile-overview.js)读取常驻速览。
 - [modules.js](<modules.js>) 汇总能力说明，按 `order` 和 `id` 稳定排序；空字符串不产生标题。
-- [index.js](<../../index.js>) 注册systemPrompt变量，并为能力说明提供实时、脱敏的钉钉状态。
-- [主预设](<../../cordis.patch.yml>) 与[独立预设](<../../preset/cordis.patch.yml>) 使用同名模板变量；Host和预设需要配套加载。
 
 保存补充人格或改变渠道状态后，下一次prompt组装读取新内容，不重写已经提交的历史模型请求。
 
@@ -41,9 +33,9 @@ Prompt 分为两个概念：
 
 ## 个人资料与兼容
 
-个人档案目录默认在插件 home 下的「个人资料」目录，可在面板设置绝对路径或以 `~/` 开头的路径。
+个人档案目录默认在产品根下的 `companion/个人资料/`，可在面板设置绝对路径或以 `~/` 开头的路径。
 
-将 UTF-8 Markdown 文件 `常驻速览.md` 放在当前个人档案目录下。每次组装大肥鱼主预设的 system prompt 时，Host 都会读取文件并填入「常驻速览」模块。编辑文件或保存新的档案目录后，下一次 prompt 组装读取最新内容。文件缺失、为空或无法读取时跳过该模块。
+将 UTF-8 Markdown 文件 `常驻速览.md` 放在当前个人档案目录下。每次组装桌面陪伴的 system prompt 时，Host 都会读取文件并填入「常驻速览」模块。编辑文件或保存新的档案目录后，下一次 prompt 组装读取最新内容。文件缺失、为空或无法读取时跳过该模块。
 
 旧会话中首条用户消息已有的人格前缀不会被改写；新用户消息只包含用户输入。能力说明动态变化不意味着修改旧记录。
 

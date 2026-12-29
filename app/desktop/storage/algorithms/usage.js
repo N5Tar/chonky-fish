@@ -94,7 +94,6 @@ export function isSafeCacheFilename(name, scope = 'work') {
 export function buildStoragePlan({
   desktopDir,
   homeRoot,
-  sharedWithDsh = false,
   quickHome,
   appearanceDir,
   attachmentsDir,
@@ -111,7 +110,7 @@ export function buildStoragePlan({
   const jevModelPath = jevBase ? normalizePath(join(jevBase, work.jevModel.directory), canonicalize) : ''
   const appearancePath = appearanceDir
     ? normalizePath(appearanceDir, canonicalize)
-    : container ? normalizePath(join(container, 'appearance'), canonicalize) : ''
+    : container ? normalizePath(join(container, DESKTOP.appearance.directory), canonicalize) : ''
   const attachmentsPaths = uniquePaths(attachmentsDir ? [attachmentsDir] : [], canonicalize)
   const browserCachePaths = uniquePaths(cacheDirs, canonicalize)
 
@@ -127,7 +126,6 @@ export function buildStoragePlan({
       id: 'companion',
       roots: companionPath ? [companionPath] : [],
       topChildren: true,
-      sharedWithDsh: Boolean(sharedWithDsh),
       color: categoryPalette.companion,
     },
     {
@@ -203,7 +201,6 @@ export function buildStoragePlan({
     desktopDir: desktop,
     workDataDir: workDataPath,
     memoriesDir: workDataPath ? join(workDataPath, files.workMemories) : '',
-    sharedWithDsh: Boolean(sharedWithDsh),
     categories: definitions,
   }
 }
@@ -240,7 +237,6 @@ export function buildSegmentedBar(categories, totalBytes, limits = defaults) {
 }
 
 export function aggregateStorageReport(scannedCategories, {
-  sharedWithDsh = false,
   reclaimableBytes = 0,
   reclaimableFiles = 0,
   scannedAt = Date.now(),
@@ -253,7 +249,6 @@ export function aggregateStorageReport(scannedCategories, {
     files: Math.max(0, Number(item.files) || 0),
     exists: Boolean(item.exists),
     partial: Boolean(item.partial),
-    sharedWithDsh: Boolean(item.sharedWithDsh),
     manageSection: item.manageSection || '',
     cleanable: Boolean(item.cleanable),
     color: item.color || categoryPalette[item.id] || categoryPalette.other,
@@ -270,7 +265,6 @@ export function aggregateStorageReport(scannedCategories, {
     totalFiles,
     reclaimableBytes: Math.max(0, Number(reclaimableBytes) || 0),
     reclaimableFiles: Math.max(0, Number(reclaimableFiles) || 0),
-    sharedWithDsh: Boolean(sharedWithDsh),
     partial: list.some(item => item.partial),
     scannedAt,
     durationMs: Math.max(0, Math.round(durationMs)),

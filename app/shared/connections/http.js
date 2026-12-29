@@ -1,5 +1,5 @@
 /**
- * 模型厂商和外部 MCP 的本地接口。DSH Host 和桌面页面宿主都调用这一份。
+ * 模型厂商和外部 MCP 的本地接口。
  */
 import { ROUTES, DESKTOP } from '../../../core/contracts/spec.js'
 import { listProviders, maskApiKey, publicProvider, readModelsState, saveModelsState } from '../models/store.js'
@@ -142,7 +142,7 @@ export function createConnectionHandler({ modelsFile, mcpFile, readOnly = false,
         send(response, 200, {
           ok: true,
           servers: listServers(mcpFile).map(row => desktopMcp ? scopedServer(row, scope) : publicServer(row)),
-          ...(desktopMcp && { readOnly, scope, presets: GOOGLE_MCP.map(({ id, name }) => ({ id, name })),
+          ...(desktopMcp && { scope, presets: GOOGLE_MCP.map(({ id, name }) => ({ id, name })),
             native: scope === 'work' ? await desktopMcp.native() : [] }),
           google: { clientId: client.clientId, hasSecret: Boolean(client.clientSecret), signedIn: signedInIds(mcpFile) },
         })

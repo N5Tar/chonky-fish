@@ -12,7 +12,7 @@ const log = (name, record) => appendFileSync(file(name), JSON.stringify(record) 
 if (process.env.CHONKYFISH_DESKTOP_PARENT) {
   const plugins = JSON.parse(readFileSync(file('plugins.json')))
   const active = plugins.map(row => row.id).filter(id => id.startsWith('work.') || id === 'pet.avatar')
-  output({ active, plugins, revision: 'test', readOnly: process.env.FIXTURE_MODE === 'muted' }, 'PLUGINS=')
+  output({ active, plugins, revision: 'test' }, 'PLUGINS=')
   output(1234, 'PORT=')
   let first = true
   for await (const line of commands) {

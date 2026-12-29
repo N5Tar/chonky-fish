@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, readFile, stat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
-import { createSocialHttpHandler } from '../../../../app/dsh/adapters/social/http.js'
+import { createSocialHttpHandler } from '../../../../app/shared/adapters/social/http.js'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createResources } from '../../../../app/shared/resources/index.js'

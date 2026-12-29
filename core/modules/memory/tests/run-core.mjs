@@ -122,7 +122,7 @@ test('skill 要求成品自包含，并原样说明官方工具', () => {
 })
 
 test('常驻说明只给绝对目录和 skill 入口', () => {
-  const root = resolve('/tmp/dsh-fixture/chonkyfish/memory')
+  const root = resolve('/tmp/product-fixture/companion/memory')
   assert.equal(memoryPrompt.render({}), '')
   assert.equal(memoryPrompt.render({ memoryEnabled: false, memoryRoot: root }), '')
   const text = memoryPrompt.render({ memoryEnabled: true, memoryRoot: root })

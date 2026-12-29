@@ -2,7 +2,7 @@
 
 **状态**　2026-12-28 · 四阶段代码已接入，Windows 安装包已通过解包冒烟测试。实机语音和 macOS 原生验收待完成。改造前的对照基于主干 `8cd0137`。
 
-**范围**　Windows 与 macOS 的桌宠「悄悄话」完整会话页、工作台会话页，以及桌宠主对话的模型调用。DSH 插件和桌宠原生快捷对话小窗保持现有入口。
+**范围**　Windows 与 macOS 的桌宠「悄悄话」完整会话页、工作台会话页，以及桌宠主对话的模型调用。桌宠原生快捷对话小窗保持现有入口。
 
 **关联导航（2026-12-29）**　整体产品定位（方案 B）与文档入口见[桌面端整体产品架构与文档入口](desktop-product-architecture-design-v1.md)；导航与设置合并见[统一导航与设置](desktop-navigation-settings-design-v1.md)；自由活动陪伴形态见[全局陪伴与自由活动](desktop-companion-presence-design-v1.md)；模型设置对齐见[统一模型设置与会话选模](desktop-model-providers-design-v1.md)。
 
@@ -18,7 +18,7 @@
 
 | 事项 | 桌宠「悄悄话」 | 工作台 |
 | --- | --- | --- |
-| 页面 | [桌面嵌入页](../app/desktop/embedded-page.js)装配 DSH 的[模板](../app/dsh/ui/original.html)和[脚本](../app/dsh/ui/runtime.js) | [独立工作页](../app/desktop/ui/work/build.mjs)，通过原生桥连接工作宿主 |
+| 页面 | [桌面嵌入页](../app/desktop/embedded-page.js)装配桌面[分区页面](../app/desktop/ui/sections/page.js)和[交互脚本](../app/desktop/ui/sections/runtime.js) | [独立工作页](../app/desktop/ui/work/build.mjs)，通过原生桥连接工作宿主 |
 | 正文与头像 | 纯文本气泡，每条鱼鱼消息显示头像和时间 | [消息组件](../app/desktop/ui/work/markdown/message.jsx)渲染 Markdown、代码、表格等，按连续发言和可用宽度安排头像 |
 | 历史与流式更新 | 页面截取最近 80 条，文本变化可能重建列表并滚到底部 | [时间线](../app/desktop/ui/work/timeline.js)按消息 ID 更新，支持更早消息、阅读位置和选区保护 |
 | 输入 | 单行输入框，缺少中文输入法组合保护，发送请求失败可能转入本地演示回复 | [Composer](../app/desktop/ui/work/composer.js)支持多行、草稿、附件、引用、听写和待发消息 |

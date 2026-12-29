@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { createSocialTools } from '../../../../app/dsh/adapters/social/tools.js'
-import { createSocialHttpHandler } from '../../../../app/dsh/adapters/social/http.js'
+import { createSocialTools } from '../../../../app/shared/adapters/social/tools.js'
+import { createSocialHttpHandler } from '../../../../app/shared/adapters/social/http.js'
 
 const agent = { session: { id: 'social-session', header: { agentPreset: 'chonkyfish-social' } } }
 const scope = { sessionId: 'social-session', connectionId: 'main', conversation: { type: 'direct', id: 'user' } }

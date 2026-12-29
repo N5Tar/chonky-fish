@@ -1,6 +1,5 @@
 /** Windows 原生工作台进程入口。仅在此处装配 Windows 平台适配并委托共享桌面宿主。 */
 import { existsSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DESKTOP, EPISODES } from '../../../core/contracts/spec.js'
@@ -15,13 +14,13 @@ export function startWindowsWorkHost() {
     resolveHomeRoot: requireWindowsDesktopHome,
     gitProgramResolver: windowsGitTool,
     quickHome: ({ homeRoot }) => homeRoot,
-    storageRoots: ({ mode }) => ({
-      appearanceDir: join(mode.homeRoot, DESKTOP.appearance.directory),
-      attachmentsDir: join(mode.homeRoot, DESKTOP.files.workAttachments),
+    storageRoots: ({ homeRoot }) => ({
+      appearanceDir: join(homeRoot, DESKTOP.appearance.directory),
+      attachmentsDir: join(homeRoot, DESKTOP.files.workAttachments),
       cacheDirs: [
-        join(mode.homeRoot, DESKTOP.windows.webDataDir),
-        join(mode.homeRoot, DESKTOP.windows.workWebDataDir),
-        join(mode.homeRoot, DESKTOP.windows.browserWebDataDir),
+        join(homeRoot, DESKTOP.windows.webDataDir),
+        join(homeRoot, DESKTOP.windows.workWebDataDir),
+        join(homeRoot, DESKTOP.windows.browserWebDataDir),
       ],
     }),
     prepareEnvironment() {
@@ -51,14 +50,12 @@ export function startWindowsWorkHost() {
     },
     wrapRunner: withWindowsTools,
     wrapWorkspace: windowsWorkspace,
-    protectedRoots: ({ mode, resolveDefaultDshHome }) => [
-      join(homedir(), DESKTOP.files.dshHome),
-      resolve(resolveDefaultDshHome()),
-      join(mode.homeRoot, DESKTOP.windows.webDataDir),
-      join(mode.homeRoot, DESKTOP.windows.workWebDataDir),
-      join(mode.homeRoot, DESKTOP.windows.browserWebDataDir),
-      join(mode.homeRoot, DESKTOP.appearance.directory),
-      join(mode.homeRoot, DESKTOP.files.workAttachments),
+    protectedRoots: ({ homeRoot }) => [
+      join(homeRoot, DESKTOP.windows.webDataDir),
+      join(homeRoot, DESKTOP.windows.workWebDataDir),
+      join(homeRoot, DESKTOP.windows.browserWebDataDir),
+      join(homeRoot, DESKTOP.appearance.directory),
+      join(homeRoot, DESKTOP.files.workAttachments),
     ],
   })
 }

@@ -4,17 +4,17 @@
  *   node core/modules/persona/tests/run-supplement.mjs
  *
  * 覆盖：文件缺失 / 坏 JSON / 默认文案 / 自定义文案 / 按 mtime 缓存与更新。
- * 全部使用 mkdtempSync 临时目录，不碰真实 ~/.dsh。
+ * 全部使用 mkdtempSync 临时目录，不碰真实资料。
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { createModulePrompt, MODULES_VARIABLE } from '../modules.js'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
 import { normalizeProfileDirectory } from '../profile-directory.js'
 
-import { DEFAULT_PANEL_PROMPT, PANEL_SUPPLEMENT_VARIABLE } from '../../../contracts/spec.js'
+import { DEFAULT_PANEL_PROMPT, HOME_DIR, PANEL_SUPPLEMENT_VARIABLE } from '../../../contracts/spec.js'
 import { createPanelSupplement } from '../../../../app/shared/storage/persona.js'
 
 const results = []
@@ -29,7 +29,7 @@ function test(name, fn) {
 
 function makeStateDir() {
   const root = mkdtempSync(join(tmpdir(), 'chonkyfish-persona-'))
-  const home = join(root, 'chonkyfish')
+  const home = join(root, HOME_DIR)
   mkdirSync(home, { recursive: true })
   return {
     root,
@@ -195,7 +195,7 @@ test('模块扩展：稳定排序、动态渲染、空模块与重复 ID', () =>
   assert.equal(createModulePrompt({ readContext: () => ({}), modules: [] }).read(), '')
 })
 
-test('模块 prompt provider passes the current DSH assembly context into the reader', () => {
+test('模块 prompt provider passes the current assembly context into the reader', () => {
   const projected = { agent: { id: 'session-1' }, scope: 'current' }
   let observed
   const prompt = createModulePrompt({ readContext: context => { observed = context; return {} }, modules: [] })
@@ -204,14 +204,6 @@ test('模块 prompt provider passes the current DSH assembly context into the re
   const voicePrompt = createModulePrompt({ readContext: context => ({ voiceExpression: context.voiceExpression }) })
   assert.ok(voicePrompt.read({ voiceExpression: '本次允许的标签规则' }).includes('### 本次语音表达\n\n本次允许的标签规则'))
   assert.equal(voicePrompt.read({ voiceExpression: '' }).includes('### 本次语音表达'), false)
-})
-
-test('发布预设在面板补充后拼接模块，保留 complete 模式', () => {
-  for (const path of ['../../../../app/dsh/packaging/cordis.patch.yml']) {
-    const template = readFileSync(new URL(path, import.meta.url), 'utf8')
-    assert.ok(template.includes('{{chonkyfish_supplement}}{{chonkyfish_modules}}'))
-    assert.ok(template.includes('complete: true'))
-  }
 })
 
 test('各项能力说明包含对应工具名称和常用操作', () => {

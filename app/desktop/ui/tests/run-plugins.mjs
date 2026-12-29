@@ -14,7 +14,7 @@ function entry(id, title, views = [], options = {}) {
 }
 
 function catalog(...plugins) {
-  const active = plugins.filter(p => ['active', 'readonly'].includes(p.status)).map(p => p.id)
+  const active = plugins.filter(p => p.status === 'active').map(p => p.id)
   return { revision: 'revision-1', active, plugins }
 }
 
@@ -36,7 +36,7 @@ function runScripts(html, { window = {}, buttons = [] } = {}) {
     addEventListener() {},
   }
   const context = vm.createContext({
-    document, window, mountChonkyFishPage() {},
+    document, window,
     fetch(url) { requests.push(url); return new Promise(() => {}) },
   })
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(code, context)
@@ -71,11 +71,11 @@ test('管理页显示权限、传递依赖、待重启和故障原因，只有�
 })
 
 test('主页与快捷导航以已加载视图为准，停用或故障的端点不发请求', () => {
-  const hostMode = { catalog: catalog(management, entry('desktop.home', '概览主页', ['home']),
+  const hostContext = { catalog: catalog(management, entry('desktop.home', '概览主页', ['home']),
     entry('companion.chat', '悄悄话', ['chat'], { enabled: true, status: 'disabled', pendingRestart: true }),
     entry('companion.skills', '技能', ['skills'], { enabled: false, pendingRestart: true }),
     entry('connections.mcp', '外部 MCP', ['mcp'], { status: 'failed' })) }
-  const html = homePageHtml({ hostMode })
+  const html = homePageHtml({ hostContext })
   assert.ok(html.includes(`href="${DESKTOP.routes.plugins}"`))
   assert.ok(html.includes(`href="${DESKTOP.routes.skillsPage}"`))
   assert.ok(!html.includes('view=chat') && !html.includes(ROUTES.mcpPage))
@@ -84,21 +84,23 @@ test('主页与快捷导航以已加载视图为准，停用或故障的端点�
   assert.ok(!recovery.includes(`href="${DESKTOP.routes.page}"`))
 })
 
-test('依赖未启用时给出原因，授权变更和只读状态分别展示', () => {
+test('依赖未启用时给出原因，授权变更和启动失败分别展示', () => {
   const data = catalog(management, { ...chat, status: 'disabled', enabled: false },
     entry('companion.voice', '语音', [], { requires: [chat.id], enabled: false, status: 'disabled' }),
     entry('companion.pi', 'Pi', [], { status: 'disabled', enabled: false, permissions: ['full-access'], error: '权限变化' }),
-    entry('companion.skills', '技能', ['skills'], { status: 'readonly' }),
-    entry('desktop.migration', '迁移', [], { status: 'blocked', error: '由 DSH 托管' }))
-  const hostMode = { catalog: data, readOnly: true }
-  const html = pluginsPageHtml({ catalog: data, hostMode })
+    entry('companion.skills', '技能', ['skills'], { status: 'failed' }),
+    entry('desktop.migration', '迁移', [], { status: 'blocked', error: '依赖不可用' }))
+  const hostContext = { catalog: data }
+  const html = pluginsPageHtml({ catalog: data, hostContext })
   assert.match(html, /需先启用　悄悄话/)
   assert.doesNotMatch(html, /data-plugin="companion\.voice"/)
   assert.match(html, /需重新授权/)
   assert.match(html, /无沙箱/)
-  assert.match(html, /data-status="readonly"/)
-  const settings = settingsPageHtml({ hostMode })
-  assert.match(settings, /id="migration-status-btn" disabled/)
+  assert.match(html, /data-status="issue"/)
+  assert.match(html, /加载失败/)
+  assert.match(html, /依赖不可用/)
+  const settings = settingsPageHtml({ hostContext })
+  assert.doesNotMatch(settings, /id="migration-status-btn"/)
   assert.deepEqual(runScripts(settings).requests, [ROUTES.config])
 })
 
@@ -108,8 +110,8 @@ test('设置页可任意组合语音、日程、资料迁移与防休眠，未�
   const routes = [ROUTES.voiceSettings, ROUTES.schedule, ROUTES.migrationStatus, DESKTOP.routes.preferences]
   for (let mask = 0; mask < 16; mask++) {
     const active = ids.filter((_, index) => mask & (1 << index))
-    const hostMode = { catalog: catalog(...active.map(id => entry(id, id)), entry('companion.memory', '记忆')) }
-    const html = settingsPageHtml({ hostMode })
+    const hostContext = { catalog: catalog(...active.map(id => entry(id, id)), entry('companion.memory', '记忆')) }
+    const html = settingsPageHtml({ hostContext })
     const { requests, nodes } = runScripts(html)
     assert.match(html, /"key":"memory"/)
     assert.doesNotMatch(html, /"key":"eventEngine"/)
@@ -122,15 +124,23 @@ test('设置页可任意组合语音、日程、资料迁移与防休眠，未�
 })
 
 test('共享嵌入页不提供已停用的弹窗、语音、模型与主动会话上报', () => {
-  const hostMode = { catalog: catalog(chat, entry('companion.state', '状态')) }
-  const templateHtml = readFileSync(new URL('../../../dsh/ui/original.html', import.meta.url), 'utf8')
-  const html = embeddedPageHtml({ view: 'chat', hostMode, templateHtml, resources: { routes: ROUTES },
-    stateBridge: { hostMode, routes: ROUTES, sessionEndpoint: ROUTES.session } })
-  for (const id of ['social-button', 'wallet-button', 'pet-wallet', 'feed-button', 'sense-button', 'diary-button',
+  const hostContext = { catalog: catalog(chat, entry('companion.state', '状态')) }
+  const html = embeddedPageHtml({ view: 'chat', hostContext,
+    stateBridge: { hostContext, routes: ROUTES, sessionEndpoint: ROUTES.session } })
+  for (const id of ['social-button', 'wallet-button', 'pet-wallet', 'feed-button', 'diary-button',
     'settings-button', 'desktop-model-select', 'voice-button']) assert.ok(!html.includes(`id="${id}"`), id)
   for (const route of [DESKTOP.routes.voiceBundle, ROUTES.diary, ROUTES.session, ROUTES.models]) assert.ok(!html.includes(route), route)
-  assert.ok(!html.includes(hostMode.catalog.revision))
+  assert.ok(!html.includes(hostContext.catalog.revision))
   assert.deepEqual(runScripts(html).requests, [])
+
+  const diaryMode = { catalog: catalog(entry('companion.state', '状态'), entry('companion.diary', '日记', ['diary'])) }
+  const diary = embeddedPageHtml({ view: 'diary', hostContext: diaryMode, stateBridge: { routes: ROUTES } })
+  assert.ok(diary.includes(ROUTES.diary))
+  for (const route of [ROUTES.social, ROUTES.session, DESKTOP.routes.voiceBundle, DESKTOP.routes.companionBundle]) {
+    assert.ok(!diary.includes(route), route)
+  }
+  assert.doesNotMatch(diary, /id="(?:wallet|settings|social)-panel"/)
+  assert.throws(() => embeddedPageHtml({ view: 'wallet', hostContext: diaryMode }), /Inactive desktop view/)
 })
 
 test('按插件登记、卸载精确路由，管理页拒绝 HTTP 写操作，捕获最新修订', () => {
@@ -141,13 +151,13 @@ test('按插件登记、卸载精确路由，管理页拒绝 HTTP 写操作，�
     routes.set(path, handler)
     return () => routes.delete(path)
   } } }
-  const hostMode = { catalog: catalog(management) }
+  const hostContext = { catalog: catalog(management) }
   const assets = installUiAssets(runtime)
-  const page = installPage(runtime, { hostMode }, 'plugins')
+  const page = installPage(runtime, { hostContext }, 'plugins')
   assert.equal(routes.size, 5)
   const handle = routes.get(DESKTOP.routes.plugins)
   for (const [method, status] of [['GET', 200], ['HEAD', 200], ['POST', 405]]) {
-    hostMode.catalog.revision = 'revision-2'
+    hostContext.catalog.revision = 'revision-2'
     const response = { writeHead(code) { this.code = code }, end(html) { this.html = html } }
     handle({ method }, response)
     assert.equal(response.code, status)
@@ -167,8 +177,8 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
   const work = entry('work.workspace', '工作台', [])
   const home = entry('desktop.home', '概览主页', ['home'])
   const diary = entry('companion.diary', '日记', ['diary'])
-  const hostMode = { catalog: catalog(management, home, chat, diary, work) }
-  const homeHtml = homePageHtml({ hostMode })
+  const hostContext = { catalog: catalog(management, home, chat, diary, work) }
+  const homeHtml = homePageHtml({ hostContext })
   assert.match(homeHtml, /<div class="activity-rail" aria-label="导航与工具"><nav class="page-switch" aria-label="切换页面">/)
   assert.doesNotMatch(homeHtml, /cf-segmented page-switch/)
   const homeWorkPos = homeHtml.indexOf('data-open-work="home"')
@@ -181,10 +191,9 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
   assert.match(homeHtml, /<div class="sidebar-pane">[\s\S]*href="\/page\?view=diary"/)
   assert.doesNotMatch(homeHtml, /Desktop Studio/)
 
-  const templateHtml = readFileSync(new URL('../../../dsh/ui/original.html', import.meta.url), 'utf8')
   const chatHtml = embeddedPageHtml({
-    view: 'chat', hostMode, templateHtml, resources: { routes: ROUTES },
-    stateBridge: { hostMode, routes: ROUTES, sessionEndpoint: ROUTES.session },
+    view: 'chat', hostContext,
+    stateBridge: { hostContext, routes: ROUTES, sessionEndpoint: ROUTES.session },
   })
   assert.match(chatHtml, /<button type="button" class="rail-btn" data-open-work="chat" title="工作台" aria-label="工作台" hidden><svg/)
   assert.match(chatHtml, /<button type="button" class="rail-btn is-active" aria-current="page" title="宠物陪伴" aria-label="宠物陪伴">/)
@@ -192,21 +201,21 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
   assert.match(chatHtml, /<div class="sidebar-pane">[\s\S]*href="\/page\?view=diary"/)
 
   const diaryHtml = embeddedPageHtml({
-    view: 'diary', hostMode, templateHtml, resources: { routes: ROUTES },
-    stateBridge: { hostMode, routes: ROUTES, sessionEndpoint: ROUTES.session },
+    view: 'diary', hostContext,
+    stateBridge: { hostContext, routes: ROUTES, sessionEndpoint: ROUTES.session },
   })
   assert.match(diaryHtml, /data-open-work="diary"/)
   assert.match(diaryHtml, /<a class="rail-btn is-active" aria-current="page" href="\/page\?view=chat" title="宠物陪伴" aria-label="宠物陪伴">/)
 
-  const withoutWork = pluginsPageHtml({ catalog: catalog(management, chat), hostMode: { catalog: catalog(management, chat) } })
+  const withoutWork = pluginsPageHtml({ catalog: catalog(management, chat), hostContext: { catalog: catalog(management, chat) } })
   assert.match(withoutWork, /<a class="rail-btn is-active" aria-current="page" href="\/page\?view=chat" title="宠物陪伴" aria-label="宠物陪伴">/)
   assert.doesNotMatch(withoutWork, /data-open-work/)
 
-  const recoveryOnly = pluginsPageHtml({ catalog: catalog(management), hostMode: { catalog: catalog(management) } })
+  const recoveryOnly = pluginsPageHtml({ catalog: catalog(management), hostContext: { catalog: catalog(management) } })
   assert.match(recoveryOnly, /<button type="button" class="rail-btn is-active" aria-current="page" title="宠物陪伴" aria-label="宠物陪伴">/)
   assert.doesNotMatch(recoveryOnly, /data-open-work|href="\/page\?view=chat"/)
 
-  const enHtml = homePageHtml({ hostMode: { ...hostMode, localeState: () => ({ resolvedLocale: 'en' }) } })
+  const enHtml = homePageHtml({ hostContext: { ...hostContext, localeState: () => ({ resolvedLocale: 'en' }) } })
   assert.match(enHtml, /aria-label="Navigation and tools"/)
   assert.match(enHtml, /aria-label="Switch view"/)
   assert.match(enHtml, /aria-label="Workbench"/)
@@ -293,6 +302,6 @@ test('统一设置路由清单与面板脚本满足安全约束，且无重复�
   new vm.Script(bundle)
   const navHtml = renderNavItems('home', { catalog: catalog(management, chat, entry('desktop.config', '设置', ['preferences'])) })
   assert.doesNotMatch(navHtml, /\/desktop\/settings/, '窄窗顶栏不应出现重复的设置标签')
-  const compatHtml = settingsPageHtml({ hostMode: { catalog: catalog(management, entry('desktop.config', '设置', ['preferences'])) } })
+  const compatHtml = settingsPageHtml({ hostContext: { catalog: catalog(management, entry('desktop.config', '设置', ['preferences'])) } })
   assert.match(compatHtml, /id="config-switches"/, '旧设置页兼容路由应仍可用')
 })

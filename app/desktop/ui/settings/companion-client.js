@@ -203,7 +203,7 @@ function mountEntry() {
   function place() {
     if (railBottom) railBottom.append(entry)
     else if ((!sidebar || narrow.matches) && toolbar) toolbar.prepend(entry)
-    else sidebar.insertBefore(entry, sidebar.querySelector('.cf-sidebar-foot'))
+    else sidebar.append(entry)
   }
   narrow.addEventListener('change', place)
   place()
@@ -265,7 +265,6 @@ function start() {
   adoptCss([shellCss, panelsCss, mcpCss, cuaCss, providerCss])
   const api = createHttpApi()
   const active = meta.active || {}
-  const readOnly = Boolean(meta.readOnly)
   const dialog = document.createElement('dialog')
   dialog.id = 'companionSettings'
   entry.setAttribute('aria-haspopup', 'dialog')
@@ -294,7 +293,7 @@ function start() {
   dialog.append(appearancePane)
 
   let models
-  if (active.models && !readOnly) {
+  if (active.models) {
     const pane = document.createElement('section')
     pane.dataset.panel = 'providers'
     dialog.append(pane)
@@ -327,13 +326,13 @@ function start() {
     dialog.append(storagePane)
   }
 
-  const featureKeys = ['proactive', 'eventEngine', 'diary', 'skills', 'perception', 'memory']
+  const featureKeys = ['proactive', 'diary', 'skills', 'perception', 'memory']
   let featuresCtrl = null
   if (featureKeys.some(key => active[key])) {
     const featuresPane = document.createElement('section')
     featuresPane.dataset.panel = 'companionFeatures'
     featuresPane.dataset.available = 'true'
-    featuresCtrl = mountCompanionFeatures(featuresPane, api, { active, readOnly, readOnlyReason: meta.readOnlyReason || '' })
+    featuresCtrl = mountCompanionFeatures(featuresPane, api, { active })
     dialog.append(featuresPane)
   }
 
@@ -342,7 +341,7 @@ function start() {
     const voicePane = document.createElement('section')
     voicePane.dataset.panel = 'companionVoice'
     voicePane.dataset.available = 'true'
-    voiceCtrl = mountCompanionVoice(voicePane, api, { readOnly })
+    voiceCtrl = mountCompanionVoice(voicePane, api)
     dialog.append(voicePane)
   }
 
@@ -356,11 +355,11 @@ function start() {
   }
 
   let transferCtrl = null
-  if (active.migration || active.migrationBlocked) {
+  if (active.migration) {
     const transferPane = document.createElement('section')
     transferPane.dataset.panel = 'companionTransfer'
     transferPane.dataset.available = 'true'
-    transferCtrl = mountCompanionTransfer(transferPane, api, { readOnly: readOnly || Boolean(active.migrationBlocked) })
+    transferCtrl = mountCompanionTransfer(transferPane, api)
     dialog.append(transferPane)
   }
 

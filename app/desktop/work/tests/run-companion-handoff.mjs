@@ -596,7 +596,6 @@ test('普通对话与 Pi 驱动鉴权一致：内部旁白无工具、撤权即�
   let failWriteUnknown = false
   const bridge = createWorkHandoffBridge({
     isEnabled: () => enabled,
-    isReadOnly: () => false,
     timeoutMs: 80,
     send(frame) {
       seen.push(frame)
@@ -737,29 +736,23 @@ rl.on('line', line => {
   assert.equal(revokedPiResult.text, 'cancelled')
 })
 
-test('端到端 stdio 私有管道：page-server <-> 模拟原生桥 <-> 唯一 work/host，只读与未授权全拦截', async t => {
+test('端到端 stdio 私有管道：page-server <-> 模拟原生桥 <-> 唯一 work/host，停用或未授权时拦截', async t => {
   const home = tempRoot('cf-handoff-e2e-')
   const dsh = join(home, 'dsh')
   const project = join(home, '示例项目')
   mkdirSync(project)
-  mkdirSync(join(dsh, HOME_DIR), { recursive: true })
+  mkdirSync(join(home, HOME_DIR), { recursive: true })
 
   // Step 1: Fresh install enables work.handoff by default; explicit disable persists across restart.
-  const initial = await startPageServer({ homeRoot: home, dshRunning: false, logger: { warn() {}, info() {} } })
+  const initial = await startPageServer({ homeRoot: home, logger: { warn() {}, info() {} } })
   assert.equal(initial.catalog.active.includes('work.handoff'), true)
   initial.setEnabled({ id: 'work.handoff', enabled: false, revision: initial.catalog.revision })
   await initial.close()
 
-  const stayedDisabled = await startPageServer({ homeRoot: home, dshRunning: false, logger: { warn() {}, info() {} } })
+  const stayedDisabled = await startPageServer({ homeRoot: home, logger: { warn() {}, info() {} } })
   assert.equal(stayedDisabled.catalog.active.includes('work.handoff'), false)
   stayedDisabled.setEnabled({ id: 'work.handoff', enabled: true, revision: stayedDisabled.catalog.revision })
   await stayedDisabled.close()
-
-  // Read-only (dshRunning: true) never activates work.handoff even when enabled on disk.
-  const readOnlyServer = await startPageServer({ homeRoot: home, dshRunning: true, logger: { warn() {}, info() {} } })
-  assert.equal(readOnlyServer.catalog.active.includes('work.handoff'), false)
-  assert.equal(readOnlyServer.catalog.readOnly, true)
-  await readOnlyServer.close()
 
   // Step 2: Spawn real page-server child + real work/host child bridged strictly over stdio.
   const childEnv = {
@@ -841,7 +834,7 @@ test('真实 startPageServer + 生产插件注册：默认启用无需手动开�
   const dsh = join(home, 'dsh')
   const project = join(home, '真实链路项目')
   mkdirSync(project)
-  mkdirSync(join(dsh, HOME_DIR), { recursive: true })
+  mkdirSync(join(home, HOME_DIR), { recursive: true })
 
   // Pre-seed plugin state on disk only indirectly by booting fresh server below with NO manual setEnabled call.
   const childEnv = { ...process.env, CHONKYFISH_DESKTOP_HOME: home, DSH_HOME: dsh, CHONKYFISH_DESKTOP_PARENT: '1' }
@@ -896,7 +889,6 @@ test('真实 startPageServer + 生产插件注册：默认启用无需手动开�
       server.catalog.active.includes('companion.chat') &&
       server.catalog.plugins.find(p => p.id === 'work.handoff')?.enabled === true,
     ),
-    isReadOnly: () => !server || server.hostMode.readOnly,
     send(frame) {
       seenFrames.push(frame)
       workerRef.proc.stdin.write(JSON.stringify({ type: 'companionHandoff', ...frame }) + '\n')
@@ -946,7 +938,6 @@ test('真实 startPageServer + 生产插件注册：默认启用无需手动开�
   t.after(() => server?.close())
   server = await startPageServer({
     homeRoot: home,
-    dshRunning: false,
     workHandoffBridge: bridge,
     logger: { warn() {}, info() {} },
   })
@@ -1026,7 +1017,6 @@ test('真实 startPageServer + 生产插件注册：默认启用无需手动开�
   // Restart with explicit false persisted -> stays disabled and sends zero handoff tools.
   server = await startPageServer({
     homeRoot: home,
-    dshRunning: false,
     workHandoffBridge: bridge,
     logger: { warn() {}, info() {} },
   })

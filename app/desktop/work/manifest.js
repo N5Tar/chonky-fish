@@ -51,9 +51,9 @@ export const workIssues = entry('work.issues', '议题', 'workIssues', ['work.is
   { ...initial, introducedAfter: DESKTOP.plugins.preIssuesSchema })
 export const workNotice = entry('work.notice', '鱼鱼工作提醒', 'workNotice', ['work.notify'], [workWindow.id, 'pet.avatar'])
 export const workHandoff = entry('work.handoff', '桌宠访问工作台', 'workHandoff', [DESKTOP.work.companion.permission],
-  [workWindow.id, 'companion.chat'], { writeOnly: true, defaultEnabled: true, defaultWith: workWindow.id, introducedAfter: DESKTOP.plugins.preWorkHandoffSchema })
+  [workWindow.id, 'companion.chat'], { defaultEnabled: true, defaultWith: workWindow.id, introducedAfter: DESKTOP.plugins.preWorkHandoffSchema })
 export const workHandoffReport = entry(DESKTOP.work.companion.reportPluginId, '工作结果主动汇报', 'workHandoffReport', [DESKTOP.work.companion.reportPermission],
-  [workHandoff.id], { writeOnly: true, defaultEnabled: true, defaultWith: workHandoff.id, introducedAfter: DESKTOP.plugins.preWorkHandoffReportSchema })
+  [workHandoff.id], { defaultEnabled: true, defaultWith: workHandoff.id, introducedAfter: DESKTOP.plugins.preWorkHandoffReportSchema })
 export const workPlugins = Object.freeze([workWindow, workMemories, workMcp, workCua, workVisual, workInspector, workFiles, workBrowser,
   workAutomation, workBackground, workUsage, ...Object.values(providers), workNotice, workHandoff, workHandoffReport, workAttachments, workDictation, workDetails, workTerminal, workIssues])
 

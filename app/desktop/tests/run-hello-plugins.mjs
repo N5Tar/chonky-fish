@@ -31,7 +31,7 @@ test('业务启动前识别新用户，空目录、插件偏好和后续自动�
   writeFileSync(join(desktop, DESKTOP.files.pluginLock), '')
   assert.equal(await detectDesktopInstallation({ resources }), false)
   await resources.ensureLayout()
-  writeFileSync(resources.paths.events, '')
+  writeFileSync(resources.paths.tasks, '')
   assert.equal(await detectDesktopInstallation({ resources }), false)
 })
 
@@ -47,7 +47,7 @@ async function openHello(t, disabled, ports = {}) {
   await resources.ensureLayout()
   const isActive = id => !disabled.has(id)
   const state = statePlugin({
-    resources, isActive, hostMode: {},
+    resources, isActive,
     route: (path, handler) => registry.track(registry.routes.register({ path, handler })),
   })
   registry.track(state.close)

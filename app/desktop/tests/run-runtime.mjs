@@ -138,31 +138,6 @@ await test('聊天重开复用宿主登记，工具只在会话有效时获得�
   }
 })
 
-await test('只读会话不建文件、不归档、不接收主人消息或内部旁白', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-'))
-  const registry = createDesktopRegistry({ readOnly: true })
-  let sends = 0
-  const runtime = createFishRuntime({
-    sessionFile: join(dir, 'session.json'), registry, readOnly: false,
-    fallbackSend: async () => { sends += 1 },
-  })
-  try {
-    const epoch = runtime.epoch
-    const refused = { ok: false, error: 'read-only' }
-    assert.deepEqual(await runtime.send('你好'), refused)
-    assert.deepEqual(await runtime.deliver(runtime.sessionId, '提醒'), refused)
-    assert.deepEqual(runtime.reset(), refused)
-    assert.equal(runtime.epoch, epoch)
-    assert.deepEqual(runtime.getEntries(), [])
-    assert.equal(sends, 0)
-    assert.deepEqual(readdirSync(dir), [])
-  } finally {
-    await runtime.close()
-    await registry.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
 await test('停止聊天先取消正在执行和排队的轮次，再逆序等待清理', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-'))
   const order = []
@@ -381,7 +356,7 @@ await test('页面宿主：鱼鱼用 fish_schedule 排日程，日程页接口�
     { tool: { name: 'fish_schedule', arguments: { action: 'create', title: '写今天的日记', prompt: '写日记', recurrence: 'daily', at: '22:00' } } },
     { text: '排好啦' },
   ])
-  const server = await startPageServer({ homeRoot: home, dshRunning: false, logger: { warn: () => {} } })
+  const server = await startPageServer({ homeRoot: home, logger: { warn: () => {} } })
   try {
     const base = `http://127.0.0.1:${server.port}`
     await fetch(`${base}/chonkyfish/models`, {

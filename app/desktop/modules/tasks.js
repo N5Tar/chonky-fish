@@ -4,7 +4,6 @@
  * - 后台执行使用独立的 runToolLoop（app/shared/models/agent-loop.js）+ runtime.tools 的定义与执行，
  *   但绝不把工具过程写入主会话；
  * - 任务到达终态后通过 runtime.deliver 把真实执行结果作为旁白投回主会话，busy 时排队等待 turn/end 与定时重试。
- * - 只读模式（hostMode.readOnly）下不安装。
  */
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
@@ -68,11 +67,7 @@ function formatTaskNotice(task, event) {
 }
 
 export async function install(runtime, context) {
-  const { resources, hostMode, ready = Promise.resolve(), logger, getProvider: suppliedGetProvider, fetchImpl: suppliedFetchImpl } = context
-  if (hostMode?.readOnly || runtime.readOnly) {
-    return { close() {} }
-  }
-
+  const { resources, ready = Promise.resolve(), logger, getProvider: suppliedGetProvider, fetchImpl: suppliedFetchImpl } = context
   await ready
   const warn = (...args) => { try { logger?.warn?.(...args) } catch { /* best effort */ } }
   const { DatabaseSync } = await import('node:sqlite')
@@ -262,7 +257,7 @@ export async function install(runtime, context) {
           name: String(args.toolName || ''),
           args: args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments) ? args.arguments : {},
         }
-        const adapter = !args.adapter || args.adapter === 'dsh-tool' ? 'desktop-loop' : args.adapter
+        const adapter = args.adapter || 'desktop-loop'
         if (args.operationId) {
           const found = service.lookupOperation({ owner, operationId: args.operationId, adapter, command, sourceInputId })
           if (!found) throw Object.assign(new Error('Operation not found for this owner and input'), { code: 'OPERATION_NOT_FOUND' })

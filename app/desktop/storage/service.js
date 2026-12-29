@@ -24,7 +24,6 @@ export function resolveStorageRootsFromEnv(env = process.env) {
 export function createStorageService({
   desktopDir,
   homeRoot,
-  sharedWithDsh = false,
   quickHome,
   appearanceDir,
   attachmentsDir,
@@ -45,7 +44,6 @@ export function createStorageService({
     return buildStoragePlan({
       desktopDir,
       homeRoot,
-      sharedWithDsh,
       quickHome,
       appearanceDir,
       attachmentsDir: effectiveAttachments,
@@ -126,7 +124,6 @@ export function createStorageService({
         return
       }
       const report = aggregateStorageReport(msg.categories, {
-        sharedWithDsh: plan.sharedWithDsh,
         reclaimableBytes: msg.reclaimableBytes,
         reclaimableFiles: msg.reclaimableFiles,
         scannedAt: msg.scannedAt,

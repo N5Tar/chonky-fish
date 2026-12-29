@@ -1,14 +1,11 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.js'
-import { shellConfig } from '../build.mjs'
-import { buildCompanionSettingsBundle } from '../../desktop/ui/settings/companion-build.mjs'
-import { buildCompanionBundle } from '../../desktop/ui/companion/build.mjs'
-import { buildVoiceBundle } from '../../desktop/voice-bundle.js'
+import { DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.js'
+import { shellConfig, stageHostResources } from '../build.mjs'
 import { buildWindowsWorkPage } from '../build-work.mjs'
 
 const here = resolve(fileURLToPath(new URL('.', import.meta.url)))
@@ -18,6 +15,10 @@ const readText = rel => readFileSync(join(root, rel), 'utf8')
 
 // 1. Verify shellConfig() imports cleanly on macOS and exports required settings/migration/voice fields.
 const cfg = shellConfig()
+assert.equal(Object.hasOwn(cfg.pages, 'sense'), false)
+assert.equal(cfg.dataDir, 'ChonkyFish')
+assert.equal(cfg.appearance.directory, 'appearance')
+assert.equal(cfg.welcome.directory, 'welcome')
 assert.ok(cfg.work, 'shellConfig().work must exist')
 assert.equal(cfg.work.routeState, ROUTES.state)
 assert.equal(cfg.work.routeMigrationExport, ROUTES.migrationExport)
@@ -34,39 +35,24 @@ assert.equal(cfg.work.companionMcpRoutes.read[1].includes('scope=work'), false, 
 assert.equal(cfg.work.companionCuaRoutes.read[1].includes('scope=work'), false, 'companionCuaRoutes must not carry work scope')
 assert.ok(cfg.work.commands.includes('setSettledRetentionDays'), 'setSettledRetentionDays command missing')
 
-// 2. Stage a minimal packaged Windows resources tree mirroring copyRuntime's exact exclusions
-//    (no app/desktop/ui/settings and no esbuild) and verify the host serves /desktop/ui/settings.js.
+// 2. Exercise the packaged Node host and its actual resource filter without a Windows SDK.
 const pagesSrc = readText('app/desktop/modules/pages.js')
 assert.doesNotMatch(pagesSrc, /^\s*import\s+.*companion-build\.mjs/m, 'pages.js must not statically import companion-build.mjs')
 
 const stage = mkdtempSync(join(tmpdir(), 'cf-win-settings-stage-'))
 try {
   const res = join(stage, 'resources')
-  const copy = (path, dest = path) => cpSync(join(root, path), join(res, dest), {
-    recursive: true,
-    filter(src) {
-      const item = relative(root, src).replaceAll('\\', '/')
-      if ([
-        'app/desktop/ui/work', 'app/desktop/ui/conversation', 'app/desktop/ui/companion',
-        'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/desktop/ui/settings',
-        'app/desktop/work/tools', 'app/desktop/ui/AppIcon.png',
-      ].includes(item)) return false
-      return !/(^|\/)(?:tests?|\.build|\.git|\.env.*|native|__snapshots__)(\/|$)/.test(item) &&
-        !/\.(?:log|pem|key|sqlite|bak|pfx|zip|tgz)$/i.test(item)
-    },
-  })
-  for (const path of [
-    'core', 'app/shared', 'app/desktop', 'app/windows/host',
-    'app/dsh/ui/original.html', 'app/dsh/ui/runtime.js', ASSETS.file, 'assets/avatar/random',
-  ]) copy(path)
-  for (const name of ['smol-toml', 'ws', '@pierre/words', 'entities']) {
-    copy('node_modules/' + name)
+  stageHostResources(res)
+  for (const path of ['app/desktop/modules/events.js', 'app/shared/storage/event-engine', 'app/shared/adapters/event-engine', 'core/modules/event-engine']) {
+    assert.equal(existsSync(join(res, path)), false, path)
   }
-  writeFileSync(join(res, 'package.json'), JSON.stringify({ type: 'module', private: true }))
-  const settingsJs = buildCompanionSettingsBundle()
-  writeFileSync(join(res, 'app/windows/voice.js'), buildVoiceBundle())
-  writeFileSync(join(res, 'app/windows/companion.js'), buildCompanionBundle())
-  writeFileSync(join(res, 'app/windows/settings.js'), settingsJs)
+  const settingsJs = readFileSync(join(res, 'app/windows/settings.js'), 'utf8')
+  assert.equal(existsSync(join(res, 'app/dsh')), false)
+  assert.equal(existsSync(join(res, 'app/desktop/ui/companion')), false)
+  const voiceJs = readFileSync(join(res, 'app/windows/voice.js'), 'utf8')
+  assert.match(voiceJs, /createDesktopVoiceController/)
+  assert.match(voiceJs, /createVoiceComposerControl/)
+  assert.doesNotMatch(voiceJs, /app[/\\]dsh[/\\]|DSH_SPEECH_/)
   mkdirSync(join(stage, 'home'), { recursive: true })
 
   assert.equal(existsSync(join(res, 'app/desktop/ui/settings')), false, 'staged resources must exclude app/desktop/ui/settings')
@@ -80,6 +66,8 @@ try {
     import { resolve } from 'node:path'
     import { installUiAssets } from './app/desktop/modules/pages.js'
     import { DESKTOP } from './core/contracts/spec.js'
+    import { windowsPlugins } from './app/windows/host/plugins.js'
+    import { installViewRouter } from './app/desktop/modules/desktop-services.js'
 
     // Confirm windowsHostOptions module graph loads cleanly without esbuild or app/desktop/ui/settings.
     assert.equal(typeof windowsHostOptions, 'function')
@@ -102,12 +90,12 @@ try {
         },
       },
     }
-    const mounted = installUiAssets(runtime, { hostMode: { shell } })
+    const mounted = installUiAssets(runtime, { hostContext: { shell } })
     const entry = routes.get(DESKTOP.routes.uiSettingsJs)
     assert.ok(entry, 'uiSettingsJs route missing')
-    const call = async (target, method) => {
+    const call = async (target, method, url) => {
       let status = 0, headers = {}, body = ''
-      await target.handler({ method }, {
+      await target.handler({ method, url }, {
         writeHead(s, h) { status = s; headers = h || {} },
         end(chunk) { if (chunk !== undefined) body += String(chunk) },
       })
@@ -131,6 +119,23 @@ try {
     assert.equal(fallbackRes.status, 500)
     assert.match(fallbackRes.body, /SETTINGS_BUNDLE_UNAVAILABLE/)
     fallback.close()
+    const catalog = { plugins: windowsPlugins, active: windowsPlugins.map(p => p.id) }
+    installViewRouter({
+      registry: { routes: runtime.routes, track() {} },
+      resources: { clientState: () => ({ paths: {} }) },
+      hostContext: { catalog, shell }, isActive: id => catalog.active.includes(id),
+    })
+    const script = await call(routes.get(DESKTOP.routes.runtime), 'GET')
+    assert.equal(script.status, 200)
+    assert.match(script.body, /function mountDesktopSection/)
+    assert.ok(!windowsPlugins.some(plugin => plugin.id === 'companion.events'))
+    const pages = ${JSON.stringify(cfg.pages)}
+    for (const view of ['wallet', 'settings', 'diary', 'social']) {
+      const page = await call(routes.get(DESKTOP.routes.page), 'GET', pages[view])
+      assert.equal(page.status, 200, view)
+      assert.ok(page.body.includes('id="' + view + '-panel"'), view)
+      assert.ok(page.body.includes('src="' + DESKTOP.routes.runtime + '"'), view)
+    }
     console.log('STAGED_OK')
   `
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
@@ -150,7 +155,7 @@ try {
   assert.ok(workHtml.includes('voiceSynthesize'), 'Windows work UI missing voiceSynthesize')
   assert.ok(workHtml.includes('data-panel="companionVoice"') || workHtml.includes('companionVoice'), 'Windows work UI missing companionVoice panel')
   assert.ok(workHtml.includes('data-settings-overlay'), 'Windows work UI missing settings overlay CSS')
-  console.log('PASS staged Windows host serves prebuilt /desktop/ui/settings.js and builds work UI artifact without app/desktop/ui/settings or esbuild')
+  console.log('PASS staged Windows host serves desktop sections and settings with prebuilt voice and work assets')
 } finally {
   rmSync(stage, { recursive: true, force: true })
 }
@@ -167,11 +172,11 @@ const panelsJs = readText('app/desktop/ui/settings/companion-panels.js')
 assert.match(programCs, /Activated\.Where\(id => id == "connections\.models"/)
 assert.match(workspaceCs, /"startTurn".*grants\.Contains\("connections\.models"\)/)
 
-assert.doesNotMatch(programCs, /host\.Catalog\.ReadOnly/, 'Program.cs must not access non-existent host.Catalog.ReadOnly')
-assert.match(companionCs, /internal record Catalog\(.*bool\?\s+ReadOnly\s*=\s*null/, 'Catalog must declare nullable ReadOnly')
-assert.match(companionCs, /public bool IsReadOnly => Catalog\?\.ReadOnly != false;/, 'Companion.IsReadOnly must fail closed')
-assert.match(programCs, /readOnly\s*=\s*host\.IsReadOnly/, 'Program.cs must pass host.IsReadOnly')
-assert.match(programCs, /migrationBlocked\s*=\s*host\.IsReadOnly/, 'Program.cs must gate migrationBlocked with host.IsReadOnly')
+assert.match(companionCs, /if \(!Active\.Contains\(plugin\.Id\) \|\| !plugin\.Enabled\) continue;/)
+for (const feature of ['voice', 'migration']) {
+  assert.ok(programCs.includes(feature + ' = host.Activated.Contains('))
+  assert.ok(workConnCs.includes('metaJson?["active"]?["' + feature + '"]?.GetValue<bool>() != true || connections == null'))
+}
 
 assert.match(buildMjs, /from '\.\.\/\.\.\/core\/contracts\/spec\.js'/, 'build.mjs must import ../../core/contracts/spec.js')
 assert.match(buildMjs, /app\/windows\/settings\.js/, 'build.mjs must emit app/windows/settings.js')
@@ -197,4 +202,4 @@ assert.doesNotMatch(panelsJs, /innerHTML|insertAdjacentHTML|fetch\(|localStorage
 assert.match(panelsJs, /data:audio\/wav;base64,/, 'companion-panels.js voice preview must use data:audio/wav;base64, for Work CSP')
 assert.doesNotMatch(panelsJs, /URL\.createObjectURL/, 'companion-panels.js must not rely on blob: URLs unsupported by Work media-src')
 
-console.log('PASS Windows settings packaging, shellConfig, C# ReadOnly/migration/voice/overlay invariants')
+console.log('PASS Windows settings packaging, shellConfig, C# plugin grants/migration/voice/overlay invariants')

@@ -132,7 +132,7 @@ test('正式行为指南与预览稿分工明确，不依赖 cwd，且保留预�
     assert.equal(workHandoffInstructions.includes(required), true, `workHandoffInstructions 缺少 ${required}`)
   }
 
-  // DSH 原有 createPanelSupplement 默认语义不受影响（DEFAULT_PANEL_PROMPT 仍返回空串）
+  // createPanelSupplement 默认语义不受影响（DEFAULT_PANEL_PROMPT 仍返回空串）
   const dshDir = tempDir(t, 'cf-dsh-supp-')
   const dshState = join(dshDir, 'state.json')
   writeState(dshState, DEFAULT_PANEL_PROMPT)

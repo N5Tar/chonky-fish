@@ -56,7 +56,7 @@ async function readPayload(request, limit) {
   return payload
 }
 
-export function statePlugin({ resources, hostMode, route, isActive }) {
+export function statePlugin({ resources, route, isActive }) {
   const path = resources.paths.state
   let writes = Promise.resolve()
   let closed = false
@@ -69,7 +69,6 @@ export function statePlugin({ resources, hostMode, route, isActive }) {
 
   async function write(expectedGeneration, update) {
     if (closed) throw rejectWrite('STATE_CLOSED')
-    if (hostMode.readOnly) throw rejectWrite('STATE_HOSTED_BY_DSH')
     // 入队时即取得迁移写入资格，确保导入会等到已受理的保存全部落盘。
     const pending = resources.withMigrationWrite(() => writes.then(async () => {
       const latest = await readSaved(path) ?? { generation: 0, state: {} }
@@ -123,7 +122,6 @@ export function statePlugin({ resources, hostMode, route, isActive }) {
       if (resources.isMigrationBusy()) throw rejectWrite('MIGRATION_BUSY')
       if (request.method === 'GET' || request.method === 'HEAD') return reply(200, await read() ?? {})
       if (request.method !== 'PUT' && request.method !== 'POST') return reply(405)
-      if (hostMode.readOnly) return reply(409, { ok: false, error: 'STATE_HOSTED_BY_DSH', reason: hostMode.reason })
       await save(await readPayload(request, resources.limits.stateBodyBytes))
       reply(204)
     } catch (error) {

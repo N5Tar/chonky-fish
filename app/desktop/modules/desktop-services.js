@@ -1,10 +1,8 @@
 import { platform } from '../../shared/platform/index.js'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { createDiaryModule } from '../../shared/storage/diary.js'
 import { handleDiaryRequest } from '../../shared/adapters/diary/http.js'
-import { handleEventsRequest } from '../../../core/modules/event-engine/delivery/query.js'
-import { countEvents, countEventsInWindow, listEvents, listEventsInWindow, maxEventSeqInWindow, openEventDatabase, summarizeEvents } from '../../shared/storage/event-engine/sqlite.js'
 import { createPeerBindings, createSocialService } from '../../shared/storage/social/index.js'
 import { createSocialHttpHandler } from '../../shared/adapters/social/http.js'
 import { createAbsStore } from '../../shared/storage/abs/store.js'
@@ -17,15 +15,13 @@ import { mountMcpPanel, petMcpRequest } from '../ui/mcp-panel.js'
 import { createConnectionHandler } from '../../shared/connections/http.js'
 import { createDesktopAbsHost } from '../abs-host.js'
 import { absPageHtml } from '../abs-page.js'
-import { createReadOnlyAbsHandlers, createReadOnlySocialHandler } from '../readonly-views.js'
 import { renderDesktopDocument } from '../ui/shell.js'
 import { homePageHtml } from '../home-page.js'
 import { embeddedPageHtml } from '../embedded-page.js'
 
-import { ABS_ACTION_VIEWS, ASSETS, DEFAULT_PANEL_PROMPT, DESKTOP, PERSONAL_PROFILE_OVERVIEW_FILE, PRESET, ROUTES, STORAGE_KEYS, WORKSPACE_DIR } from '../../../core/contracts/spec.js'
+import { ABS_ACTION_VIEWS, ASSETS, DESKTOP, ROUTES } from '../../../core/contracts/spec.js'
 import { VIEWS } from '../nav.js'
 import { install as installSocialTools } from './social-tools.js'
-import { install as installEvents } from './events.js'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 
@@ -39,33 +35,19 @@ function readAssets() {
   return cachedAssets
 }
 
-function clientResources() {
-  const assets = readAssets()
-  return {
-    preset: PRESET,
-    workspaceName: WORKSPACE_DIR,
-    routes: ROUTES,
-    storageKeys: STORAGE_KEYS,
-    absActions: ABS_ACTION_VIEWS,
-    defaultPanelPrompt: DEFAULT_PANEL_PROMPT,
-    profileOverviewFile: PERSONAL_PROFILE_OVERVIEW_FILE,
-    assets: { avatar: assets.avatar, poses: assets.poses },
-  }
-}
-
 function sendJson(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   response.end(JSON.stringify(body))
 }
 
-export function homePlugin({ notice, hostMode }) {
-  return { render: () => homePageHtml({ notice, avatarSrc: readAssets().avatar, petSrc: readAssets().poses.idle, hostMode }) }
+export function homePlugin({ notice, hostContext }) {
+  return { render: () => homePageHtml({ notice, avatarSrc: readAssets().avatar, petSrc: readAssets().poses.idle, hostContext }) }
 }
 
 // 兼容旧嵌入页地址。只有已发布的视图能命中，主页自身可独立停用。
-export function installViewRouter({ registry, resources, hostMode, isActive, home }) {
+export function installViewRouter({ registry, resources, hostContext, isActive, home }) {
   const notice = registry.notice
-  const hasView = view => hostMode.catalog.plugins.some(p => p.views.includes(view) && isActive(p.id))
+  const hasView = view => hostContext.catalog.plugins.some(p => p.views.includes(view) && isActive(p.id))
   const embedded = VIEWS.some(hasView)
   if (!home && !embedded) return
   function route(path, handler) {
@@ -74,25 +56,19 @@ export function installViewRouter({ registry, resources, hostMode, isActive, hom
       return handler(request, response)
     } }))
   }
-  const published = resources.clientState()
   const stateBridge = {
     endpoint: ROUTES.state,
-    eventsEndpoint: ROUTES.events,
     sessionEndpoint: ROUTES.session,
-    proactiveEndpoint: ROUTES.proactive,
     routes: ROUTES,
-    preset: published.preset,
-    paths: published.paths,
-    home: published.home,
-    hostMode,
+    paths: resources.clientState().paths,
   }
   if (embedded) route(DESKTOP.routes.runtime, (request, response) => {
     response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' })
-    response.end(readFileSync(join(root, 'app/dsh/ui/runtime.js')))
+    response.end(request.method === 'HEAD' ? undefined : readFileSync(join(here, '../ui/sections/runtime.js')))
   })
   if (hasView('chat')) route(DESKTOP.routes.companionBundle, async (request, response) => {
-    const code = hostMode.shell?.companionBundle
-      ? await hostMode.shell.companionBundle()
+    const code = hostContext.shell?.companionBundle
+      ? await hostContext.shell.companionBundle()
       : (await import('../ui/companion/build.mjs')).buildCompanionBundle()
     response.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8',
       'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' })
@@ -106,27 +82,27 @@ export function installViewRouter({ registry, resources, hostMode, isActive, hom
     }
     let html
     if (!view) html = home.render()
-    else if (view === 'abs') html = absPageHtml({ notice, hostMode, routes: ROUTES, actionViews: ABS_ACTION_VIEWS })
-    else html = embeddedPageHtml({ view, stateBridge, notice, hostMode, resources: clientResources(),
-      templateHtml: readFileSync(join(root, 'app/dsh/ui/original.html'), 'utf8') })
+    else if (view === 'abs') html = absPageHtml({ notice, hostContext, routes: ROUTES, actionViews: ABS_ACTION_VIEWS })
+    else html = embeddedPageHtml({ view, stateBridge, notice, hostContext,
+      avatarSrc: view === 'chat' ? readAssets().avatar : undefined })
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
     response.end(html)
   })
 }
 
-export function connectionPlugin({ resources, hostMode, route, notice, kind, signal, onChange }) {
-  const back = hostMode.catalog.plugins.some(p => p.id === 'desktop.home' && p.status === 'active') ? DESKTOP.routes.page : DESKTOP.routes.plugins
+export function connectionPlugin({ resources, hostContext, route, notice, kind, signal, onChange }) {
+  const back = hostContext.catalog.plugins.some(p => p.id === 'desktop.home' && p.status === 'active') ? DESKTOP.routes.page : DESKTOP.routes.plugins
   const connections = createConnectionHandler({
     mcpFile: resources.paths.mcp,
-    readOnly: hostMode.readOnly, signal,
+    signal,
     desktopMcp: kind === 'mcp' ? {
-      workActive: () => hostMode.catalog.active.includes('work.mcp'),
+      workActive: () => hostContext.catalog.active.includes('work.mcp'),
       changed: onChange,
       native: async () => (await import('../work/mcp.js')).nativeServices(),
     } : undefined,
     renderPage(pageKind) {
       if (pageKind === 'mcp') {
-        return renderDesktopDocument({ activeId: pageKind, title: '外部 MCP', notice, hostMode,
+        return renderDesktopDocument({ activeId: pageKind, title: '外部 MCP', notice, hostContext,
           headExtra: '<style>' + readFileSync(join(here, '../ui/mcp-panel.css'), 'utf8') + '</style>',
           bodyHtml: '<main id="mcpPage"></main>',
           tailHtml: `<script>(${mountMcpPanel})(document.getElementById('mcpPage'), (${petMcpRequest})(${JSON.stringify(mcpRoutes)}))()</script>`,
@@ -139,16 +115,13 @@ export function connectionPlugin({ resources, hostMode, route, notice, kind, sig
       (request.headers?.origin && new URL(request.headers.origin).host !== request.headers.host))) {
       return sendJson(response, 403, { ok: false, error: '拒绝跨站访问' })
     }
-    if (hostMode.readOnly && !['GET', 'HEAD'].includes(request.method)) {
-      return sendJson(response, 409, { ok: false, error: 'HOSTED_BY_DSH', reason: hostMode.reason })
-    }
     return connections(request, response)
   }, 'prefix')
 }
 
-export function diaryPlugin({ resources, hostMode, runtime, route }) {
+export function diaryPlugin({ resources, runtime, route }) {
   const diary = createDiaryModule({ resources })
-  if (!hostMode.readOnly) runtime.tools.register(diary.tool, { when: () => resources.getConfig().diary?.enabled !== false })
+  runtime.tools.register(diary.tool, { when: () => resources.getConfig().diary?.enabled !== false })
   route(ROUTES.diary, async (request, response) => {
     if (!['GET', 'HEAD'].includes(request.method)) return sendJson(response, 405, { ok: false })
     const result = await handleDiaryRequest({ service: diary.service, url: request.url })
@@ -157,50 +130,14 @@ export function diaryPlugin({ resources, hostMode, runtime, route }) {
   return diary
 }
 
-export function eventsPlugin({ peer, resources, hostMode, runtime, route, track, logger, isActive }) {
-  if (!hostMode.readOnly && resources.getConfig().eventEngine?.enabled) {
-    return installEvents(runtime, { resources, hostMode, logger, isActive,
-      getProvider: id => peer('connections.models')?.getProvider(id) })
-  }
-  let db = null
-  if (existsSync(resources.paths.events)) {
-    db = openEventDatabase(resources.paths.events, { readOnly: true })
-    track(() => db.close())
-  }
-  const events = db ? {
-    listEvents: query => listEvents(db, query),
-    stats: () => ({ events: countEvents(db) }),
-    summarizeEvents: window => summarizeEvents(db, window),
-    listEventsInWindow: query => listEventsInWindow(db, query),
-    countEventsInWindow: query => countEventsInWindow(db, query),
-    maxEventSeqInWindow: window => maxEventSeqInWindow(db, window),
-  } : {
-    listEvents: () => [],
-    stats: () => ({ events: 0 }),
-    summarizeEvents: () => ({ total: 0, byType: {} }),
-    listEventsInWindow: () => [],
-    countEventsInWindow: () => 0,
-    maxEventSeqInWindow: () => 0,
-  }
-  route(ROUTES.events, (request, response) => {
-    if (!['GET', 'HEAD'].includes(request.method)) return sendJson(response, 405, { ok: false })
-    const result = handleEventsRequest({ engine: events, headers: request.headers, url: request.url })
-    sendJson(response, result.status, result.body)
-  })
-}
-
-export async function socialPlugin({ resources, hostMode, runtime, route, track }) {
-  if (hostMode.readOnly) {
-    route(ROUTES.social, createReadOnlySocialHandler({ paths: resources.paths }))
-    return
-  }
+export async function socialPlugin({ resources, runtime, route, track }) {
   const peers = await createPeerBindings({ file: resources.paths.socialPeerBindings, syncDirectory: platform.syncDirectory })
   track(() => peers.close?.())
   const social = await createSocialService({
     paths: resources.paths, limits: resources.spec.SOCIAL.limits, peers, syncDirectory: platform.syncDirectory,
   })
   track(() => social.close())
-  const tools = await installSocialTools(runtime, { resources, hostMode, social, peers })
+  const tools = await installSocialTools(runtime, { resources, social, peers })
   track(() => tools?.close?.())
   route(ROUTES.social, createSocialHttpHandler({
     service: social, bridge: tools?.bridge, pump: tools?.pump, maxBodyBytes: resources.limits.jsonBodyBytes,
@@ -208,14 +145,8 @@ export async function socialPlugin({ resources, hostMode, runtime, route, track 
   return { social, bridge: tools?.bridge, pump: tools?.pump }
 }
 
-export async function absPlugin({ resources, hostMode, runtime, route, track, ready }) {
+export async function absPlugin({ resources, runtime, route, track, ready }) {
   const maxBodyBytes = resources.limits.jsonBodyBytes
-  if (hostMode.readOnly) {
-    const handlers = createReadOnlyAbsHandlers({ resources, DatabaseSync, maxBodyBytes })
-    route(ROUTES.abs, handlers.absHandler)
-    route(ROUTES.absActivities, handlers.absActivitiesHandler)
-    return
-  }
   const store = await createAbsStore({ directory: resources.paths.abs, syncDirectory: platform.syncDirectory })
   let service
   track(() => service ? undefined : store.close())

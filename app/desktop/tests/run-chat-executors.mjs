@@ -126,7 +126,6 @@ await test('生产插件登记：companion.codex 独立默认关闭且在 chat �
   assert.equal(codex.title, '桌宠 Codex CLI')
   assert.deepEqual([...codex.permissions].sort(), ['models.use', 'network', 'process'])
   assert.deepEqual(codex.requires, ['connections.models'])
-  assert.equal(codex.writeOnly, true)
   assert.equal(codex.defaultEnabled, false)
   assert.equal(codex.permissions.includes('full-access'), false)
 
@@ -473,27 +472,6 @@ await test('异步模型失败不自动回退另一执行器，snapshot.status.e
     await http.close()
     await runtime.close()
     await model.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-await test('只读模式下不探测 Codex CLI、executors 仅含 pi、拒绝写入', async () => {
-  const dir = makeTempDir()
-  let probes = 0
-  const runtime = createFishRuntime({
-    sessionFile: join(dir, 'ro.json'),
-    readOnly: true,
-    getProvider: () => null,
-    getCodex: () => ({ available: async () => { probes += 1; return true }, run: async () => ({ text: 'no' }) }),
-  })
-  try {
-    assert.equal(await runtime.ensureExecutor('codex'), false)
-    assert.deepEqual(runtime.getExecutors(), ['pi'])
-    assert.equal(probes, 0)
-    assert.deepEqual(runtime.snapshot().executors, ['pi'])
-    assert.equal((await runtime.send('hi', { executor: 'codex' })).ok, false)
-  } finally {
-    await runtime.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

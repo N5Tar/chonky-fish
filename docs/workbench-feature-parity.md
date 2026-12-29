@@ -23,7 +23,7 @@
 | `work.usage` | 按实例授权、额度、用量历史、费用估算、时间范围、模型单价和刷新 | 共用 | 复用用量服务、缓存和界面，仅能查询已接入的提供方。实例默认不允许用量访问 |
 | `work.codex` | 官方 CLI、登录、模型、执行、审批、会话恢复、分叉、子智能体 | 共用 | 共用提供方、模型、参数、环境变量、账号、任务及恢复。Windows 对独立安装路径和 Authenticode 签名单独校验 |
 | `work.agy` | Antigravity，ACP、Google 账号与密钥认证、云项目设置、模型和任务 | 部分 | 复用 ACP、认证和模型流程，探测 Windows 版 agy.exe。官方二进制实测待补 |
-| `work.dsh` | DeepSeek Harness 的 ACP 执行器、凭证状态和余额 | 部分 | 支持全局 npm 或 pnpm 安装，经内置 Node 运行 ACP。独立于 DSH 侧栏插件 |
+| `work.dsh` | DeepSeek Harness 的 ACP 执行器、凭证状态和余额 | 部分 | 支持全局 npm 或 pnpm 安装，经内置 Node 运行 ACP。使用独立 CLI 目录与授权，桌面资料根不受 `DSH_HOME` 影响 |
 | `work.grok` | Grok CLI 登录、模型、ACP 执行和用量 | 部分 | 复用 ACP、认证和用量流程，检查本机 grok.exe 安装和签名，待实测 |
 | `work.cursor` | Cursor Agent 登录、模型、ACP 执行和用量 | 部分 | 检查 Windows 版本目录、签名和运行时入口，复用 ACP 和账号管理，待实测 |
 | `work.notice` | 鱼鱼提醒、需要关注或完成与失败通知、返回工作台 | 共用 | 共用提醒事件、触发条件及等级。Windows 使用托盘通知，点击返回工作台，实际显示由系统通知设置决定 |

@@ -4,18 +4,18 @@
  */
 import { spawn } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DESKTOP } from '../../core/contracts/spec.js'
+import { desktopDataDirectory } from './host-lock.js'
 import { memoryUpdateBlock } from './chat-memory.js'
 import { buildCompanionBasePrompt, buildCompanionPrompt, formatHostContext } from './companion/prompt.js'
 
-export function defaultSessionDir() {
-  return join(homedir(), ...DESKTOP.sharedDataDir, DESKTOP.files.piSessions)
+export function defaultSessionDir(options) {
+  return join(desktopDataDirectory(options), DESKTOP.files.piSessions)
 }
 
-/** 与 DSH 鱼鱼会话的 danger-full-access 对齐：工具按启动用户的权限直接执行。 */
+/** danger-full-access 下，工具按启动用户的权限直接执行。 */
 export const FULL_ACCESS_NOTICE = '全权限：读文件、改文件和执行命令按启动这个程序的用户权限直接执行，没有沙箱，也不会先弹出确认。'
 
 export function personaPrompt(context = {}, tools = []) {

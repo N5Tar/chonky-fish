@@ -1,34 +1,31 @@
-# 大肥鱼 · 资源管理模块（Host 侧）
+# 桌面资源管理
 
-ChonkyFish 的**所有本地资源与配置只从这里来**：home 目录布局、文件名、HTTP 路由、请求体上限、
-JSON schema 版本、浏览器 localStorage key、素材目录、默认配置。其它模块（`index.js`、事件引擎、
-主动消息、`build.mjs` → `client.js`）都消费本模块，不再各自硬编码。
+[规格](../../../core/contracts/spec.js)定义目录名、文件名、路由、限额与配置默认值。[资源管理器](index.js)负责布局、配置读写和页面所需的路径投影。
 
-```text
-core/contracts/spec.js              纯数据资源规格（Host / client 构建共用，单一事实源）
-app/shared/resources/index.js        DSH 资源管理器：解析 home、建目录、读写 config.json、注入页面
-app/shared/resources/tests/          布局 / 配置 / 注入信息测试
-```
+## 资料布局
 
-## home 布局
-
-`$DSH_HOME` 默认 `~/.dsh`。插件 home `$DSH_HOME/chonkyfish/` 同时是**大肥鱼的默认主目录**；人格页个人档案目录默认取其中的 `个人资料/`：
+`createResources({ homeRoot, env })` 使用[统一解析器](../platform/desktop-home.js)。显式 `homeRoot` 优先于 `env.CHONKYFISH_DESKTOP_HOME`，未指定时 macOS 使用 `~/.chonkyfish/`，Windows 使用 `%LOCALAPPDATA%\ChonkyFish`。传入产品根即可，勿预先追加 `companion/`。`DSH_HOME` 只影响独立 CLI 和目录保护。
 
 ```text
-$DSH_HOME/chonkyfish/            # 大肥鱼默认主目录
-  config.json       可编辑配置（见下）
-  state.json        面板状态（名字 / 补充人格 / 个人档案目录 / 钱包 / 账本 / 演示对话）
-  proactive.json    主动消息运行态（activeSessionId、发送计数、最近记录）
-  events.db         模块0 事件库（SQLite，伴随 -wal/-shm）
-  个人资料/         默认个人档案目录（对话时追加到人格 prompt 最后）
-  日记/             日记正文（一天一个 YYYY-MM-DD.md）
-  小鱼塘/           鱼鱼工作区（DSH 会话 cwd）
-  abs/              ABS 状态与审计
-  skills/           活动技能库
+<产品根>/
+  companion/            resources.home
+    state.json          面板状态
+    config.json         业务配置
+    个人资料/           默认个人档案
+    日记/               每日 Markdown
+    小鱼塘/             鱼鱼工作区
+    abs/                ABS 状态与审计
+    skills/             技能库
+  desktop/              桌面私有目录
+    chat-session.json   陪伴会话
+    proactive.json      主动消息运行态
+    work/
+      workspace.sqlite  工作台数据库
 ```
 
-**不做迁移**：插件只认上面这套固定布局。旧版的 `$DSH_HOME/小鱼塘` 不会被搬入 home、不会建兼容
-软链，也不会被当作合法工作区；升级后请当作全新工作区使用（旧目录可自行删除）。
+[桌面装配](../../desktop/page-server.js)为主动消息单独提供私有目录中的运行态路径。启用记录和偏好也属于桌面私有目录。应用不会自动搬迁、导入或回退到其他资料根。
+
+旧版留下的 `companion/events.db` 原地保留。桌面宿主不再创建、读取、写入、迁移或删除该库。
 
 ## config.json
 
@@ -36,12 +33,6 @@ $DSH_HOME/chonkyfish/            # 大肥鱼默认主目录
 {
   "version": 1,
   "proactive": { "enabled": true },
-  "eventEngine": {
-    "enabled": true,
-    "extractTickMs": 5000,
-    "extractBatch": 2,
-    "maxRecordsPerTurn": 400
-  },
   "diary": {
     "enabled": true,
     "maxContentChars": 50000
@@ -49,34 +40,27 @@ $DSH_HOME/chonkyfish/            # 大肥鱼默认主目录
 }
 ```
 
-- 读取时消毒：未知字段丢弃，非法值回退默认；`extractTickMs` 1000–60000、`extractBatch` 1–10、
-  `maxRecordsPerTurn` 50–5000（均截断为整数）。
+- 读取时忽略未知字段，非法值回退到默认值。旧版 `eventEngine` 配置不生效。
 - 写入是「临时文件 + rename」原子写；`updateConfig(patch)` 深合并后落盘。
 - 文件缺失时由 `ensureLayout()` 写入默认值；已存在的文件不会被覆盖。
-- 运行时可通过 `GET /chonkyfish/config`（无需插件私有 token）查看、`PUT /chonkyfish/config` 局部更新。
-- `eventEngine.enabled` / `extractTickMs` / `extractBatch` 是启动时读取的，改完需要重启 Host 生效；
-  `proactive.enabled` 每次发送前重读，改完即时生效。
-- `diary`：`maxContentChars` 1000–200000；`diary.enabled` 是启动时读取的，改完需重启 Host；
+- 运行时可通过 `GET /chonkyfish/config`（仅本机回环访问）查看、`PUT /chonkyfish/config` 局部更新。
+- `proactive.enabled` 每次发送前重读，改完即时生效。
+- `diary`：`maxContentChars` 1000–200000；`diary.enabled` 是启动时读取的，改完需重新启动桌面宿主；
   `maxContentChars` 每次写入时重读。旧配置中的 `enabledPresets` 已移除，读取或更新时忽略，不再限制工具可见的预设。
 
 ## 对外接口
 
 ```js
 const resources = createResources({ env: process.env })
-resources.home / resources.dshHome / resources.paths
+resources.home / resources.homeRoot / resources.paths
 resources.routes / resources.limits / resources.versions / resources.spec
 resources.getConfig() / await resources.updateConfig(patch)
 await resources.ensureLayout({ logger })
 resources.clientState()   // 注入页面：home / preset / routes / paths（不含 token）
 ```
 
-`paths.workspace` 是唯一的鱼鱼工作区根（`$DSH_HOME/chonkyfish/小鱼塘`），事件引擎、主动消息、
-客户端都只用它。`paths.diary` 是日记目录。
-`clientState()` 给面板提供工作区路径，客户端不再自己拼 `~/.dsh`。
+`paths.workspace` 是鱼鱼工作区的唯一根，`paths.diary` 是日记目录。页面使用 `clientState()` 提供的路径。
 
-## 跑测试
+## 验证
 
-```bash
-node app/shared/resources/tests/run-resources.mjs   # 14 个用例
-npm test                                     # 模块0 + 资源管理 + 人格 + 主动消息 + 日记
-```
+运行 `npm run test:resources` 和 `npm run test:platform` 核对资源投影、目录布局与平台边界。

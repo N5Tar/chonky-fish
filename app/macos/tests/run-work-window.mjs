@@ -94,7 +94,7 @@ try {
     .replace(/^#define CHONKYFISH_WORK_SERVER .+$/m,
       '#define CHONKYFISH_WORK_SERVER ' + modelHost('work', '../../desktop/work/host.js', 'startWorkHost')))
   const configure = async (id, enabled = true) => {
-    const host = await startPageServer({ homeRoot: data, dshRunning: false })
+    const host = await startPageServer({ homeRoot: data })
     try { host.setEnabled({ id, enabled, revision: host.catalog.revision }) }
     finally { await host.close() }
   }
@@ -114,7 +114,7 @@ try {
   await configure('desktop.appearance')
   run('enabled')
   for (const id of ['companion.state', 'companion.persona', 'companion.chat']) await configure(id)
-  const appearance = join(home, DESKTOP.appearance.directory)
+  const appearance = join(data, DESKTOP.appearance.directory)
   const published = join(appearance, DESKTOP.appearance.published)
   mkdirSync(published, { recursive: true })
   const external = JSON.parse(readFileSync(new URL('../../../assets/themes/catalog.json', import.meta.url)))[0]
@@ -223,8 +223,6 @@ try {
     assert.deepEqual(Object.keys(row).sort(), ['requestId', 'type'])
     assert.match(row.requestId, /^[A-F0-9-]{36}$/i)
   }
-  run('muted')
-  assert.deepEqual(records('companion.log'), checks)
 } finally {
   rmSync(temp, { recursive: true, force: true })
 }

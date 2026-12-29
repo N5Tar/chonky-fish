@@ -90,7 +90,10 @@ internal sealed partial class Program : Application
             }
             // Node verifies the root (including aliases and DSH overlap) and
             // creates a private ACL before publishing PORT. Do not write early.
-            home = scratch?.FullName ?? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), config.DataDir);
+            var customHome = Environment.GetEnvironmentVariable("CHONKYFISH_DESKTOP_HOME")?.Trim();
+            home = scratch?.FullName ?? (string.IsNullOrEmpty(customHome)
+                ? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), config.DataDir)
+                : customHome);
             host = new Companion(config, home);
             host.Available += DisplayNotice;
             host.WorkHandoff += json => Dispatcher.InvokeAsync(() => ForwardWorkHandoff(json));
@@ -210,14 +213,12 @@ internal sealed partial class Program : Application
         var window = new Workspace(home, active, host.Origin, () => panel!.ShowCompanion(), smoke, appearance, welcome, () => new
         {
             ok = true,
-            readOnly = host.IsReadOnly,
             petName = "",
             active = new
             {
                 state = host.Activated.Contains("companion.state"),
                 preferences = host.Activated.Contains("desktop.preferences"),
                 proactive = host.Activated.Contains("companion.proactive"),
-                eventEngine = host.Activated.Contains("companion.events"),
                 diary = host.Activated.Contains("companion.diary"),
                 skills = host.Activated.Contains("companion.skills"),
                 perception = host.Activated.Contains("companion.perception"),
@@ -225,7 +226,6 @@ internal sealed partial class Program : Application
                 voice = host.Activated.Contains("companion.voice"),
                 schedule = host.Activated.Contains("companion.schedule"),
                 migration = host.Activated.Contains("desktop.migration"),
-                migrationBlocked = host.IsReadOnly,
                 mcp = host.Activated.Contains("connections.mcp"),
                 cua = host.Activated.Contains("connections.cua"),
             },
@@ -300,7 +300,7 @@ internal sealed partial class Program : Application
                 host.Catalog.Plugins.Any(p => p.Id == "work.handoff" && p.Enabled);
             if (!allowed)
             {
-                ReplyHandoffError(requestId, "HANDOFF_DISABLED", "桌宠访问工作台未授权、已停用或当前为只读模式。");
+                ReplyHandoffError(requestId, "HANDOFF_DISABLED", "桌宠访问工作台未授权或已停用。");
                 return;
             }
             var allowedKeys = new HashSet<string> { "requestId", "op", "args", "origin" };
@@ -449,7 +449,7 @@ internal sealed partial class Program : Application
             if (!ValidHandoffId(requestId)) return;
             if (!ReportAllowed())
             {
-                ReplyReportReadError(requestId, "REPORT_DISABLED", "工作结果主动汇报未授权、已停用或当前为只读模式。");
+                ReplyReportReadError(requestId, "REPORT_DISABLED", "工作结果主动汇报未授权或已停用。");
                 return;
             }
             if (root.EnumerateObject().Count() != 2 ||

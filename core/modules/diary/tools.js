@@ -5,11 +5,6 @@
  *   - write：写某一天的日记（默认不覆盖）；
  *   - read：读某一天的日记；
  *   - list：列出已有日记日期。
- *
- * 这里刻意**不 import @deepseek-ai/dsh-tools**：第三方插件从工作区解析不到
- * 该包；`ctx.tools.register()` 接受的就是下面这个普通对象（name / description /
- * parameters / output.schema / output.render / execute），和官方 defineTool
- * 编译后的结构一致。
  */
 import { toPublicError } from './errors.js'
 

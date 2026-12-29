@@ -4,7 +4,7 @@
 import { ROUTES } from '../../../core/contracts/spec.js'
 import { SCHEDULE_LIST_CLIENT_JS, renderPageShell, safeJsonScript } from './page-shell.js'
 
-export function schedulePageHtml({ notice, hostMode }) {
+export function schedulePageHtml({ notice, hostContext }) {
   const headControlsHtml = `<button type="button" class="btn btn-ghost" id="schedule-refresh">刷新</button>`
   const bodyHtml = `
   <div class="info-banner" role="note">只读查看内部日程 · 改日程请跟鱼鱼说，让它用 fish_schedule 调整。</div>
@@ -69,6 +69,6 @@ export function schedulePageHtml({ notice, hostMode }) {
     bodyHtml,
     inlineScript,
     notice,
-    hostMode,
+    hostContext,
   })
 }

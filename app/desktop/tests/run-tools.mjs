@@ -109,7 +109,7 @@ await test('内置工具：write / read / edit / bash / read_image 在临时工�
   }
 })
 
-await test('内置工具：bash 超时、AbortSignal 打断与输出截断；只读模式不装写工具', async () => {
+await test('内置工具：bash 超时、AbortSignal 打断与输出截断，关闭后释放工具', async () => {
   const home = mkdtempSync(join(tmpdir(), 'cf-builtin-limit-'))
   try {
     const resources = createResources({ homeRoot: home })
@@ -133,14 +133,9 @@ await test('内置工具：bash 超时、AbortSignal 打断与输出截断；只
     const huge = await runtime.tools.execute('bash', { command: `"${process.execPath}" -e "process.stdout.write('x'.repeat(20000))"` })
     assert.match(huge, /已截断/)
     mod.close()
-
-    const roMod = installBuiltinTools(runtime, { resources, hostMode: { readOnly: true } })
-    assert.equal(runtime.tools.has('read'), true)
-    assert.equal(runtime.tools.has('web_search'), true)
     assert.equal(runtime.tools.has('bash'), false)
     assert.equal(runtime.tools.has('write'), false)
     assert.equal(runtime.tools.has('edit'), false)
-    roMod.close()
     runtime.close()
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -469,7 +464,7 @@ await test('MCP 工具：Google 服务自动刷新过期 OAuth 令牌，未登�
   }
 })
 
-await test('社交工具：主动私聊主人、收件箱投递到桌面会话并回投回复、访客隔离与只读模式', async () => {
+await test('社交工具：主动私聊主人、收件箱投递到桌面会话并回投回复、访客隔离与服务缺失', async () => {
   const home = mkdtempSync(join(tmpdir(), 'cf-social-tools-'))
   const sentToChannel = []
   const sentOwner = []
@@ -486,8 +481,8 @@ await test('社交工具：主动私聊主人、收件箱投递到桌面会话�
       getProvider: () => ({ baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }),
     })
 
-    // 只读模式（social 为 null）：不安装任何社交工具
-    const noopMod = await installSocialTools(runtime, { resources, social: null, hostMode: { readOnly: true } })
+    // 社交服务未启用时：不安装任何社交工具
+    const noopMod = await installSocialTools(runtime, { resources, social: null })
     assert.equal(runtime.tools.has('social_send_owner_message'), false)
     await noopMod.close()
 

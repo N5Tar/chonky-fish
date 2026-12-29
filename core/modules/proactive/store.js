@@ -24,7 +24,7 @@ export function dateKey(ms) {
 function emptyData() {
   return {
     version: STORE_VERSION,
-    /** 面板当前显示的鱼鱼会话；由 client.js 在绑定会话后 PUT /chonkyfish/session 上报。 */
+    /** 面板当前显示的鱼鱼会话；由桌面宿主登记或由面板上报。 */
     activeSessionId: null,
     /** 'YYYY-MM-DD' → 当日手动发送条数（仅观测） */
     counts: {},

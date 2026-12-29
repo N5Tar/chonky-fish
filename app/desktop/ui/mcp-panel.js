@@ -124,7 +124,6 @@ export function mountMcpPanel(root, request) {
     b.setAttribute('role', 'switch')
     b.setAttribute('aria-label', name)
     b.setAttribute('aria-checked', String(checked))
-    b.disabled = state.readOnly
     return b
   }
   function alert(text, error = false) {
@@ -297,17 +296,15 @@ export function mountMcpPanel(root, request) {
     meta.append(el('strong', '', row.name), el('small', '', (row.google ? 'Google' : row.transport === 'stdio' ? 'stdio' : 'HTTP') + ' · ' + address))
     const actions = el('div', 'mc-actions')
     const list = tools.get(row.id)
-    if (row.enabled && !state.readOnly) {
+    if (row.enabled) {
       actions.append(button(list ? list.length + ' 个工具' : '连接测试', () => {
         if (!list) return probe(row)
         expanded = expanded === row.id ? null : row.id
         render()
       }))
     }
-    if (!state.readOnly) {
-      if (!row.google) actions.append(button('编辑', () => edit(row.transport, row)))
-      if (!row.shared) actions.append(button(row.google ? '解除授权' : '删除', () => { removing = row.id; render() }, 'subtle'))
-    }
+    if (!row.google) actions.append(button('编辑', () => edit(row.transport, row)))
+    if (!row.shared) actions.append(button(row.google ? '解除授权' : '删除', () => { removing = row.id; render() }, 'subtle'))
     line.append(icon, meta, actions, toggle(row.name, row.enabled, enabled => change({ action: 'toggle', id: row.id, enabled })))
     item.append(line)
     if (removing === row.id) {
@@ -340,7 +337,7 @@ export function mountMcpPanel(root, request) {
     title.append(el('strong', '', 'MCP 服务'), el('small', '', count + ' 个已启用 · ' +
       (state.scope === 'work' ? '仅对工作台会话生效' : '仅对宠物陪伴生效')))
     top.replaceChildren(title, button('刷新', refresh, 'subtle'))
-    if (!state.readOnly) top.append(button('导入 JSON', () => edit('import')), button('＋ 添加服务', () => edit('stdio'), 'primary'))
+    top.append(button('导入 JSON', () => edit('import')), button('＋ 添加服务', () => edit('stdio'), 'primary'))
     const list = el('div', 'mc-list')
     if (!state.servers.length) {
       const empty = el('div', 'mc-empty')
@@ -349,7 +346,6 @@ export function mountMcpPanel(root, request) {
     }
     for (const row of state.servers) list.append(renderRow(row))
     content.replaceChildren(list)
-    if (state.readOnly) content.append(el('p', '', '当前为只读模式'))
     if (state.native?.length) {
       const inherited = el('div', 'mc-list')
       content.append(el('h3', '', 'CLI 已配置的服务'), inherited)

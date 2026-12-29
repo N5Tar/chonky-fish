@@ -2,7 +2,7 @@
 
 **状态**　2026-12-29 · 桌面产品已接入共享连接、模型目录和会话选模。以确认稿 `.ai/desktop-shared-models-settings.html` 为交互依据。验证使用隔离数据、协议夹具和 macOS WKWebView，真实账号和 Windows 原生现场仍待验收。
 
-**范围**　Windows 和 macOS 桌面端。承接[桌宠与工作台的公共会话设计](desktop-conversation-design-v1.md#5-桌宠主对话如何执行)，并纳入[整体产品架构与文档入口](desktop-product-architecture-design-v1.md)、[统一导航与设置](desktop-navigation-settings-design-v1.md)与[全局陪伴与自由活动](desktop-companion-presence-design-v1.md)。原先分散的厂商、提供方和文本生成器连接管理入口统一收拢至全局设置。DSH 插件保持现状。
+**范围**　Windows 和 macOS 桌面端。承接[桌宠与工作台的公共会话设计](desktop-conversation-design-v1.md#5-桌宠主对话如何执行)，并纳入[整体产品架构与文档入口](desktop-product-architecture-design-v1.md)、[统一导航与设置](desktop-navigation-settings-design-v1.md)与[全局陪伴与自由活动](desktop-companion-presence-design-v1.md)。原先分散的厂商、提供方和文本生成器连接管理入口统一收拢至全局设置。
 
 ## 1. 一套设置，一个模型分区，两个问题
 

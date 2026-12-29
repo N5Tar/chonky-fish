@@ -17,12 +17,12 @@ async function input(request) {
   return JSON.parse(Buffer.concat(chunks))
 }
 
-export function installModelConnections({ desktopDir, resources, signal, hostMode, peer, route, notice }) {
-  const enabled = id => !signal.aborted && hostMode.catalog.plugins.some(p => p.id === id && p.enabled)
+export function installModelConnections({ desktopDir, resources, signal, hostContext, peer, route, notice }) {
+  const enabled = id => !signal.aborted && hostContext.catalog.plugins.some(p => p.id === id && p.enabled)
   const models = companionModels({
-    directory: desktopDir, modelsFile: resources.paths.models, signal, readOnly: hostMode.readOnly,
+    directory: desktopDir, modelsFile: resources.paths.models, signal,
     enabled: () => enabled('connections.models'),
-    standalone: () => !hostMode.catalog.active.includes(workWindow.id),
+    standalone: () => !hostContext.catalog.active.includes(workWindow.id),
     codex: () => enabled('companion.codex') && peer('companion.codex') || null,
   })
   route(ROUTES.models, async (request, response) => {
@@ -37,15 +37,12 @@ export function installModelConnections({ desktopDir, resources, signal, hostMod
       const { method } = request
       if (method === 'GET' && pathname === ROUTES.modelsPage) {
         response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
-        const { t } = hostI18n(hostMode)
-        const label = t(hostMode.readOnly ? 'models.readOnly' : 'models.open')
-        const control = hostMode.readOnly ? '<p>' + label + '</p>' :
-          '<button class="cf-btn is-secondary" data-open-settings="providers">' + label + '</button>'
-        return response.end(renderDesktopDocument({ activeId: 'models', title: t('settings.section.providers'), notice, hostMode,
+        const { t } = hostI18n(hostContext)
+        const control = '<button class="cf-btn is-secondary" data-open-settings="providers">' + t('models.open') + '</button>'
+        return response.end(renderDesktopDocument({ activeId: 'models', title: t('settings.section.providers'), notice, hostContext,
           bodyHtml: '<main class="cf-page" style="margin:auto">' + control + '</main>' }))
       }
       if (method === 'GET' && pathname === ROUTES.models) return json(200, { ok: true, ...await models.menu() })
-      if (hostMode.readOnly) return json(409, { ok: false, error: 'HOSTED_BY_DSH' })
       if (method === 'PUT' && pathname === ROUTES.models) {
         const body = await input(request)
         const data = body.selection ? await models.select(body.selection) : await models.legacy(body)
@@ -57,7 +54,7 @@ export function installModelConnections({ desktopDir, resources, signal, hostMod
       }
       return json(404, { ok: false })
     } catch (error) {
-      return json(409, { ok: false, message: modelMessage(error, hostI18n(hostMode).t, 'config') })
+      return json(409, { ok: false, message: modelMessage(error, hostI18n(hostContext).t, 'config') })
     }
   }, 'prefix')
   return models

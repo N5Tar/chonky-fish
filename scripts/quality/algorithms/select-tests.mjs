@@ -5,7 +5,6 @@ const modules = new Map([
   'abs', 'avatar', 'cua', 'diary', 'hello', 'memory', 'migration', 'perception',
   'persona', 'proactive', 'schedule', 'skills', 'social', 'tasks', 'voice',
 ].map(name => [name, 'test:' + name]))
-modules.set('event-engine', 'test:event-engine:all')
 modules.set('skills-file', 'test:skills')
 modules.set('computer', 'test:cua')
 modules.set('issues', 'test:desktop:work')
@@ -29,27 +28,21 @@ for (const [name, command] of Object.entries(manifest.scripts)) {
   const file = command.match(/^node --test ([\w./-]+\.test\.mjs)$/)?.[1]
   if (file && /^test:memory:[\w-]+$/.test(name) && !/:(?:live|pi)$/.test(name)) directTests.set(file, name)
 }
-const modulePath = /^(?:core\/modules|app\/shared\/(?:adapters|storage|channels)|app\/dsh\/(?:adapters|client|ui))\/([^/.]+)/
+const modulePath = /^(?:core\/modules|app\/shared\/(?:adapters|storage|channels))\/([^/.]+)/
 const pathSuites = [
   [/^(?:scripts\/quality\/|\.oxlintrc\.json$|package(?:-lock)?\.json$)/, 'test:quality'],
   [/^scripts\/abs-iteration\//, 'test:abs-iteration'],
   [/^scripts\/voice\//, 'test:voice:aliyun'],
   [/^app\/shared\/(?:connections|models|mcp)\//, 'test:connections'],
-  [/^app\/dsh\/ui\/(?:connections-page|tests\/run-connections-page)/, 'test:connections'],
-  [/^app\/dsh\/ui\/settings\//, 'test:migration', 'test:voice:aliyun'],
+  [/^(?:scripts\/avatar\/|assets\/avatar\/random\/)/, 'test:avatar'],
+  [/^assets\/assets\.json$/, 'test:resources'],
+  [/^app\/desktop\/tests\/run-abs-activity\.mjs$/, 'test:abs'],
+  [/^app\/desktop\/ui\/tests\/run-social\.mjs$/, 'test:social'],
+  [/^app\/desktop\/ui\/companion\/tests\/run-voice-composer\.mjs$/, 'test:voice'],
   [/^app\/shared\/(?:voice|audio|platform\/voice)\//, 'test:voice'],
   [/^app\/shared\/cua\//, 'test:cua'],
   [/^app\/shared\/i18n\//, 'test:i18n'],
   [/^core\/contracts\/spec\.js$/, 'test:parity'],
-]
-
-const clientFiles = new Set([
-  'client.js', 'build.mjs', 'app/dsh/build.mjs', 'core/contracts/spec.js',
-  'assets/assets.json', 'app/dsh/adapters/voice/conversation.js',
-])
-const clientDirs = [
-  'app/dsh/ui/', 'app/dsh/client/', 'core/modules/avatar/', 'core/modules/voice/',
-  'app/shared/audio/', 'assets/avatar/random/',
 ]
 
 function desktopTests(path, suites, pr) {
@@ -68,10 +61,9 @@ function desktopTests(path, suites, pr) {
   } else suites.add(pr ? 'test:desktop' : 'test:desktop:local')
 }
 
-export function selectTests(paths, { pr = false, platform = process.platform } = {}) {
+export function selectTests(paths, { pr = false, platform = process.platform, statuses } = {}) {
   const suites = new Set()
   const manual = new Set()
-  let buildClient = false
   for (const path of paths) {
     if (path === 'docs/workbench-feature-parity.md') {
       suites.add('test:parity')
@@ -86,8 +78,6 @@ export function selectTests(paths, { pr = false, platform = process.platform } =
       suites.add(directTests.get(path))
       continue
     }
-    const client = clientFiles.has(path) || clientDirs.some(dir => path.startsWith(dir))
-    if (client && !path.includes('/tests/')) buildClient = true
     const module = modules.get(modulePath.exec(path)?.[1])
     if (module) suites.add(module)
 
@@ -103,10 +93,9 @@ export function selectTests(paths, { pr = false, platform = process.platform } =
       else manual.add('在 macOS 运行 npm run test:macos:plugins 并核对原生窗口。')
     } else if (path.startsWith('app/desktop/')) {
       desktopTests(path, suites, pr)
-    } else if (path === 'index.js' || path.startsWith('app/dsh/host/')) {
-      manual.add('在重载 DSH 后验证宿主装配和受影响的插件行为。')
-    } else if (!module && !client && !/^app\/shared\/(?:platform|resources)\//.test(path)) {
-      manual.add('未匹配专属套件，需核对变更范围并补测 ' + JSON.stringify(path))
+    } else if (!module && !/^app\/shared\/(?:platform|resources)\//.test(path)) {
+      if (statuses?.get(path) === 'D') manual.add('部分已删除文件未匹配专属套件，需核对剩余调用方。')
+      else manual.add('未匹配专属套件，需核对变更范围并补测 ' + JSON.stringify(path))
     }
   }
 
@@ -125,5 +114,5 @@ export function selectTests(paths, { pr = false, platform = process.platform } =
     const entry = Object.entries(manifest.scripts).find(([, command]) => command.split(/\s+/).includes(path))
     if (entry) manual.add('本次未执行该测试入口，请单独核对 ' + entry[0] + ' (' + path + ')')
   }
-  return { scripts: [...suites].filter(suite => !covered.has(suite)), manual: [...manual], buildClient }
+  return { scripts: [...suites].filter(suite => !covered.has(suite)), manual: [...manual] }
 }

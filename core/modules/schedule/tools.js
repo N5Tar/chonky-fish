@@ -63,7 +63,7 @@ export function createFishScheduleTool(service) {
       'action=create/list/update/delete/enable/disable。' +
       '到点只会往面板会话注入旁白（不是主人命令），是否行动由你自己决定；禁止伪造主人口吻。' +
       'once 的 at 可为 YYYY-MM-DDTHH:mm（按 timezone 墙钟）或 ISO；daily/weekly 的 at 为 HH:mm；' +
-      'weekly 必填 daysOfWeek（0=周日…6=周六）。不要使用 DSH 的 schedule_* 工具。',
+      'weekly 必填 daysOfWeek（0=周日…6=周六）。',
     parameters: {
       type: 'object',
       additionalProperties: false,

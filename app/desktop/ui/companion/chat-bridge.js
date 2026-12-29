@@ -5,7 +5,6 @@
 export function createCompanionChat({
   routes,
   initialSessionId = 'desktop',
-  readOnly = false,
   reportSession = false,
   sessionEndpoint = null,
   fetcher = (...args) => globalThis.fetch(...args),
@@ -103,7 +102,6 @@ export function createCompanionChat({
   }
 
   async function send(text, { executor = 'pi', selection } = {}) {
-    if (readOnly) throw Object.assign(new Error('只读模式下不能发送消息'), { code: 'READ_ONLY', outcome: 'not_applied' })
     if (!hasSnapshot || !sessionId || epoch === '') {
       throw Object.assign(new Error('会话尚未连接就绪，请稍后再试'), { code: 'CHAT_NOT_READY', outcome: 'not_applied' })
     }
@@ -129,12 +127,11 @@ export function createCompanionChat({
   }
 
   function stop() {
-    if (readOnly || !routes?.chatStop) return Promise.resolve({ ok: false })
+    if (!routes?.chatStop) return Promise.resolve({ ok: false })
     return post(routes.chatStop, { sessionId, epoch })
   }
 
   function reset() {
-    if (readOnly) return Promise.reject(Object.assign(new Error('只读模式下不能新建对话'), { code: 'READ_ONLY' }))
     return post(routes.chatReset, { sessionId, epoch }).then(snapshot => {
       apply(snapshot)
       return snapshot

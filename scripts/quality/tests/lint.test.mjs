@@ -3,8 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { classify, lint, lintSources } from '../lint.mjs'
-import known from '../known-undefined.json' with { type: 'json' }
+import { lint, lintSources } from '../lint.mjs'
 
 function scan(t, sources, arch = false) {
   const cwd = mkdtempSync(join(tmpdir(), 'fish-lint-'))
@@ -16,14 +15,15 @@ function scan(t, sources, arch = false) {
   return lint(lintSources(Object.keys(sources)), { cwd, arch })
 }
 
-test('Oxlint 拦截未定义变量、语法错误，保留同名子目录 client.js', t => {
+test('Oxlint 检查根目录和子目录同名源码，忽略压缩的第三方文件', t => {
   const { errors } = scan(t, {
     'client.js': 'badRoot()',
     'app/desktop/ui/client.js': 'badCall()',
     'core/modules/diary/有 空格.mjs': 'const x =',
     'app/shared/audio/web/assets/vendor.min.js': 'badVendor()',
   })
-  assert.equal(errors.length, 2, errors.join('\n'))
+  assert.equal(errors.length, 3, errors.join('\n'))
+  assert.match(errors.join('\n'), /client\.js:1:1.*badRoot/)
   assert.match(errors.join('\n'), /app\/desktop\/ui\/client\.js:1:1.*badCall/)
   assert.match(errors.join('\n'), /有 空格\.mjs/)
 })
@@ -35,7 +35,7 @@ test('架构规则覆盖 JSX、TS、MJS、动态导入、转导出和 require，
     'app/shared/c.js': "export {a} from '../desktop/ui/a.js'",
     'app/desktop/ui/d.jsx': "const view = <div/>; import('../../windows/shell.js')",
     'app/desktop/work/e.ts': "import type { F } from '../../macos/foo.ts'",
-    'core/contracts/f.mjs': "import '../../index.js'; import '@local/chonkyfish-dashboard/client'",
+    'core/contracts/f.mjs': "import '../../app/desktop/page-server.js'; import '../../app/windows/host/main.mjs'",
     'app/shared/adapters/win.js': "require('..\\\\..\\\\windows\\\\host.js')",
     'core/modules/example/global.ts': "fetch(url); globalThis.fetch(url); process.platform; new WebSocket(url)",
     'core/modules/example/port.js': "export const read = fetch => fetch(url); const other = api.fetch",
@@ -48,12 +48,8 @@ test('架构规则覆盖 JSX、TS、MJS、动态导入、转导出和 require，
   assert.equal(warnings.length, 2)
 })
 
-test('历史问题逐行匹配，复制、改写或新增同名错误仍被阻断', () => {
-  const [filename, { identifier, lines }] = Object.entries(known)[0]
-  const input = [1, 2, 3].map(line => ({
-    code: 'eslint(no-undef)', message: "'" + identifier + "' is not defined.", filename, labels: [{ span: { line } }],
-  }))
-  const result = classify(input, () => [lines[0], lines[0], lines[0] + ' // modified'].join('\n'))
-  assert.equal(result.existing.length, 1)
-  assert.equal(result.errors.length, 2)
+test('未定义变量的每处调用均阻断检查', t => {
+  const { errors } = scan(t, { 'app/desktop/example.js': 'missing()\nmissing()' })
+  assert.equal(errors.length, 2)
+  for (const line of [1, 2]) assert.ok(errors.some(error => error.includes('example.js:' + line + ':1') && error.includes('missing')))
 })

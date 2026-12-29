@@ -1,6 +1,6 @@
 # ChonkyFish · 大肥鱼
 
-一个集**桌面宠物陪伴**与**多 Agent 本地工作台**于一体的个人桌面应用（支持 macOS 与 Windows x64，同时保留早期 DeepSeek Harness 插件形态）。
+一个集**桌面宠物陪伴**与**多 Agent 本地工作台**于一体的个人桌面应用，支持 macOS 与 Windows x64。
 
 ![大肥鱼角色设定：正面、侧面与背面](assets/chonkyfish-character.png)
 
@@ -16,7 +16,7 @@
 ### 1. 桌面宠物陪伴
 - 桌面立绘与姿态互动、日常对话、语音通话与播报
 - 人格设定、记忆、日记、内部日程、主动消息与外部社交连接（如钉钉）
-- 同时兼容 DeepSeek Harness（DSH）侧栏插件形态
+- 在「插件管理」中检查内置桌面功能的启用状态、依赖与授权
 
 桌面端默认开启长期记忆，保留已有的关闭设置。直接说出想保存、修改或忘掉的内容即可。Agent 根据语境决定调用哪个工具，修改和删除前先查找目标。只在工具返回成功时确认完成。桌宠直连按模型上下文窗口压缩，Pi 跟随原生压缩事件整理。
 
@@ -47,7 +47,19 @@
   ```powershell
   npm run build:windows
   ```
-- **DeepSeek Harness 插件**：运行 `npm run build` 生成根目录 `client.js`，再在 DSH 中按本地目录安装。
+
+Windows 安装包使用 `npm run package:windows`。开发与回归入口见[架构与分层](docs/architecture-refactoring-design-v1.md)和[回归指南](docs/regression-testing-guide.md)。
+
+## 本机资料
+
+| 平台 | 默认产品根 |
+| --- | --- |
+| macOS | `~/.chonkyfish/` |
+| Windows x64 | `%LOCALAPPDATA%\ChonkyFish` |
+
+产品根下，`companion/state.json` 保存陪伴面板状态，日记、技能等也在 `companion/` 中。`desktop/` 保存桌面偏好、陪伴聊天日志和工作台私有数据，工作台数据库位于 `desktop/work/workspace.sqlite`。`CHONKYFISH_DESKTOP_HOME` 可指定整个产品根，测试时请使用独立空目录。
+
+工作台的 DeepSeek Harness CLI（`work.dsh`）使用自己的登录和工具授权。`DSH_HOME` 只属于外部 CLI，不能用作桌面资料根。DeepSeek API 可以在模型连接中单独配置。桌宠和工作台均可在没有该 CLI 的情况下启动。
 
 ## 目录概览
 
@@ -58,15 +70,14 @@ app/shared/    跨应用复用的技术层（存储、平台适配、渠道、�
 app/desktop/   macOS / Windows 共用的桌面宿主、工作台核心与共享 UI
 app/macos/     macOS 原生壳、构建脚本与系统桥接
 app/windows/   Windows 原生壳、构建脚本与系统桥接
-app/dsh/       DeepSeek Harness 插件 Host、Client 与打包配置
 docs/          架构边界、功能设计与开发规范
 ```
 
 ## 安全与使用提示
 
 - 本项目面向**个人本机可信环境**使用，非任何模型或 IDE 厂商官方产品。
-- 工作台执行器、内嵌终端以及 DSH `chonkyfish` 会话均以当前本机用户权限运行（默认全权限、不逐次确认），可执行命令、联网及读写工作区外文件；请仅在可信项目中启用。
-- DSH 插件本地 HTTP 接口不设插件私有鉴权，依靠宿主边界保护，请勿暴露至公网。
+- 桌宠全权限工具、工作台全权限执行器与内嵌终端可用当前用户身份执行命令、联网、读写项目外文件，无需逐次确认。请仅在可信环境中启用。各 CLI 的权限设置见平台说明。
+- 陪伴 HTTP 接口仅供本机使用，依靠宿主边界保护。请勿将本地接口转发到公网。
 
 ## License
 

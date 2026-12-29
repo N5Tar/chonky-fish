@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, realpath, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { createSkillService, SKILL_LIMITS } from '../core.js'
@@ -7,7 +7,7 @@ import { createSkillFileStorage } from '../../../../app/shared/storage/skills-fi
 import { LIMITS } from '../../../contracts/spec.js'
 import { Readable } from 'node:stream'
 import { createServer } from 'node:http'
-import { handleSkillsRequest, registerSkillsRoute } from '../../../../app/dsh/adapters/skills/http.js'
+import { handleSkillsRequest, registerSkillsRoute } from '../../../../app/shared/adapters/skills/http.js'
 const parent = await realpath(tmpdir())
 const root = await mkdtemp(join(parent, 'fish-skills-http-'))
 const service = createSkillService({ storage: createSkillFileStorage({ directory: root }) })
@@ -114,23 +114,7 @@ try {
       assert.equal((await service.run({ action: 'list' })).total, 3)
     } finally { await new Promise(resolve => server.close(resolve)) }
   })
-  await test('built panel registers its own sidebar/main key and safe text rendering', async () => {
-    const build = await readFile(new URL('../../../../app/dsh/build.mjs', import.meta.url), 'utf8')
-    const panel = await readFile(new URL('../../../../app/dsh/ui/skills/panel.js', import.meta.url), 'utf8')
-    const client = await readFile(new URL('../../../../client.js', import.meta.url), 'utf8')
-    assert.match(build, /id: 'chonkyfish-skills'/)
-    assert.match(build, /panel.view === 'skills' \? createSafeSkillsPage\(t\)/)
-    assert.match(client, /navSkills: '技能'/)
-    assert.match(client, /\/chonkyfish\/skills/)
-    assert.doesNotMatch(panel, /innerHTML|dangerouslySetInnerHTML|setInterval/)
-    assert.match(panel, /anchor.remove\(\)/)
-    assert.match(panel, /URL.revokeObjectURL\(url\)/)
-    assert.match(panel, /controller.abort\(\)/)
-    assert.match(panel, /revision: view.tab === 'history' \? undefined : detail.revision/)
-    assert.match(panel, /@container\(max-width:640px\)/)
-    assert.match(panel, /@container\(max-width:850px\)/)
-  })
-  console.log(`PASS ${passed} skills HTTP/panel checks`)
+  console.log(`PASS ${passed} skills HTTP checks`)
 } finally {
   assert.equal(dirname(root), parent)
   assert.ok(root.startsWith(join(parent, 'fish-skills-http-')))

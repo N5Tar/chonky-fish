@@ -17,7 +17,7 @@
 - **不改** `core/modules/abs/review.js`、selector、service 等 ABS 运行时；首期文案改动是 **Cycle R01** 的 Change 步骤，须经用户确认后另开实现任务。
 - 不在鱼侧做奖励学习或强制发送。
 - 不把私人对话全文写入可提交记录（见 `cycles/`、`scorecard.md`）。
-- 不擅自改本机 DSH profile；本机 `mode` / `timeScale` / `restHours` 变更须用户确认。
+- 不擅自修改本机配置或 CLI profile；本机 `mode` / `timeScale` / `restHours` 变更须用户确认。
 
 ## PDCA
 
@@ -83,7 +83,7 @@ Baseline → Analyze → Change(1 knob) → Observe → Decide
 需要本机 **DeepSeek Harness** 已加载插件且 HTTP 可达（端口随进程变化，无固定默认值）。探测示例：`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:<port>/chonkyfish/abs` 应返回 `200`。
 
 ```bash
-export CHONKYFISH_HTTP_BASE='http://127.0.0.1:<dsh-port>'
+export CHONKYFISH_HTTP_BASE='http://127.0.0.1:<desktop-port>'
 node scripts/abs-iteration/snapshot.mjs --date YYYY-MM-DD --out docs/abs-iteration/snapshots/Rnn.json
 node scripts/abs-iteration/summarize.mjs docs/abs-iteration/snapshots/Rnn.json
 ```
@@ -94,11 +94,11 @@ node scripts/abs-iteration/summarize.mjs docs/abs-iteration/snapshots/Rnn.json
 ## 数据与手工补全
 
 - 数据源：`GET /chonkyfish/abs`、`GET /chonkyfish/abs/activities`（脚本只读拉取）。
-- activities API **通常不含**会话回复正文与 ABS 提示全文；`summarize` 输出 choice 摘要等统计字段，**提示摘要与回复摘录 ≤80 字须在 cycle 中人工填写**（对照 DSH 可见内容，禁止贴全文）。
+- activities API **通常不含**会话回复正文与 ABS 提示全文；`summarize` 输出 choice 摘要等统计字段，**提示摘要与回复摘录 ≤80 字须在 cycle 中人工填写**（对照桌面面板可见内容，禁止贴全文）。
 
 ## 改 ABS 代码后的验证
 
-涉及 `core/modules/abs/**`：`npm run test:abs`。涉及 DSH Client：`npm run build`。
+涉及 `core/modules/abs/**`：`npm run test:abs`。涉及桌面页面时另跑 `node app/desktop/tests/run-page.mjs`。
 
 ## 后续
 

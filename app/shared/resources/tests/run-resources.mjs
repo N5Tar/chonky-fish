@@ -3,16 +3,17 @@
  *
  *   node app/shared/resources/tests/run-resources.mjs
  *
- * 覆盖：dshHome 解析优先级 / home 布局（无任何旧目录迁移）/ 默认 config /
+ * 覆盖：homeRoot 解析优先级 / home 布局（无任何旧目录迁移）/ 默认 config /
  * 配置消毒与 clamp / updateConfig 深合并与原子写 / clientState / spec 冻结。
  *
- * 全部用 mkdtempSync 建临时 DSH home，测完清理，不碰真实 ~/.dsh。
+ * 全部用 mkdtempSync 建临时产品根，测完清理。
  */
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { defaultDesktopHomeRoot } from '../../platform/desktop-home.js'
 import { createResources } from '../index.js'
 import {
   ASSETS,
@@ -47,7 +48,7 @@ function test(name, fn) {
 function makeHome() {
   const root = mkdtempSync(join(tmpdir(), 'chonkyfish-resources-'))
   return {
-    dshHome: root,
+    homeRoot: root,
     home: join(root, HOME_DIR),
     cleanup() {
       rmSync(root, { recursive: true, force: true })
@@ -64,10 +65,9 @@ await test('spec: 资源规格冻结且字段齐全', () => {
     assert.ok(Object.isFrozen(value))
   }
   assert.ok(Object.isFrozen(DEFAULT_CONFIG.proactive))
-  assert.ok(Object.isFrozen(DEFAULT_CONFIG.eventEngine))
   assert.ok(Object.isFrozen(ASSETS.poses))
   assert.equal(PRESET, 'chonkyfish')
-  assert.equal(HOME_DIR, 'chonkyfish')
+  assert.equal(HOME_DIR, 'companion')
   assert.equal(WORKSPACE_DIR, '小鱼塘')
 })
 
@@ -78,18 +78,32 @@ await test('spec: localStorage key 只有当前版本（不含 legacy）', () =>
 })
 
 /* ------------------------------------------------------------------ */
-/* dshHome / paths                                                     */
+/* homeRoot / paths                                                     */
 /* ------------------------------------------------------------------ */
 
-await test('dshHome: homeRoot 优先，其次 env.DSH_HOME，最后 ~/.dsh', () => {
-  assert.equal(createResources({ homeRoot: '/tmp/a', env: { DSH_HOME: '/tmp/b' } }).dshHome, '/tmp/a')
-  assert.equal(createResources({ env: { DSH_HOME: '/tmp/b' } }).dshHome, '/tmp/b')
-  assert.equal(createResources({ env: {} }).dshHome, join(homedir(), '.dsh'))
+await test('homeRoot: 显式目录优先于桌面环境变量和系统默认值，忽略 CLI 目录', () => {
+  const workspace = makeHome()
+  try {
+    const user = workspace.homeRoot
+    const env = { HOME: user, LOCALAPPDATA: join(user, 'Local'), DSH_HOME: join(user, 'cli') }
+    assert.equal(defaultDesktopHomeRoot({ env, host: 'darwin' }), join(user, '.chonkyfish'))
+    assert.equal(defaultDesktopHomeRoot({ env: { LOCALAPPDATA: 'C:\\Users\\Fish\\AppData\\Local' }, host: 'win32' }),
+      'C:\\Users\\Fish\\AppData\\Local\\ChonkyFish')
+    const product = process.platform === 'win32' ? join(env.LOCALAPPDATA, 'ChonkyFish') : join(user, '.chonkyfish')
+    assert.equal(createResources({ env }).paths.state, join(product, 'companion', 'state.json'))
+    env.CHONKYFISH_DESKTOP_HOME = join(user, 'custom')
+    assert.equal(createResources({ env }).homeRoot, env.CHONKYFISH_DESKTOP_HOME)
+    assert.equal(createResources({ env, homeRoot: user }).paths.state, join(user, 'companion', 'state.json'))
+    env.CHONKYFISH_DESKTOP_HOME = '  '
+    assert.equal(createResources({ env }).homeRoot, product)
+  } finally {
+    workspace.cleanup()
+  }
 })
 
 await test('paths: 所有文件都在 home 下，工作区在 home/小鱼塘', () => {
-  const resources = createResources({ homeRoot: '/tmp/dsh' })
-  const home = join('/tmp/dsh', HOME_DIR)
+  const resources = createResources({ homeRoot: join(tmpdir(), 'product') })
+  const home = join(tmpdir(), 'product', HOME_DIR)
   assert.equal(resources.home, home)
   assert.deepEqual(resources.paths, {
     home,
@@ -97,7 +111,6 @@ await test('paths: 所有文件都在 home 下，工作区在 home/小鱼塘', (
     hello: join(home, FILES.hello),
     state: join(home, FILES.state),
     proactive: join(home, FILES.proactive),
-    events: join(home, FILES.events),
     tasks: join(home, FILES.tasks),
     abs: join(home, FILES.abs),
     absActivityDatabase: join(home, FILES.abs, FILES.absActivityDatabase),
@@ -141,7 +154,7 @@ await test('paths: 所有文件都在 home 下，工作区在 home/小鱼塘', (
 await test('layout: 建 home/工作区目录和默认 config.json，不碰旧路径', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     const layout = await resources.ensureLayout()
     assert.equal(layout.home, workspace.home)
     assert.equal(layout.workspace, join(workspace.home, WORKSPACE_DIR))
@@ -152,12 +165,11 @@ await test('layout: 建 home/工作区目录和默认 config.json，不碰旧路
     assert.equal(existsSync(resources.paths.voice), true)
     assert.equal(existsSync(resources.paths.memory), true)
     assert.equal(existsSync(resources.paths.config), true)
-    // 规划里不包含旧 $DSH_HOME/小鱼塘：不会被创建/迁移
-    assert.equal(existsSync(join(workspace.dshHome, WORKSPACE_DIR)), false)
+    // 工作区不在产品根直属目录下
+    assert.equal(existsSync(join(workspace.homeRoot, WORKSPACE_DIR)), false)
     const config = JSON.parse(readFileSync(resources.paths.config, 'utf8'))
     assert.equal(config.version, VERSIONS.config)
     assert.equal(config.proactive.enabled, DEFAULT_CONFIG.proactive.enabled)
-    assert.equal(config.eventEngine.extractTickMs, DEFAULT_CONFIG.eventEngine.extractTickMs)
   } finally {
     workspace.cleanup()
   }
@@ -166,7 +178,7 @@ await test('layout: 建 home/工作区目录和默认 config.json，不碰旧路
 await test('layout: 可重复执行（幂等），且不覆盖已存在的 config.json', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     await resources.ensureLayout()
     writeFileSync(resources.paths.config, JSON.stringify({ proactive: { enabled: false } }), 'utf8')
     await resources.ensureLayout()
@@ -181,16 +193,22 @@ await test('layout: 可重复执行（幂等），且不覆盖已存在的 confi
   }
 })
 
-await test('layout: 旧 $DSH_HOME/小鱼塘 不会被迁移或删除', async () => {
+await test('layout: 不读取或迁移 CLI 目录中的旧资料', async () => {
   const workspace = makeHome()
   try {
-    mkdirSync(join(workspace.dshHome, WORKSPACE_DIR), { recursive: true })
-    writeFileSync(join(workspace.dshHome, WORKSPACE_DIR, 'old.txt'), 'old', 'utf8')
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const cli = join(workspace.homeRoot, 'cli')
+    const old = join(cli, 'chonkyfish')
+    mkdirSync(join(old, WORKSPACE_DIR), { recursive: true })
+    writeFileSync(join(old, WORKSPACE_DIR, 'old.txt'), 'old')
+    writeFileSync(join(old, FILES.config), JSON.stringify({ proactive: { enabled: !DEFAULT_CONFIG.proactive.enabled } }))
+    writeFileSync(join(old, FILES.state), 'old state')
+    const resources = createResources({ env: { CHONKYFISH_DESKTOP_HOME: workspace.homeRoot, DSH_HOME: cli } })
     await resources.ensureLayout()
-    // 旧目录原样保留、新工作区是独立空目录，迁移逻辑已移除
-    assert.equal(existsSync(join(workspace.dshHome, WORKSPACE_DIR, 'old.txt')), true)
-    assert.deepEqual(readdirSync(join(workspace.home, WORKSPACE_DIR)), [])
+    assert.equal(resources.getConfig().proactive.enabled, DEFAULT_CONFIG.proactive.enabled)
+    assert.equal(existsSync(resources.paths.state), false)
+    assert.equal(readFileSync(join(old, FILES.state), 'utf8'), 'old state')
+    assert.deepEqual(readdirSync(cli), ['chonkyfish'])
+    assert.deepEqual(readdirSync(resources.paths.workspace), [])
   } finally {
     workspace.cleanup()
   }
@@ -203,14 +221,13 @@ await test('layout: 旧 $DSH_HOME/小鱼塘 不会被迁移或删除', async () 
 await test('config: 文件缺失/坏 JSON 时回退默认值', () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     assert.deepEqual(resources.getConfig(), JSON.parse(JSON.stringify({
       version: VERSIONS.config,
       abs: DEFAULT_CONFIG.abs,
       skills: { enabled: true },
       perception: { enabled: true, rawTtlMs: 3600000, summaryTtlMs: 604800000 },
       proactive: { enabled: true },
-      eventEngine: { enabled: true, extractTickMs: 5000, extractBatch: 2, maxRecordsPerTurn: 400 },
       diary: {
         enabled: true,
         maxContentChars: 50000,
@@ -231,20 +248,17 @@ await test('config: 越界/非法字段被 clamp 或回退', () => {
   try {
     mkdirSync(workspace.home, { recursive: true })
     writeFileSync(
-      createResources({ homeRoot: workspace.dshHome }).paths.config,
+      createResources({ homeRoot: workspace.homeRoot }).paths.config,
       JSON.stringify({
         proactive: { enabled: 'yes' },
-        eventEngine: { enabled: false, extractTickMs: 999999, extractBatch: 0, maxRecordsPerTurn: '300' },
+        eventEngine: { enabled: true },
         unknown: true,
       }),
       'utf8',
     )
-    const config = createResources({ homeRoot: workspace.dshHome }).getConfig()
+    const config = createResources({ homeRoot: workspace.homeRoot }).getConfig()
     assert.equal(config.proactive.enabled, true)
-    assert.equal(config.eventEngine.enabled, false)
-    assert.equal(config.eventEngine.extractTickMs, 60000)
-    assert.equal(config.eventEngine.extractBatch, 1)
-    assert.equal(config.eventEngine.maxRecordsPerTurn, 300)
+    assert.equal(Object.hasOwn(config, 'eventEngine'), false)
     assert.equal('unknown' in config, false)
   } finally {
     workspace.cleanup()
@@ -256,7 +270,7 @@ await test('config: diary 字段消毒 / clamp', () => {
   try {
     mkdirSync(workspace.home, { recursive: true })
     writeFileSync(
-      createResources({ homeRoot: workspace.dshHome }).paths.config,
+      createResources({ homeRoot: workspace.homeRoot }).paths.config,
       JSON.stringify({
         diary: {
           enabled: 'yes',
@@ -267,7 +281,7 @@ await test('config: diary 字段消毒 / clamp', () => {
       }),
       'utf8',
     )
-    const config = createResources({ homeRoot: workspace.dshHome }).getConfig()
+    const config = createResources({ homeRoot: workspace.homeRoot }).getConfig()
     assert.equal(config.diary.enabled, true)
     assert.equal('enabledPresets' in config.diary, false, 'legacy preset restrictions are ignored')
     assert.equal(config.diary.maxContentChars, 200000)
@@ -280,7 +294,7 @@ await test('config: diary 字段消毒 / clamp', () => {
 await test('config: legacy diary enabledPresets is ignored on read and update', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     await resources.ensureLayout()
     assert.equal('enabledPresets' in DEFAULT_CONFIG.diary, false)
     const initial = JSON.parse(readFileSync(resources.paths.config, 'utf8'))
@@ -303,15 +317,13 @@ await test('config: legacy diary enabledPresets is ignored on read and update', 
 await test('config: updateConfig 深合并并原子落盘，重新读取可见', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     await resources.ensureLayout()
-    const next = await resources.updateConfig({ proactive: { enabled: false }, eventEngine: { extractBatch: 3 }, diary: { maxContentChars: 60000 } })
+    const next = await resources.updateConfig({ proactive: { enabled: false }, diary: { maxContentChars: 60000 } })
     assert.equal(next.proactive.enabled, false)
-    assert.equal(next.eventEngine.extractBatch, 3)
     assert.equal(next.diary.maxContentChars, 60000)
-    const reopened = createResources({ homeRoot: workspace.dshHome })
+    const reopened = createResources({ homeRoot: workspace.homeRoot })
     assert.equal(reopened.getConfig().proactive.enabled, false)
-    assert.equal(reopened.getConfig().eventEngine.extractBatch, 3)
     assert.equal(reopened.getConfig().diary.maxContentChars, 60000)
     // 落盘仍是合法 JSON（2 空格缩进 + 换行）
     const raw = readFileSync(resources.paths.config, 'utf8')
@@ -325,10 +337,10 @@ await test('config: updateConfig 深合并并原子落盘，重新读取可见',
 await test('config: 非法 patch 不抛错，按消毒规则回退', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
-    const next = await resources.updateConfig({ proactive: { enabled: 'nope' }, eventEngine: { extractTickMs: 'abc' } })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
+    const next = await resources.updateConfig({ proactive: { enabled: 'nope' }, eventEngine: 'obsolete' })
     assert.equal(next.proactive.enabled, true)
-    assert.equal(next.eventEngine.extractTickMs, 5000)
+    assert.equal(Object.hasOwn(next, 'eventEngine'), false)
   } finally {
     workspace.cleanup()
   }
@@ -337,7 +349,7 @@ await test('config: 非法 patch 不抛错，按消毒规则回退', async () =>
 await test('getConfig serves a stable pre-migration snapshot during maintenance', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     await resources.ensureLayout()
     await resources.updateConfig({ skills: { enabled: true } })
     const before = resources.getConfig()
@@ -352,7 +364,7 @@ await test('getConfig serves a stable pre-migration snapshot during maintenance'
 })
 
 await test('migration gate: waits for admitted writes and rejects new writes during maintenance', async () => {
-  const resources = createResources({ homeRoot: '/tmp/dsh' })
+  const resources = createResources({ homeRoot: join(tmpdir(), 'product') })
   let release
   const admitted = resources.withMigrationWrite(() => new Promise(resolve => { release = resolve }))
   resources.setMigrationMaintenance(true)
@@ -377,10 +389,10 @@ await test('migration gate: waits for admitted writes and rejects new writes dur
 /* ------------------------------------------------------------------ */
 
 await test('clientState: 路径/路由/预设齐全且不含 token、不含 legacy', () => {
-  const resources = createResources({ homeRoot: '/tmp/dsh' })
+  const resources = createResources({ homeRoot: join(tmpdir(), 'product') })
   const state = resources.clientState()
   assert.equal(state.home, resources.home)
-  assert.equal(state.dshHome, '/tmp/dsh')
+  assert.equal(state.homeRoot, join(tmpdir(), 'product'))
   assert.equal(state.preset, PRESET)
   assert.deepEqual(state.routes, ROUTES)
   assert.deepEqual(state.paths, {
@@ -396,7 +408,7 @@ await test('clientState: 路径/路由/预设齐全且不含 token、不含 lega
 await test('config updates serialize merge and CAS without changing ABS mode', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     await resources.ensureLayout()
     const old = resources.configRevision()
     const mode = resources.getConfig().abs.mode
@@ -420,7 +432,7 @@ await test('config updates serialize merge and CAS without changing ABS mode', a
 await test('voice config: sanitize defaults and deep merge voice preferences', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     await resources.ensureLayout()
     const config = await resources.updateConfig({ voice: { endSilenceMs: 1800, tts: { voiceId: 'Microsoft Huihui Desktop' } } })
     assert.equal(config.voice.version, 1)
@@ -441,7 +453,7 @@ await test('voice config: sanitize defaults and deep merge voice preferences', a
 await test('voice config: preserve unsupported future schema across other updates', async () => {
   const workspace = makeHome()
   try {
-    const resources = createResources({ homeRoot: workspace.dshHome })
+    const resources = createResources({ homeRoot: workspace.homeRoot })
     await resources.ensureLayout()
     const future = { version: 7, futurePolicy: { vendor: 'future', raw: [1, 2, 3] } }
     await resources.updateConfig({ voice: future })

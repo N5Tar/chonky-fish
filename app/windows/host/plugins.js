@@ -11,7 +11,7 @@ const supported = new Set([
   'desktop.hello', 'desktop.migration', 'connections.models', 'connections.mcp', 'connections.cua',
   'companion.state', 'companion.wallet', 'companion.persona', 'companion.codex', 'companion.chat',
   'companion.proactive', 'companion.schedule', 'companion.skills', 'companion.diary',
-  'companion.memory', 'companion.events', 'companion.abs', 'companion.voice',
+  'companion.memory', 'companion.abs', 'companion.voice',
   'companion.tasks', 'companion.social', 'pet.avatar', 'pet.quick-chat',
 ])
 

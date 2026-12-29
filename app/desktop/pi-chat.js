@@ -1,5 +1,5 @@
 /**
- * 交给现有页面的 chat 对象。方法与 DSH 的 createFishChat 对页面暴露的一致。
+ * 提供给桌面陪伴页的 chat 对象。
  * 模型调用只走 Pi；页面本身不改。
  */
 import { createPiHost, FULL_ACCESS_NOTICE } from './pi-host.js'

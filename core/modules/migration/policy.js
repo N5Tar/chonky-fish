@@ -33,7 +33,6 @@ export function projectPreferences(config) {
   }
   const diary = group(source, 'diary', DEFAULT_CONFIG.diary)
   const skills = group(source, 'skills', DEFAULT_CONFIG.skills)
-  const eventEngine = group(source, 'eventEngine', DEFAULT_CONFIG.eventEngine)
   const perception = group(source, 'perception', DEFAULT_CONFIG.perception)
   const rawAbs = group(source, 'abs', ABS_DEFAULTS)
   const rest = group(rawAbs, 'restHours', ABS_DEFAULTS.restHours)
@@ -57,12 +56,6 @@ export function projectPreferences(config) {
       maxContentChars: number(diary, 'maxContentChars', DEFAULT_CONFIG.diary.maxContentChars, 1000, 200000, true),
     },
     skills: { enabled: boolean(skills, 'enabled', DEFAULT_CONFIG.skills.enabled) },
-    eventEngine: {
-      enabled: boolean(eventEngine, 'enabled', DEFAULT_CONFIG.eventEngine.enabled),
-      extractTickMs: number(eventEngine, 'extractTickMs', DEFAULT_CONFIG.eventEngine.extractTickMs, 1000, 60000, true),
-      extractBatch: number(eventEngine, 'extractBatch', DEFAULT_CONFIG.eventEngine.extractBatch, 1, 10, true),
-      maxRecordsPerTurn: number(eventEngine, 'maxRecordsPerTurn', DEFAULT_CONFIG.eventEngine.maxRecordsPerTurn, 50, 5000, true),
-    },
     perception: {
       enabled: boolean(perception, 'enabled', DEFAULT_CONFIG.perception.enabled),
       rawTtlMs: number(perception, 'rawTtlMs', DEFAULT_CONFIG.perception.rawTtlMs, 930000, 3600000, true),
@@ -109,12 +102,13 @@ export function validateWallet(value) {
 export function validatePreferences(value) {
   const exact = (item, keys) => Boolean(item && Object.keys(item).length === keys.length && keys.every(key => Object.hasOwn(item, key)))
   const numberIn = (value, min, max) => typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
-  const data = object(value)
-  if (!exact(data, ['diary', 'skills', 'eventEngine', 'perception', 'abs'])) fail('INVALID_DATA')
+  // Older v1 archives include a retired preference. Keep all other keys strict.
+  const data = { ...object(value) }
+  delete data.eventEngine
+  if (!exact(data, ['diary', 'skills', 'perception', 'abs'])) fail('INVALID_DATA')
   const specs = {
     diary: { keys: ['enabled', 'maxContentChars'], ranges: { maxContentChars: [1000, 200000] } },
     skills: { keys: ['enabled'], ranges: {} },
-    eventEngine: { keys: ['enabled', 'extractTickMs', 'extractBatch', 'maxRecordsPerTurn'], ranges: { extractTickMs: [1000, 60000], extractBatch: [1, 10], maxRecordsPerTurn: [50, 5000] } },
     perception: { keys: ['enabled', 'rawTtlMs', 'summaryTtlMs'], ranges: { rawTtlMs: [930000, 3600000], summaryTtlMs: [60000, 604800000] } },
   }
   for (const [group, spec] of Object.entries(specs)) {
@@ -137,7 +131,7 @@ export function validatePreferences(value) {
 export function mergeMigrationPreferences(current, incoming) {
   const target = object(current) || {}
   const next = { ...target }
-  for (const key of ['diary', 'skills', 'eventEngine', 'perception']) next[key] = { ...(object(target[key]) || {}), ...(object(incoming[key]) || {}) }
+  for (const key of ['diary', 'skills', 'perception']) next[key] = { ...(object(target[key]) || {}), ...(object(incoming[key]) || {}) }
   next.perception.enabled = false
   const oldAbs = object(target.abs) || {}
   const newAbs = object(incoming.abs) || {}

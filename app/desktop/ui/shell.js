@@ -36,44 +36,41 @@ export function desktopUiHeadTags() {
   return `<link rel="stylesheet" href="${r.uiTokens}"/>\n<link rel="stylesheet" href="${r.uiComponentsCss}"/>\n<script src="${r.uiComponentsJs}" defer></script>\n<script src="${r.uiSettingsJs}" defer></script>`
 }
 
-export function renderDesktopToolbar({ activeId, hostMode, title = '', notice = '', rightExtra = '' } = {}) {
-  const { t } = hostI18n(hostMode)
+export function renderDesktopToolbar({ activeId, hostContext, title = '', notice = '', rightExtra = '' } = {}) {
+  const { t } = hostI18n(hostContext)
   const safeNotice = escapeHtml(notice)
-  const navItems = renderNavItems(activeId, hostMode)
+  const navItems = renderNavItems(activeId, hostContext)
   const safeTitle = escapeHtml(title)
-  return `<header id="desktop-access-notice" class="cf-toolbar"><div class="cf-toolbar-left">${isViewActive(hostMode, 'home') ? `<a class="desktop-back" href="${DESKTOP.routes.page}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg><span>${t('companion.nav.homeShort')}</span></a>` : ''}${safeTitle ? `<span class="cf-toolbar-title">${safeTitle}</span>` : ''}<nav class="desktop-nav" aria-label="${t('companion.nav.quickSwitch')}">${navItems}</nav></div><div class="desktop-right">${rightExtra}<details class="desktop-notice-wrap"><summary title="${safeNotice}"><span class="desktop-notice-dot" aria-hidden="true"></span><span>${escapeHtml(hostMode?.shell?.noticeLabel || t('companion.nav.fullAccess'))}</span></summary><div class="desktop-notice-pop" role="note">${safeNotice}</div></details></div></header>`
+  return `<header id="desktop-access-notice" class="cf-toolbar"><div class="cf-toolbar-left">${isViewActive(hostContext, 'home') ? `<a class="desktop-back" href="${DESKTOP.routes.page}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg><span>${t('companion.nav.homeShort')}</span></a>` : ''}${safeTitle ? `<span class="cf-toolbar-title">${safeTitle}</span>` : ''}<nav class="desktop-nav" aria-label="${t('companion.nav.quickSwitch')}">${navItems}</nav></div><div class="desktop-right">${rightExtra}<details class="desktop-notice-wrap"><summary title="${safeNotice}"><span class="desktop-notice-dot" aria-hidden="true"></span><span>${escapeHtml(hostContext?.shell?.noticeLabel || t('companion.nav.fullAccess'))}</span></summary><div class="desktop-notice-pop" role="note">${safeNotice}</div></details></div></header>`
 }
 
-export function renderDesktopSidebar({ activeId, hostMode } = {}) {
-  const { t } = hostI18n(hostMode)
+export function renderDesktopSidebar({ activeId, hostContext } = {}) {
+  const { t } = hostI18n(hostContext)
   const avatar = readAvatarSrc()
   const avatarImg = avatar
     ? `<img src="${avatar}" width="22" height="22" alt=""/>`
     : `<span class="cf-page-switch-fallback" aria-hidden="true">🐟</span>`
   const workLabel = escapeHtml(t('nav.work'))
   const companionLabel = escapeHtml(t('nav.companion'))
-  const workEnabled = hostMode?.catalog?.active.includes(workWindow.id)
+  const workEnabled = hostContext?.catalog?.active.includes(workWindow.id)
   const workBtn = workEnabled
-    ? `<button type="button" class="rail-btn" data-open-work="${escapeHtml(activeId || 'home')}"${hostMode.shell?.webview2 ? ' data-webview2' : ''} title="${workLabel}" aria-label="${workLabel}" hidden>${MENU_ICONS.work}</button>`
+    ? `<button type="button" class="rail-btn" data-open-work="${escapeHtml(activeId || 'home')}"${hostContext.shell?.webview2 ? ' data-webview2' : ''} title="${workLabel}" aria-label="${workLabel}" hidden>${MENU_ICONS.work}</button>`
     : ''
-  const canOpenChat = activeId !== 'chat' && isViewActive(hostMode, 'chat')
+  const canOpenChat = activeId !== 'chat' && isViewActive(hostContext, 'chat')
   const companion = canOpenChat
     ? `<a class="rail-btn is-active" aria-current="page" href="${DESKTOP.routes.page}?view=chat" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</a>`
     : `<button type="button" class="rail-btn is-active" aria-current="page" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</button>`
   const switcher = `<nav class="page-switch" aria-label="${escapeHtml(t('nav.switchPage'))}">${workBtn}${companion}</nav>`
-  const active = id => isPluginActive(hostMode, id)
+  const active = id => isPluginActive(hostContext, id)
   const settingsMeta = {
     workActive: Boolean(workEnabled),
-    readOnly: Boolean(hostMode?.readOnly),
-    readOnlyReason: hostMode?.reason || '',
-    locale: hostLocale(hostMode),
-    localePref: hostMode?.localeState?.().locale || 'system',
-    sleepDescription: hostMode?.shell?.sleepDescription || '',
+    locale: hostLocale(hostContext),
+    localePref: hostContext?.localeState?.().locale || 'system',
+    sleepDescription: hostContext?.shell?.sleepDescription || '',
     active: {
       state: active('companion.state'),
       preferences: active('desktop.preferences'),
       proactive: active('companion.proactive'),
-      eventEngine: active('companion.events'),
       diary: active('companion.diary'),
       skills: active('companion.skills'),
       perception: active('companion.perception'),
@@ -81,27 +78,22 @@ export function renderDesktopSidebar({ activeId, hostMode } = {}) {
       voice: active('companion.voice'),
       schedule: active('companion.schedule'),
       migration: active('desktop.migration'),
-      migrationBlocked: Boolean(hostMode?.readOnly && hostMode?.catalog?.plugins?.some(p =>
-        p.id === 'desktop.migration' && p.enabled && p.status === 'blocked')),
       models: active('connections.models'),
       mcp: active('connections.mcp'),
       cua: active('connections.cua'),
     },
   }
   const rail = `<div class="activity-rail" aria-label="${escapeHtml(t('sidebar.rail'))}">${switcher}<span class="rail-sep" aria-hidden="true"></span><div class="rail-tools"></div><div class="rail-bottom" data-cf-settings-meta="${escapeHtml(JSON.stringify(settingsMeta))}"></div></div>`
-  const modePill = hostMode
-    ? `<span class="cf-pill ${hostMode.readOnly ? 'is-warn' : 'is-ok'}" title="${escapeHtml(hostMode.reason || '')}" style="width:100%;justify-content:center;"><span class="cf-pill-dot" aria-hidden="true"></span><span>${escapeHtml(hostMode.label || t('companion.nav.desktopHosted'))}</span></span>`
-    : ''
-  return `<aside class="cf-sidebar" aria-label="${escapeHtml(t('companion.nav.desktopNav'))}">${rail}<div class="sidebar-pane">${renderSidebarGroups(activeId, hostMode)}${modePill ? `<div class="cf-sidebar-foot">${modePill}</div>` : ''}</div></aside>`
+  return `<aside class="cf-sidebar" aria-label="${escapeHtml(t('companion.nav.desktopNav'))}">${rail}<div class="sidebar-pane">${renderSidebarGroups(activeId, hostContext)}</div></aside>`
 }
 
-export function renderDesktopWindow({ activeId, title = '', notice = '', hostMode, rightExtra = '', bodyHtml = '' } = {}) {
-  return `<div class="cf-window">${renderDesktopSidebar({ activeId, hostMode })}<div class="cf-main">${renderDesktopToolbar({ activeId, hostMode, title, notice, rightExtra })}${bodyHtml}</div></div>`
+export function renderDesktopWindow({ activeId, title = '', notice = '', hostContext, rightExtra = '', bodyHtml = '' } = {}) {
+  return `<div class="cf-window">${renderDesktopSidebar({ activeId, hostContext })}<div class="cf-main">${renderDesktopToolbar({ activeId, hostContext, title, notice, rightExtra })}${bodyHtml}</div></div>`
 }
 
-export function renderDesktopDocument({ activeId, title = '', notice = '', hostMode, rightExtra = '', headExtra = '', bodyHtml = '', tailHtml = '' } = {}) {
-  const { t } = hostI18n(hostMode)
-  const locale = hostLocale(hostMode)
+export function renderDesktopDocument({ activeId, title = '', notice = '', hostContext, rightExtra = '', headExtra = '', bodyHtml = '', tailHtml = '' } = {}) {
+  const { t } = hostI18n(hostContext)
+  const locale = hostLocale(hostContext)
   const safeTitle = escapeHtml(title)
   return `<!doctype html>
 <html lang="${locale}">
@@ -113,7 +105,7 @@ ${desktopUiHeadTags()}
 ${headExtra}
 </head>
 <body class="cf-app-body">
-${renderDesktopWindow({ activeId, title, notice, hostMode, rightExtra, bodyHtml })}
+${renderDesktopWindow({ activeId, title, notice, hostContext, rightExtra, bodyHtml })}
 ${tailHtml}
 </body>
 </html>`

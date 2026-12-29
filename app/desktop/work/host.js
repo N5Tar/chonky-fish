@@ -1,10 +1,10 @@
 /** 仅供原生工作窗口启动。独立 stdio 控制管道，不注册 HTTP 接口或陪伴工具。 */
 import { once } from 'node:events'
-import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DESKTOP, HOME_DIR } from '../../../core/contracts/spec.js'
-import { desktopDataDirectory, detectSharedHostMode, resolveDefaultDshHome } from '../host-lock.js'
+import { defaultDesktopHomeRoot, dshCliHomeRoots } from '../../shared/platform/desktop-home.js'
+import { desktopDataDirectory, desktopHomeRoot } from '../host-lock.js'
 import { createResources } from '../../shared/resources/index.js'
 import { setGitProgramResolver } from './git-worktrees.js'
 import { modelPlugin } from '../providers/manifest.js'
@@ -116,10 +116,9 @@ export async function startWorkHost(platform = {}) {
   if (process.stdin.isTTY || process.argv.length !== 2) throw new Error()
   process.umask(0o077)
   if (platform.gitProgramResolver) setGitProgramResolver(platform.gitProgramResolver)
-  // 只解析目录。共享只读策略由陪伴宿主负责，工作进程不探测运行中的应用。
-  const homeRoot = platform.resolveHomeRoot?.()
-  const mode = detectSharedHostMode({ dshRunning: false, homeRoot })
-  const directory = desktopDataDirectory(mode)
+  const homeRoot = desktopHomeRoot({ homeRoot: platform.resolveHomeRoot?.() })
+  const directory = desktopDataDirectory({ homeRoot })
+  const defaultRoot = defaultDesktopHomeRoot()
   const activated = new Set((process.env.CHONKYFISH_WORK_PLUGINS || '').split(','))
   const enabled = createPluginGrantReader(directory, [...(platform.plugins ?? workPlugins), modelPlugin], activated)
   if (!enabled(workWindow)) throw new Error()
@@ -128,20 +127,18 @@ export async function startWorkHost(platform = {}) {
       id => process.stdout.write(JSON.stringify({ type: 'browserCancel', id }) + '\n'))
     : null
   const sharedResources = (enabled(workMcp) || enabled(workCua) || enabled(modelPlugin))
-    ? createResources({ env: {}, homeRoot: mode.homeRoot }).paths
+    ? createResources({ env: {}, homeRoot }).paths
     : null
   const mcpFile = enabled(workMcp) ? sharedResources.mcp : null
   const cuaFile = enabled(workCua) ? sharedResources.cua : null
   platform.prepareEnvironment?.()
-  const runner = workRunner(directory, enabled, process.env.CHONKYFISH_WORK_MUTE === '1',
-    browser, mcpFile, cuaFile)
+  const runner = workRunner(directory, enabled, browser, mcpFile, cuaFile)
   const quickHome = platform.quickHome ? platform.quickHome({ homeRoot, directory }) : directory
   const quick = enabled(workAutomation) ? createQuickDecisions(quickHome, enabled) : null
-  const storageRoots = platform.storageRoots?.({ mode, homeRoot, directory }) || {}
+  const storageRoots = platform.storageRoots?.({ homeRoot, directory }) || {}
   const storage = createStorageService({
     desktopDir: directory,
-    homeRoot: mode.homeRoot,
-    sharedWithDsh: mode.sharedWithDsh,
+    homeRoot,
     quickHome,
     ...storageRoots,
     onClearUsageCache: () => runner.resetUsageCache?.(),
@@ -157,20 +154,20 @@ export async function startWorkHost(platform = {}) {
       withQuickDecisions(runner, browser, quick)
     }
     const details = enabled(workDetails) ? (await import('./details/index.js')).createDetails : null
-    const muted = process.env.CHONKYFISH_WORK_MUTE === '1'
     workspace = openWorkspace({
       details, detailsEnabled: () => enabled(workWindow) && enabled(workDetails),
       issuesEnabled: () => enabled(workIssues),
       memoriesEnabled: () => enabled(workMemories),
-      handoffEnabled: () => !muted && enabled(workWindow) && enabled(workHandoff),
-      reportEnabled: () => !muted && enabled(workWindow) && enabled(workHandoff) && enabled(workHandoffReport),
+      handoffEnabled: () => enabled(workWindow) && enabled(workHandoff),
+      reportEnabled: () => enabled(workWindow) && enabled(workHandoff) && enabled(workHandoffReport),
       directory, runner, quick, storage,
       modelsFile: sharedResources?.models, modelsEnabled: () => enabled(workWindow) && enabled(modelPlugin),
       protectedRoots: [
-        join(mode.homeRoot, HOME_DIR), join(resolve(resolveDefaultDshHome()), HOME_DIR),
-        join(homedir(), ...DESKTOP.sharedDataDir),
+        join(homeRoot, HOME_DIR),
+        join(defaultRoot, HOME_DIR), join(defaultRoot, DESKTOP.dataDir),
+        ...dshCliHomeRoots(),
         join(quickHome, DESKTOP.work.jevModel.directory),
-        ...(platform.protectedRoots?.({ mode, resolveDefaultDshHome }) ?? []),
+        ...(platform.protectedRoots?.({ homeRoot }) ?? []),
       ],
     })
     const stop = () => process.stdin.destroy()

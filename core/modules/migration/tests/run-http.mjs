@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict'
-import { registerMigrationRoutes } from '../../../../app/dsh/adapters/migration/http.js'
+import { registerMigrationRoutes } from '../../../../app/shared/adapters/migration/http.js'
 
 const handlers = new Map()
 const routes = {
   migrationExport: '/export', migrationImportInspect: '/inspect', migrationImportCommit: '/commit',
   migrationImportCancel: '/cancel', migrationStatus: '/status',
 }
-const bridgeCookie = 'dsh-auth-loopback=desktop-session'
+const fixtureCookie = 'fixture=trusted-session'
 const connectionRequests = []
 const connection = {
   requestRejection(request) {
     connectionRequests.push(request)
     const origin = request.headers?.origin
     if (origin && origin !== 'http://127.0.0.1:61509') return 403
-    return request.headers?.cookie === bridgeCookie ? undefined : 401
+    return request.headers?.cookie === fixtureCookie ? undefined : 401
   },
 }
 const ctx = {
@@ -44,19 +44,18 @@ function request(method, path, headers = {}) {
   return { method, url: path, headers: { host: '127.0.0.1:61509', ...headers }, async *iterator() {} }
 }
 
-// DSH Desktop's forwarder removes Origin and Fetch Metadata, then adds its
-// authenticated Host cookie. The route must accept that exact trusted shape.
+// The connection can authenticate a request without Origin or Fetch Metadata.
 let res = response()
-const bridged = request('POST', '/export', { cookie: bridgeCookie })
-await handlers.get('/export')(bridged, res)
+const authenticated = request('POST', '/export', { cookie: fixtureCookie })
+await handlers.get('/export')(authenticated, res)
 assert.equal(res.status, 200)
 assert.equal(JSON.parse(res.body).data.exportId, 'test-id')
-assert.equal(connectionRequests.at(-1), bridged)
-assert.equal('origin' in bridged.headers, false)
-assert.equal('sec-fetch-site' in bridged.headers, false)
+assert.equal(connectionRequests.at(-1), authenticated)
+assert.equal('origin' in authenticated.headers, false)
+assert.equal('sec-fetch-site' in authenticated.headers, false)
 
 res = response()
-await handlers.get('/export')(request('GET', '/export?id=test-id', { cookie: bridgeCookie }), res)
+await handlers.get('/export')(request('GET', '/export?id=test-id', { cookie: fixtureCookie }), res)
 assert.equal(res.status, 200)
 assert.equal(res.headers.get('content-type'), 'application/zip')
 assert.equal(res.body.toString(), 'zip')
@@ -68,9 +67,9 @@ assert.equal(JSON.parse(res.body).error.code, 'UNAUTHORIZED')
 
 res = response()
 await handlers.get('/export')(request('POST', '/export', {
-  cookie: bridgeCookie, origin: 'https://attacker.example', 'sec-fetch-site': 'cross-site',
+  cookie: fixtureCookie, origin: 'https://attacker.example', 'sec-fetch-site': 'cross-site',
 }), res)
 assert.equal(res.status, 403)
 assert.equal(JSON.parse(res.body).error.code, 'FORBIDDEN')
 
-console.log('migration HTTP DSH Desktop authenticated-bridge tests passed')
+console.log('migration HTTP connection authorization tests passed')

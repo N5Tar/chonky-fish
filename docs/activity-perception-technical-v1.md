@@ -19,7 +19,7 @@
 ## 2. 运行结构
 
 ```text
-DSH 现有宿主进程
+桌面宿主进程
   └── 大肥鱼插件
        ├── 感知宿主接线
        │    ├── 初始化 / dispose
@@ -56,7 +56,7 @@ core/modules/perception/
 
 实际文件扩展名、前端构建接线按现有项目约定确定，不另建与根项目割裂的应用工程。
 
-- core 是纯逻辑，可注入时钟，用固定采样测试，不启动 DSH 或采集器。
+- core 是纯逻辑，可注入时钟，用固定采样测试，不启动桌面宿主或采集器。
 - collector 只接收宿主已解析的采集器绝对路径和配置，不自行猜安装目录。
 - store 只接收数据库路径和数据库适配器，不直接依赖宿主上下文。
 - service 组合上述部分，暴露 start/pause/stop/getCurrent/query/dispose。
@@ -70,7 +70,7 @@ core/modules/perception/
 
 ### 数据库
 
-继续采用 SQLite 作为目标存储，但不强制独立 Node 24，也不假定 DSH 提供 node:sqlite。
+感知存储由共享 SQLite 适配层提供。
 
 实现前确认：
 

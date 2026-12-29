@@ -1,5 +1,4 @@
 import { posix, relative } from 'node:path'
-import manifest from '../../package.json' with { type: 'json' }
 
 const hostGlobals = new Set(['fetch', 'WebSocket', 'XMLHttpRequest', 'document'])
 
@@ -17,20 +16,17 @@ function literal(node) {
 function forbiddenImport(file, specifier) {
   const name = specifier.replaceAll('\\', '/').split(/[?#]/, 1)[0]
   const target = name.startsWith('.') ? posix.join(posix.dirname(file), name) : name
-  if (target === 'index.js' || target === 'client.js' || name === manifest.name || name.startsWith(manifest.name + '/')) {
-    return '不能通过包入口反向依赖 DSH'
-  }
   if (file.startsWith('core/')) {
     if (target.startsWith('app/')) return 'core 不能依赖 app，请通过端口注入'
     if (/^(?:node:)?(?:fs|http|https|http2|net|tls|dgram|child_process|sqlite|ws)(?:\/|$)/.test(target)) {
       return 'core 不能直接访问文件、网络、进程或数据库，请通过适配器注入'
     }
   }
-  if (file.startsWith('app/shared/') && /^app\/(?:desktop|dsh|macos|windows)\//.test(target)) {
+  if (file.startsWith('app/shared/') && target.startsWith('app/') && !target.startsWith('app/shared/')) {
     return 'app/shared 不能反向依赖具体应用'
   }
-  if (file.startsWith('app/desktop/') && /^app\/(?:macos|windows|dsh)\//.test(target)) {
-    return 'app/desktop 不能依赖 DSH 或原生壳，请通过平台桥注入'
+  if (file.startsWith('app/desktop/') && /^app\/(?:macos|windows)\//.test(target)) {
+    return 'app/desktop 不能依赖原生壳，请通过平台桥注入'
   }
 }
 

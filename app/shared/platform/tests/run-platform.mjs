@@ -137,28 +137,22 @@ try {
     await platform.syncDirectory(directory)
   })
 
-  async function sourceFiles(sourceRoot) {
+  async function sourceFiles(sourceRoot, includeTests = false) {
     const files = []
     async function walk(directory) {
       for (const entry of await readdir(directory, { withFileTypes: true })) {
         const child = new URL(entry.name + (entry.isDirectory() ? '/' : ''), directory)
         if (entry.isDirectory()) {
-          if (entry.name === 'tests' || entry.name === 'node_modules') continue
+          if ((!includeTests && entry.name === 'tests') || ['node_modules', '.build', '.build-cache'].includes(entry.name)) continue
           await walk(child)
-        } else if (entry.name.endsWith('.js')) files.push(child)
+        } else if (/\.(?:[cm]?js|jsx|tsx?)$/.test(entry.name)) files.push(child)
       }
     }
     await walk(sourceRoot)
     return files
   }
 
-  await test('desktop and shared adapters are independent of the DSH host and platform shells', async () => {
-    for (const root of ['../../../desktop/', '../../']) {
-      for (const file of await sourceFiles(new URL(root, import.meta.url))) {
-        const text = await readFile(file, 'utf8')
-        assert.doesNotMatch(text, /(?:from\s*|import\s*\(?)['"][^'"]*\/dsh\//, file.pathname)
-      }
-    }
+  await test('shared adapters and desktop modules respect platform boundaries', async () => {
     for (const file of await sourceFiles(new URL('../../', import.meta.url))) {
       const text = await readFile(file, 'utf8')
       assert.doesNotMatch(text, /(?:from\s*|import\s*\(?)['"][^'"]*\/(?:desktop|macos|windows)\//, `${file.pathname} must not import app layer`)
@@ -169,6 +163,24 @@ try {
     for (const file of await sourceFiles(new URL('../../../desktop/', import.meta.url))) {
       const text = await readFile(file, 'utf8')
       assert.doesNotMatch(text, /(?:from\s*|import\s*\(?)['"][^'"]*\/(?:macos|windows)\//, `${file.pathname} must not import platform shell directories`)
+    }
+  })
+
+  await test('desktop, shared, core, tests and build scripts are independent of the retired plugin', async () => {
+    const root = new URL('../../../../', import.meta.url)
+    for (const dir of ['app/', 'core/']) {
+      for (const file of await sourceFiles(new URL(dir, root), true)) {
+        const text = await readFile(file, 'utf8')
+        assert.doesNotMatch(text, /(?:app|\.\.)\/dsh\//, file.pathname)
+        if (dir === 'core/') assert.doesNotMatch(text, /(?:\.\.\/)+client\.js\b/, file.pathname)
+      }
+    }
+    const { scripts } = JSON.parse(await readFile(new URL('package.json', root), 'utf8'))
+    for (const [name, command] of Object.entries(scripts)) {
+      assert.doesNotMatch(command, /app\/dsh\//, name)
+      for (const [, entry] of command.matchAll(/(?:^|\s)((?:\.\/)?[\w./-]+\.[cm]?js)(?=\s|$)/g)) {
+        assert.ok((await stat(new URL(entry, root))).isFile(), name + ' → ' + entry)
+      }
     }
   })
 
@@ -192,33 +204,23 @@ try {
       const imports = [...source.matchAll(/(?:from\s*|import\s*\()(['"])([^'"]+)\1/g)]
       for (const match of imports) assert.ok(match[2].startsWith('node:'), `${implementation} must depend only on Node builtins`)
     }
-    for (const relative of ['proactive/identity.js', 'event-engine/engine.js', 'abs/store.js']) {
+    for (const relative of ['proactive/identity.js', 'abs/store.js']) {
       const text = await readFile(new URL(`../../../../core/modules/${relative}`, import.meta.url), 'utf8')
       assert.doesNotMatch(text, /from ['"][^'"]*app\//, `${relative} must not depend on an application adapter`)
     }
     const identity = await readFile(new URL('../../../../core/modules/proactive/identity.js', import.meta.url), 'utf8')
     assert.match(identity, /pathSemantics/)
-    const engine = await readFile(new URL('../../../../core/modules/event-engine/engine.js', import.meta.url), 'utf8')
-    assert.match(engine, /createTurnCollector/)
-    const host = await readFile(new URL('../../../../app/dsh/adapters/abs/host.js', import.meta.url), 'utf8')
+    const host = await readFile(new URL('../../../desktop/abs-host.js', import.meta.url), 'utf8')
     assert.match(host, /platform\.isWithin\(/)
     assert.match(await readFile(new URL('../../storage/abs/store.js', import.meta.url), 'utf8'), /syncDirectory\(root\)/)
-    const engineSource = await readFile(new URL('../../../../core/modules/event-engine/engine.js', import.meta.url), 'utf8')
-    const runnerSource = await readFile(new URL('../../../../core/modules/event-engine/extraction/runner.js', import.meta.url), 'utf8')
     const skillSource = await readFile(new URL('../../../../core/modules/skills/core.js', import.meta.url), 'utf8')
     const perceptionSource = await readFile(new URL('../../../../core/modules/perception/service.js', import.meta.url), 'utf8')
-    assert.doesNotMatch(engineSource, /persistence\/sqlite|node:sqlite/)
-    assert.match(engineSource, /persistence,/, 'event core requires an injected storage port')
-    assert.doesNotMatch(runnerSource, /sessionQuery|payload\.js/, 'event core receives history records through its port')
-    assert.match(runnerSource, /readTurnRecords/, 'history reader is an explicit application port')
     assert.doesNotMatch(skillSource, /node:fs|node:path|node:crypto/)
     assert.match(skillSource, /storage\.write\(/, 'skill business rules use the storage port')
     assert.doesNotMatch(perceptionSource, /node:child_process|collector\.js/)
     assert.match(perceptionSource, /collectorFactory/, 'perception service requires an injected collector port')
     const appCollector = await readFile(new URL('../perception/collector.js', import.meta.url), 'utf8')
     assert.match(appCollector, /node:child_process/)
-    const appEventStore = await readFile(new URL('../../storage/event-engine/sqlite.js', import.meta.url), 'utf8')
-    assert.match(appEventStore, /node:sqlite/)
     const appSkillStore = await readFile(new URL('../../storage/skills-file.js', import.meta.url), 'utf8')
     assert.match(appSkillStore, /node:fs/)
   })

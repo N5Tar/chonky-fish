@@ -307,7 +307,6 @@ function validateArgs(name, args) {
 export function createWorkHandoffBridge({
   send,
   isEnabled = () => false,
-  isReadOnly = () => true,
   timeoutMs = limits.timeoutMs,
   maxFrameBytes = limits.maxFrameBytes,
   onMeta,
@@ -335,8 +334,8 @@ export function createWorkHandoffBridge({
   return {
     call({ op, args, origin, signal, onMeta }) {
       if (closed) return Promise.resolve(errorResult('WORK_UNAVAILABLE', '工作台桥接已关闭。'))
-      if (isReadOnly() || !isEnabled()) {
-        return Promise.resolve(errorResult('HANDOFF_DISABLED', '桌宠访问工作台未授权、已停用或当前为只读模式。'))
+      if (!isEnabled()) {
+        return Promise.resolve(errorResult('HANDOFF_DISABLED', '桌宠访问工作台未授权或已停用。'))
       }
       if (!limits.operations.includes(op) || !isPlainObject(args)) {
         return Promise.resolve(errorResult('INVALID_REQUEST', '工作台请求无效。'))

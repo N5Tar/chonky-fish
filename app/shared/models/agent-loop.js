@@ -3,7 +3,7 @@
  *
  * 一轮：带 tools 发请求 → 流式拼正文和 tool_calls → 有工具就执行并把结果追加回去，
  * 再请求下一步；没有工具调用时结束。返回本轮新增的 assistant / tool 消息，
- * 由调用方决定怎么落盘。宿主无关：不碰会话、页面、DSH。
+ * 由调用方决定怎么落盘。宿主无关：不碰会话和页面。
  */
 import { fetchWithRetry, formatFetchError, formatHttpError, isRetryableNetworkError, readSseRecords } from './openai-stream.js'
 

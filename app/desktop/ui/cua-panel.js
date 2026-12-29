@@ -39,7 +39,6 @@ export function mountCuaPanel(root, request) {
     loading: false,
     busyAction: '',
     scope: 'pet',
-    readOnly: false,
     config: null,
     binary: null,
     doctor: null,
@@ -109,7 +108,6 @@ export function mountCuaPanel(root, request) {
         return
       }
       state.scope = res.scope === 'work' ? 'work' : 'pet'
-      state.readOnly = Boolean(res.readOnly)
       state.config = res.config
       state.binary = res.binary || null
       state.doctor = res.doctor || null
@@ -235,7 +233,7 @@ export function mountCuaPanel(root, request) {
           const box = el('input', {
             type: 'checkbox',
             checked: enabled,
-            disabled: state.readOnly || Boolean(state.busyAction),
+            disabled: Boolean(state.busyAction),
             'aria-label': `启用工具 ${tool.name}`,
             onChange: () => {
               const next = new Set(scopeConfig.disabledTools || [])
@@ -272,7 +270,7 @@ export function mountCuaPanel(root, request) {
           type: 'button',
           class: 'cf-btn is-ghost is-sm',
           text: state.busyAction === 'tools' ? '拉取中…' : '加载工具列表',
-          disabled: state.readOnly || Boolean(state.busyAction) || !(state.doctor?.installed || state.binary?.found),
+          disabled: Boolean(state.busyAction) || !(state.doctor?.installed || state.binary?.found),
           onClick: loadTools,
         }),
       ]),
@@ -298,9 +296,6 @@ export function mountCuaPanel(root, request) {
       }),
     ]))
 
-    if (state.readOnly) {
-      wrap.append(el('div', { class: 'cua-banner is-warn', role: 'status', text: '当前处于只读共建模式，不可修改桌面操控配置或发起权限授权。' }))
-    }
     if (state.error) {
       wrap.append(el('div', { class: 'cua-banner is-error', role: 'alert', text: state.error }))
     } else if (state.notice) {
@@ -328,14 +323,14 @@ export function mountCuaPanel(root, request) {
             type: 'button',
             class: 'cf-btn is-ghost is-sm',
             text: state.busyAction === 'doctor' ? '检测中…' : '重新检测',
-            disabled: state.readOnly || Boolean(state.busyAction),
+            disabled: Boolean(state.busyAction),
             onClick: runDoctor,
           }),
           el('button', {
             type: 'button',
             class: 'cf-btn is-primary is-sm',
             text: state.busyAction === 'grant' ? '唤醒中…' : '权限授权引导',
-            disabled: state.readOnly || Boolean(state.busyAction) || !installed,
+            disabled: Boolean(state.busyAction) || !installed,
             onClick: runGrant,
           }),
         ]),
@@ -365,7 +360,7 @@ export function mountCuaPanel(root, request) {
         type: 'checkbox',
         role: 'switch',
         checked: Boolean(scopeConfig.enabled),
-        disabled: state.readOnly || Boolean(state.busyAction),
+        disabled: Boolean(state.busyAction),
         'aria-label': state.scope === 'work' ? '在工作台启用桌面操控' : '在陪伴对话启用桌面操控',
         onChange: () => savePatch({
           scopes: { [state.scope]: { enabled: scopeToggle.checked } },
@@ -373,7 +368,7 @@ export function mountCuaPanel(root, request) {
       })
 
       const deliverySelect = el('select', {
-        disabled: state.readOnly || Boolean(state.busyAction),
+        disabled: Boolean(state.busyAction),
         'aria-label': '默认操控模式',
         onChange: () => savePatch({ deliveryMode: deliverySelect.value }, '已更新默认操控模式'),
       }, [
@@ -405,7 +400,7 @@ export function mountCuaPanel(root, request) {
 
       if (state.scope === 'work') {
         const codexSelect = el('select', {
-          disabled: state.readOnly || Boolean(state.busyAction),
+          disabled: Boolean(state.busyAction),
           'aria-label': 'Codex 原生 Computer Use 冲突策略',
           onChange: () => savePatch({ codexPolicy: codexSelect.value }, '已更新 Codex 防冲突策略'),
         }, [
@@ -427,7 +422,7 @@ export function mountCuaPanel(root, request) {
         class: 'cua-input',
         placeholder: state.windows ? '留空自动探测，或填写 cua-driver.exe 的完整路径' : '留空自动探测（如 /opt/homebrew/bin/cua-driver）',
         value: state.config.binaryPath || '',
-        disabled: state.readOnly || Boolean(state.busyAction),
+        disabled: Boolean(state.busyAction),
         'aria-label': '自定义 cua-driver 路径',
       })
       rows.push(el('div', { class: 'cua-row cua-row-stack' }, [
@@ -441,7 +436,7 @@ export function mountCuaPanel(root, request) {
             type: 'button',
             class: 'cf-btn is-ghost is-sm',
             text: '保存路径',
-            disabled: state.readOnly || Boolean(state.busyAction),
+            disabled: Boolean(state.busyAction),
             onClick: () => savePatch({ binaryPath: pathInput.value.trim() }, '已更新驱动路径'),
           }),
         ]),

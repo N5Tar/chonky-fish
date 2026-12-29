@@ -576,7 +576,6 @@ test('陪伴汇报协调器：合并多会话、去重、忙碌排队、主动�
 
   const reportBridge = createWorkReportBridge({
     isEnabled: () => reportAllowed,
-    isReadOnly: () => false,
     send(frame) {
       readCalls.push(frame.reportRef)
       queueMicrotask(() => {
@@ -608,7 +607,6 @@ test('陪伴汇报协调器：合并多会话、去重、忙碌排队、主动�
     runtime,
     bridge: reportBridge,
     isEnabled: () => reportAllowed,
-    isReadOnly: () => false,
     getActiveSessionId: () => activeSession,
     isQuiet: () => true,
     buildBasePrompt: () => '你是月月，说话自然准确。',
@@ -692,7 +690,6 @@ test('陪伴汇报协调器：合并多会话、去重、忙碌排队、主动�
   const busyReads = []
   const busyBridge = createWorkReportBridge({
     isEnabled: () => true,
-    isReadOnly: () => false,
     send(frame) {
       busyReads.push(frame.reportRef)
       queueMicrotask(() => busyBridge.receive({
@@ -708,7 +705,6 @@ test('陪伴汇报协调器：合并多会话、去重、忙碌排队、主动�
     runtime: busyRuntime,
     bridge: busyBridge,
     isEnabled: () => true,
-    isReadOnly: () => false,
     getActiveSessionId: () => 'desktop',
     isQuiet: () => true,
     buildBasePrompt: () => '你是月月。',
@@ -761,7 +757,6 @@ test('陪伴汇报协调器：合并多会话、去重、忙碌排队、主动�
       workHandoff: ({ signal, ...origin }) => {
         const bridge = createWorkHandoffBridge({
           isEnabled: () => true,
-          isReadOnly: () => false,
           send(frame) {
             bridgeCalls += 1
             queueMicrotask(() => bridge.receive({
@@ -856,7 +851,7 @@ test('端到端临时目录 stdio 桥：page-server <-> 模拟原生桥 <-> work
   const dsh = join(home, 'dsh')
   const project = join(home, '桥接项目')
   mkdirSync(project)
-  mkdirSync(join(dsh, HOME_DIR), { recursive: true })
+  mkdirSync(join(home, HOME_DIR), { recursive: true })
 
   const childEnv = { ...process.env, CHONKYFISH_DESKTOP_HOME: home, DSH_HOME: dsh, CHONKYFISH_DESKTOP_PARENT: '1' }
   const companion = spawn(process.execPath, [pageServerPath], { env: childEnv, stdio: ['pipe', 'pipe', 'pipe'] })

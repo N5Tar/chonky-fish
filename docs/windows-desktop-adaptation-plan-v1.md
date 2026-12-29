@@ -6,7 +6,7 @@
 
 | 范围 | 已验证 | 尚未完成 |
 | --- | --- | --- |
-| 原有桌面端 | [默认配置对照](../app/windows/tests/check-defaults.mjs)与独立基线的 54 项插件登记、授权、新装、升级、损坏恢复和原生构建配置一致。macOS 从桌面公共目录构建工作台、设置和外观。DSH 干跑清单未包含桌面应用 | Mac 原生编译、实际窗口及双宿主实机回归仍待 Mac 环境。此项通过前不合入主干或正式发布 |
+| 原有桌面端 | [默认配置对照](../app/windows/tests/check-defaults.mjs)与独立基线的 54 项插件登记、授权、新装、升级、损坏恢复和原生构建配置一致。macOS 从桌面公共目录构建工作台、设置和外观 | Mac 原生编译、实际窗口及单实例与资料隔离回归仍待 Mac 环境。此项通过前不合入主干或正式发布 |
 | 阶段 1–2 | Windows 独立资料目录、ACL、插件授权、WPF 桌宠与托盘、WebView2 页面、快捷对话和本地模拟模型。启动、动画和退出通过成品测试 | 多显示器拖拽、真实语音、用户模型与外部服务尚未人工验收 |
 | 阶段 3–4 | [同源工作台](../app/windows/build-work.mjs)、绑定项目、会话搜索、文件侧栏、草稿、议题、模型设置、历史、工作树、Git、脚本和会话服务。真实签名 Codex CLI 在临时账号目录中连接本机模拟服务完成流式对话和历史回读 | 未验证真实云端。已接入五种执行器，除 Codex 外的真实安装与登录待验证。新建资料默认启用全权限 Codex，旧版只读授权须重新确认。可执行命令、联网和读写项目外文件，无需逐次确认。新建资料默认开启网页自动化，旧版 Git 权限需重新确认，工作提醒须单独启用 |
 | 阶段 5 | 内嵌浏览器已验证私有端口隔离、网页自动化、浮窗和人工接管。已接入防休眠、工作提醒、Codex 后台续跑、附件、离线看板、外观、ConPTY 终端与工作台 MCP 管理面板 | 系统通知和电源行为待实机验收。听写与 Cua 已接入，真实设备和驱动待验收。系统活动采集不属于工作台 |
@@ -14,7 +14,7 @@
 
 Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app/windows/tests/run-package.mjs --installer --codex`。原有跨平台测试另有 Pi 临时目录清理、全权限工具超时和 Mac 专属 FishIssue 助手在 Windows 不通过，相关功能未纳入 Windows 发布清单。以下勾选框按整项验收记录，部分完成的工作以上表为准。
 
-**首个可交付版本**　用户从独立安装目录启动大肥鱼，能拖动桌宠、从托盘打开面板、配置模型、完成一轮陪伴对话，关窗后可重新打开，退出再启动仍保留会话。工作台分批交付。首版使用 Windows 独立资料目录，已有 DSH 资料不会自动出现在新应用里。
+**首个可交付版本**　用户从独立安装目录启动大肥鱼，能拖动桌宠、从托盘打开面板、配置模型、完成一轮陪伴对话，关窗后可重新打开，退出再启动仍保留会话。工作台分批交付。Windows 使用独立产品根，陪伴资料位于 `companion/`，桌面和工作台资料位于 `desktop/`。
 
 **macOS 兼容目标**　原有用户沿用同一构建命令、插件授权、资料和工作台。Windows 可以独立停止发布或卸载，Mac 无需回迁数据、重装依赖或修改启动参数。
 
@@ -25,7 +25,7 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 | 位置 | 现状与风险 | 对实施顺序的影响 |
 | --- | --- | --- |
 | [原生构建](../app/macos/build.mjs) 与 [工厂映射](../app/macos/native-plugin-config.mjs) | Clang 编译 Objective-C，链接 Cocoa、WebKit、IOKit 等。开发构建写入本机 Node 和仓库路径 | Windows 单独实现窗口、原生桥和发布流程。保留 Mac 源文件与构建产物布局 |
-| [数据根与宿主检测](../app/desktop/host-lock.js) | 默认回落到 DSH 根。Win32 探测直接返回 false，共用判断只比较路径字符串。桌面 SQLite 锁只约束桌面实例 | 首次启动前先做目录隔离。不能据此断言 DSH 未运行 |
+| [数据根解析](../app/shared/platform/desktop-home.js) | Windows 使用本地应用数据目录下的 `ChonkyFish`，可显式指定独立根 | [隔离校验](../app/shared/platform/windows-desktop-home.js)和桌面实例锁分别负责目录保护和互斥 |
 | [桌面插件目录](../app/desktop/modules/index.js) 与 [插件宿主](../app/desktop/plugin-host.js) | 默认标记 `platforms: ['macos']`，宿主按传入定义计划和授权，未用该字段自动过滤 | Windows 要在加载、授权和注册路由前选出可用插件，隐藏按钮无法阻止后台执行 |
 | [项目绑定](../app/desktop/work/project.js) 与 [工作库](../app/desktop/work/database.js) | 祖先遍历只在 `/` 停止。Windows 盘根的父目录仍是自身。工作库依赖 POSIX UID 和权限位 | 打开工作台前先解决路径终止、文件身份与权限检查 |
 | [执行器](../app/desktop/work/cli.js)、[Git](../app/desktop/work/git-worktrees.js)、[文件助手](../app/desktop/work/files.js) | 存在 Darwin 限制、Apple 签名、绝对工具路径及对 Mac 应用包的依赖 | 先验证离线工作台，再接入经过 Windows 身份校验的单个执行器 |
@@ -42,7 +42,7 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 | `app/desktop/` | 复用现有陪伴与工作进程。只在必要的装配点增加可选参数，按功能逐个提交 | 未传 Windows 参数时沿用现有行为。保留 Mac 插件顺序、默认值、依赖、权限指纹、升级规则和协议 |
 | `app/shared/platform/` | 补充无 UI 的 Windows 路径、权限、进程等实现，按平台选择。仅在有调用方时新增 | 原 POSIX 逻辑及 Mac 采集器保持原样，避免顶层加载 Windows 专用库 |
 | `core/` 与 `assets/` | 复用业务逻辑、头像播放算法和素材。新增文件名、路径、限额、版本或路由统一进 [spec.js](../core/contracts/spec.js)，由资源层或构建配置投影 | 不放窗口、WebView、进程或系统判断。不改既有默认值及存储格式 |
-| `app/macos/` 与 `app/dsh/` | macOS 保留 WKWebView 和系统接口，工作台、外观和设置页面放在 `app/desktop/ui/` | DSH 单独构建，不将页面放进 `app/shared/`。根 `npm run build` 仍只生成 DSH 的 `client.js` |
+| `app/macos/` 与 `app/windows/` | 分别提供 WKWebView、WebView2 和系统接口 | 工作台、陪伴、外观和设置页面位于 `app/desktop/ui/` |
 
 **两个宿主继续分开。** Windows 壳先启动[陪伴进程](../app/desktop/page-server.js)，通过标准输入输出交换插件目录、端口、偏好和退出消息。面板只访问本次启动的 `127.0.0.1` 随机端口。工作台启用后按需启动[工作进程](../app/desktop/work/host.js)，通过独立的标准输入输出交换逐行 JSON。工作请求和插件授权变更不增加 HTTP 入口。
 
@@ -58,17 +58,17 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 
 - [ ] 在干净检出记录提交号、Node / npm、系统和构建工具版本。保存 Mac 新装与旧版升级两套测试目录的插件清单、原生工厂映射、授权状态和启动消息，比较时排除端口、临时路径和随机修订号。包含用户手动停用和授权损坏样本。
 - [x] Windows 在隔离目录准备 .NET 10 SDK 和锁文件对应的 Node 依赖，使用本机 WebView2 Runtime。应用随包提供固定的 Node 24.24.0 运行时。
-- [ ] 用临时目录、假模型和限时子进程固定盘根遍历、工作库权限和 DSH 同目录三组用例。验证 WPF 透明窗口与 WebView2 面板并存，能接收中文输入，关闭后无残留测试进程。
+- [ ] 用临时目录、假模型和限时子进程固定盘根遍历、工作库权限和外部 CLI 目录重叠三组用例。验证 WPF 透明窗口与 WebView2 面板并存，能接收中文输入，关闭后无残留测试进程。
 
 **通过条件**　能区分现有失败和引入的回归。Mac 基线未取得前，可以先做 Windows 独立验证，共享改动暂不合入。
 
 ### 阶段 1　建立安全的 Windows 启动路径
 
-- [x] Windows 入口从当前用户的本地应用数据目录解析独立根，显式传给两个进程。启动前同时检查默认及配置的 DSH 根、实际业务子目录、桌面私有目录。比较真实路径、文件身份、大小写、目录联接点和缺失路径最近的已存在祖先。与受保护目录相等、重叠或无法确认归属时，在加锁、恢复迁移和创建布局前停止。禁用自动迁移与共用写入。
+- [x] Windows 入口从当前用户的本地应用数据目录解析独立根，显式传给两个进程。启动前同时检查默认及配置的 DeepSeek Harness CLI 目录、实际业务子目录、桌面私有目录。比较真实路径、文件身份、大小写、目录联接点和缺失路径最近的已存在祖先。与受保护目录相等、重叠或无法确认归属时，在加锁、恢复迁移和创建布局前停止。禁用自动迁移与共用写入。
 - [x] 给 `startPageServer` 增加可选的插件定义输入，默认继续使用原 `desktopPlugins`。Windows 从源码登记的支持清单生成独立定义，验证 `requires`、`follows`、`defaultWith` 与原生工厂版本。先开放插件管理、主页、桌宠、资料及首次引导、人格、模型和聊天。未实现项不得注册工具、路由、计时器或子进程。
 - [x] Windows 与 Mac 各自持有授权记录。保留 `id / version / api / permissions` 指纹规则。启用或停用由可信管理页发起、原生确认、宿主校验修订号，重启生效。损坏后只进入恢复界面。内置全权限工具、Pi、自动化等在 Windows 验收前不开放。
 
-**通过条件**　第二个实例不能重复写入。模拟 DSH 先启动、后启动、路径别名及探测失败，DSH 测试目录无新增文件、无内容变化。Windows 精简清单不改 Mac 新装默认值或已有授权。若将来需要共享资料，先单独验证只读观察和双向互斥。
+**通过条件**　第二个实例不能重复写入。外部 CLI 的默认目录、配置目录和路径别名均受保护。校验失败立即停止。Windows 插件清单不改 Mac 的默认值或已有授权。
 
 ### 阶段 2　交付桌宠与陪伴面板
 
@@ -98,7 +98,7 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 
 | 功能 | Windows 实现与验收 |
 | --- | --- |
-| 陪伴扩展 | 按[回归指南](regression-testing-guide.md)逐项开放 ABS、事件、技能、社交、任务和导入导出。用假服务验证重启不重复投递、导入失败可恢复。全权限工具可按登录用户权限读写项目外文件、运行命令，且没有逐次确认。启用前明确告知权限，保留 Pi 单独授权 |
+| 陪伴扩展 | 按[回归指南](regression-testing-guide.md)逐项开放 ABS、技能、社交、任务和导入导出。用假服务验证重启不重复投递、导入失败可恢复。全权限工具可按登录用户权限读写项目外文件、运行命令，且没有逐次确认。启用前明确告知权限，保留 Pi 单独授权 |
 | 终端、浏览器、议题和后台续跑 | [ConPTY](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session) 接入交互终端。网页在隔离的 WebView2 中运行。网页自动化复用[浏览器命令调度](../app/desktop/work/browser.js)与[页面操作脚本](../app/desktop/work/algorithms/browser-page.js)。Windows 经 Codex 动态工具和现有工作管道传递命令，macOS 保留原有 FishBrowser 本地套接字。需要本地 socket 的辅助程序改用[受限命名管道](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)，验证跨用户拒绝、会话隔离、轮次结束后失效 |
 | 文件预览、附件、语音输入 | 原生选择器与预览按格式验证，超限或不支持时由用户选择外部打开。测试麦克风拒绝、录音取消、设备切换。复用现有 Windows x64 系统朗读，听写单独验收 |
 | 通知、休眠、活动感知 | 验证锁屏、睡眠恢复不重复提醒，关掉防休眠后释放系统请求。感知仅在主动开启后采集应用身份与空闲时长，不读取标题、内容或按键。没有采集器时如实显示不可用 |
@@ -114,10 +114,9 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 
 | 改动范围 | 必须提供的证据 |
 | --- | --- |
-| 仅 Windows 壳或安装包 | 新增独立 Windows 自动化与安装烟测，建议入口为 `npm run test:windows`。检查变更清单，Mac、DSH 脚本及其产物不变。该命令及 Windows 构建入口均为拟新增 |
+| 仅 Windows 壳或安装包 | `npm run build:windows`、`npm run test:windows`。涉及安装包时再运行 `npm run package:windows` 和安装烟测 |
 | 共享宿主、平台或规格 | 两端运行 `npm run test:platform`、`npm run test:resources` 及相关模块测试。新增同一组输入下的 Mac 默认行为对照和 Windows 隔离用例。按[回归指南](regression-testing-guide.md)选择其他脚本 |
-| 涉及 Mac 可达的共享代码，或 Windows 版本发布前 | 在已登录图形会话的 Mac 上运行 `npm run test:desktop`、`npm run test:macos:plugins` 和 `node app/macos/build.mjs`。从构建目录启动应用，验证桌宠、菜单栏、面板、插件升级、DSH 共用只读、工作台、CLI 校验、终端、浏览器和退出。Mac 无需 .NET SDK |
-| 涉及 DSH 可达的共享代码或打包清单 | 用临时资料运行对应脚本并用 `npm pack --dry-run` 核对原发布范围。只有改动 DSH Client 时才重新构建 `client.js`。真实宿主重载另行授权验收 |
+| 涉及 Mac 可达的共享代码，或 Windows 版本发布前 | 在已登录图形会话的 Mac 上运行 `npm run test:desktop`、`npm run test:macos:plugins` 和 `node app/macos/build.mjs`。从构建目录启动应用，验证桌宠、菜单栏、面板、插件升级、单实例与资料隔离、工作台、CLI 校验、终端、浏览器和退出。Mac 无需 .NET SDK |
 
 现有 `test:desktop` 包含 Mac 页面断言和 POSIX 工具测试。Windows 测试单列，共用契约两端执行，保留原 Mac 套件与断言。记录系统、提交、实际执行、失败和跳过项，跳过不算通过。自动化用临时资料和假服务，不修改用户的 DSH 配置、凭证或正在运行的宿主。
 

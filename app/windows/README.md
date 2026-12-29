@@ -1,6 +1,6 @@
 # 大肥鱼 Windows 桌面版
 
-Windows 11 x64 预览版。程序自带 .NET 和 Node.js，不需要安装 DSH。托盘菜单中的「退出大肥鱼」会关闭整个应用。关掉面板会保留桌宠与当前聊天。
+Windows 11 x64 预览版。程序自带 .NET 和 Node.js，可独立启动。使用 DeepSeek Harness 执行器时需另备本机 CLI。托盘菜单中的「退出大肥鱼」会关闭整个应用。关掉面板会保留桌宠与当前聊天。
 
 ## 第一次使用
 
@@ -15,7 +15,7 @@ Windows 11 x64 预览版。程序自带 .NET 和 Node.js，不需要安装 DSH�
 
 **工作台页面**　Windows 和 macOS 从同一份工作台源码生成页面，项目搜索、会话列表、草稿、议题、模型选择、设置、文件和浏览器侧栏沿用同一布局。Windows 专用桥接负责本机路径、快捷键和权限。文件可用资源管理器定位，网页可交给系统浏览器。执行器包含 Codex、Antigravity、DSH、Grok 和 Cursor。完整差异见[工作台功能清单](../../docs/workbench-feature-parity.md)。通过侧栏的「新建标签页」打开 PowerShell，关闭终端会结束该标签页启动的进程。工作台支持系统选择器、拖放、粘贴附件，并可在设置中调整外观和管理工作台 MCP。已有安装沿用保存的插件授权，缺少入口时可在插件管理中检查启用状态。
 
-**数据隔离**　Windows 主目录为 `%LOCALAPPDATA%\ChonkyFish`，陪伴资料与桌面私有记录分开。不会自动导入 DSH 数据。不要把它链接到 DSH 目录。卸载默认保留资料。Windows 版没有开放 Pi 和通用全权限工具。
+**数据隔离**　默认产品根为 `%LOCALAPPDATA%\ChonkyFish`，也可通过 `CHONKYFISH_DESKTOP_HOME` 指定。陪伴状态位于 `companion\state.json`，桌面偏好、聊天记录和工作台资料位于 `desktop\`。DeepSeek Harness CLI 使用独立的登录与数据目录。产品根必须与 CLI 目录分离，包括链接与路径别名。卸载默认保留资料。Windows 版没有开放 Pi 和通用全权限工具。
 
 **执行器权限**　Codex 识别在 `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe` 安装并通过发布者和路径校验的官方独立版。使用已有登录，发送任务可能消耗额度并将项目内容交给模型。用 `#` 引用议题时，仅发送编号与查询方式，执行器在本轮按需读取已共享的内容。工作台与 macOS 使用同一套 Codex 启动、会话恢复和审批流程，向 CLI 请求 `danger-full-access`。执行器可执行命令、联网、修改或删除项目内外的文件，无需逐次确认。请只打开可信项目。启用终端后，可用当前用户身份执行命令和改写项目外文件。发送附件及使用 MCP 工具可能将文件或服务数据交给模型。工作台管理的 MCP 连接按作用域传给执行器，本机 Codex 已配置的 MCP 服务由 CLI 加载，工具需要确认时在工作台中处理。程序不会修改原有 CLI 配置。
 
@@ -23,7 +23,7 @@ Windows 11 x64 预览版。程序自带 .NET 和 Node.js，不需要安装 DSH�
 
 **AGY 权限**　选用 Antigravity 时，可在输入框的模型旁按会话选择权限。默认全权限可执行命令、联网和改写项目外文件，无需逐次确认。切换到按需确认后，下一轮由 AGY 自身策略决定是否询问，不提供沙箱隔离。此设置不改变系统或安全软件的权限。
 
-**本机依赖**　提供方设置可检查本机安装。Antigravity 和 Grok 使用通过签名与路径检查的本机程序。Cursor 使用版本目录中的运行时，DSH 使用全局安装的 Node 包。启用「桌面操控驱动」和「工作台桌面操控」后可在工作台设置中管理 Cua 的授权与工具。听写依赖 Windows 的语音识别语言包和麦克风权限，文本整理会调用所选生成器。
+**本机依赖**　提供方设置可检查本机安装。Antigravity 和 Grok 使用通过签名与路径检查的本机程序。Cursor 使用版本目录中的运行时，DeepSeek Harness（DSH）CLI 使用全局安装的 Node 包。启用「桌面操控驱动」和「工作台桌面操控」后可在工作台设置中管理 Cua 的授权与工具。听写依赖 Windows 的语音识别语言包和麦克风权限，文本整理会调用所选生成器。
 
 ## 使用网页自动化
 
@@ -53,7 +53,7 @@ npm run test:windows
 node app/windows/tests/run-package.mjs
 ```
 
-输出为 `app/windows/.build/win-x64/`。打包器读取 [spec.js](../../core/contracts/spec.js) 和 [Windows 插件登记](host/plugins.js)，生成 `shell.json`、WPF 程序、资源目录和预构建的语音脚本。[工作台构建入口](build-work.mjs) 调用现有的页面构建器，额外内联 Windows 适配层，补齐第三方许可。运行时无需 Mac 工程或全局 Node。运行 `node app/windows/tests/run-parity.mjs` 可核对两端原始文档、样式、主脚本以及 Windows 适配层的内容安全策略。若仓库所在磁盘限制运行未签名的程序，请在本地用户目录验证完整副本。
+输出为 `app/windows/.build/win-x64/`。打包器读取 [spec.js](../../core/contracts/spec.js) 和 [Windows 插件登记](host/plugins.js)，生成 `shell.json`、WPF 程序、资源目录和预构建的语音脚本。[工作台构建入口](build-work.mjs) 调用现有的页面构建器，额外内联 Windows 适配层，补齐第三方许可。运行时无需 Mac 工程或全局 Node。运行 `npm run test:parity` 可核对两端原始文档、样式、主脚本以及 Windows 适配层的内容安全策略。若仓库所在磁盘限制运行未签名的程序，请在本地用户目录验证完整副本。
 
 安装包需要 NSIS 3 Unicode。构建脚本优先使用 `MAKENSIS` 指定的编译器，然后查找 NSIS 默认安装目录和 PATH。`WEBVIEW2_BOOTSTRAPPER` 指向微软签名的 [Evergreen Bootstrapper](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)，构建前会验证签名。构建脚本也能识别 `%LOCALAPPDATA%\ChonkyFishBuild` 下的 `dotnet\dotnet.exe`、固定版本的 Node 目录和 `MicrosoftEdgeWebview2Setup.exe`。
 
@@ -71,5 +71,5 @@ node app/windows/tests/run-package.mjs --installer
 
 - `node app/windows/tests/check-defaults.mjs <独立基线目录>` 对照原桌面插件登记、授权、升级、损坏恢复及 Mac 构建配置。基线目录需有自己的依赖。
 - Mac 图形会话仍需单独执行 `npm run test:desktop`、`npm run test:macos:plugins`、`node app/macos/build.mjs` 及原生窗口验收。详见[适配计划](../../docs/windows-desktop-adaptation-plan-v1.md)。
-- 已接入全部 21 项工作台插件。真实第三方登录、远端 PR、Cua 驱动、麦克风听写与系统通知仍需对应环境验收。
+- 工作台插件清单以 `npm run test:parity` 核对的登记为准。真实第三方登录、远端 PR、Cua 驱动、麦克风听写与系统通知仍需对应环境验收。
 - 发版前在干净机器验证安装、升级、重装和卸载。验证普通用户、多屏缩放、中文输入、真实语音、锁屏与唤醒。安装前关闭旧版，回退前保留原数据备份。

@@ -1,6 +1,6 @@
 /**
  * 桌面版语音前端打包器：
- * 打包桌面语音控制器（app/desktop/voice/bootstrap.js）并复用原 createVoiceComposerControl，
+ * 打包桌面语音控制器和聊天输入框的通话按钮，
  * 在浏览器全局挂载 ChonkyFishVoiceBundle（供 page-server 的 /desktop/voice-bundle.js 使用）。
  */
 import { dirname } from 'node:path'
@@ -12,7 +12,7 @@ let cachedBundle = null
 export function buildVoiceBundle({ refresh = false } = {}) {
   if (cachedBundle && !refresh) return cachedBundle
   const desktopEntry = fileURLToPath(new URL('./voice/bootstrap.js', import.meta.url))
-  const composerEntry = fileURLToPath(new URL('../dsh/ui/voice/composer.js', import.meta.url))
+  const composerEntry = fileURLToPath(new URL('./ui/companion/voice-composer.js', import.meta.url))
   const contents = [
     `export { createDesktopVoiceController } from ${JSON.stringify(desktopEntry)}`,
     `export { createVoiceComposerControl } from ${JSON.stringify(composerEntry)}`,

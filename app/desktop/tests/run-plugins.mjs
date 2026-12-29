@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { DESKTOP, ROUTES } from '../../../core/contracts/spec.js'
+import { defaultDesktopHomeRoot } from '../../shared/platform/desktop-home.js'
 import { createResources } from '../../shared/resources/index.js'
 import { desktopPlugins } from '../modules/index.js'
 import { createPluginHost, createPluginGrantReader, planPlugins } from '../plugin-host.js'
@@ -17,7 +18,7 @@ const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-plugins-')))
 const directory = join(root, DESKTOP.dataDir)
 const { routes, files } = DESKTOP
 const logger = { warn: () => {}, info: () => {} }
-const start = (homeRoot = root, dshRunning = false) => startPageServer({ homeRoot, dshRunning, logger })
+const start = (homeRoot = root) => startPageServer({ homeRoot, logger })
 const startMatrixBaseline = async () => {
   const server = await start()
   if (!active(server, 'work.workspace')) set(server, 'work.workspace', true)
@@ -403,8 +404,7 @@ async function verifyToggles() {
     assert.deepEqual(first.catalog.active, planPlugins(desktopPlugins).filter(p => p.defaultEnabled).map(p => p.id))
     assert.equal((await get(first, routes.plugins)).status, 200)
     assert.equal((await get(first, routes.plugins, 'POST')).status, 405)
-    assert.equal((await get(first, routes.hostStatus)).status, 200)
-    assert.ok(!(await get(first, routes.hostStatus).then(res => res.text())).includes(first.catalog.revision))
+    assert.equal((await get(first, '/desktop/host-status')).status, 404)
     assert.throws(() => set(first, 'desktop.plugins', false), /不可修改/)
     const revision = first.catalog.revision
     set(first, 'desktop.ui-kit', false)
@@ -447,7 +447,7 @@ async function verifyToggles() {
       assert.deepEqual(new Set(server.catalog.active), expected, id)
       for (const { path } of paths) assert.equal((await get(server, path)).status, 404, id + ' ' + path)
       for (const name of tools) assert.equal(server.runtime.tools.has(name), false, name)
-      const menu = activeMenus(server.hostMode).map(([view]) => view)
+      const menu = activeMenus(server.hostContext).map(([view]) => view)
       for (const view of views) {
         assert.ok(!menu.includes(view))
         const path = view === 'home' ? routes.page : routes.page + '?view=' + view
@@ -478,26 +478,6 @@ async function verifyToggles() {
   console.log('ok ' + count + ' 个可选插件逐个停用、重启、验证依赖、页面、工具和接口')
 }
 
-async function verifyReadOnly() {
-  const home = join(root, 'observe')
-  const resources = createResources({ env: {}, homeRoot: home })
-  const s = await start(home, true)
-  try {
-    for (const path of [ROUTES.models, ROUTES.mcp, ROUTES.modelsPage, ROUTES.mcpPage, ROUTES.skills + '?action=list']) {
-      assert.equal((await get(s, path)).status, 200, path)
-    }
-    for (const [path, method] of [
-      [ROUTES.models, 'PUT'], [ROUTES.mcp, 'PUT'], [ROUTES.modelsProbe], [ROUTES.modelsCatalog], [ROUTES.mcpTools],
-      [ROUTES.mcpGoogleClient, 'PUT'], [ROUTES.mcpGoogleAuth], [ROUTES.mcpGoogleAuth, 'DELETE'],
-      [routes.chatSend], [routes.chatReset], [routes.chatStop], [routes.turn], [ROUTES.skills],
-    ]) assert.equal((await get(s, path, method || 'POST')).status, 409, path)
-    assert.deepEqual(s.runtime.tools.available(), [])
-    assert.equal(existsSync(resources.paths.home), false)
-    assert.equal(existsSync(join(home, DESKTOP.dataDir, files.session)), false)
-  } finally { await s.close() }
-  console.log('ok 只读连接、探测、技能和聊天全部拒写，空陪伴目录无落盘')
-}
-
 async function verifyRecovery() {
   const server = await start()
   try {
@@ -520,13 +500,12 @@ async function verifyRecovery() {
   } finally { await empty.close() }
   mkdirSync(join(resources.paths.migration, 'transactions', 'broken'), { recursive: true })
   writeFileSync(join(resources.paths.migration, 'transactions', 'broken', 'transaction.json'), '{')
-  for (const readOnly of [false, true]) {
-    const s = await start(privateHome, readOnly)
-    try {
-      assert.deepEqual(s.catalog.active, ['desktop.plugins'])
-      assert.equal(existsSync(resources.paths.hello), false)
-    } finally { await s.close() }
-  }
+  const frozen = await start(privateHome)
+  try {
+    assert.deepEqual(frozen.catalog.active, ['desktop.plugins'])
+    assert.equal(existsSync(resources.paths.hello), false)
+    assert.equal((await get(frozen, ROUTES.state)).status, 404)
+  } finally { await frozen.close() }
   writeFileSync(join(directory, files.pluginState), '{')
   writeFileSync(join(directory, files.running), '{}')
   const broken = await start()
@@ -545,9 +524,20 @@ async function verifyRecovery() {
 }
 
 async function verifyControl() {
-  const home = join(root, 'parent')
+  const user = join(root, 'parent')
+  const env = { ...process.env, HOME: user, USERPROFILE: user, CFFIXED_USER_HOME: user, LOCALAPPDATA: join(user, 'Local'),
+    DSH_HOME: join(user, 'cli'), CHONKYFISH_DESKTOP_PARENT: '1' }
+  const home = defaultDesktopHomeRoot({ env })
+  env.CHONKYFISH_DESKTOP_HOME = home
+  mkdirSync(env.DSH_HOME, { recursive: true })
+  writeFileSync(join(env.DSH_HOME, 'marker'), 'CLI')
+  // 模拟系统中可发现的运行中宿主，不启动或查询本机进程。
+  writeFileSync(join(user, 'pgrep'), '#!/bin/sh\n: > "$HOME/probed"\necho 123\n', { mode: 0o700 })
+  env.PATH = user + delimiter + env.PATH
+  mkdirSync(join(home, 'companion'), { recursive: true })
+  writeFileSync(join(home, 'companion', 'state.json'), JSON.stringify({ state: { name: '隔离测试鱼' } }))
   const child = spawn(process.execPath, [fileURLToPath(new URL('../page-server.js', import.meta.url))], {
-    env: { ...process.env, CHONKYFISH_DESKTOP_HOME: home, CHONKYFISH_DESKTOP_PARENT: '1' },
+    env,
     stdio: ['pipe', 'pipe', 'inherit'],
   })
   const timeout = setTimeout(() => child.kill('SIGKILL'), DESKTOP.plugins.startupTimeoutMs)
@@ -558,6 +548,22 @@ async function verifyControl() {
       if (line.startsWith('PLUGINS=')) catalog = JSON.parse(line.slice('PLUGINS='.length))
       if (line.startsWith('PORT=')) {
         assert.ok(catalog)
+        assert.equal(Object.hasOwn(catalog, 'readOnly'), false)
+        const port = Number(line.slice('PORT='.length))
+        for (const id of ['companion.tools', 'companion.tasks', 'companion.voice', 'desktop.migration', 'work.dsh', 'work.handoff', 'work.handoff.report']) {
+          assert.ok(catalog.active.includes(id), id)
+        }
+        assert.ok(!catalog.active.includes('companion.codex'))
+        const response = await get({ port }, ROUTES.state)
+        const { state, generation } = await response.json()
+        assert.equal(state.name, '隔离测试鱼')
+        const save = () => fetch('http://127.0.0.1:' + port + ROUTES.state, {
+          method: 'PUT', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ generation, state: { name: '桌面鱼' } }),
+        })
+        assert.equal((await save()).status, 204)
+        assert.equal((await save()).status, 409)
+        assert.equal((await (await get({ port }, ROUTES.state)).json()).state.name, '桌面鱼')
         child.stdin.write(JSON.stringify({ type: 'plugins.set', revision: catalog.revision, id: 'pet.avatar', enabled: false }) + '\n')
       }
       if (line.startsWith('PLUGIN_RESULT=')) {
@@ -571,9 +577,13 @@ async function verifyControl() {
     }
     assert.equal((await exited)[0], 0)
     assert.ok(drained && result.ok)
+    assert.ok(existsSync(join(home, 'desktop', files.pluginState)))
+    assert.deepEqual(readdirSync(env.DSH_HOME), ['marker'])
+    assert.equal(readFileSync(join(env.DSH_HOME, 'marker'), 'utf8'), 'CLI')
+    assert.equal(existsSync(join(user, 'probed')), false)
     assert.equal(existsSync(join(home, DESKTOP.dataDir, files.running)), false)
   } finally { clearTimeout(timeout); if (child.exitCode === null) child.kill() }
-  console.log('ok 原生管道握手、授权回执、父进程退出自动排空')
+  console.log('ok 独立 CLI 存在时陪伴可写、工作台授权有效，原生管道握手与自动排空')
 }
 
 try {
@@ -581,7 +591,6 @@ try {
   await verifyWorkGrants()
   await verifyAppearanceUpgrade()
   await verifyToggles()
-  await verifyReadOnly()
   await verifyRecovery()
   await verifyControl()
 } finally { rmSync(root, { recursive: true, force: true }) }

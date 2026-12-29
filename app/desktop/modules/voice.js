@@ -2,17 +2,12 @@
  * 桌面版语音宿主模块（/chonkyfish/voice/* 与 /desktop/voice-bundle.js）：
  * 复用 app/shared/adapters/voice/http.js 的 registerVoiceRoutes 与 app/shared/voice/providers，
  * 将 sessionQuery / sourcePolicy / foreground 桥接到 desktop fish-runtime。
- * 只读模式（hostMode.readOnly）下仅开放能力、设置查看、目录浏览与静态资源读取，拒绝写入或占用通话租约。
  */
-import { createHash, randomUUID } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { join, relative, resolve, sep } from 'node:path'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
-import { messageText } from '../../../core/modules/event-engine/domain/contracts.js'
-import { DEFAULT_VOICE_CONFIG, validateVoiceConfig } from '../../../core/modules/voice/config.js'
+import { messageText } from '../../../core/modules/voice/speech-text.js'
 import { registerVoiceRoutes } from '../../shared/adapters/voice/http.js'
-import { runtimeInfo, voiceTtsTarget } from '../../shared/platform/index.js'
-import { createVoiceProviders } from '../../shared/voice/providers/index.js'
+import { voiceTtsTarget } from '../../shared/platform/index.js'
 import { visibleAssistantText } from '../fish-runtime.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 
@@ -25,26 +20,6 @@ function replyJson(res, status, body, head = false) {
     'x-content-type-options': 'nosniff',
   })
   res.end(head ? undefined : JSON.stringify(body))
-}
-
-async function readJsonBody(req, maxBytes) {
-  if (!/^application\/json(?:\s*;\s*charset\s*=\s*utf-8)?$/i.test(req.headers?.['content-type'] || '')) {
-    throw Object.assign(new Error(), { code: 'UNSUPPORTED_MEDIA_TYPE' })
-  }
-  let size = 0
-  const chunks = []
-  for await (const part of req.iterator({ destroyOnReturn: false })) {
-    const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part)
-    size += chunk.length
-    if (size > maxBytes) throw Object.assign(new Error(), { code: 'LIMIT_EXCEEDED' })
-    chunks.push(chunk)
-  }
-  try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size)))
-  } catch (error) {
-    if (error.code) throw error
-    throw Object.assign(new Error(), { code: 'INVALID_ARGUMENT' })
-  }
 }
 
 /** 桌面版语音输入来源策略：跟踪 lease 内登记的语音输入并校验当前会话回复。 */
@@ -222,7 +197,7 @@ function createDesktopSessionQuery({ runtime } = {}) {
 }
 
 /** 注册 /desktop/voice-bundle.js，返回浏览器端 ChonkyFishVoiceBundle IIFE。 */
-function registerVoiceBundleRoute(runtime, hostMode) {
+function registerVoiceBundleRoute(runtime, hostContext) {
   return runtime.routes.register({
     kind: 'exact',
     path: DESKTOP.routes.voiceBundle,
@@ -231,8 +206,8 @@ function registerVoiceBundleRoute(runtime, hostMode) {
         replyJson(response, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED' } })
         return
       }
-      const code = hostMode?.shell?.voiceBundle
-        ? await hostMode.shell.voiceBundle()
+      const code = hostContext?.shell?.voiceBundle
+        ? await hostContext.shell.voiceBundle()
         : (await import('../voice-bundle.js')).buildVoiceBundle()
       response.writeHead(200, {
         'content-type': 'text/javascript; charset=utf-8',
@@ -244,218 +219,10 @@ function registerVoiceBundleRoute(runtime, hostMode) {
   })
 }
 
-/** 只读模式下的语音路由：只允许能力查询、设置读取、目录浏览与静态资源读取，绝不写盘或开通话租约。 */
-function installReadOnlyVoice(runtime, { resources, hostMode, tts, providers, assetRoot }) {
-  const { routes, limits } = resources
-  const serviceGeneration = randomUUID()
-  const assetNames = new Set(['silero_vad.onnx', 'onnxruntime-web.min.js', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm', 'vad.worker.js', 'capture.worklet.js'])
-  const assetDirectory = resolve(assetRoot)
-  const parentWebDirectory = resolve(assetDirectory, '..')
-  const assetPathFor = name => (name === 'vad.worker.js' || name === 'capture.worklet.js' ? resolve(parentWebDirectory, name) : resolve(assetDirectory, name))
-  const verifiedAssetBytes = new Map()
-  let assetManifestPromise = null
-
-  function loadAssetManifest() {
-    assetManifestPromise ||= readFile(join(assetDirectory, 'manifest.json'), 'utf8').then(text => {
-      const manifest = JSON.parse(text)
-      if (manifest?.version !== 1 || !manifest.files || typeof manifest.files !== 'object') {
-        throw Object.assign(new Error('Invalid voice asset manifest'), { code: 'ASSET_MANIFEST_INVALID' })
-      }
-      const entries = new Map()
-      for (const [name, entry] of Object.entries(manifest.files)) {
-        if (!assetNames.has(entry?.file) || !/^[0-9a-f]{64}$/i.test(entry.sha256) || !Number.isSafeInteger(entry.bytes) || entry.bytes < 1 || !entry.key?.includes(entry.sha256)) {
-          throw Object.assign(new Error(`Invalid voice asset entry: ${name}`), { code: 'ASSET_MANIFEST_INVALID' })
-        }
-        entries.set(entry.key, { name, ...entry })
-      }
-      return { manifest, entries }
-    })
-    return assetManifestPromise
-  }
-
-  function publicSettings() {
-    const voice = resources.getConfig()?.voice || null
-    const binding = { ...(voice?.tts || {}) }
-    const provider = providers.getProvider()
-    const providerInfo = provider ? providers.inspect(provider.binding) : { supported: false, audioOutput: 'unknown', emotionSupported: false, emotionTags: [] }
-    return {
-      version: voice?.version || 1,
-      tts: binding,
-      credentialConfigured: provider?.credentialConfigured === true,
-      capabilities: {
-        providerId: provider?.providerId || binding.providerId,
-        audioOutput: providerInfo.audioOutput || 'unknown',
-        emotionSupported: providerInfo.emotionSupported === true,
-        emotionTags: providerInfo.emotionTags || [],
-        conversationEmotionEnabled: false,
-        stream: providerInfo.audioOutput === 'stream',
-      },
-    }
-  }
-
-  function previewBinding(value) {
-    if (value === undefined) return { ...providers.getBinding() }
-    const allowed = ['providerId', 'modelId', 'region', 'workspaceId', 'credentialRef']
-    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !allowed.includes(key)) || typeof value.providerId !== 'string') {
-      throw Object.assign(new Error(), { code: 'INVALID_ARGUMENT' })
-    }
-    try {
-      return { ...validateVoiceConfig({ ...DEFAULT_VOICE_CONFIG, tts: { ...DEFAULT_VOICE_CONFIG.tts, ...value } }).tts }
-    } catch {
-      throw Object.assign(new Error(), { code: 'INVALID_ARGUMENT' })
-    }
-  }
-
-  const disposers = []
-  disposers.push(registerVoiceBundleRoute(runtime, hostMode))
-
-  disposers.push(runtime.routes.register({
-    kind: 'exact',
-    path: routes.voiceCapabilities,
-    handler: async (req, res) => {
-      if (req.method !== 'GET' && req.method !== 'HEAD') return replyJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED' } })
-      const binding = providers.getBinding()
-      const provider = providers.providerFor(binding)
-      const capability = provider?.inspect(binding) || { supported: false, providerId: binding.providerId, reason: 'VOICE_PROVIDER_UNAVAILABLE' }
-      let voices = []
-      if (capability.supported) { try { voices = await provider.listVoices(binding) } catch {} }
-      const info = runtimeInfo()
-      replyJson(res, 200, {
-        ok: true,
-        readOnly: true,
-        contractVersion: 1,
-        host: { ...info, local: info.os === 'win32' },
-        synthesis: { ...capability, providerId: binding.providerId, modelId: binding.modelId || null, voiceId: binding.voiceId || null, voices },
-        ownership: { available: false, reason: 'VOICE_HOSTED_BY_DSH', serviceGeneration, leaseMs: 15000, renewMs: 5000 },
-        assets: { endpoint: routes.voiceAssets },
-      }, req.method === 'HEAD')
-    },
-  }))
-
-  disposers.push(runtime.routes.register({
-    kind: 'exact',
-    path: routes.voiceSettings,
-    handler: (req, res) => {
-      if (req.method === 'GET' || req.method === 'HEAD') {
-        return replyJson(res, 200, { ok: true, readOnly: true, data: publicSettings() }, req.method === 'HEAD')
-      }
-      if (req.method !== 'PUT') return replyJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED' } })
-      replyJson(res, 409, { ok: false, error: { code: 'VOICE_HOSTED_BY_DSH', message: hostMode?.reason || 'DSH 正在运行并托管语音设置' } })
-    },
-  }))
-
-  disposers.push(runtime.routes.register({
-    kind: 'exact',
-    path: routes.voicePreview,
-    handler: async (req, res) => {
-      if (req.method !== 'POST') return replyJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED' } })
-      let data
-      try {
-        data = await readJsonBody(req, limits.voiceControlBodyBytes)
-      } catch (error) {
-        const code = error?.code || 'INVALID_ARGUMENT'
-        const status = code === 'UNSUPPORTED_MEDIA_TYPE' ? 415 : code === 'LIMIT_EXCEEDED' ? 413 : 400
-        return replyJson(res, status, { ok: false, error: { code } })
-      }
-      if (data?.action === 'catalog') {
-        if (Object.keys(data || {}).some(key => !['action', 'binding'].includes(key))) {
-          return replyJson(res, 400, { ok: false, error: { code: 'INVALID_ARGUMENT' } })
-        }
-        try {
-          const binding = previewBinding(data.binding)
-          const provider = providers.providerFor(binding)
-          const voices = provider ? await provider.listVoices(binding) : []
-          const capability = provider?.inspect(binding) || { supported: false, audioOutput: 'unknown', emotionSupported: false, emotionTags: [] }
-          return replyJson(res, 200, {
-            ok: true,
-            data: {
-              providerId: binding.providerId,
-              modelId: binding.modelId || null,
-              voices,
-              audioOutput: capability.audioOutput || 'unknown',
-              emotionTags: capability.emotionTags || [],
-              credentialConfigured: capability.credentialConfigured === true,
-              workspaceConfigured: binding.providerId !== 'aliyun-qwen-tts' || Boolean(binding.workspaceId),
-              officialSampleStatus: 'unverified',
-            },
-          })
-        } catch (error) {
-          return replyJson(res, error?.code === 'INVALID_ARGUMENT' ? 400 : 500, { ok: false, error: { code: error?.code || 'VOICE_FAILED' } })
-        }
-      }
-      return replyJson(res, 409, { ok: false, error: { code: 'VOICE_HOSTED_BY_DSH', message: hostMode?.reason || 'DSH 正在运行并托管语音试听' } })
-    },
-  }))
-
-  disposers.push(runtime.routes.register({
-    kind: 'exact',
-    path: routes.voiceAssets,
-    handler: async (req, res) => {
-      if (req.method !== 'GET' && req.method !== 'HEAD') return replyJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED' } })
-      const key = new URL(req.url, 'http://localhost').searchParams.get('key')
-      if (!key) return replyJson(res, 404, { ok: false, error: { code: 'NOT_FOUND' } })
-      const { manifest, entries } = await loadAssetManifest()
-      if (key === 'manifest.json') {
-        const bytes = Buffer.from(JSON.stringify(manifest))
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'content-length': bytes.length, 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' })
-        res.end(req.method === 'HEAD' ? undefined : bytes)
-        return
-      }
-      const asset = entries.get(key)
-      if (!asset) return replyJson(res, 404, { ok: false, error: { code: 'NOT_FOUND' } })
-      const file = assetPathFor(asset.file)
-      const expectedRoot = asset.file === 'vad.worker.js' || asset.file === 'capture.worklet.js' ? parentWebDirectory : assetDirectory
-      if (relative(expectedRoot, file).startsWith('..' + sep) || relative(expectedRoot, file) === '..') {
-        return replyJson(res, 404, { ok: false, error: { code: 'NOT_FOUND' } })
-      }
-      let bytes = verifiedAssetBytes.get(key)
-      if (!bytes) {
-        bytes = await readFile(file)
-        const hash = createHash('sha256').update(bytes).digest('hex')
-        if (bytes.length !== asset.bytes || hash !== asset.sha256.toLowerCase()) {
-          return replyJson(res, 500, { ok: false, error: { code: 'ASSET_INTEGRITY_FAILED' } })
-        }
-        verifiedAssetBytes.set(key, bytes)
-      }
-      const type = asset.file.endsWith('.wasm') ? 'application/wasm' : /\.(?:m?js)$/.test(asset.file) ? 'text/javascript; charset=utf-8' : 'application/octet-stream'
-      res.writeHead(200, { 'content-type': type, 'content-length': bytes.length, 'cache-control': 'public, max-age=31536000, immutable', 'x-content-type-options': 'nosniff' })
-      res.end(req.method === 'HEAD' ? undefined : bytes)
-    },
-  }))
-
-  for (const path of [routes.voiceAudio, routes.voiceCalls, routes.voiceSources, routes.voiceForeground, routes.voiceSynthesis, routes.voiceCancel]) {
-    disposers.push(runtime.routes.register({
-      kind: 'exact',
-      path,
-      handler: (req, res) => {
-        const allowed = path === routes.voiceAudio ? ['GET', 'HEAD'] : ['POST']
-        if (!allowed.includes(req.method)) return replyJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED' } })
-        replyJson(res, 409, { ok: false, error: { code: 'VOICE_HOSTED_BY_DSH', message: hostMode?.reason || 'DSH 正在运行并托管语音服务' } })
-      },
-    }))
-  }
-
-  return {
-    isConversationActive: () => false,
-    close() {
-      for (const dispose of disposers.splice(0)) {
-        try { dispose() } catch {}
-      }
-      providers.close?.()
-    },
-  }
-}
-
 export function install(runtime, context) {
-  const { resources, hostMode, ready = Promise.resolve(), ctx, logger, tts: suppliedTts } = context
-  const readOnly = Boolean(hostMode?.readOnly || runtime.readOnly)
+  const { resources, hostContext, ready = Promise.resolve(), ctx, logger, tts: suppliedTts } = context
   const tts = suppliedTts || voiceTtsTarget()
   const assetRoot = fileURLToPath(new URL('../../shared/audio/web/assets/', import.meta.url))
-
-  if (readOnly) {
-    const providers = createVoiceProviders({ getConfig: () => resources.getConfig(), windowsTts: tts })
-    return installReadOnlyVoice(runtime, { resources, hostMode, tts, providers, assetRoot })
-  }
 
   let closed = false
   const sourcePolicy = createDesktopSourcePolicy({ runtime })
@@ -474,7 +241,7 @@ export function install(runtime, context) {
     isClosed: () => closed,
     logger,
   })
-  const disposeBundle = registerVoiceBundleRoute(runtime, hostMode)
+  const disposeBundle = registerVoiceBundleRoute(runtime, hostContext)
 
   return {
     repository: voice.repository,

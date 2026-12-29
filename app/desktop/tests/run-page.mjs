@@ -5,10 +5,11 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
+import { DESKTOP, FILES, HOME_DIR, ROUTES } from '../../../core/contracts/spec.js'
 import { createPiChat } from '../pi-chat.js'
 import { startPageServer } from '../page-server.js'
 
@@ -105,9 +106,9 @@ await test('现有页面和原来的模块入口都由桌面宿主提供', async
     const html = await page.text()
     assert.equal(page.status, 200)
     assert.equal(html.includes('class="home-card"'), true)
-    assert.equal(html.includes('mountChonkyFishPage'), false)
+    assert.equal(html.includes(DESKTOP.routes.runtime), false)
     assert.equal(html.includes('全权限'), true)
-    for (const [href, title] of [['/page?view=chat', '悄悄话'], ['/page?view=wallet', '零花钱'], ['/page?view=settings', '人格设定'], ['/page?view=sense', '感知'], ['/page?view=diary', '日记'], ['/page?view=social', '社交'], ['/desktop/schedule', '日程'], ['/desktop/skills', '技能'], ['/page?view=abs', 'ABS 实验台'], ['/desktop/settings', '设置'], ['/chonkyfish/mcp/page', '外部 MCP'], ['/desktop/ui-kit', '组件库']]) {
+    for (const [href, title] of [['/page?view=chat', '悄悄话'], ['/page?view=wallet', '零花钱'], ['/page?view=settings', '人格设定'], ['/page?view=diary', '日记'], ['/page?view=social', '社交'], ['/desktop/schedule', '日程'], ['/desktop/skills', '技能'], ['/page?view=abs', 'ABS 实验台'], ['/desktop/settings', '设置'], ['/chonkyfish/mcp/page', '外部 MCP'], ['/desktop/ui-kit', '组件库']]) {
       assert.equal(html.includes(`href="${href}"`), true, title)
       assert.equal(html.includes(title), true, title)
     }
@@ -166,9 +167,9 @@ await test('现有页面和原来的模块入口都由桌面宿主提供', async
     assert.equal((await voiceBundle.text()).includes('ChonkyFishVoiceBundle'), true)
     const diary = await (await fetch(`${base}/chonkyfish/diary?limit=60`)).json()
     assert.equal(diary.ok, true)
-    const events = await (await fetch(`${base}/chonkyfish/events?limit=30`)).json()
-    assert.equal(events.ok, true)
-    assert.equal(Array.isArray(events.events), true)
+    assert.doesNotMatch(html, /view=sense/)
+    assert.equal((await fetch(`${base}/page?view=sense`)).status, 404)
+    assert.equal((await fetch(`${base}/chonkyfish/events?limit=30`)).status, 404)
     const social = await (await fetch(`${base}/chonkyfish/social`)).json()
     assert.equal(social.ok, true)
     const prefsGet = await (await fetch(`${base}/desktop/preferences`)).json()
@@ -210,94 +211,20 @@ await test('现有页面和原来的模块入口都由桌面宿主提供', async
   }
 })
 
-await test('DSH 运行中时桌面端自动切为只读观察模式，不双写数据', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'chonkyfish-shared-'))
-  const seed = await startPageServer({ homeRoot: home, dshRunning: false, sendTurn: async () => ({ text: '好' }) })
-  try {
-    const seedBase = `http://127.0.0.1:${seed.port}`
-    const wake = await fetch(`${seedBase}/chonkyfish/abs`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'wake' }),
-    })
-    assert.equal(wake.status, 200)
-  } finally {
-    await seed.close()
-  }
-
-  const ro = await startPageServer({ homeRoot: home, dshRunning: true, sendTurn: async () => ({ text: '好' }) })
-  try {
-    assert.equal(ro.hostMode.readOnly, true)
-    assert.equal(ro.hostMode.owner, 'dsh')
-    const base = `http://127.0.0.1:${ro.port}`
-    const homeHtml = await (await fetch(`${base}/page`)).text()
-    assert.equal(homeHtml.includes('共用 DSH · 只读观察'), true)
-
-    const abs = await (await fetch(`${base}/chonkyfish/abs`)).json()
-    assert.equal(abs.ok, true)
-    assert.equal(abs.readOnly, true)
-    assert.equal(typeof abs.state?.drives?.social?.satisfaction, 'number')
-    assert.equal(Array.isArray(abs.state?.actionSignals), true)
-
-    const blockedWake = await fetch(`${base}/chonkyfish/abs`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'wake' }),
-    })
-    assert.equal(blockedWake.status, 409)
-    assert.equal((await blockedWake.json()).error, 'ABS_HOSTED_BY_DSH')
-
-    const exportRes = await fetch(`${base}/chonkyfish/abs`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'export' }),
-    })
-    assert.equal(exportRes.status, 200)
-
-    const acts = await (await fetch(`${base}/chonkyfish/abs/activities`)).json()
-    assert.equal(acts.ok, true)
-    assert.equal(acts.readOnly, true)
-    assert.equal(acts.episodes.length >= 1, true)
-
-    const social = await (await fetch(`${base}/chonkyfish/social`)).json()
-    assert.equal(social.ok, true)
-    assert.equal(social.readOnly, true)
-    const socialWrite = await fetch(`${base}/chonkyfish/social`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'reload' }),
-    })
-    assert.equal(socialWrite.status, 409)
-
-    const stateWrite = await fetch(`${base}/chonkyfish/state`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ state: { name: '改名' } }),
-    })
-    assert.equal(stateWrite.status, 409)
-
-    const roSkills = await fetch(`${base}/chonkyfish/skills?action=list`)
-    assert.equal(roSkills.status, 200)
-    assert.equal((await roSkills.json()).readOnly, true)
-    const roSkillsWrite = await fetch(`${base}/chonkyfish/skills`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ action: 'import', archive: {} }),
-    })
-    assert.equal(roSkillsWrite.status, 409)
-  } finally {
-    await ro.close()
-    rmSync(home, { recursive: true, force: true })
-  }
-})
-
 await test('配置模型厂商后，悄悄话直接走当前激活的 OpenAI 兼容模型流式回复', async () => {
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-model-chat-'))
+  // 隔离长期记忆，验证旧轮询配置不会在聊天之外发起模型请求。
+  mkdirSync(join(home, HOME_DIR))
+  writeFileSync(join(home, HOME_DIR, FILES.config), JSON.stringify({
+    version: 1, eventEngine: { enabled: true, extractTickMs: 1000 }, memory: { enabled: false },
+  }))
+  let requests = 0
   let lastRequest = null
   const mockApi = createServer((req, res) => {
     const chunks = []
     req.on('data', c => chunks.push(c))
     req.on('end', () => {
+      requests++
       lastRequest = { url: req.url, auth: req.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) }
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       res.write('data: {"choices":[{"delta":{"content":"咕噜"}}]}\n\n')
@@ -308,9 +235,14 @@ await test('配置模型厂商后，悄悄话直接走当前激活的 OpenAI 兼
   })
   await new Promise(resolve => mockApi.listen(0, '127.0.0.1', resolve))
   const apiPort = mockApi.address().port
-  const server = await startPageServer({ homeRoot: home, dshRunning: false })
+  const server = await startPageServer({ homeRoot: home })
   try {
     const base = `http://127.0.0.1:${server.port}`
+    const { config, paths, routes } = await (await fetch(base + ROUTES.config)).json()
+    assert.equal(Object.hasOwn(config, 'eventEngine'), false)
+    assert.equal(config.memory.enabled, false)
+    assert.equal(Object.hasOwn(paths, 'events'), false)
+    assert.equal(Object.hasOwn(routes, 'events'), false)
     const saveRes = await fetch(`${base}/chonkyfish/models`, {
       method: 'PUT',
       headers: { 'content-type': 'application/json' },
@@ -330,6 +262,8 @@ await test('配置模型厂商后，悄悄话直接走当前激活的 OpenAI 兼
     assert.equal(lastRequest.auth, 'Bearer sk-test-123')
     assert.equal(lastRequest.body.model, 'deepseek-chat')
     assert.equal(lastRequest.body.stream, true)
+    await new Promise(resolve => setTimeout(resolve, 1200))
+    assert.equal(requests, 1)
   } finally {
     await server.close()
     await new Promise(resolve => mockApi.close(resolve))
@@ -339,7 +273,7 @@ await test('配置模型厂商后，悄悄话直接走当前激活的 OpenAI 兼
 
 await test('悄悄话聊天页使用极简单列与共享样式，无宠物舞台和立绘资源传输，保留唯一余额投喂与模型语音入口', async () => {
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-chat-boot-'))
-  const server = await startPageServer({ homeRoot: home, dshRunning: false, sendTurn: async () => ({ text: '收到' }) })
+  const server = await startPageServer({ homeRoot: home, sendTurn: async () => ({ text: '收到' }) })
   try {
     const base = `http://127.0.0.1:${server.port}`
     const html = await (await fetch(`${base}/page?view=chat`)).text()
@@ -389,11 +323,75 @@ await test('悄悄话聊天页使用极简单列与共享样式，无宠物舞�
       body: JSON.stringify({ version: 1, generation: 0, savedAt: new Date().toISOString(), state: { name: '旧', balance: 10, ledger: [] } }),
     })
     assert.equal(putStale.status, 409)
+  } finally {
+    await server.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
-    // Non-chat embedded view still loads DSH runtime cleanly.
-    const walletHtml = await (await fetch(`${base}/page?view=wallet`)).text()
-    assert.equal(walletHtml.includes('/runtime.js'), true)
-    assert.equal(walletHtml.includes('/desktop/companion-bundle.js'), false)
+await test('四个独立页只挂载当前面板，使用桌面脚本和对应接口', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'chonkyfish-sections-'))
+  const server = await startPageServer({ homeRoot: home, sendTurn: async () => ({ text: '收到' }) })
+  try {
+    const base = `http://127.0.0.1:${server.port}`
+    const response = await fetch(base + DESKTOP.routes.runtime)
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('content-type'), /javascript/)
+    const source = await response.text()
+    assert.doesNotMatch(source, /mountSense|cf-sense|realChat|sendDemo|ChonkyFishVoiceBundle|mountChonkyFishPage/)
+    const runtime = new vm.Script(source)
+    const endpoints = { wallet: ROUTES.state, settings: ROUTES.state, diary: ROUTES.diary, social: ROUTES.social }
+    for (const [view, endpoint] of Object.entries(endpoints)) {
+      const page = await fetch(base + DESKTOP.routes.page + '?view=' + view)
+      assert.equal(page.status, 200, view)
+      const html = await page.text()
+      assert.ok(html.includes(`src="${DESKTOP.routes.runtime}"`))
+      assert.deepEqual(html.match(/class="cf-section" id="\w+-panel"/g), [`class="cf-section" id="${view}-panel"`])
+      assert.doesNotMatch(html, /\$DSH_HOME|agent preset|chat-form|pet-stage|modal-backdrop|companion-bundle\.js|voice-bundle\.js/)
+      const requests = []
+      const data = {
+        [ROUTES.state]: { generation: 1, state: { name: '小鱼', balance: 116, ledger: [] } },
+        [ROUTES.diary]: { ok: true, dates: [] },
+        [ROUTES.social]: { ok: true, config: { connections: [] } },
+      }
+      const node = () => ({
+        children: [], dataset: {}, options: [], classList: { add() {}, remove() {} },
+        addEventListener(type, fn) { this[type] = fn }, setAttribute() {}, querySelectorAll() { return [] },
+        appendChild(child) { this.children.push(child) }, append(...items) { this.children.push(...items) },
+        replaceChildren(...items) { this.children = items },
+      })
+      const nodes = Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, node()]))
+      nodes['cf-content-host'].querySelector = selector => nodes[selector.slice(1)]
+      const context = vm.createContext({
+        window: node(), document: { ...node(), createElement: node, getElementById: id => nodes[id] },
+        setInterval() {}, setTimeout() {},
+        async fetch(url) {
+          const path = url.split('?')[0]
+          requests.push(path)
+          return { ok: true, json: async () => data[path] }
+        },
+      })
+      runtime.runInContext(context)
+      for (const [, script] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(script, context)
+      await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(requests, [ROUTES.session, endpoint], view)
+      if (view === 'settings') assert.equal(nodes['fish-name'].value, '小鱼')
+      if (view === 'diary') assert.equal(nodes['diary-title'].textContent, '还没有日记')
+      if (view === 'social') assert.equal(nodes['social-new'].disabled, false)
+      if (view === 'wallet') {
+        assert.equal(nodes['wallet-big'].children[0], '116 ')
+        nodes['clear-ledger'].click()
+        assert.equal(nodes['dfy-confirm'].hidden, false)
+        nodes['dfy-confirm-cancel'].click()
+        await Promise.resolve()
+        assert.equal(nodes['dfy-confirm'].hidden, true)
+        assert.equal(nodes.toast.textContent, undefined)
+        nodes['clear-ledger'].click()
+        nodes['dfy-confirm-ok'].click()
+        await Promise.resolve()
+        assert.equal(nodes.toast.textContent, '账本已经清空')
+      }
+    }
   } finally {
     await server.close()
     rmSync(home, { recursive: true, force: true })

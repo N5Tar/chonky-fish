@@ -196,14 +196,13 @@ export function mountKeepAwakeCard(container, api, { sleepDescription = '' } = {
 
 const FEATURE_KEYS = [
   ['proactive', 'proactive'],
-  ['eventEngine', 'eventEngine'],
   ['diary', 'diary'],
   ['skills', 'skills'],
   ['perception', 'perception'],
   ['memory', 'memory'],
 ]
 
-export function mountCompanionFeatures(pane, api, { active = {}, readOnly = false, readOnlyReason = '' } = {}) {
+export function mountCompanionFeatures(pane, api, { active = {} } = {}) {
   const group = el('div', 'prefs-group')
   const head = el('div', 'cp-head')
   const titleWrap = el('div')
@@ -220,17 +219,13 @@ export function mountCompanionFeatures(pane, api, { active = {}, readOnly = fals
   const errBox = el('p', 'cp-error')
   errBox.hidden = true
   errBox.setAttribute('role', 'alert')
-  const roBox = el('p', 'cp-note')
-  roBox.hidden = !readOnly
-  roBox.textContent = readOnlyReason || t('companion.shell.readonlyDefault')
   const grid = el('div', 'cp-grid')
-  group.append(head, roBox, errBox, grid)
+  group.append(head, errBox, grid)
   pane.replaceChildren(group)
 
   let configState = null
   let revision = null
   let currentActive = active
-  let currentReadOnly = Boolean(readOnly)
   let busy = false
 
   function availableKeys() {
@@ -240,7 +235,6 @@ export function mountCompanionFeatures(pane, api, { active = {}, readOnly = fals
   function render() {
     const keys = availableKeys()
     lead.textContent = keys.length ? t('companion.settings.switchesLead') : t('companion.settings.switchesEmpty')
-    roBox.hidden = !currentReadOnly
     if (!keys.length) {
       grid.replaceChildren(el('div', 'cp-empty', t('companion.settings.switchesEmpty')))
       return
@@ -253,8 +247,8 @@ export function mountCompanionFeatures(pane, api, { active = {}, readOnly = fals
         el('span', '', t(`companion.settings.switch.${key}.desc`)),
       )
       const enabled = configState?.[key]?.enabled !== false
-      const sw = makeSwitch(t(`companion.settings.switch.${key}.title`), enabled, currentReadOnly || !configState || busy, async (checked, input) => {
-        if (currentReadOnly || busy) return
+      const sw = makeSwitch(t(`companion.settings.switch.${key}.title`), enabled, !configState || busy, async (checked, input) => {
+        if (busy) return
         busy = true
         errBox.hidden = true
         render()
@@ -304,9 +298,8 @@ export function mountCompanionFeatures(pane, api, { active = {}, readOnly = fals
       }
       configState = result.data.config || {}
       revision = result.data.configRevision || null
-      if (result.data.readOnly) currentReadOnly = true
-      pill.className = currentReadOnly ? 'cf-pill is-warn' : 'cf-pill is-ok'
-      pill.textContent = currentReadOnly ? t('companion.settings.configReadonly') : t('companion.settings.configConnected')
+      pill.className = 'cf-pill is-ok'
+      pill.textContent = t('companion.settings.configConnected')
       render()
     } catch {
       configState = null
@@ -325,8 +318,6 @@ export function mountCompanionFeatures(pane, api, { active = {}, readOnly = fals
 
   function updateContext(next = {}) {
     if (next.active) currentActive = next.active
-    if (typeof next.readOnly === 'boolean') currentReadOnly = next.readOnly
-    if (next.readOnlyReason) roBox.textContent = next.readOnlyReason
     render()
   }
 
@@ -334,7 +325,7 @@ export function mountCompanionFeatures(pane, api, { active = {}, readOnly = fals
   return { load, updateContext }
 }
 
-export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
+export function mountCompanionVoice(pane, api) {
   const group = el('div', 'prefs-group')
   const head = el('div', 'cp-head')
   const heading = el('h2', '', t('companion.settings.tabVoice'))
@@ -352,7 +343,6 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
   pane.replaceChildren(group)
 
   let settings = null, capabilities = null, draft = null, voices = [], busy = false
-  let currentReadOnly = Boolean(readOnly)
   let previewText = '', previewStatus = '', previewBusy = false, previewAbort = null, previewAudio = null, previewToken = 0
 
   function stopPreview(status = '试听已停止。', { rerender = true } = {}) {
@@ -426,10 +416,10 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
     ]) {
       const btn = el('button', 'cp-provider-btn' + (draft.providerId === id ? ' is-selected' : ''))
       btn.type = 'button'
-      btn.disabled = currentReadOnly || busy
+      btn.disabled = busy
       btn.append(el('strong', '', name), el('span', '', desc))
       btn.addEventListener('click', () => {
-        if (currentReadOnly || draft.providerId === id) return
+        if (draft.providerId === id) return
         draft.providerId = id
         draft.voiceId = null
         draft.credentialRef = id === 'aliyun-qwen-tts' ? 'DASHSCOPE_API_KEY' : null
@@ -445,7 +435,7 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
       modelWrap.append(el('span', '', '云端音色模型'))
       const modelSel = document.createElement('select')
       modelSel.className = 'cf-select'
-      modelSel.disabled = currentReadOnly || busy
+      modelSel.disabled = busy
       for (const [v, label] of [
         ['qwen-audio-3.1-tts-flash', '轻快自然（qwen-audio-3.1-tts-flash）'],
         ['qwen-audio-3.1-tts-plus', '细腻表现（qwen-audio-3.1-tts-plus）'],
@@ -463,7 +453,7 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
       regionWrap.append(el('span', '', '服务区域'))
       const regionSel = document.createElement('select')
       regionSel.className = 'cf-select'
-      regionSel.disabled = currentReadOnly || busy
+      regionSel.disabled = busy
       for (const [v, label] of [['cn-beijing', '中国（北京）'], ['ap-southeast-1', '新加坡']]) {
         const o = document.createElement('option')
         o.value = v
@@ -481,7 +471,7 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
       wsInput.maxLength = 128
       wsInput.value = draft.workspaceId || ''
       wsInput.placeholder = '例如：llm-xxxxxx'
-      wsInput.disabled = currentReadOnly || busy
+      wsInput.disabled = busy
       wsInput.addEventListener('input', () => { draft.workspaceId = wsInput.value.trim() })
       wsWrap.append(wsInput, el('small', '', '凭证由 Host 环境提供（DASHSCOPE_API_KEY），请勿在此输入密钥。'))
       left.append(modelWrap, regionWrap, wsWrap)
@@ -497,7 +487,7 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
     rateInput.max = '10'
     rateInput.step = '1'
     rateInput.value = String(rateVal)
-    rateInput.disabled = currentReadOnly || busy
+    rateInput.disabled = busy
     rateInput.addEventListener('input', () => {
       draft.rate = Number(rateInput.value)
       rateLabel.textContent = `语速（${draft.rate}）`
@@ -513,7 +503,7 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
     voiceInput.className = 'cf-input'
     voiceInput.maxLength = 200
     voiceInput.value = draft.voiceId || ''
-    voiceInput.disabled = currentReadOnly || busy
+    voiceInput.disabled = busy
     voiceInput.addEventListener('input', () => { draft.voiceId = voiceInput.value.trim() || null })
     voiceWrap.append(voiceInput)
     right.append(voiceWrap)
@@ -530,7 +520,7 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
         info.append(el('strong', '', v.name || v.label || id), el('span', '', v.description || id))
         const pickBtn = el('button', 'cf-btn is-ghost is-sm', chosen ? '已选用' : '选用')
         pickBtn.type = 'button'
-        pickBtn.disabled = currentReadOnly || chosen || busy
+        pickBtn.disabled = chosen || busy
         pickBtn.addEventListener('click', () => { draft.voiceId = id; render() })
         row.append(info, pickBtn)
         catalogBox.append(row)
@@ -549,15 +539,15 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
     previewInput.setAttribute('aria-label', '试听内容')
     previewInput.dataset.companionVoicePreview = 'text'
     previewInput.value = previewText
-    previewInput.disabled = currentReadOnly || busy || !api.voiceSynthesize
+    previewInput.disabled = busy || !api.voiceSynthesize
     previewInput.addEventListener('input', () => { previewText = previewInput.value })
     const previewRow = el('div', 'cp-actions')
     previewRow.style.marginTop = '4px'
     const previewBtn = el('button', 'cf-btn is-ghost is-sm', previewBusy ? '停止试听' : '生成试听')
     previewBtn.type = 'button'
     previewBtn.dataset.companionVoicePreview = 'button'
-    previewBtn.disabled = (!previewBusy && (currentReadOnly || busy || !api.voiceSynthesize))
-    const statusText = previewStatus || (currentReadOnly ? '只读模式下已停用试听。' : (api.voiceSynthesize ? '仅在点击后生成试听。' : '当前环境暂不支持语音试听。'))
+    previewBtn.disabled = (!previewBusy && (busy || !api.voiceSynthesize))
+    const statusText = previewStatus || (api.voiceSynthesize ? '仅在点击后生成试听。' : '当前环境暂不支持语音试听。')
     const previewHint = el('small', '', statusText)
     previewHint.dataset.companionVoicePreview = 'status'
     previewHint.setAttribute('role', 'status')
@@ -566,7 +556,7 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
         stopPreview('试听已停止。')
         return
       }
-      if (currentReadOnly || busy || !draft || !api.voiceSynthesize) return
+      if (busy || !draft || !api.voiceSynthesize) return
       const text = previewText.trim()
       if (!text) {
         previewStatus = '请先输入试听文字。'
@@ -647,9 +637,9 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
     const actions = el('div', 'cp-actions')
     const saveBtn = el('button', 'cf-btn is-primary is-sm', '保存语音设置')
     saveBtn.type = 'button'
-    saveBtn.disabled = currentReadOnly || busy
+    saveBtn.disabled = busy
     saveBtn.addEventListener('click', async () => {
-      if (currentReadOnly || busy) return
+      if (busy) return
       errBox.hidden = true
       noteBox.hidden = true
       if (draft.providerId === 'aliyun-qwen-tts' && !validWorkspace(draft.workspaceId)) {
@@ -720,15 +710,7 @@ export function mountCompanionVoice(pane, api, { readOnly = false } = {}) {
     heading.textContent = t('companion.settings.tabVoice')
     refresh.textContent = t('companion.settings.refresh')
   })
-  function updateContext(next = {}) {
-    if (typeof next.readOnly === 'boolean') {
-      currentReadOnly = next.readOnly
-      if (currentReadOnly) stopPreview('只读模式下已停用试听。', { rerender: false })
-    }
-    if (draft) render()
-  }
-
-  return { load, updateContext, stopPreview: () => stopPreview('', { rerender: false }) }
+  return { load, stopPreview: () => stopPreview('', { rerender: false }) }
 }
 
 const WEEK_DAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
@@ -817,7 +799,7 @@ const WARNING_TEXT = {
   'autonomous-actions-disabled-on-import': '导入后不会自动启用主动行为',
 }
 
-export function mountCompanionTransfer(pane, api, { readOnly = false } = {}) {
+export function mountCompanionTransfer(pane, api) {
   const group = el('div', 'prefs-group')
   const head = el('div', 'cp-head')
   const heading = el('h2', '', t('companion.settings.tabTransfer'))
@@ -839,7 +821,7 @@ export function mountCompanionTransfer(pane, api, { readOnly = false } = {}) {
   group.append(head, errBox, okBox, actions, previewWrap)
   pane.replaceChildren(group)
 
-  let busy = false, exportId = null, importId = null, preview = null, currentReadOnly = Boolean(readOnly)
+  let busy = false, exportId = null, importId = null, preview = null
 
   function setMsg(text, isErr = false) {
     errBox.hidden = !isErr || !text
@@ -850,8 +832,8 @@ export function mountCompanionTransfer(pane, api, { readOnly = false } = {}) {
 
   function render() {
     statusBtn.disabled = busy
-    exportBtn.disabled = currentReadOnly || busy
-    importBtn.disabled = currentReadOnly || busy
+    exportBtn.disabled = busy
+    importBtn.disabled = busy
     if (!preview) {
       previewWrap.replaceChildren()
       return
@@ -886,9 +868,9 @@ export function mountCompanionTransfer(pane, api, { readOnly = false } = {}) {
     if (importId) {
       const commit = el('button', 'cf-btn is-primary is-sm', '确认替换')
       commit.type = 'button'
-      commit.disabled = currentReadOnly || busy
+      commit.disabled = busy
       commit.addEventListener('click', async () => {
-        if (currentReadOnly || busy || !importId) return
+        if (busy || !importId) return
         busy = true
         render()
         try {
@@ -920,12 +902,6 @@ export function mountCompanionTransfer(pane, api, { readOnly = false } = {}) {
   }
 
   async function load() {
-    if (currentReadOnly) {
-      statusNote.textContent = t('companion.settings.configReadonly')
-      statusNote.className = 'cf-pill is-warn'
-      render()
-      return
-    }
     try {
       const res = await api.http('migrationStatus')
       if (!res?.ok || res.data?.ok !== true) {
@@ -945,7 +921,7 @@ export function mountCompanionTransfer(pane, api, { readOnly = false } = {}) {
 
   statusBtn.addEventListener('click', load)
   exportBtn.addEventListener('click', async () => {
-    if (currentReadOnly || busy) return
+    if (busy) return
     busy = true
     exportId = importId = preview = null
     render()
@@ -963,7 +939,7 @@ export function mountCompanionTransfer(pane, api, { readOnly = false } = {}) {
     finally { busy = false; render() }
   })
   importBtn.addEventListener('click', async () => {
-    if (currentReadOnly || busy || !api.migrationInspectPick) return
+    if (busy || !api.migrationInspectPick) return
     busy = true
     render()
     try {
@@ -982,12 +958,8 @@ export function mountCompanionTransfer(pane, api, { readOnly = false } = {}) {
   })
 
   onLocaleChange(() => { heading.textContent = t('companion.settings.tabTransfer') })
-  function updateContext(next = {}) {
-    if (typeof next.readOnly === 'boolean') currentReadOnly = next.readOnly
-    render()
-  }
   render()
-  return { load, updateContext }
+  return { load }
 }
 
 export function mountCompanionStorage(pane, api) {

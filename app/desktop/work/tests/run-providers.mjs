@@ -150,7 +150,7 @@ test('未知或损坏记录保留原文，只隔离对应实例，重置后可�
   insert.run('agy', '{')
   insert.run('codex.lab', '{"customModels":null}')
   close()
-  const runner = workRunner(directory, () => false, false)
+  const runner = workRunner(directory, () => false)
   const ws = openWorkspace({ directory, protectedRoots: [], runner })
   try {
     const call = (type, input) => ws.handle({ type, requestId: randomUUID(), ...(input && { input }) })
@@ -174,7 +174,7 @@ test('未知或损坏记录保留原文，只隔离对应实例，重置后可�
 test('保存显示设置不触发检查，停用用量插件后不暴露额度', async t => {
   const directory = mkdtempSync(join(tmpdir(), 'cf-provider-edit-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
-  const runner = workRunner(directory, p => p.id === 'work.codex' || p.id === 'work.workspace', false)
+  const runner = workRunner(directory, p => p.id === 'work.codex' || p.id === 'work.workspace')
   const ws = openWorkspace({ directory, protectedRoots: [], runner })
   try {
     assert(!runner.usage)

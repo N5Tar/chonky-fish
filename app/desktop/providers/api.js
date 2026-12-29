@@ -136,7 +136,7 @@ export function apiConnections({ db, directory, transaction }) {
       db.prepare('DELETE FROM textGenerator WHERE id=?').run(row.id)
     })
   }
-  // Keep the old file untouched (it can belong to DSH). Import and marker
+  // Keep the old file untouched. Import and marker
   // commit together. A parse/validation/key failure leaves no partial entries.
   function migrate(file) {
     if (!file || choice(db, 'imported')) return

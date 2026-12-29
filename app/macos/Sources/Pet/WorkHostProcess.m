@@ -216,7 +216,7 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
                             @"CODEX_HOME", @"GROK_HOME", @"ANTIGRAVITY_DATA_DIR", @"DEEPSEEK_BASE_URL", @"DEEPSEEK_API_KEY", @"XAI_API_KEY", @"CURSOR_API_KEY", @"CURSOR_AUTH_TOKEN", @"XDG_CONFIG_HOME", @"XDG_DATA_HOME", @"XDG_CACHE_HOME", @"XDG_STATE_HOME",
                             @"SSH_AUTH_SOCK", @"HTTPS_PROXY", @"HTTP_PROXY", @"NO_PROXY", @"ALL_PROXY",
                             @"https_proxy", @"http_proxy", @"no_proxy", @"all_proxy",
-                            @"CHONKYFISH_DESKTOP_HOME", @"DSH_HOME"]) {
+                            @"DSH_HOME"]) {
         if (parent[key]) environment[key] = parent[key];
     }
     NSString *systemLocale = parent[@"CHONKYFISH_SYSTEM_LOCALE"] ?: NSLocale.preferredLanguages.firstObject;
@@ -256,7 +256,6 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
         NSURL *tool = [NSBundle.mainBundle URLForAuxiliaryExecutable:@CHONKYFISH_WORK_VISUAL_TOOL];
         if (tool) environment[@"CHONKYFISH_WORK_VISUAL"] = tool.path;
     }
-    if (host.isCompanionReadOnly) environment[@"CHONKYFISH_WORK_MUTE"] = @"1";
     NSString *bundleID = NSBundle.mainBundle.bundleIdentifier ?: NSProcessInfo.processInfo.processName;
     NSString *appSupport = [NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject.path;
     NSString *cachesBase = [NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject.path;
@@ -271,6 +270,7 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
         [cacheRoots addObject:[[libraryBase stringByAppendingPathComponent:@"WebKit"] stringByAppendingPathComponent:bundleID]];
     }
     if (cacheRoots.count) environment[@"CHONKYFISH_STORAGE_CACHES"] = [cacheRoots componentsJoinedByString:@":"];
+    environment[@"CHONKYFISH_DESKTOP_HOME"] = PetHostProcess.productRoot;
     task.environment = environment;
     task.currentDirectoryURL = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
     NSPipe *input = [NSPipe pipe], *output = [NSPipe pipe];

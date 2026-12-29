@@ -14,6 +14,10 @@ import { initialHelloState } from '../schema.js'
 const root = await mkdtemp(join(tmpdir(), 'hello-install-'))
 const init = resources => initializeHelloInstallation({ resources, syncDirectory: platform.syncDirectory })
 try {
+  const legacy = createResources({ homeRoot: join(root, 'unused-database') })
+  await mkdir(legacy.paths.home, { recursive: true })
+  await writeFile(join(legacy.paths.home, 'events.db'), 'unused')
+  assert.equal(await init(legacy), false)
   const fresh = createResources({ homeRoot: join(root, 'fresh') })
   await mkdir(join(fresh.paths.diary, 'empty'), { recursive: true })
   assert.equal(await init(fresh), false)
@@ -21,7 +25,7 @@ try {
   assert.equal(await init(fresh), false, 'restart before UI must remain a new installation')
   const store = createHelloRepository({ path: fresh.paths.hello, syncDirectory: platform.syncDirectory })
   assert.equal((await store.read()).entryKind, 'new')
-  for (const key of ['state', 'config', 'perceptionPreferences', 'socialConfig', 'events', 'proactive']) {
+  for (const key of ['state', 'config', 'perceptionPreferences', 'socialConfig', 'proactive']) {
     const r = createResources({ homeRoot: join(root, key) })
     await mkdir(join(r.paths[key], '..'), { recursive: true })
     await writeFile(r.paths[key], '{}')

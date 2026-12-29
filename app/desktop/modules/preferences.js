@@ -1,7 +1,5 @@
 /**
  * 桌面端私有偏好模块（DESKTOP.routes.preferences）。
- * 落在桌面自有目录（preferences.json），独立于与 DSH 共享的 config.json，
- * 因此在 DSH 只读观察模式下仍可调整桌面本机运行偏好（如防系统空闲休眠）。
  */
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -78,9 +76,8 @@ export function install(runtime, context = {}) {
 
   const storage = createStorageService({
     desktopDir,
-    homeRoot: context.hostMode?.homeRoot,
-    sharedWithDsh: Boolean(context.hostMode?.sharedWithDsh),
-    ...(context.hostMode?.shell?.storageRoots || {}),
+    homeRoot: context.resources?.homeRoot,
+    ...(context.hostContext?.shell?.storageRoots || {}),
   })
 
   const disposePrefs = runtime.routes.register({

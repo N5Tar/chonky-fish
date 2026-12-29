@@ -1,5 +1,7 @@
 # 官方 session 复用与大肥鱼记忆 skill 技术方案 V1
 
+> **历史记录**　本文涉及已退役的侧栏插件，原有宿主路径、命令和验收记录仅供追溯。当前桌面实现见[桌面长期记忆方案](desktop-episodic-memory-design-v1.md)。
+
 **DRAFT · 2026-11-21 · 方案说明。仓库已按此实现并用夹具测试；没有在真实 DSH 里验收运行效果**
 
 需求依据：[大肥鱼记忆设计 V1](memory-design-v1.md)。本文替换旧的作废占位说明。更早提出的 `session_query(action=list|get|read)`、宿主可见对话投影和自定义错误码仍不采用，不能据旧稿实现。

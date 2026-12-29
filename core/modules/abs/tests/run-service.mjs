@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 
 import { createAbsService } from '../service.js'
-import { createAbsHttpHandler } from '../../../../app/dsh/adapters/abs/http.js'
+import { createAbsHttpHandler } from '../../../../app/shared/adapters/abs/http.js'
 import { createState } from '../core.js'
 import { sanitizeAbsConfig, mergeAbsConfig } from '../config.js'
 

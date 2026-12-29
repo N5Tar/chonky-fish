@@ -2,14 +2,14 @@
  * ChonkyFish（大肥鱼）· Host 侧资源管理器。
  *
  * 职责（其它 Host 模块只从这里取路径/路由/限制/配置，不许再硬编码）：
- *   1. 解析 $DSH_HOME，算出插件自己的 home：$DSH_HOME/chonkyfish/；
+ *   1. 从产品根解析陪伴资料目录；
  *   2. 建 home / 工作区目录、按默认值写 config.json（已存在不动）；
  *   3. 读取/更新可编辑的 config.json（消毒 + 临时文件 + rename 原子写）；
  *   4. 给页面注入 clientState（路径/路由/预设名，**不含 token**）。
  *
  * 设计约束：
  *   - 路径、文件名、路由、上限、版本、存储 key、默认配置全部来自 ./spec.js；
- *   - 不做任何旧目录迁移：插件只认 home 内的固定布局；
+ *   - 不做任何旧目录迁移：只使用 home 内的固定布局；
  *   - ensureLayout 里任何异常都只 warn，不让 Host 崩；
  *   - 所有写盘都是「临时文件 + rename」，进程被杀不会留下半截 JSON。
  */
@@ -18,9 +18,9 @@ import { sanitizeAbsConfig, mergeAbsConfig } from '../../../core/modules/abs/con
 import { DEFAULT_VOICE_CONFIG, validateVoiceConfig } from '../../../core/modules/voice/config.js'
 import { readFileSync } from 'node:fs'
 import { mkdir, rename, unlink, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { resolveDesktopHomeRoot } from '../platform/desktop-home.js'
 import { perceptionTarget } from '../platform/index.js'
 
 import {
@@ -96,12 +96,11 @@ async function writeJsonAtomic(file, value) {
 /**
  * 配置消毒：未知字段一律丢弃，非法字段回退默认值。
  * @param {unknown} raw
- * @returns {{ version: number, proactive: { enabled: boolean }, eventEngine: { enabled: boolean, extractTickMs: number, extractBatch: number, maxRecordsPerTurn: number }, diary: { enabled: boolean, maxContentChars: number } }}
+ * @returns {{ version: number, proactive: { enabled: boolean }, diary: { enabled: boolean, maxContentChars: number } }}
  */
 function sanitizeConfig(raw) {
   const source = isPlainObject(raw) ? raw : {}
   const proactive = isPlainObject(source.proactive) ? source.proactive : {}
-  const eventEngine = isPlainObject(source.eventEngine) ? source.eventEngine : {}
   const diary = isPlainObject(source.diary) ? source.diary : {}
   const voiceRaw = isPlainObject(source.voice) ? source.voice : {}
   const voiceTts = isPlainObject(voiceRaw.tts) ? voiceRaw.tts : {}
@@ -126,20 +125,6 @@ function sanitizeConfig(raw) {
     proactive: {
       enabled: typeof proactive.enabled === 'boolean' ? proactive.enabled : defaults.proactive.enabled,
     },
-    eventEngine: {
-      enabled: typeof eventEngine.enabled === 'boolean' ? eventEngine.enabled : defaults.eventEngine.enabled,
-      extractTickMs: clampInt(eventEngine.extractTickMs, {
-        min: 1000,
-        max: 60000,
-        fallback: defaults.eventEngine.extractTickMs,
-      }),
-      extractBatch: clampInt(eventEngine.extractBatch, { min: 1, max: 10, fallback: defaults.eventEngine.extractBatch }),
-      maxRecordsPerTurn: clampInt(eventEngine.maxRecordsPerTurn, {
-        min: 50,
-        max: 5000,
-        fallback: defaults.eventEngine.maxRecordsPerTurn,
-      }),
-    },
     diary: {
       enabled: typeof diary.enabled === 'boolean' ? diary.enabled : defaults.diary.enabled,
       maxContentChars: clampInt(diary.maxContentChars, {
@@ -153,11 +138,10 @@ function sanitizeConfig(raw) {
   }
 }
 
-/** 顶层浅合并 + proactive/eventEngine/diary 深合并，然后整体消毒。非法 patch 按 {} 处理。 */
+/** 顶层浅合并 + proactive/diary 深合并，然后整体消毒。非法 patch 按 {} 处理。 */
 function mergeConfig(current, patch) {
   const source = isPlainObject(patch) ? patch : {}
   const proactive = isPlainObject(source.proactive) ? source.proactive : {}
-  const eventEngine = isPlainObject(source.eventEngine) ? source.eventEngine : {}
   const diary = isPlainObject(source.diary) ? source.diary : {}
   const currentVoice = current.voice || DEFAULT_CONFIG.voice
   const voicePatch = isPlainObject(source.voice) ? source.voice : null
@@ -172,22 +156,10 @@ function mergeConfig(current, patch) {
     skills: { ...current.skills, ...(isPlainObject(source.skills) ? source.skills : {}) },
     perception: { ...current.perception, ...(isPlainObject(source.perception) ? source.perception : {}) },
     proactive: { ...current.proactive, ...proactive },
-    eventEngine: { ...current.eventEngine, ...eventEngine },
     diary: { ...current.diary, ...diary },
     memory: { ...current.memory, ...(isPlainObject(source.memory) ? source.memory : {}) },
     voice: mergedVoice,
   })
-}
-
-/**
- * dshHome 优先级：显式 homeRoot（测试/嵌入用）> env.DSH_HOME（非空）> ~/.dsh。
- * 保持传入值原样，不强行 resolve（相对路径由 path.join 语义处理）。
- */
-function resolveDshHome(env, homeRoot) {
-  if (typeof homeRoot === 'string' && homeRoot.trim() !== '') return homeRoot
-  const fromEnv = env && typeof env.DSH_HOME === 'string' ? env.DSH_HOME : ''
-  if (fromEnv.trim() !== '') return fromEnv
-  return join(homedir(), '.dsh')
 }
 
 /* ------------------------------------------------------------------ */
@@ -199,9 +171,9 @@ function resolveDshHome(env, homeRoot) {
  *
  * @param {{ env?: NodeJS.ProcessEnv | Record<string, string | undefined>, homeRoot?: string }} [options]
  * @returns {{
- *   dshHome: string,
+ *   homeRoot: string,
  *   home: string,
- *   paths: { home: string, config: string, state: string, proactive: string, events: string, diary: string, workspace: string },
+ *   paths: { home: string, config: string, state: string, proactive: string, diary: string, workspace: string },
  *   routes: typeof ROUTES,
  *   limits: typeof LIMITS,
  *   versions: typeof VERSIONS,
@@ -209,19 +181,18 @@ function resolveDshHome(env, homeRoot) {
  *   ensureLayout: (options?: { include?: Set<string>, logger?: { warn?: (...args: any[]) => void } }) => Promise<{ home: string, workspace: string }>,
  *   getConfig: () => ReturnType<typeof sanitizeConfig>,
  *   updateConfig: (patch: unknown) => Promise<ReturnType<typeof sanitizeConfig>>,
- *   clientState: () => { home: string, dshHome: string, preset: string, routes: typeof ROUTES, paths: { workspace: string, workspaceParent: string, workspaceName: string } },
+ *   clientState: () => { home: string, homeRoot: string, preset: string, routes: typeof ROUTES, paths: { workspace: string, workspaceParent: string, workspaceName: string } },
  * }}
  */
-export function createResources({ env = process.env, homeRoot } = {}) {
-  const dshHome = resolveDshHome(env, homeRoot)
-  const home = join(dshHome, HOME_DIR)
+export function createResources({ env = process.env, homeRoot: override } = {}) {
+  const homeRoot = resolveDesktopHomeRoot({ env, homeRoot: override })
+  const home = join(homeRoot, HOME_DIR)
   const paths = {
     home,
     config: join(home, FILES.config),
     hello: join(home, FILES.hello),
     state: join(home, FILES.state),
     proactive: join(home, FILES.proactive),
-    events: join(home, FILES.events),
     tasks: join(home, FILES.tasks),
     abs: join(home, FILES.abs),
     absActivityDatabase: join(home, FILES.abs, FILES.absActivityDatabase),
@@ -403,7 +374,7 @@ export function createResources({ env = process.env, homeRoot } = {}) {
   function clientState() {
     return {
       home: paths.home,
-      dshHome,
+      homeRoot,
       preset: PRESET,
       routes: ROUTES,
       paths: {
@@ -416,7 +387,7 @@ export function createResources({ env = process.env, homeRoot } = {}) {
   }
 
   return {
-    dshHome,
+    homeRoot,
     home,
     paths,
     routes: ROUTES,

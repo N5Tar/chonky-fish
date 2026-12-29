@@ -6,7 +6,7 @@
 
 import { desktopUiHeadTags, renderDesktopWindow } from './ui/shell.js'
 
-export function absPageHtml({ notice, hostMode = null, routes, actionViews = {} }) {
+export function absPageHtml({ notice, hostContext = null, routes, actionViews = {} }) {
   const absEndpoint = routes?.abs || '/chonkyfish/abs'
   const activitiesEndpoint = routes?.absActivities || '/chonkyfish/abs/activities'
   return `<!doctype html>
@@ -91,12 +91,6 @@ ${desktopUiHeadTags()}
     background: var(--danger-bg); color: var(--danger);
     box-shadow: inset 0 0 0 1px rgba(180, 60, 68, 0.20);
     font-size: 13px; font-weight: 560;
-  }
-  .readonly-banner {
-    padding: 12px 15px; border-radius: 14px;
-    background: var(--warn-bg); color: var(--warn);
-    box-shadow: inset 0 0 0 1px rgba(173, 123, 38, 0.22);
-    font-size: 13px; font-weight: 560; line-height: 1.5;
   }
 
   .card {
@@ -318,7 +312,7 @@ ${renderDesktopWindow({
   activeId: 'abs',
   title: 'ABS 实验台',
   notice,
-  hostMode,
+  hostContext,
   bodyHtml: `<main class="cf-page-shell">
   <header class="page-head">
     <div>
@@ -337,7 +331,6 @@ ${renderDesktopWindow({
     </div>
   </header>
 
-  <div id="abs-readonly" class="readonly-banner" role="status" hidden></div>
   <div id="abs-error" class="error-banner" role="alert" hidden></div>
 
   <section class="card section-states" aria-label="大肥鱼内部状态">
@@ -430,7 +423,7 @@ ${renderDesktopWindow({
 <div id="abs-confirm" class="confirm-backdrop" hidden>
   <div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="abs-confirm-title">
     <h3 id="abs-confirm-title">切换到投递模式？</h3>
-    <p>投递模式会在审查到期时，把内部状态提示交给桌面端${hostMode?.shell?.noticeLabel ? '陪伴' : '全权限'}会话，由大肥鱼自主决定是否发起消息或调用工具。确认开启吗？</p>
+    <p>投递模式会在审查到期时，把内部状态提示交给桌面端${hostContext?.shell?.noticeLabel ? '陪伴' : '全权限'}会话，由大肥鱼自主决定是否发起消息或调用工具。确认开启吗？</p>
     <div class="confirm-actions">
       <button type="button" class="btn btn-ghost" id="abs-confirm-cancel">取消</button>
       <button type="button" class="btn btn-primary" id="abs-confirm-ok">确认开启</button>
@@ -451,7 +444,7 @@ ${renderDesktopWindow({
     DUE: '到期', SHADOW_PREVIEW_ONLY: '观察模式只预览，不投递', ABS_OFF: 'ABS 已关闭',
     ACTIVATION_COOLDOWN: '启用冷却期', NOT_DUE: '未到审查时间', TIME_PAUSED: '自然变化已暂停',
     REST_HOURS: '每日休息时段', DELIVERED: '已提交给大肥鱼',
-    'agent-busy': '大肥鱼正忙', 'host-closed': 'ABS 已停止', 'dsh-host-active': 'DSH 正在托管',
+    'agent-busy': '大肥鱼正忙', 'host-closed': 'ABS 已停止',
     owner_message: '主人真实发言', natural_decay: '自然衰减', social: '社交满足度',
     preview: '仅预览', enqueued: '已投递', released: '未投递', not_started: '仅预览 / 未发起',
     verified: '已验证', failed: '失败', no_action: '未行动', unknown: '待确认',
@@ -543,29 +536,22 @@ ${renderDesktopWindow({
     var env = data.environment || {}
     var owner = env.ownerSession || {}
 
-    var readOnly = data.readOnly === true
-    var roBox = document.getElementById('abs-readonly')
-    if (roBox) {
-      roBox.textContent = readOnly ? (data.readOnlyReason || 'DSH 正在运行并托管 ABS，当前为只读观察模式。') : ''
-      roBox.hidden = !readOnly
-    }
-
     document.querySelectorAll('.mode-btn').forEach(function (btn) {
       btn.classList.toggle('is-active', btn.getAttribute('data-mode') === state.mode)
-      btn.disabled = busy || readOnly
+      btn.disabled = busy
     })
-    document.getElementById('abs-wake').disabled = busy || readOnly
-    document.getElementById('abs-scale-input').disabled = busy || readOnly
-    document.getElementById('abs-scale-apply').disabled = busy || readOnly
-    document.querySelectorAll('.preset-chip').forEach(function (chip) { chip.disabled = busy || readOnly })
-    document.getElementById('abs-rest-enabled').disabled = busy || readOnly
-    document.getElementById('abs-rest-start').disabled = busy || readOnly
-    document.getElementById('abs-rest-end').disabled = busy || readOnly
-    document.getElementById('abs-rest-apply').disabled = busy || readOnly
+    document.getElementById('abs-wake').disabled = busy
+    document.getElementById('abs-scale-input').disabled = busy
+    document.getElementById('abs-scale-apply').disabled = busy
+    document.querySelectorAll('.preset-chip').forEach(function (chip) { chip.disabled = busy })
+    document.getElementById('abs-rest-enabled').disabled = busy
+    document.getElementById('abs-rest-start').disabled = busy
+    document.getElementById('abs-rest-end').disabled = busy
+    document.getElementById('abs-rest-apply').disabled = busy
 
     var envPill = document.getElementById('abs-env-pill')
-    envPill.className = 'pill ' + (readOnly ? 'is-warn' : owner.available ? (owner.busy ? 'is-warn' : 'is-ok') : '')
-    envPill.innerHTML = '<span class="pill-dot" aria-hidden="true"></span>' + (readOnly ? 'DSH 托管 · 实时只读' : owner.available ? (owner.busy ? '会话忙碌' : '桌面会话就绪') : word(owner.reason))
+    envPill.className = 'pill ' + (owner.available ? (owner.busy ? 'is-warn' : 'is-ok') : '')
+    envPill.innerHTML = '<span class="pill-dot" aria-hidden="true"></span>' + (owner.available ? (owner.busy ? '会话忙碌' : '桌面会话就绪') : word(owner.reason))
 
     document.getElementById('abs-next-pill').textContent = state.mode === 'off' ? '下次审查：已关闭' : ('下次审查：' + fmtWait(clock))
     document.getElementById('abs-clock-foot').textContent = '模式：' + word(state.mode) + ' · 倍率 ' + (clock.timeScale ?? 1) + '× · ' + fmtTime(clock.realNow)
@@ -656,10 +642,9 @@ ${renderDesktopWindow({
           var scoreText = sel && typeof sel.score === 'number' ? (' · 倾向分 ' + pct(sel.score)) : ''
           var dispatchText = sel && sel.dispatchStatus ? (' · ' + word(sel.dispatchStatus)) : ''
           var anns = Array.isArray(item.annotations) ? item.annotations : []
-          var ro = latestAbs && latestAbs.readOnly === true
           var tagButtons = ANNOTATIONS.map(function (pair) {
             var active = anns.indexOf(pair[0]) >= 0
-            return '<button type="button" class="tag-btn" data-ann-id="' + esc(id) + '" data-ann-label="' + pair[0] + '" aria-pressed="' + (active ? 'true' : 'false') + '"' + (ro ? ' disabled' : '') + '>' + pair[1] + '</button>'
+            return '<button type="button" class="tag-btn" data-ann-id="' + esc(id) + '" data-ann-label="' + pair[0] + '" aria-pressed="' + (active ? 'true' : 'false') + '">' + pair[1] + '</button>'
           }).join('')
           return '<article class="record-item">'
             + '<div class="record-top"><strong>' + esc(heading) + '</strong><span class="record-time">' + esc(fmtTime(item.wakeAt)) + '</span></div>'

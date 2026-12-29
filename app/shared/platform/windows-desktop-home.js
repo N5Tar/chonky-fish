@@ -2,6 +2,7 @@ import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, normalize, resolve } from 'node:path'
 import { DESKTOP, HOME_DIR } from '../../../core/contracts/spec.js'
+import { dshCliHomeRoots } from './desktop-home.js'
 import { win32Platform } from './win32.js'
 import { requireWindowsPrivateDirectory } from './windows-work-security.js'
 
@@ -61,7 +62,7 @@ function verifyStorage(directory, descend) {
   }
 }
 
-/** Windows never inherits DSH as its home, even when the DSH process is absent. */
+/** Keep the Windows product root separate from protected CLI directories. */
 export function requireWindowsDesktopHome(env = process.env) {
   const raw = env.CHONKYFISH_DESKTOP_HOME
   if (process.platform !== 'win32' || typeof raw !== 'string' || !/^[a-z]:[\\/]/i.test(raw) ||
@@ -69,10 +70,7 @@ export function requireWindowsDesktopHome(env = process.env) {
   const root = normalize(resolve(raw))
   if (root === dirname(root)) denied()
   const target = inspect(root)
-  const homes = new Set([join(homedir(), DESKTOP.files.dshHome)])
-  if (env.DSH_HOME?.trim()) homes.add(resolve(env.DSH_HOME.trim()))
-  const protectedPaths = [join(homedir(), ...DESKTOP.sharedDataDir)]
-  for (const home of homes) protectedPaths.push(home, join(home, HOME_DIR))
+  const protectedPaths = [join(homedir(), DESKTOP.productDir, DESKTOP.dataDir), ...dshCliHomeRoots(env)]
   for (const path of protectedPaths) if (overlaps(target, inspect(path))) denied()
   verifyStorage(join(root, HOME_DIR), true)
   verifyStorage(join(root, DESKTOP.dataDir), false)

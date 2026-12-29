@@ -14,7 +14,7 @@
 
 ## 存储
 
-运行数据存于 `$DSH_HOME/chonkyfish/skills/<skillId>.json`。每个技能只有本地创建后才存在；`create` 写入首版，之后的 `record/revise/rollback` 追加新版本，更新插件不会覆盖已有内容。目录就是技能清单。技能模块自己没有内置正文。记忆模块只在 `memory` 这个 id 不存在时，用同一条 `create` 写入一份，正文来自 `core/modules/memory/SKILL.md`；已有的 `skills/memory.json` 保持原样。
+运行数据存于 `<产品根>/companion/skills/<skillId>.json`。每个技能只有本地创建后才存在；`create` 写入首版，之后的 `record/revise/rollback` 追加新版本，更新插件不会覆盖已有内容。目录就是技能清单。技能模块自己没有内置正文。记忆模块只在 `memory` 这个 id 不存在时，用同一条 `create` 写入一份，正文来自 `core/modules/memory/SKILL.md`；已有的 `skills/memory.json` 保持原样。
 
 旧版（内置 seed 时代）的 `<skillId>.json` 只有 `{format, skillId, snapshots}`，首版 action 为 `seed`。当前版本在读取时会**原地迁移**：从首版指南推导标题/描述（无标题时回退到 skillId），把 `seed` 改为 `create`，所有快照、经验和修订内容原样保留；迁移失败也只按内存中的升级结果提供读取，不重置文件。若旧文件本身结构仍然非法（版本号错乱、缺修订、空指南等），仍然 fail-closed 报 `CORRUPT_STATE`。
 
@@ -42,14 +42,14 @@ UI 和工具共用 `service.run`，无批量、合并或覆盖模式：
 
 ## 运行边界
 
-- 按主人明确要求，已移除技能库的 preset／会话访问门禁和 HTTP 私有访问凭证。能连接 DSH 服务地址的客户端可读取技能内容；宿主自身的认证不由本模块更改。
+- 技能 HTTP 接口没有私有 token。请将服务限制在本机，保护含私密内容的导出文件。
 - 总开关不是活动授权状态；无审批操作。
 - `record/revise` 自主保存立即生效；框架不判断自然语言内容是否正确。
 - 已核对主人提供的网站仓库 `/Users/jinyan/workspace/chonky-fish-site`：主站为 https://mingyue.novak.wang，纯静态，使用该仓库发布与验收脚本；同仓库 theme 子站不属于默认运营目标。初始指南包含实际入口及 dry-run/清理/公网验证边界。
 - 以上是仓库核对，不是 SSH 或线上验收。换环境后路径需重新确认；已有持久化自学版本不自动覆盖，应通过修订合并新入口。
 - 侧边栏「技能」页面，位于社交之后、ABS 之前：技能目录、使用指南、学习经验、版本历史与历史正文；支持刷新、分页、空状态、失败重试和中英文。
 - 页面通过 `GET/HEAD /chonkyfish/skills` 读取、导出，通过 `POST` 导入；共用技能 service，不新增私有 token，不调用模型或发布官网。关闭技能工具后仍可查看和管理已有内容。
-- 没有 UI 编辑/回退操作、调度器或平台发布工具；当前工具名不是 DSH 通用 skill 的替代。
+- 编辑、回退通过工具完成。技能库不会自动执行指南。
 - 页面样式使用宿主主题变量；正文作为纯文本渲染，不执行技能内容中的 HTML。切换或卸载时取消未完成读取。
 - 未进行真实模型活动或官网发布验收。
 
@@ -62,6 +62,4 @@ npm test
 
 核心测试覆盖分页、持久化、默认参数、并发/CAS、回退、损坏、路径和容量，以及完整存档往返、拒绝覆盖、非法/超限/批量导入、并发导入和 sibling 占位字段。宿主模拟测试覆盖发现、身份、启停、注册/卸载、失败清理、readiness 等待和 HTTP/工具 transfer 一致性；HTTP 测试使用临时存储与临时本地服务验证流式大小限制、UTF-8、媒体类型和错误状态，不触碰真实技能数据。Host 实际认证仍由宿主管理，模拟测试不替代安装后的宿主验收。
 
-本次工具 schema UTF-8 大小从 2948 到 3347 字节（+399）；离线测试未测量精确模型首轮 token 差值。开发已加载 cordis-plugin-development、agent-experience；未调用可用列表以外的子技能。
-
-设计说明位于源码仓库的 [框架方案](<../../docs/skills-module-design-v1.md>)；方案文档不在运行包中。
+设计说明位于源码仓库的 [框架方案](<../../../docs/skills-module-design-v1.md>)；方案文档不在运行包中。

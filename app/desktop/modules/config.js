@@ -1,9 +1,3 @@
-/**
- * 桌面版配置接口（ROUTES.config）：
- * 对齐 app/dsh/host/index.js 的 `chonkyfish: config route` 语义。
- * 只读模式（hostMode.readOnly）下仅允许 GET/HEAD，写入返回 409。
- */
-
 function replyJson(response, status, body, head = false) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   response.end(head ? undefined : JSON.stringify(body))
@@ -38,9 +32,8 @@ function readJsonBody(request, limit) {
 }
 
 export function install(runtime, context) {
-  const { resources, hostMode } = context
+  const { resources } = context
   const { routes, limits } = resources
-  const readOnly = Boolean(hostMode?.readOnly || runtime.readOnly)
 
   const dispose = runtime.routes.register({
     kind: 'exact',
@@ -53,7 +46,6 @@ export function install(runtime, context) {
       if (request.method === 'GET' || request.method === 'HEAD') {
         replyJson(response, 200, {
           ok: true,
-          ...(readOnly ? { readOnly: true } : {}),
           home: resources.home,
           paths: resources.paths,
           routes,
@@ -64,14 +56,6 @@ export function install(runtime, context) {
       }
       if (request.method !== 'PUT' && request.method !== 'POST') {
         replyJson(response, 405, { ok: false, error: 'method-not-allowed' })
-        return
-      }
-      if (readOnly) {
-        replyJson(response, 409, {
-          ok: false,
-          error: 'CONFIG_HOSTED_BY_DSH',
-          reason: hostMode?.reason || 'DSH 正在运行并托管配置',
-        })
         return
       }
       return readJsonBody(request, limits.jsonBodyBytes).then(patch => {

@@ -1,18 +1,6 @@
 # ABS 自主实验 · 定时巡检手册
 
-供 schedule 唤醒的 Agent 使用。试验场：本机 DeepSeek Harness。
-
-## 探测 HTTP
-
-```bash
-PORT=$(lsof -nP -iTCP -sTCP:LISTEN 2>/dev/null | awk '/DeepSeek/ {print $9}' | sed -n 's/.*://p' | sort -u | while read p; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "http://127.0.0.1:$p/chonkyfish/abs" || true)
-  [ "$code" = "200" ] && echo "$p" && break
-done)
-export CHONKYFISH_HTTP_BASE="http://127.0.0.1:$PORT"
-```
-
-若无端口：在 `docs/abs-iteration/progress.md` 记 `DSH_DOWN`，`send_to_user` 短告警，**不要**乱开应用以外的重装；可尝试 `open -a "DeepSeek Harness"` 一次。
+仅用于获授权的隔离桌面实验。显式提供测试宿主的回环地址 `CHONKYFISH_HTTP_BASE`。无法确认实验端口时停止巡检，不探测或启动其他应用。
 
 ## 可调触发门槛（实验用）
 
@@ -50,7 +38,7 @@ export CHONKYFISH_HTTP_BASE="http://127.0.0.1:$PORT"
 
 1. 在 progress 写明根因假设（提示过软 / 工具文案过严 / 渠道未绑定 / 模型只回话等）。
 2. **只动一个**内容向调整：优先 `review.js` `chat_owner` 提示，或 `social_send_owner_message` 描述与 persona 对齐。
-3. 改完后重启 DSH、保持 pacing，再观察 ≥3 条新样本。
+3. 按实验授权更新隔离桌面宿主，保持 pacing，再观察至少 3 条新样本。
 4. `send_to_user` 说明「原因 → 调整 → 观察指标」。
 
 ## 收束（once）

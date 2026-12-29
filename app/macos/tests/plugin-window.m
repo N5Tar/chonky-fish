@@ -174,12 +174,11 @@ static int runTest(PetHostProcess *host, BOOL restart) {
     NSLog(@"PASS main-frame confirmation, real host save, pending restart, refreshed web view.");
     return 0;
 }
-static int verifyQuick(PetHostProcess *host, BOOL readOnly) {
+static int verifyQuick(PetHostProcess *host) {
     REQUIRE([host ensureRunningPort]);
-    REQUIRE(host.isCompanionReadOnly == readOnly);
     REQUIRE([host isPluginActive:@CHONKYFISH_PLUGIN_QUICK_CHAT]);
     REQUIRE([host isPluginActive:@CHONKYFISH_PLUGIN_PREFERENCES]);
-    REQUIRE([host isPluginActive:@CHONKYFISH_PLUGIN_HOME] == readOnly);
+    REQUIRE(![host isPluginActive:@CHONKYFISH_PLUGIN_HOME]);
     [NSUserDefaults.standardUserDefaults setObject:@"not-a-registered-view" forKey:LastCompanionPage];
     REQUIRE([EntryPath(NO) isEqual:@CHONKYFISH_ROUTE_CHAT_PAGE]);
     REQUIRE([EntryPath(YES) isEqual:@CHONKYFISH_ROUTE_PLUGINS]);
@@ -214,21 +213,9 @@ static int verifyQuick(PetHostProcess *host, BOOL readOnly) {
     NSURL *url = PageURL(host.currentPort,EntryPath(NO));
     [web loadRequest:[NSURLRequest requestWithURL:url]];
     REQUIRE(waitUntil(^BOOL {return !web.loading && [web.URL isEqual:url];},10));
-    if (readOnly) {
-        REQUIRE([script(web,@"document.querySelector('.cf-sidebar-foot')?.textContent.includes('只读')") boolValue]);
-        // An empty POST cannot start a model even if the read-only guard regresses.
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:PageURL(host.currentPort, @CHONKYFISH_ROUTE_CHAT_SEND)];
-        request.HTTPMethod = @"POST";
-        __block NSInteger status = 0;
-        [[NSURLSession.sharedSession dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            dispatch_async(dispatch_get_main_queue(), ^{ status = ((NSHTTPURLResponse *)response).statusCode; });
-        }] resume];
-        REQUIRE(waitUntil(^BOOL {return status == 409;}, 3));
-    } else {
-        REQUIRE([script(web,@"location.search==='?view=chat' && !!document.getElementById('chat-input') && document.body.innerText.includes('悄悄话')") boolValue]);
-    }
+    REQUIRE([script(web,@"location.search==='?view=chat' && !!document.getElementById('chat-input') && document.body.innerText.includes('悄悄话')") boolValue]);
     [web stopLoading];
-    NSLog(@"PASS avatar, quick chat button, SSE first snapshot, retained preference, %@", readOnly ? @"shared read-only" : @"chat entry without home");
+    NSLog(@"PASS avatar, quick chat button, SSE first snapshot, retained preference, chat entry without home");
     [delegate unloadContributions];
     REQUIRE(![avatar valueForKey:@"chatButton"]);
     REQUIRE(![client valueForKey:@"streamTask"]);
@@ -245,8 +232,8 @@ int main(int argc, const char *argv[]) {
         [NSApplication.sharedApplication setActivationPolicy:NSApplicationActivationPolicyProhibited];
         PetHostProcess *host = PetHostProcess.shared;
         NSString *mode = [NSString stringWithUTF8String:argv[1]];
-        int rc = ([mode isEqual:@"chat"] || [mode isEqual:@"readOnly"])
-            ? verifyQuick(host,[mode isEqual:@"readOnly"]) : runTest(host,[mode isEqual:@"restart"]);
+        int rc = [mode isEqual:@"chat"]
+            ? verifyQuick(host) : runTest(host,[mode isEqual:@"restart"]);
         [host shutdown];
         return rc;
     }

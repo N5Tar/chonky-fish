@@ -52,7 +52,7 @@ function feed(h, turn, route, answer = '回复', extra = []) {
   return events
 }
 try {
-  // Three distinct consecutive turns, each explicitly registered. No sticky route for DSH next turn.
+  // Three distinct consecutive turns, each explicitly registered. No sticky route for the next local turn.
   {
     const h = await setup()
     for (let turn = 1; turn <= 3; turn++) {
@@ -66,12 +66,12 @@ try {
       await h.dispatcher.process()
       assert.equal(h.sends.length, turn, 'replayed committed events do not resend')
     }
-    h.dispatcher.onEvent('main', start(4)); h.dispatcher.onEvent('main', user('dsh-owner')); h.dispatcher.onEvent('main', assistant(4, 'dsh-answer', 'DSH PRIVATE ANSWER')); h.dispatcher.onEvent('main', end(4))
+    h.dispatcher.onEvent('main', start(4)); h.dispatcher.onEvent('main', user('local-owner')); h.dispatcher.onEvent('main', assistant(4, 'local-answer', 'LOCAL PRIVATE ANSWER')); h.dispatcher.onEvent('main', end(4))
     assert.deepEqual(await h.dispatcher.process(), { pending: false })
     assert.equal(h.sends.length, 3)
     assert.equal(new Set(h.sends.map(send => send.operationId)).size, 3)
     const visible = JSON.stringify(h.dispatcher.inspect())
-    for (const secret of ['private-target', '正文-', 'DSH PRIVATE ANSWER', 'sessionKey', 'connectionId']) assert.equal(visible.includes(secret), false)
+    for (const secret of ['private-target', '正文-', 'LOCAL PRIVATE ANSWER', 'sessionKey', 'connectionId']) assert.equal(visible.includes(secret), false)
     if (process.platform !== 'win32') assert.equal((await stat(h.file)).mode & 0o777, 0o600)
   }
   // Event-only dispatch works without a process/history pump.
@@ -91,7 +91,7 @@ try {
     await h.dispatcher.process()
     assert.equal(h.sends.length, 0); assert.equal(h.dispatcher.inspect()[0].errorCode, 'SOCIAL_REPLY_FINAL_MISSING')
   }
-  // DSH conversational text mixed before or after channel input is never sent externally.
+  // Local conversational text mixed before or after channel input is never sent externally.
   for (const before of [true, false]) {
     const h = await setup(), route = makeRoute('mixed-' + before)
     await h.dispatcher.register(route)
@@ -240,13 +240,13 @@ try {
     const h = await setup(), route = makeRoute('gui-mixed-' + source + '-' + ownerFirst)
     await h.dispatcher.register(route)
     const owner = user('gui-owner-' + source, source), external = user(route.inboundMessageId)
-    for (const event of [start(1), ...(ownerFirst ? [owner, external] : [external, owner]), assistant(1, 'private-gui-answer', 'PRIVATE OWNER CONTEXT MUST NOT LEAVE DSH'), end(1)]) h.dispatcher.onEvent({ id: 'main' }, event)
+    for (const event of [start(1), ...(ownerFirst ? [owner, external] : [external, owner]), assistant(1, 'private-gui-answer', 'PRIVATE OWNER CONTEXT MUST NOT LEAVE THE DESKTOP'), end(1)]) h.dispatcher.onEvent({ id: 'main' }, event)
     assert.deepEqual(await h.dispatcher.process(), { pending: false })
     assert.equal(h.sends.length, 0, 'GUI or unknown user-role input must cancel channel output')
     assert.equal(h.dispatcher.inspect()[0].status, 'canceled')
     assert.equal(h.dispatcher.inspect()[0].errorCode, 'SOCIAL_REPLY_MIXED_TURN')
   }
-  // Ordinary DSH activity must not consume the 2048-turn channel ledger. Drain
+  // Ordinary local activity must not consume the 2048-turn channel ledger. Drain
   // each turn to test ledger capacity, not the intentionally bounded event queue.
   {
     const h = await setup()
@@ -257,14 +257,14 @@ try {
     assert.equal(h.sends.length, 0); assert.deepEqual(h.dispatcher.inspect(), [])
     const route = makeRoute('after-2100-local-turns')
     await h.dispatcher.register(route)
-    assert.deepEqual(JSON.parse(await readFile(h.file, 'utf8')).turns, [], 'no DSH-only turns retained')
+    assert.deepEqual(JSON.parse(await readFile(h.file, 'utf8')).turns, [], 'no local-only turns retained')
     feed(h, 2101, route, '仍然能正常回复外部消息')
     await h.dispatcher.process()
     assert.equal(h.sends.length, 1); assert.equal(h.sends[0].text, '仍然能正常回复外部消息')
     assert.equal(h.dispatcher.inspect()[0].status, 'sent')
     assert.equal(JSON.parse(await readFile(h.file, 'utf8')).turns.length, 1)
   }
-  console.log('channel-reply: PASS (live routing, GUI mixed-turn privacy, 2100 DSH-only turns, durable final intents, replay dedupe, safe retry/restart; no network)')
+  console.log('channel-reply: PASS (live routing, GUI mixed-turn privacy, 2100 local-only turns, durable final intents, replay dedupe, safe retry/restart; no network)')
 } finally {
   await Promise.all([...instances].map(instance => instance.close().catch(() => {})))
   assert.equal(dirname(resolve(directory)), resolve(tmpdir()))
