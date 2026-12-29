@@ -496,6 +496,46 @@ export function openDatabase(directory) {
         db.exec("ALTER TABLE followUp ADD COLUMN source TEXT NOT NULL DEFAULT 'unknown' CHECK(source IN ('workbench','companion','unknown'))")
       }
     }
+    // Additive v50 tables for companion-initiated session settlement idempotency
+    // and persistent audit. Deliberately omit foreign-key cascades on threadId so
+    // audit rows survive later physical cleanup by settled-retention.
+    if (version < 50) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS sessionSettleExecution(
+          executionKey TEXT PRIMARY KEY,
+          previewId TEXT NOT NULL UNIQUE,
+          requestHash TEXT NOT NULL,
+          actorKind TEXT NOT NULL CHECK(actorKind IN ('companion')),
+          actorSessionId TEXT NOT NULL,
+          actorEpoch TEXT NOT NULL,
+          actorMessageId TEXT NOT NULL,
+          actorItemId TEXT NOT NULL,
+          rule TEXT NOT NULL CHECK(rule IN ('explicit_refs','inactive_days')),
+          thresholdDays INTEGER,
+          retentionDays INTEGER NOT NULL,
+          executedAt TEXT NOT NULL,
+          resultJson TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS sessionSettleAudit(
+          id TEXT PRIMARY KEY,
+          executionKey TEXT NOT NULL REFERENCES sessionSettleExecution(executionKey) ON DELETE CASCADE,
+          previewId TEXT NOT NULL,
+          threadId TEXT NOT NULL,
+          projectId TEXT NOT NULL,
+          actorKind TEXT NOT NULL CHECK(actorKind IN ('companion')),
+          actorSessionId TEXT NOT NULL,
+          actorEpoch TEXT NOT NULL,
+          actorMessageId TEXT NOT NULL,
+          actorItemId TEXT NOT NULL,
+          rule TEXT NOT NULL CHECK(rule IN ('explicit_refs','inactive_days')),
+          thresholdDays INTEGER,
+          retentionDays INTEGER NOT NULL,
+          settledAt TEXT NOT NULL,
+          UNIQUE(executionKey, threadId)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS session_settle_audit_thread ON sessionSettleAudit(threadId, settledAt);
+      `)
+    }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // Crash recovery is a view-only transition. Replaying a prompt or old approval is unsafe.
     db.exec(`

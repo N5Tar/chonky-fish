@@ -37,7 +37,7 @@ static dispatch_group_t ClosingHosts(void) {
 }
 
 static BOOL IsHandoffWriteOp(NSString *op) {
-    return [op isEqual:@"session_create"] || [op isEqual:@"session_send"];
+    return [op isEqual:@"session_create"] || [op isEqual:@"session_send"] || [op isEqual:@"session_settle"];
 }
 
 - (void)failAllHandoffs:(NSString *)reason {

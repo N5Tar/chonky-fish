@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { DESKTOP } from '../../../core/contracts/spec.js'
-import { now, WorkError } from './database.js'
+import { locked, now, WorkError } from './database.js'
 import { driverOf } from './algorithms/provider-settings.js'
 import { providers } from './manifest.js'
 import {
@@ -36,6 +36,18 @@ import {
   normalizeHeldReason,
   validateReportReadEnvelope,
 } from './algorithms/companion-report.js'
+import {
+  deriveSettleExecutionKey,
+  deriveSettleRequestHash,
+  evaluateSettleAdmission,
+  isPreviewId,
+  normalizeSessionRefs,
+  normalizeSettleRule,
+  SETTLE_LIMITATIONS,
+  SETTLE_SIDE_EFFECTS_NOTE,
+  settlePreviewItemFingerprint,
+  summarizeSettledRetention,
+} from './algorithms/session-settle.js'
 
 const limits = DESKTOP.work.companion
 
@@ -85,6 +97,9 @@ export function createCompanionHandoff({
   reportEnabled = () => false,
   emitReport = () => {},
   isClosing = () => false,
+  hasRunningJobs = () => false,
+  settleThread = (threadId, time) => db.prepare('UPDATE thread SET settledAt=?,updatedAt=?,unread=0 WHERE id=? AND settledAt IS NULL').run(time, time, threadId).changes === 1,
+  afterThreadSettled = threadId => { runner.release?.(threadId) },
 }) {
   // Opaque refs live only in memory, scoped to one owner message turn (session+epoch+messageId).
   let activeScope = ''
@@ -96,6 +111,7 @@ export function createCompanionHandoff({
   const sessionById = new Map() // threadId -> { ref, projectId, fingerprint }
   const turnRefs = new Map() // ref -> { turnId, threadId, projectId }
   const turnById = new Map() // turnId -> { ref, threadId, projectId }
+  const settlePreviews = new Map() // previewId -> { scope, requestHash, sessionRefs, rule, thresholdDays, retentionDays, expiresAtMs, items }
 
   const sessionKeyOf = threadId => deriveOpaqueReportKey(reportSecret, 'sk', threadId)
   const turnKeyOf = turnId => deriveOpaqueReportKey(reportSecret, 'tk', turnId)
@@ -112,6 +128,7 @@ export function createCompanionHandoff({
     sessionById.clear()
     turnRefs.clear()
     turnById.clear()
+    settlePreviews.clear()
   }
 
   function ensureScope(origin) {
@@ -218,7 +235,7 @@ export function createCompanionHandoff({
   function loadSessionRow(threadId, projectId) {
     return db.prepare(`SELECT t.id,t.projectId,coalesce(t.instanceId,t.provider) provider,t.model,t.effort,
       t.agyPermission,t.title,t.updatedAt,t.settledAt,t.turnId,t.unread,
-      coalesce(turn.status,'idle') turnStatus,coalesce(turn.error,'') turnError,
+      turn.id turnRowId,coalesce(turn.status,'idle') turnStatus,coalesce(turn.error,'') turnError,
       turn.startedAt turnStartedAt,turn.updatedAt turnUpdatedAt,
       p.name projectName,p.path projectPath,p.device projectDevice,p.inode projectInode,p.scratch projectScratch,
       c.id checkoutId,c.mode checkoutMode,c.branch checkoutBranch,c.isRemote checkoutRemote,
@@ -330,6 +347,44 @@ export function createCompanionHandoff({
       queuedCount: Number(followCounts?.queued || 0),
       heldCount: Number(followCounts?.held || 0),
       unconfirmedCount: Number(followCounts?.unconfirmed || 0),
+      ...derived,
+    }
+  }
+
+  // Dedicated full-thread admission stats used exclusively by session settle preview/execute,
+  // avoiding extra SQL and panel job probes on existing session_list / session_read paths.
+  function sessionSettleStats(row) {
+    const pendingCount = db.prepare(`SELECT count(*) count FROM pending
+      WHERE turnId=? OR turnId IN (SELECT id FROM turn WHERE threadId=?)`).get(row.turnId || '', row.id).count
+    const followCounts = db.prepare(`SELECT
+      sum(CASE WHEN state='queued' THEN 1 ELSE 0 END) queued,
+      sum(CASE WHEN state='steering' THEN 1 ELSE 0 END) steering,
+      sum(CASE WHEN state='held' THEN 1 ELSE 0 END) held,
+      sum(CASE WHEN state='unconfirmed' THEN 1 ELSE 0 END) unconfirmed
+      FROM followUp WHERE threadId=?`).get(row.id)
+    const activeTurnStatuses = db.prepare(`SELECT DISTINCT status FROM turn
+      WHERE threadId=? AND status IN ${locked}`).all(row.id).map(item => item.status)
+    const runningJobsCount = hasRunningJobs(row.id) ? 1 : 0
+    const bg = turns.background(row.id)
+    const backgroundCount = Array.isArray(bg.background) ? bg.background.length : 0
+    const backgroundWaiting = bg.backgroundWaiting === true
+    const derived = deriveSessionStatus({
+      turnStatus: row.turnStatus,
+      pendingCount,
+      backgroundWaiting,
+      backgroundCount,
+    })
+    return {
+      pendingCount,
+      backgroundCount,
+      backgroundWaiting,
+      backgroundStopping: bg.backgroundStopping === true,
+      runningJobsCount,
+      queuedCount: Number(followCounts?.queued || 0),
+      steeringCount: Number(followCounts?.steering || 0),
+      heldCount: Number(followCounts?.held || 0),
+      unconfirmedCount: Number(followCounts?.unconfirmed || 0),
+      activeTurnStatuses,
       ...derived,
     }
   }
@@ -796,6 +851,485 @@ export function createCompanionHandoff({
     return result
   }
 
+  function readRetentionDays() {
+    return db.prepare('SELECT settledRetentionDays FROM settings').get()?.settledRetentionDays
+  }
+
+  function settleProjectRefOf(row) {
+    const projectFp = loadProjectState({
+      id: row.projectId,
+      name: row.projectName,
+      path: row.projectPath,
+      device: row.projectDevice,
+      inode: row.projectInode,
+      scratch: row.projectScratch,
+    }).fingerprint
+    return issueProjectRef(row.projectId, projectFp)
+  }
+
+  function lookupSettleExecution(executionKey, origin, requestHash) {
+    const existing = db.prepare('SELECT * FROM sessionSettleExecution WHERE executionKey=?').get(executionKey)
+    if (!existing) return null
+    const itemId = origin.itemId || '1'
+    if (
+      existing.actorKind !== 'companion' ||
+      existing.actorSessionId !== origin.sessionId ||
+      existing.actorEpoch !== origin.epoch ||
+      existing.actorMessageId !== origin.messageId ||
+      existing.actorItemId !== itemId ||
+      existing.requestHash !== requestHash
+    ) {
+      rejectCode('IDEMPOTENCY_CONFLICT', '此收尾序号已绑定其他预览范围或规则，请先查询核实，不要重复执行。')
+    }
+    return { ...JSON.parse(existing.resultJson), duplicate: true }
+  }
+
+  function sessionSettlePreview(args, origin) {
+    assertAllowedKeys(args, ['sessionRefs', 'rule', 'inactiveDays'])
+    const refsCheck = normalizeSessionRefs(args.sessionRefs, limits.settle)
+    if (!refsCheck.ok) rejectCode(refsCheck.code, refsCheck.message)
+    const ruleCheck = normalizeSettleRule(args.rule, args.inactiveDays, limits.settle)
+    if (!ruleCheck.ok) rejectCode(ruleCheck.code, ruleCheck.message)
+    const singleRef = refsCheck.sessionRefs.length === 1
+    const resolved = refsCheck.sessionRefs.map(ref => {
+      if (singleRef) return { sessionRef: ref, target: resolveSessionRef(ref) }
+      return { sessionRef: ref, target: sessionRefs.get(ref) || null }
+    })
+
+    const nowMs = Date.now()
+    const retentionDays = readRetentionDays()
+    const settledRetention = summarizeSettledRetention(retentionDays, DESKTOP.work.settledRetention)
+    const projectRefCache = new Map()
+    const cachedProjectRefOf = row => {
+      if (!projectRefCache.has(row.projectId)) projectRefCache.set(row.projectId, settleProjectRefOf(row))
+      return projectRefCache.get(row.projectId)
+    }
+    const previewItems = []
+    const results = []
+    let willSettle = 0
+    let alreadySettled = 0
+    let rejected = 0
+
+    for (const { sessionRef, target } of resolved) {
+      if (!target) {
+        const message = '会话引用已失效（跨轮或未找到），请重新调用 work_session_list 核实。'
+        rejected += 1
+        previewItems.push({
+          sessionRef, threadId: null, projectId: null, projectRef: null, projectName: null, title: null,
+          eligible: false, outcome: 'rejected', code: 'STALE_TARGET', message,
+          settledAt: null, fingerprint: '', status: 'unknown', lastActivityAt: null, inactiveDays: null,
+        })
+        results.push({
+          sessionRef, action: 'reject', eligible: false, outcome: 'rejected',
+          code: 'STALE_TARGET', message,
+          status: 'unknown', settled: false, hasUnread: false,
+          lastActivityAt: null, inactiveDays: null, counts: null,
+        })
+        continue
+      }
+      const row = loadSessionRow(target.threadId, target.projectId)
+      if (!row) {
+        rejected += 1
+        previewItems.push({
+          sessionRef, threadId: target.threadId, projectId: target.projectId, projectRef: null, projectName: null, title: null,
+          eligible: false, outcome: 'rejected', code: 'SESSION_NOT_FOUND', message: '会话不存在或已变更。',
+          settledAt: null, fingerprint: '', status: 'unknown', lastActivityAt: null, inactiveDays: null,
+        })
+        results.push({
+          sessionRef, action: 'reject', eligible: false, outcome: 'rejected',
+          code: 'SESSION_NOT_FOUND', message: '会话不存在或已变更。',
+          status: 'unknown', settled: false, hasUnread: false,
+          lastActivityAt: null, inactiveDays: null, counts: null,
+        })
+        continue
+      }
+      const projectName = projectNameOf({ name: row.projectName, scratch: row.projectScratch })
+      const title = sessionTitleOf(row)
+      const projectRef = cachedProjectRefOf(row)
+      const stats = sessionSettleStats(row)
+      const counts = {
+        pending: stats.pendingCount,
+        background: stats.backgroundCount,
+        backgroundWaiting: stats.backgroundWaiting,
+        backgroundStopping: stats.backgroundStopping,
+        runningJobs: stats.runningJobsCount,
+        queued: stats.queuedCount,
+        steering: stats.steeringCount,
+        held: stats.heldCount,
+        unconfirmed: stats.unconfirmedCount,
+      }
+      if (sessionFingerprint(row) !== target.fingerprint) {
+        rejected += 1
+        previewItems.push({
+          sessionRef, threadId: row.id, projectId: row.projectId, projectRef, projectName, title,
+          eligible: false, outcome: 'rejected', code: 'STALE_TARGET',
+          message: '会话状态、执行器配置或工作区已变更，请重新调用 work_session_list 核实。',
+          settledAt: row.settledAt, fingerprint: '', status: stats.status, lastActivityAt: null, inactiveDays: null,
+        })
+        results.push({
+          sessionRef, projectRef, projectName, title,
+          action: 'reject', eligible: false, outcome: 'rejected',
+          code: 'STALE_TARGET', message: '会话状态、执行器配置或工作区已变更，请重新调用 work_session_list 核实。',
+          status: stats.status, settled: row.settledAt !== null, hasUnread: Boolean(row.unread),
+          lastActivityAt: null, inactiveDays: null, counts,
+        })
+        continue
+      }
+      const admission = evaluateSettleAdmission({
+        row, stats, rule: ruleCheck.rule, thresholdDays: ruleCheck.thresholdDays, nowMs,
+      })
+      const fingerprint = settlePreviewItemFingerprint(row, stats)
+      if (admission.eligible) willSettle += 1
+      else if (admission.alreadySettled) alreadySettled += 1
+      else rejected += 1
+      previewItems.push({
+        sessionRef,
+        threadId: row.id,
+        projectId: row.projectId,
+        projectRef,
+        projectName,
+        title,
+        eligible: admission.eligible,
+        outcome: admission.outcome,
+        code: admission.code,
+        message: admission.message,
+        settledAt: row.settledAt,
+        fingerprint,
+        status: admission.status,
+        lastActivityAt: admission.lastActivityAt,
+        inactiveDays: admission.inactiveDays,
+      })
+      results.push({
+        sessionRef,
+        projectRef,
+        projectName,
+        title,
+        action: admission.eligible ? 'settle' : admission.alreadySettled ? 'noop' : 'reject',
+        eligible: admission.eligible,
+        outcome: admission.outcome,
+        code: admission.code,
+        message: admission.message,
+        status: admission.status,
+        settled: row.settledAt !== null,
+        ...(row.settledAt ? { settledAt: row.settledAt } : {}),
+        hasUnread: Boolean(row.unread),
+        lastActivityAt: admission.lastActivityAt,
+        inactiveDays: admission.inactiveDays,
+        counts,
+      })
+    }
+
+    const previewId = 'sp_' + randomBytes(12).toString('hex')
+    const expiresAtMs = nowMs + limits.settle.previewTtlMs
+    const requestHash = deriveSettleRequestHash({
+      previewId,
+      sessionRefs: refsCheck.sessionRefs,
+      rule: ruleCheck.rule,
+      thresholdDays: ruleCheck.thresholdDays,
+    })
+    settlePreviews.set(previewId, {
+      scope: scopeKey(origin),
+      requestHash,
+      sessionRefs: refsCheck.sessionRefs,
+      rule: ruleCheck.rule,
+      thresholdDays: ruleCheck.thresholdDays,
+      retentionDays: retentionDays ?? null,
+      createdAtMs: nowMs,
+      expiresAtMs,
+      items: previewItems,
+    })
+    while (settlePreviews.size > limits.settle.maxPreviews) {
+      settlePreviews.delete(settlePreviews.keys().next().value)
+    }
+
+    return {
+      untrustedData: true,
+      dryRun: true,
+      previewId,
+      expiresAt: new Date(expiresAtMs).toISOString(),
+      rule: ruleCheck.rule,
+      thresholdDays: ruleCheck.thresholdDays,
+      settledRetention,
+      sideEffectsNote: SETTLE_SIDE_EFFECTS_NOTE,
+      limitations: [...SETTLE_LIMITATIONS],
+      summary: { total: results.length, willSettle, alreadySettled, rejected },
+      results,
+    }
+  }
+
+  function sessionSettle(args, origin) {
+    assertAllowedKeys(args, ['previewId', 'sessionRefs', 'rule', 'inactiveDays'])
+    if (!isPreviewId(args.previewId)) {
+      rejectCode('INVALID_PREVIEW', 'previewId 无效，请先调用 work_session_settle_preview 获取。')
+    }
+    const refsCheck = normalizeSessionRefs(args.sessionRefs, limits.settle)
+    if (!refsCheck.ok) rejectCode(refsCheck.code, refsCheck.message)
+    const ruleCheck = normalizeSettleRule(args.rule, args.inactiveDays, limits.settle)
+    if (!ruleCheck.ok) rejectCode(ruleCheck.code, ruleCheck.message)
+
+    const executionKey = deriveSettleExecutionKey({ origin })
+    const requestHash = deriveSettleRequestHash({
+      previewId: args.previewId,
+      sessionRefs: refsCheck.sessionRefs,
+      rule: ruleCheck.rule,
+      thresholdDays: ruleCheck.thresholdDays,
+    })
+    // Fast read-only idempotency check before taking a write lock or bumping settings.revision.
+    const cachedReplay = lookupSettleExecution(executionKey, origin, requestHash)
+    if (cachedReplay) return cachedReplay
+
+    const usedBy = db.prepare('SELECT executionKey FROM sessionSettleExecution WHERE previewId=?').get(args.previewId)
+    if (usedBy) {
+      rejectCode('PREVIEW_ALREADY_USED', '该预览已执行过，请重新调用 work_session_settle_preview 生成新预览。')
+    }
+
+    const preview = settlePreviews.get(args.previewId)
+    if (!preview || preview.scope !== scopeKey(origin)) {
+      rejectCode('STALE_PREVIEW', '预览引用已失效或不属于当前消息，请重新调用 work_session_settle_preview。')
+    }
+    if (Date.now() > preview.expiresAtMs) {
+      settlePreviews.delete(args.previewId)
+      rejectCode('STALE_PREVIEW', '预览已过期，请重新调用 work_session_settle_preview。')
+    }
+    if (preview.requestHash !== requestHash) {
+      rejectCode('PREVIEW_MISMATCH', '执行参数（会话列表、规则或阈值）与预览不一致，已拒绝执行。')
+    }
+
+    const changedIds = []
+    const actorItemId = origin.itemId || '1'
+    const response = transaction(() => {
+      const replay = lookupSettleExecution(executionKey, origin, requestHash)
+      if (replay) return replay
+      const existingPreview = db.prepare('SELECT executionKey FROM sessionSettleExecution WHERE previewId=?').get(args.previewId)
+      if (existingPreview) {
+        rejectCode('PREVIEW_ALREADY_USED', '该预览已执行过，请重新调用 work_session_settle_preview 生成新预览。')
+      }
+      const retentionDays = readRetentionDays() ?? null
+      if (retentionDays !== preview.retentionDays) {
+        rejectCode('STALE_PREVIEW', '工作台「收尾会话清理」保留天数已变更，请重新预览并确认影响。')
+      }
+      const settledRetention = summarizeSettledRetention(retentionDays, DESKTOP.work.settledRetention)
+      const nowMs = Date.now()
+      // Recheck preview expiry after acquiring the SQLite write lock so a lock wait
+      // cannot commit a preview that expired before execution began.
+      if (nowMs > preview.expiresAtMs) {
+        settlePreviews.delete(args.previewId)
+        rejectCode('STALE_PREVIEW', '预览已过期，请重新调用 work_session_settle_preview。')
+      }
+      const settledAtIso = new Date(nowMs).toISOString()
+      const effectiveRetentionDays = retentionDays ?? DESKTOP.work.settledRetention.disabledValue
+      // Insert the parent execution record first so child audit rows satisfy the
+      // foreign key constraint under PRAGMA foreign_keys = ON.
+      db.prepare(`INSERT INTO sessionSettleExecution(
+        executionKey,previewId,requestHash,actorKind,actorSessionId,actorEpoch,actorMessageId,actorItemId,
+        rule,thresholdDays,retentionDays,executedAt,resultJson
+      ) VALUES(?,?,?,'companion',?,?,?,?,?,?,?,?,?)`).run(
+        executionKey,
+        args.previewId,
+        requestHash,
+        origin.sessionId,
+        origin.epoch,
+        origin.messageId,
+        actorItemId,
+        ruleCheck.rule,
+        ruleCheck.thresholdDays,
+        effectiveRetentionDays,
+        settledAtIso,
+        '{}',
+      )
+      const insertAudit = db.prepare(`INSERT INTO sessionSettleAudit(
+        id,executionKey,previewId,threadId,projectId,actorKind,actorSessionId,actorEpoch,actorMessageId,actorItemId,
+        rule,thresholdDays,retentionDays,settledAt
+      ) VALUES(?,?,?,?,?,'companion',?,?,?,?,?,?,?,?)`)
+
+      let settledCount = 0
+      let alreadySettledCount = 0
+      let rejectedCount = 0
+      const results = []
+      const persistedResults = []
+
+      const recordItem = (display, persisted) => {
+        results.push(display)
+        persistedResults.push(persisted)
+      }
+
+      for (const pItem of preview.items) {
+        const previewDisplay = {
+          ...(pItem.projectRef ? { projectRef: pItem.projectRef } : {}),
+          ...(pItem.projectName ? { projectName: pItem.projectName } : {}),
+          ...(pItem.title ? { title: pItem.title } : {}),
+        }
+
+        // Rejected items from preview (including stale/missing refs) never re-resolve
+        // or trigger database reads/writes during execution.
+        if (!pItem.eligible && pItem.outcome !== 'already_settled') {
+          rejectedCount += 1
+          const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: pItem.code, message: pItem.message, settledAt: pItem.settledAt ?? null, auditId: null, status: pItem.status, lastActivityAt: pItem.lastActivityAt, inactiveDays: pItem.inactiveDays }
+          recordItem({ ...base, ...previewDisplay }, base)
+          continue
+        }
+
+        const row = pItem.threadId && pItem.projectId ? loadSessionRow(pItem.threadId, pItem.projectId) : null
+        // Reuse projectRef captured during preview so the write transaction never calls
+        // external filesystem/provider checks (available/inspect via loadProjectState).
+        const displayMeta = row
+          ? {
+              ...(pItem.projectRef ? { projectRef: pItem.projectRef } : {}),
+              projectName: projectNameOf({ name: row.projectName, scratch: row.projectScratch }),
+              title: sessionTitleOf(row),
+            }
+          : previewDisplay
+
+        if (pItem.outcome === 'already_settled') {
+          if (!row) {
+            rejectedCount += 1
+            const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'SESSION_NOT_FOUND', message: '会话已不存在。', settledAt: null, auditId: null, status: 'unknown', lastActivityAt: null, inactiveDays: null }
+            recordItem({ ...base, ...displayMeta }, base)
+            continue
+          }
+          const stats = sessionSettleStats(row)
+          const admission = evaluateSettleAdmission({ row, stats, rule: ruleCheck.rule, thresholdDays: ruleCheck.thresholdDays, nowMs })
+          if (!admission.alreadySettled && admission.outcome === 'rejected') {
+            rejectedCount += 1
+            const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: admission.code, message: admission.message, settledAt: row.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
+            recordItem({ ...base, ...displayMeta }, base)
+            continue
+          }
+          if (row.settledAt === null || row.settledAt !== pItem.settledAt) {
+            rejectedCount += 1
+            const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'STALE_TARGET', message: '会话收尾状态在预览后已变化（例如已被恢复），未执行收尾，请重新预览。', settledAt: row.settledAt, auditId: null, status: stats.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
+            recordItem({ ...base, ...displayMeta }, base)
+            continue
+          }
+          alreadySettledCount += 1
+          const base = { sessionRef: pItem.sessionRef, ok: true, outcome: 'already_settled', changed: false, code: 'ALREADY_SETTLED', message: '会话已处于收尾状态，无需重复收尾（幂等无变更）。', settledAt: row.settledAt, auditId: null, status: stats.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
+          recordItem({ ...base, ...displayMeta }, base)
+          continue
+        }
+
+        if (!row) {
+          rejectedCount += 1
+          const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'SESSION_NOT_FOUND', message: '会话在预览后已不存在。', settledAt: null, auditId: null, status: 'unknown', lastActivityAt: null, inactiveDays: null }
+          recordItem({ ...base, ...displayMeta }, base)
+          continue
+        }
+
+        const stats = sessionSettleStats(row)
+        const liveFp = settlePreviewItemFingerprint(row, stats)
+        const admission = evaluateSettleAdmission({ row, stats, rule: ruleCheck.rule, thresholdDays: ruleCheck.thresholdDays, nowMs })
+        if (admission.outcome === 'already_settled') {
+          alreadySettledCount += 1
+          const base = { sessionRef: pItem.sessionRef, ok: true, outcome: 'already_settled', changed: false, code: 'ALREADY_SETTLED', message: '会话已处于收尾状态，无需重复收尾（幂等无变更）。', settledAt: row.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
+          recordItem({ ...base, ...displayMeta }, base)
+          continue
+        }
+        if (!admission.eligible) {
+          rejectedCount += 1
+          const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: admission.code, message: admission.message, settledAt: row.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
+          recordItem({ ...base, ...displayMeta }, base)
+          continue
+        }
+        if (liveFp !== pItem.fingerprint) {
+          rejectedCount += 1
+          const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'STALE_TARGET', message: '会话状态、轮次或配置在预览后已变化，已跳过收尾，请重新预览。', settledAt: row.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
+          recordItem({ ...base, ...displayMeta }, base)
+          continue
+        }
+
+        if (!settleThread(row.id, settledAtIso)) {
+          const fresh = db.prepare('SELECT settledAt FROM thread WHERE id=?').get(row.id)
+          if (fresh?.settledAt) {
+            alreadySettledCount += 1
+            const base = { sessionRef: pItem.sessionRef, ok: true, outcome: 'already_settled', changed: false, code: 'ALREADY_SETTLED', message: '会话已处于收尾状态，无需重复收尾（幂等无变更）。', settledAt: fresh.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
+            recordItem({ ...base, ...displayMeta }, base)
+          } else {
+            rejectedCount += 1
+            const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'STALE_TARGET', message: '会话收尾状态并发变更，请重新预览。', settledAt: null, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
+            recordItem({ ...base, ...displayMeta }, base)
+          }
+          continue
+        }
+
+        const auditId = randomUUID()
+        insertAudit.run(
+          auditId,
+          executionKey,
+          args.previewId,
+          row.id,
+          row.projectId,
+          origin.sessionId,
+          origin.epoch,
+          origin.messageId,
+          actorItemId,
+          ruleCheck.rule,
+          ruleCheck.thresholdDays,
+          effectiveRetentionDays,
+          settledAtIso,
+        )
+        changedIds.push(row.id)
+        settledCount += 1
+        const audit = {
+          auditId,
+          actor: 'companion',
+          settledAt: settledAtIso,
+          rule: ruleCheck.rule,
+          thresholdDays: ruleCheck.thresholdDays,
+          retentionDays,
+        }
+        const base = {
+          sessionRef: pItem.sessionRef,
+          ok: true,
+          outcome: 'settled',
+          changed: true,
+          code: 'SETTLED',
+          message: '已收尾（不删数据，到期清理前可在工作台侧栏「已收尾」→「恢复会话」恢复）。',
+          settledAt: settledAtIso,
+          auditId,
+          audit,
+          status: admission.status,
+          lastActivityAt: admission.lastActivityAt,
+          inactiveDays: admission.inactiveDays,
+        }
+        recordItem({ ...base, ...displayMeta }, base)
+      }
+
+      const summary = {
+        total: results.length,
+        settled: settledCount,
+        alreadySettled: alreadySettledCount,
+        rejected: rejectedCount,
+      }
+      const envelope = {
+        untrustedData: true,
+        dryRun: false,
+        duplicate: false,
+        previewId: args.previewId,
+        rule: ruleCheck.rule,
+        thresholdDays: ruleCheck.thresholdDays,
+        executedAt: settledAtIso,
+        settledRetention,
+        sideEffectsNote: SETTLE_SIDE_EFFECTS_NOTE,
+        limitations: [...SETTLE_LIMITATIONS],
+        summary,
+      }
+      // Persist only non-sensitive outcome fields (no raw paths or session titles) so
+      // replay stays safe even after settled-retention deletes the original thread.
+      const storedPayload = { ...envelope, results: persistedResults }
+      db.prepare('UPDATE sessionSettleExecution SET resultJson=? WHERE executionKey=?').run(
+        JSON.stringify(storedPayload),
+        executionKey,
+      )
+      return { ...envelope, results }
+    })
+
+    if (!response.duplicate) settlePreviews.delete(args.previewId)
+    for (const id of changedIds) {
+      try { afterThreadSettled(id) } catch { /* post-commit hook must not mask committed settle */ }
+    }
+    if (changedIds.length > 0) push()
+    return response
+  }
+
   function recordReportEvent({ eventKind, threadId, turnId, pendingId = null, followUpId = null, reason = null }) {
     if (isClosing() || !reportEnabled()) {
       clearReports()
@@ -1045,6 +1579,8 @@ export function createCompanionHandoff({
       }
       if (checked.op === 'session_create') return ok(checked.requestId, sessionCreate(checked.args, checked.origin))
       if (checked.op === 'session_send') return ok(checked.requestId, sessionSend(checked.args, checked.origin))
+      if (checked.op === 'session_settle_preview') return ok(checked.requestId, sessionSettlePreview(checked.args, checked.origin))
+      if (checked.op === 'session_settle') return ok(checked.requestId, sessionSettle(checked.args, checked.origin))
       return fail(checked.requestId, 'INVALID_OPERATION', '不支持的工作台操作。')
     } catch (error) {
       if (error instanceof WorkError) {

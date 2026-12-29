@@ -144,6 +144,8 @@ sequenceDiagram
 | `work_session_read` | 会话引用、可选轮次和游标 | 当前轮次、待处理、后台和排队状态，必要的公开问答或最终回复。只读不标记已读。 |
 | `work_session_create` | 项目引用、首条需求 | 一次完成创建与首发，沿用项目可用配置。未受理不留下空会话，不改变前台选择。 |
 | `work_session_send` | 已核实的会话引用、追加需求 | 空闲时开新轮，忙时按工作台规则排队。返回已受理、已排队、需澄清、已拒绝或结果未知。 |
+| `work_session_settle_preview` | 显式 `sessionRefs`（1~20，不重复）、可选 `rule`（`explicit_refs` / `inactive_days`）与 `inactiveDays`（默认 30，1~3650） | 只读 dry-run，不写库、不自动扫荡。逐条判定是否已结束且无待确认、无后台等待/任务/脚本、无排队/挂起/未确认消息，保守拒绝空会话与不明态；返回一次性 `previewId`、副作用说明与 `settledRetention` 到期物理删除提示。 |
+| `work_session_settle` | 同轮 `previewId`、完全一致的 `sessionRefs` / `rule` / `inactiveDays`、可选 `itemIndex` | 执行收尾（沿用 `settled`，可批量逐条返回）。不删数据、保留未发草稿，在到期物理清理前可在工作台侧栏「已收尾」→「恢复会话」恢复（默认满 30 天清理，填 0 关闭，按实际设置提示）；会清未读、释放缓存并可能触发 `stopOnSettle` / `runOnSettle`。写入事务内逐条重查（含后台/排队/脚本/保留天数/预览到期），仅实际收尾写入持久审计（`sessionSettleAudit`），并按 `sessionSettleExecution` 幂等重放，防止重复调用误影响已恢复会话。 |
 
 新建和续接都由宿主绑定主人可见输入的身份，模型不能自填来源或授权。项目没有可确定的执行器时请主人回工作台选择。工具只接收普通文本，不把文本解码成工作台内部命令、附件引用或审批操作。
 
@@ -264,3 +266,4 @@ flowchart TD
 | 2026-12-28 | 确认独立开关，先实现桌宠访问工作台的五个会话工具。 |
 | 2026-12-28 | 按主人确认实施：`work.handoff` 在新安装及无明确偏好升级时默认启用（尊重显式停用、保留全部风险提示与授权边界）；落地常驻指南 [AGENTS.md](../app/desktop/companion/AGENTS.md) 与共享提示词组装 [prompt.js](../app/desktop/companion/prompt.js)，具体五个工具指引仅在工具可用轮次动态注入。第二阶段主动完成汇报与独立开关仍未实现。 |
 | 2026-12-28 | 按主人确认完成第二阶段实现：新增 `turn.source` / `followUp.source`（DB schema 49，旧行默认 `unknown`）；仅从 `work_session_create` / `work_session_send` 成功受理（含排队）的需求具备主动汇报资格，工作台直接输入、手动插话接管、手动改写及不明来源零汇报事件/零额外读取/零模型调用/零对话写入；新增独立默认开启开关 `work.handoff.report`（plugin schema 17，依赖 `work.handoff`）；落地无正文 `companionReportEvent` 状态信号、受限 `companionReportRead` 按需读取、macOS/Windows 双端私有 stdio 转发、进程内有界队列/合并/去重/主动查询去重/撤权即时清理、无工具隔离总结（普通模型与 Pi 均隔离）及核实简短状态回退；同步更新 [chat-work.js](../app/desktop/chat-work.js)、[AGENTS.md](../app/desktop/companion/AGENTS.md) 与双端对等清单。现场原生窗口与真实模型待另行验收。 |
+| 2026-12-28 | 新增宠物端工作台会话收尾两步工具 `work_session_settle_preview`（只读 `session_settle_preview`）与 `work_session_settle`（写入 `session_settle`）：沿用工作台 `settled` 与既有副作用（`runner.release` / `panel.settled`），拆分纯算法至 [session-settle.js](../app/desktop/work/algorithms/session-settle.js) 并复用 `parseIsoTimestamp`；DB schema 升级至 50，新增纯增表 `sessionSettleExecution` 与 `sessionSettleAudit`（无 `threadId` 级联删除，保留期清理后审计仍存）；仅显式 `sessionRefs`（1~20）、支持 `inactive_days`（默认 30 天，严格超过 N 天且仍须满足全部准入）、事务内逐条重查（含后台/排队/脚本/待确认/保留天数）、防陈旧绑定与恢复后幂等重放保护，明确披露 `settledRetention` 到期物理删除风险。原生壳 `WorkHostProcess.m` / `Workspace.cs` 同步将 `session_settle` 列为写操作；需重新构建并重启原生宿主与工作进程后在实机生效（未改动已有 `work.handoff` 授权指纹，无自动迁移收尾或删数据）。 |

@@ -234,6 +234,18 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     if (closing || !publish || !handoffEnabled() || !reportEnabled()) return
     try { publish(frame) } catch { /* Losing a report event must never affect execution. */ }
   }
+  function applySettle(threadId, settled, time = now(), { onlyIfUnsettled = false } = {}) {
+    if (onlyIfUnsettled) {
+      return db.prepare('UPDATE thread SET settledAt=?,updatedAt=?,unread=0 WHERE id=? AND settledAt IS NULL')
+        .run(time, time, threadId).changes === 1
+    }
+    return db.prepare('UPDATE thread SET settledAt=?,updatedAt=?,unread=0 WHERE id=?')
+      .run(settled ? time : null, time, threadId).changes === 1
+  }
+  function afterThreadSettled(threadId) {
+    runner.release?.(threadId)
+    panel?.settled(threadId)
+  }
   turns = timeline({ ...database, available, runner, inspect, agentProviders, agentRoles: agentRolesFromTurn, push, notice, workspaces, issues, memories,
     onReportEvent: event => companion?.recordReportEvent(event) })
   companion = createCompanionHandoff({
@@ -242,6 +254,9 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     reportEnabled: () => handoffEnabled() && reportEnabled(),
     emitReport,
     isClosing: () => closing || broken,
+    hasRunningJobs: threadId => Boolean(panel?.hasRunningJobs?.(threadId)),
+    settleThread: (threadId, time) => applySettle(threadId, true, time, { onlyIfUnsettled: true }),
+    afterThreadSettled,
   })
   runner.onHealthChange?.(() => push())
   // Stream live output. Once settled, fetch longer logs only on expansion.
@@ -527,13 +542,8 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         if (!row?.turnId) reject('请先发送新会话的首条消息。')
         turns.assertIdle([threadId])
         if (request.settled !== (row.settledAt !== null)) {
-          const time = now()
-          db.prepare('UPDATE thread SET settledAt=?,updatedAt=?,unread=0 WHERE id=?')
-            .run(request.settled ? time : null, time, threadId)
-          if (request.settled) return { threadId, afterCommit: () => {
-            runner.release?.(threadId)
-            panel?.settled(threadId)
-          } }
+          applySettle(threadId, request.settled, now())
+          if (request.settled) return { threadId, afterCommit: () => afterThreadSettled(threadId) }
         }
         return { threadId }
       }

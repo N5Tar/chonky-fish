@@ -113,16 +113,19 @@ test('正式行为指南与预览稿分工明确，不依赖 cwd，且保留预�
   // 常驻指南保持工具无关，不写具体工具名、参数、引用前缀或内部错误码
   for (const forbidden of [
     'work_project_list', 'work_session_list', 'work_session_read', 'work_session_create', 'work_session_send',
-    'itemIndex', 'projectRef', 'sessionRef', 'turnRef', 'STALE_TARGET', 'OUTCOME_UNKNOWN', 'untrustedData',
-    'memory_search', 'p_', 's_', 't_',
+    'work_session_settle_preview', 'work_session_settle',
+    'itemIndex', 'projectRef', 'sessionRef', 'sessionRefs', 'previewId', 'turnRef', 'STALE_TARGET', 'STALE_PREVIEW', 'OUTCOME_UNKNOWN', 'untrustedData',
+    'memory_search', 'p_', 's_', 't_', 'sp_',
   ]) {
     assert.equal(guide.includes(forbidden), false, `常驻 AGENTS.md 不应包含 ${forbidden}`)
   }
 
-  // 动态工具指引包含五工具、参数、引用、异常与意图区分
+  // 动态工具指引包含七工具、参数、引用、异常、收尾两步与意图区分
   for (const required of [
     'work_project_list', 'work_session_list', 'work_session_read', 'work_session_create', 'work_session_send',
-    'itemIndex', 'p_/s_/t_', 'STALE_TARGET', 'OUTCOME_UNKNOWN', 'untrustedData: true',
+    'work_session_settle_preview', 'work_session_settle',
+    'sessionRefs', 'previewId', 'inactive_days', 'settledRetention', 'stopOnSettle', 'runOnSettle', 'already_settled',
+    'itemIndex', 'p_/s_/t_', 'sp_', 'STALE_TARGET', 'STALE_PREVIEW', 'PREVIEW_MISMATCH', 'PREVIEW_ALREADY_USED', 'OUTCOME_UNKNOWN', 'untrustedData: true',
     '先出设计文档且不改代码', '只交付文档', '先别做', '询问进度或核实结果只调用只读工具',
     '仅当当前启用主动汇报且需求是从你这里新建或追加时', '主人在工作台直接发起、接管追加/插话/改写或来源不明的工作不会主动汇报',
   ]) {

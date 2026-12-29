@@ -238,8 +238,8 @@ test('DB schema 48→49 迁移：旧轮次和排队默认为 unknown，不补发
   const dir = tempRoot(t, 'cf-report-mig-')
   const first = openDatabase(dir)
   try {
-    assert.equal(DESKTOP.work.schema, 49)
-    assert.equal(first.db.prepare('PRAGMA user_version').get().user_version, 49)
+    assert.equal(DESKTOP.work.schema, 50)
+    assert.equal(first.db.prepare('PRAGMA user_version').get().user_version, 50)
     first.db.exec(`
       INSERT INTO project(id,name,path,device,inode) VALUES('p1','旧项目','/tmp/old','1','1');
       INSERT INTO thread(id,projectId,provider,draft,updatedAt,title) VALUES('t1','p1','codex','','2026-12-01T00:00:00Z','旧会话');
@@ -253,7 +253,7 @@ test('DB schema 48→49 迁移：旧轮次和排队默认为 unknown，不补发
 
   const upgraded = openDatabase(dir)
   try {
-    assert.equal(upgraded.db.prepare('PRAGMA user_version').get().user_version, 49)
+    assert.equal(upgraded.db.prepare('PRAGMA user_version').get().user_version, 50)
     assert.equal(upgraded.db.prepare("SELECT source FROM turn WHERE id='turn1'").get().source, 'unknown')
     assert.equal(upgraded.db.prepare("SELECT source FROM followUp WHERE id='f1'").get().source, 'unknown')
   } finally { upgraded.close() }

@@ -1,4 +1,5 @@
 /** 桌面内置插件的本地管理页。页面只提交意图，原生窗口确认后由宿主保存。 */
+import { DESKTOP } from '../../core/contracts/spec.js'
 import { hostI18n } from './nav.js'
 import { escapeHtml, renderPageShell, safeJsonScript } from './pages/page-shell.js'
 
@@ -100,7 +101,7 @@ function pluginRow(plugin, plugins, byId, shell, t) {
       ${plugin.permissions.includes('work.execute') ? '<div class="impact">执行器沿用本机登录，默认以当前用户的全权限运行，无需逐次确认即可执行命令、读写项目外的文件、联网并向云端服务发送工作内容。请只打开可信项目。</div>' : ''}
       ${plugin.id === 'work.codex' ? `<div class="impact">${escapeHtml(shell?.codexNotice || '本机 Codex 启用 Computer Use 后可直接查看和操作其他应用，工作台自动允许单次访问。屏幕内容可能发送给模型。')}</div>` : ''}
       ${plugin.permissions.includes('work.notify') ? '<div>默认关闭，在工作台设置。示例「有一步需要你看看。」不含工作内容。</div>' : ''}
-      ${plugin.permissions.includes('work.handoff') ? `<div class="impact">${escapeHtml(t('companion.plugins.impact.workHandoff'))}</div>` : ''}
+      ${plugin.permissions.includes('work.handoff') ? `<div class="impact">${escapeHtml(t('companion.plugins.impact.workHandoff', { defaultDays: DESKTOP.work.settledRetention.defaultDays, disabledValue: DESKTOP.work.settledRetention.disabledValue }))}</div>` : ''}
       ${plugin.permissions.includes('work.handoff.report') ? `<div>${escapeHtml(t('companion.plugins.impact.workHandoffReport'))}</div>` : ''}
       ${plugin.permissions.includes('work.drafts') ? '<div>工作台与宠物陪伴在同一窗口切换，记录分开保存。发送任务需另行启用执行器。</div>' : ''}
       ${plugin.permissions.includes('full-access') ? '<div class="impact">可按当前用户权限直接读写文件和执行命令，无沙箱，执行前不会再请求确认。</div>' : ''}

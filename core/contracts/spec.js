@@ -310,7 +310,7 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 49,
+    schema: 50,
     settledRetention: Object.freeze({
       defaultDays: 30, disabledValue: 0, minDays: 1, maxDays: 3650, intervalMs: 3_600_000,
     }),
@@ -419,6 +419,8 @@ export const DESKTOP = Object.freeze({
         'work_session_read',
         'work_session_create',
         'work_session_send',
+        'work_session_settle_preview',
+        'work_session_settle',
       ]),
       operations: Object.freeze([
         'project_list',
@@ -426,7 +428,18 @@ export const DESKTOP = Object.freeze({
         'session_read',
         'session_create',
         'session_send',
+        'session_settle_preview',
+        'session_settle',
       ]),
+      settle: Object.freeze({
+        defaultInactiveDays: 30,
+        minInactiveDays: 1,
+        maxInactiveDays: 3650,
+        maxBatchSize: 20,
+        previewTtlMs: 10 * 60_000,
+        maxPreviews: 64,
+        rules: Object.freeze(['explicit_refs', 'inactive_days']),
+      }),
       pageSize: 20,
       maxPageSize: 50,
       maxQueryChars: 120,

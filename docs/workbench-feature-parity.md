@@ -27,7 +27,7 @@
 | `work.grok` | Grok CLI 登录、模型、ACP 执行和用量 | 部分 | 复用 ACP、认证和用量流程，检查本机 grok.exe 安装和签名，待实测 |
 | `work.cursor` | Cursor Agent 登录、模型、ACP 执行和用量 | 部分 | 检查 Windows 版本目录、签名和运行时入口，复用 ACP 和账号管理，待实测 |
 | `work.notice` | 鱼鱼提醒、需要关注或完成与失败通知、返回工作台 | 共用 | 共用提醒事件、触发条件及等级。Windows 使用托盘通知，点击返回工作台，实际显示由系统通知设置决定 |
-| `work.handoff` | 桌宠通过受限会话工具（`work_project_list`、`work_session_list`、`work_session_read`、`work_session_create`、`work_session_send`）查询所有项目与用户会话并转交纯文本需求 | 共用 | 默认启用（尊重显式停用），独立授权。共用工作台服务、脱敏分页算法、来源与幂等校验，经现有私有管道按需接通唯一工作宿主，不抢前台、不改变原有 `work.notice` 边界。主动汇报由独立的 `work.handoff.report` 控制 |
+| `work.handoff` | 桌宠通过受限会话工具（`work_project_list`、`work_session_list`、`work_session_read`、`work_session_create`、`work_session_send`、`work_session_settle_preview`、`work_session_settle`）查询所有项目与用户会话、转交纯文本需求，并在先预览且获当次明确确认后对显式指定的已结束会话批量收尾（沿用 `settled` 与持久审计） | 共用 | 默认启用（尊重显式停用），独立授权。共用工作台服务、脱敏分页算法、收尾准入/防陈旧/审计与幂等校验，经现有私有管道按需接通唯一工作宿主，不抢前台、不改变原有 `work.notice` 边界。主动汇报由独立的 `work.handoff.report` 控制；原生壳需重新构建/重启以放行新增收尾操作 |
 | `work.handoff.report` | 仅对从桌宠新建或追加的工作需求接收无正文状态信号，并在当前陪伴聊天中按需读取脱敏结果生成无工具摘要 | 共用 | 默认启用，依赖 `work.handoff`，可单独关闭（关闭后仍可手动查询和转交）。工作台直接输入、接管后手动追加/插话/改写或来源不明的工作不发汇报事件；原始材料仅用于当次概括，不写入聊天记录、记忆、日记或社交。共用双端私有桥接、来源表与无工具汇报协调器，普通模型与 Pi 均隔离工具 |
 | `work.attachments` | 文件与文件夹选择、拖放、粘贴、长文本转附件、图片、文件及技能引用、移除和预览 | 部分 | 支持文件和目录选择、预览、附件图片、拖放、粘贴、@ 项目文件和 $ 技能；`work.background` 启用时可补全内置 `$orchestration`，项目和用户同名技能优先。重启后项目外原文件可能需要重新选择 |
 | `work.dictation` | 麦克风授权、录音、取消、转写、可选文本整理与插入 | 部分 | 共用听写界面和文本整理，Windows 使用本机语音识别语言包。陪伴语音独立 |

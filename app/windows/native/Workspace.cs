@@ -299,7 +299,7 @@ internal sealed partial class Workspace : Grid, IDisposable
         handoffReplies.Clear();
         foreach (var (requestId, entry) in items)
         {
-            bool write = entry.Op is "session_create" or "session_send";
+            bool write = entry.Op is "session_create" or "session_send" or "session_settle";
             string payload = write
                 ? JsonSerializer.Serialize(new
                 {
