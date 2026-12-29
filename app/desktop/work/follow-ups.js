@@ -3,11 +3,12 @@ import { requiresNewTurn } from './algorithms/follow-up.js'
 
 // The database owns unsent input. Only the live turn can deliver it, and only
 // a receipt from that turn can move it into the conversation.
-export function followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue }) {
+export function followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue, onQueueUnblocked }) {
   const get = db.prepare('SELECT * FROM followUp WHERE id=?')
   const remove = db.prepare('DELETE FROM followUp WHERE id=?')
   const state = db.prepare('UPDATE followUp SET state=? WHERE id=?')
   const editing = db.prepare('SELECT id FROM followUp WHERE threadId=? AND savedDraft IS NOT NULL')
+  const blocking = db.prepare("SELECT 1 FROM followUp WHERE threadId=? AND (state IN ('queued','steering') OR savedDraft IS NOT NULL) LIMIT 1")
   const saveDraft = db.prepare('UPDATE thread SET draft=?,updatedAt=? WHERE id=?')
   const waiting = db.prepare("SELECT * FROM followUp WHERE turnId=? AND state='steering' ORDER BY seq")
   const stale = () => reject('本轮或待发消息已变化，请核对后再操作。')
@@ -65,6 +66,9 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
           db.prepare('UPDATE followUp SET text=?,savedDraft=NULL WHERE id=?').run(text, inputId)
         }
         saveDraft.run(prior.savedDraft, now(), threadId)
+        if (!blocking.get(threadId) && onQueueUnblocked) {
+          return { threadId, turnId, afterCommit: () => onQueueUnblocked(threadId) }
+        }
         return { threadId, turnId }
       }
       if (action === 'promote') {
@@ -85,7 +89,11 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
         if (thread.draft) reject('输入框里还有草稿，请先处理草稿。')
         saveDraft.run(prior.text, now(), threadId)
       } else if (action !== 'remove') stale()
+      const wasBlocking = prior.state === 'queued' || prior.savedDraft !== null
       remove.run(inputId)
+      if (wasBlocking && !blocking.get(threadId) && onQueueUnblocked) {
+        return { threadId, turnId, afterCommit: () => onQueueUnblocked(threadId) }
+      }
       return { threadId, turnId }
     }
 

@@ -200,41 +200,6 @@
 }
 .cp-empty strong { display: block; font-size: 13.5px; font-weight: 560; color: var(--cf-ink); margin-bottom: 4px; }
 
-/* Schedule list */
-.cp-schedule-list {
-  display: grid;
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.cp-schedule-item {
-  display: grid;
-  gap: 10px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  border: 1px solid var(--prefs-hair, var(--cf-ring));
-  background: var(--prefs-card, var(--prefs-side));
-  box-shadow: var(--prefs-shadow-card, none);
-}
-.cp-schedule-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.cp-schedule-top strong { font-size: 13.5px; font-weight: 560; color: var(--cf-ink); }
-.cp-schedule-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 14px; font-size: 12px; }
-.cp-schedule-meta div { display: grid; gap: 2px; }
-.cp-schedule-meta span { font-size: 11px; color: var(--prefs-muted); }
-.cp-schedule-meta strong { font-weight: 520; color: var(--cf-ink-secondary); overflow-wrap: anywhere; }
-.cp-schedule-prompt {
-  padding: 8px 11px;
-  border-radius: 8px;
-  border: 1px solid var(--prefs-hair, var(--cf-ring));
-  background: var(--pane-bg);
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--cf-ink-secondary);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 /* Transfer & Storage */
 .cp-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .cp-transfer-card {

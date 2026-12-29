@@ -122,6 +122,8 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
   let lastSessionKey = ''
   let voiceCallState = 'idle'
   let disposed = false
+  let jumpHighlightTimer = null
+  let jumpCheckHandled = false
   const entries = new Map()
 
   const currentSessionKey = () => `${chat.getSessionId()}\0${String(chat.getEpoch())}`
@@ -153,6 +155,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
     toastEl.textContent = String(message)
     toastEl.classList.add('show')
     clearTimeout(toastTimer)
+    clearTimeout(jumpHighlightTimer)
     toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600)
   }
 
@@ -612,27 +615,63 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
     reconcileRows(messagesEl, entries, mapped, {
       speakers,
       live: chat.isRunning(),
-      createRow: (item, speaker) => createStandardMessageRow(item, {
-        speaker,
-        mount: mountMessage,
-        renderAssistantAvatar: () => {
-          const img = document.createElement('img')
-          img.src = avatarSrc
-          img.alt = ''
-          img.setAttribute('aria-hidden', 'true')
-          img.draggable = false
-          return img
-        },
-        getUserLabel: () => t('timeline.me'),
-        getAssistantLabel: () => petName,
-        getSystemLabel: () => t('conversation.systemNotice'),
-      }),
+      createRow: (item, speaker) => {
+        const entry = createStandardMessageRow(item, {
+          speaker,
+          mount: mountMessage,
+          renderAssistantAvatar: () => {
+            const img = document.createElement('img')
+            img.src = avatarSrc
+            img.alt = ''
+            img.setAttribute('aria-hidden', 'true')
+            img.draggable = false
+            return img
+          },
+          getUserLabel: () => t('timeline.me'),
+          getAssistantLabel: () => petName,
+          getSystemLabel: () => t('conversation.systemNotice'),
+        })
+        if (entry?.row?.dataset) entry.row.dataset.messageId = item.id
+        return entry
+      },
     })
 
     if (emptyEl) emptyEl.hidden = mapped.length > 0
     if (messagesEl) messagesEl.hidden = mapped.length === 0
     syncContainerAvatarLayout(feed, messagesEl, { edgePadding: 8 })
     scroll.restore(entries)
+    applyPendingJumpTarget(raw)
+  }
+
+  function applyPendingJumpTarget(rawMessages) {
+    if (jumpCheckHandled || disposed || !chat.isReady()) return
+    const storage = typeof sessionStorage !== 'undefined' ? sessionStorage : null
+    if (!storage) return
+    let rawPayload = null
+    try { rawPayload = storage.getItem('cf.scheduledTasks.jumpTurn') } catch { return }
+    if (!rawPayload) return
+    jumpCheckHandled = true
+    try { storage.removeItem('cf.scheduledTasks.jumpTurn') } catch { /* ignore */ }
+    let target
+    try { target = JSON.parse(rawPayload) } catch { return }
+    if (!target || typeof target !== 'object') return
+    if (typeof target.at === 'number' && Date.now() - target.at > 30000) return
+    const matchesSession = target.sessionId === chat.getSessionId() && String(target.epoch) === String(chat.getEpoch())
+    const matchedMsg = matchesSession && Array.isArray(rawMessages)
+      ? rawMessages.find(msg =>
+        (target.targetMessageId && msg.id === target.targetMessageId) ||
+        (target.triggerMessageId && (msg.id === target.triggerMessageId || msg.turnMessageId === target.triggerMessageId)))
+      : null
+    const row = matchedMsg && entries.get(matchedMsg.id)?.row
+    if (!row) {
+      toast(t('scheduledTasks.jumpUnavailable'))
+      return
+    }
+    row.scrollIntoView?.({ block: 'center' })
+    scroll.remember?.()
+    row.classList?.add('is-jump-highlight')
+    clearTimeout(jumpHighlightTimer)
+    jumpHighlightTimer = setTimeout(() => row.classList?.remove('is-jump-highlight'), 2400)
   }
 
   function checkPendingDraftError() {
@@ -688,6 +727,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
     if (disposed) return
     disposed = true
     clearTimeout(toastTimer)
+    clearTimeout(jumpHighlightTimer)
     offChat?.()
     offVoiceState?.()
     confirmOkEl?.removeEventListener('click', onConfirmOk)

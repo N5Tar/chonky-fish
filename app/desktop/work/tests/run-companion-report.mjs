@@ -238,7 +238,7 @@ test('DB schema 48→49 迁移：旧轮次和排队默认为 unknown，不补发
   const dir = tempRoot(t, 'cf-report-mig-')
   const first = openDatabase(dir)
   try {
-    assert.equal(DESKTOP.work.schema, 51)
+    assert.equal(DESKTOP.work.schema, 52)
     assert.equal(first.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
     first.db.exec(`
       INSERT INTO project(id,name,path,device,inode) VALUES('p1','旧项目','/tmp/old','1','1');

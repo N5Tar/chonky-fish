@@ -235,6 +235,48 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     frame = requestAnimationFrame(pulse)
   }
 
+  async function revealTurn(turnId) {
+    if (!turnId || !conversation) return false
+    citation?.abort()
+    clearHighlight?.()
+    citation = new AbortController()
+    const { signal } = citation
+    const findTarget = () => {
+      const list = Array.isArray(conversation?.messages) ? conversation.messages : []
+      return list.findLast(m => m && m.turnId === turnId && m.role === 'assistant')
+        || list.find(m => m && m.turnId === turnId && m.role === 'user')
+        || list.find(m => m && m.turnId === turnId)
+        || null
+    }
+    let item = findTarget()
+    if (!item && conversation.historyTruncated && typeof history.loadThroughTurn === 'function') {
+      await history.loadThroughTurn(turnId, signal)
+      if (signal.aborted) return false
+      item = findTarget()
+    }
+    if (!item) return false
+    if (!rows.has(item.id)) {
+      for (const row of visible) {
+        if (row.role === 'turn-fold' && row.id.split('/')[1] === turnId) position.open.set(row.id, true)
+      }
+      render()
+    }
+    const row = rows.get(item.id)?.row || [...rows.values()].find(entry => entry.row?.dataset?.turnId === turnId)?.row
+    if (!row) return false
+    minimap.revealRow(row)
+    row.classList.add('is-jump-highlight')
+    let timer = setTimeout(() => {
+      row.classList.remove('is-jump-highlight')
+      clearHighlight = null
+    }, 2200)
+    clearHighlight = () => {
+      clearTimeout(timer)
+      row.classList.remove('is-jump-highlight')
+      clearHighlight = null
+    }
+    return true
+  }
+
   function syncAvatarLayout() {
     return syncContainerAvatarLayout(feed, messages, { edgePadding: 8 })
   }
@@ -367,5 +409,5 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     if (event.key === 'Escape' && !get('agentPane').hidden) return agents.close()
     if (event.key === 'Escape' && !get('review').hidden) choose('inline')
   })
-  return { capture, show, reveal, openAgent: agents.open, dismissSelection: toolbar.dismiss }
+  return { capture, show, reveal, revealTurn, openAgent: agents.open, dismissSelection: toolbar.dismiss }
 }

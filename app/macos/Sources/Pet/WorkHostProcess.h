@@ -9,6 +9,7 @@
 - (instancetype)initWithReply:(void (^)(NSDictionary *))reply;
 - (void)setReplyHandler:(void (^)(NSDictionary *))reply;
 - (void)sendCompanionHandoff:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply;
+- (void)sendScheduledWork:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply;
 - (void)sendCompanionReportRead:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply;
 - (void)send:(NSDictionary *)command;
 - (void)stop;

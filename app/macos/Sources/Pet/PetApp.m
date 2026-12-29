@@ -123,6 +123,11 @@ static void PetInstallMainMenu(void) {
     BOOL quickChat = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_QUICK_CHAT];
     BOOL notices = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE];
     if (_view && (quickChat || notices)) [self startBubblesWithChat:quickChat notices:notices];
+    if ([PetHostProcess.shared isScheduledTasksAuthorized] && [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK]) {
+        [PetHostProcess.shared setScheduledWorkHandler:^(NSDictionary *request, void (^reply)(NSDictionary *result)) {
+            ForwardScheduledWork(request, reply);
+        }];
+    }
     if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_HANDOFF] &&
         [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK] &&
         [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_CHAT]) {
@@ -157,6 +162,7 @@ static void PetInstallMainMenu(void) {
 
 - (void)unloadContributions {
     SetWorkNoticeHandler(nil);
+    [PetHostProcess.shared setScheduledWorkHandler:nil];
     [PetHostProcess.shared setWorkHandoffHandler:nil];
     [PetHostProcess.shared setWorkReportReadHandler:nil];
     [[NSNotificationCenter defaultCenter] removeObserver:self name:ChonkyFishPreventSleepChangedNotification object:nil];

@@ -1,4 +1,5 @@
 #import "WorkTabMenu.h"
+#import "PetHostProcess.h"
 
 // A native menu can cover WKWebView and Quick Look without detaching either.
 @implementation WorkTabMenu {
@@ -9,8 +10,11 @@
 + (instancetype)menuFor:(NSDictionary *)body {
     WorkTabMenu *menu = [[self alloc] initWithTitle:@""];
     menu.autoenablesItems = NO;
+    BOOL en = PetHostProcess.shared.isEnglish;
     NSDictionary *titles = @{@"browser":@"浏览器", @"terminal":@"终端", @"files":@"文件",
-        @"keep":@"保持打开", @"copy":@"复制路径", @"duplicate":@"复制标签页", @"rename":@"重命名",
+        @"keep":@"保持打开", @"copy":@"复制路径", @"duplicate":@"复制标签页",
+        @"rename": en ? @"Rename" : @"重命名",
+        @"newWorktreeSession": en ? @"New conversation in this worktree" : @"在当前工作树新建会话",
         @"close":@"关闭", @"selected":@"关闭选中的标签页", @"others":@"关闭其他标签页",
         @"right":@"关闭右侧标签页", @"all":@"全部关闭"};
     NSDictionary *icons = @{@"browser":@"globe", @"terminal":@"terminal", @"files":@"doc.on.doc"};
@@ -29,6 +33,28 @@
         if (icon) item.image = [NSImage imageWithSystemSymbolName:icon accessibilityDescription:nil];
     }
     return menu;
+}
+
++ (instancetype)threadMenuFor:(NSDictionary *)body {
+    NSSet *allowed = [NSSet setWithArray:@[@"rename", @"newWorktreeSession"]];
+    NSMutableArray *items = [NSMutableArray array];
+    if ([body[@"items"] isKindOfClass:NSArray.class]) {
+        for (id name in body[@"items"]) {
+            if ([name isKindOfClass:NSString.class] && [allowed containsObject:name] && ![items containsObject:name]) {
+                [items addObject:name];
+            }
+        }
+    }
+    if (!items.count) [items addObject:@"rename"];
+    NSMutableArray *disabled = [NSMutableArray array];
+    if ([body[@"disabled"] isKindOfClass:NSArray.class]) {
+        for (id name in body[@"disabled"]) {
+            if ([name isKindOfClass:NSString.class] && [allowed containsObject:name]) {
+                [disabled addObject:name];
+            }
+        }
+    }
+    return [self menuFor:@{@"items":items, @"disabled":disabled}];
 }
 
 - (NSString *)choose:(NSDictionary *)body inView:(WKWebView *)web {

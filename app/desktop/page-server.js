@@ -18,6 +18,8 @@ import { buildCompanionBasePrompt } from './companion/prompt.js'
 import { createWorkReportBridge, createWorkReportCoordinator } from './work-report.js'
 import { acquireDesktopLock, createPluginHost } from './plugin-host.js'
 import { desktopPlugins } from './modules/index.js'
+import { createScheduledWorkBridge } from './scheduled-work.js'
+import { handleScheduledTaskCommand } from './modules/scheduled-tasks.js'
 import { detectDesktopInstallation } from './modules/hello.js'
 import { installViewRouter } from './modules/desktop-services.js'
 
@@ -145,7 +147,7 @@ function reportEnabled(host) {
 }
 
 export async function startPageServer({ homeRoot, sendTurn, port = 0, logger = console, onPreferenceChange,
-  onLocaleChange, definitions = desktopPlugins, shell, episodeMemory, workMemory, workHandoffBridge, workReportBridge,
+  onLocaleChange, definitions = desktopPlugins, shell, episodeMemory, workMemory, scheduledWorkBridge, workHandoffBridge, workReportBridge,
   getActiveSessionId, isReportQuiet, reportCoalesceMs, reportRetryDelayMs } = {}) {
   const root = desktopHomeRoot({ homeRoot })
   const desktopDir = desktopDataDirectory({ homeRoot: root })
@@ -194,7 +196,7 @@ export async function startPageServer({ homeRoot, sendTurn, port = 0, logger = c
     }
     await plugins.start({
       resources, desktopResources: withDesktopPaths(resources, desktopDir), desktopDir, registry, hostContext,
-      logger, onPreferenceChange, installationExisting, ready, pluginVersion, sendTurn, episodeMemory, workMemory, workHandoffBridge,
+      logger, onPreferenceChange, installationExisting, ready, pluginVersion, sendTurn, episodeMemory, workMemory, scheduledWorkBridge, workHandoffBridge,
       onWorkReadTurns: readTurns => workReport?.markReadReported(readTurns),
     })
     resume()
@@ -256,6 +258,8 @@ export async function runDesktopParent(options = {}) {
   const onPreferenceChange = prefs => output('PREF:preventIdleSleep', prefs.preventIdleSleep ? 1 : 0)
   const onLocaleChange = state => output('PREF:locale', state.resolvedLocale)
   let host
+  const scheduledWorkBridge = options.scheduledWorkBridge ?? createScheduledWorkBridge(frame => output('SCHEDULED_WORK', frame))
+  scheduledWorkBridge.ready = false
   const workHandoffBridge = options.workHandoffBridge ?? createWorkHandoffBridge({
     send: frame => output('WORK_HANDOFF', frame),
     isEnabled: () => handoffEnabled(host),
@@ -264,13 +268,14 @@ export async function runDesktopParent(options = {}) {
     send: frame => output('WORK_REPORT_READ', frame),
     isEnabled: () => reportEnabled(host),
   })
-  host = await startPageServer({ ...options, onPreferenceChange, onLocaleChange, workHandoffBridge, workReportBridge })
+  host = await startPageServer({ ...options, onPreferenceChange, onLocaleChange, scheduledWorkBridge, workHandoffBridge, workReportBridge })
   const extension = options.shell?.attach?.(host.catalog, output)
   const control = createInterface({ input: process.stdin })
   let stopping = false
   async function shutdown() {
     if (stopping) return
     stopping = true
+    scheduledWorkBridge.close?.()
     workReportBridge.close?.()
     workHandoffBridge.close?.()
     extension?.close()
@@ -288,6 +293,19 @@ export async function runDesktopParent(options = {}) {
       if (options.shell?.maxControlBytes && Buffer.byteLength(line) > options.shell.maxControlBytes) throw new Error('管理命令过长')
       const command = JSON.parse(line)
       if (command.type === 'shutdown') return void shutdown()
+      if (command.type === 'scheduledWorkReady' && Object.keys(command).length === 1) {
+        scheduledWorkBridge.ready = true
+        void host.modules.schedule?.host?.scan()
+        return
+      }
+      if (command.type === 'scheduledWorkResult') {
+        scheduledWorkBridge.receive(command)
+        return
+      }
+      if (command.type === DESKTOP.scheduledTasks.command) {
+        void handleScheduledTaskCommand(host, command).then(result => output(DESKTOP.scheduledTasks.reply, result))
+        return
+      }
       if (command.type === 'work.handoff.result') {
         workHandoffBridge.receive?.(command)
         return

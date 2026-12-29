@@ -203,9 +203,17 @@ export function createCompanionHandoff({
     return entry
   }
 
+  // 会话名也可能由定时输入自动生成。旧引用、分叉历史和迟到的汇报均需重查。
+  let privateThread
+  function scheduled(id) {
+    privateThread ??= db.prepare('SELECT 1 FROM visibleTurn WHERE viewId=? AND inputId LIKE ? LIMIT 1')
+    return privateThread.get(id, DESKTOP.scheduledTasks.workInputPrefix + '%')
+  }
+
   function resolveSessionRef(ref) {
     if (!isOpaqueRef(ref, 's_')) rejectCode('INVALID_REF', '会话引用无效，请先调用 work_session_list 获取。')
     const entry = sessionRefs.get(ref)
+    if (entry && scheduled(entry.threadId)) rejectCode('STALE_TARGET', '该会话请在工作台查看。')
     if (!entry) rejectCode('STALE_TARGET', '会话引用已失效（跨轮或已更新），请重新调用 work_session_list。')
     return entry
   }
@@ -294,7 +302,8 @@ export function createCompanionHandoff({
     const offset = cur.cursor ? cur.cursor.offset : 0
     if (!Number.isInteger(offset) || offset < 0) rejectCode('INVALID_CURSOR', '分页游标无效。')
 
-    const countSessions = db.prepare('SELECT count(*) count FROM thread WHERE projectId=? AND turnId IS NOT NULL')
+    const countSessions = db.prepare(`SELECT count(*) count FROM thread t WHERE projectId=? AND turnId IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM visibleTurn WHERE viewId=t.id AND inputId LIKE ?)`)
     const needle = q.query.toLowerCase()
     const matched = db.prepare('SELECT id,name,path,device,inode,scratch,pinned FROM project ORDER BY pinned DESC,rowid ASC')
       .all()
@@ -312,7 +321,7 @@ export function createCompanionHandoff({
         pinned: Boolean(row.pinned),
         available: state.isAvailable,
         providerStatus: state.selection.status,
-        sessionCount: countSessions.get(row.id).count,
+        sessionCount: countSessions.get(row.id, DESKTOP.scheduledTasks.workInputPrefix + '%').count,
       }
     })
     return {
@@ -425,6 +434,7 @@ export function createCompanionHandoff({
     const needle = q.query.toLowerCase()
     const filtered = []
     for (const row of rows) {
+      if (scheduled(row.id)) continue
       const projectName = projectNameOf({ name: row.projectName, scratch: row.projectScratch })
       const title = sessionTitleOf(row)
       if (needle && !title.toLowerCase().includes(needle) && !projectName.toLowerCase().includes(needle)) continue
@@ -686,6 +696,33 @@ export function createCompanionHandoff({
     }
   }
 
+  function insertThread(projectId, picked) {
+    if (!picked.ok) rejectCode(picked.code, picked.message)
+    const threadId = randomUUID()
+    const time = now()
+    db.prepare(`INSERT INTO thread (id,projectId,provider,instanceId,model,effort,draft,updatedAt,agyPermission)
+      VALUES (?,?,?,?,?,?,?,?,?)`)
+      .run(threadId, projectId, driverOf(picked.provider), picked.provider.includes('.') ? picked.provider : null,
+        picked.model, picked.effort, '', time, picked.agyPermission)
+    return threadId
+  }
+
+  // 代建只在主人当前轮次内将临时引用解析为稳定 ID，不向聊天工具返回它们。
+  function scopedTarget({ origin, projectRef, sessionRef }) {
+    if (!enabled() || scopeKey(origin) !== activeScope) rejectCode('DISABLED', '当前轮次没有工作台授权')
+    const ref = resolveProjectRef(projectRef)
+    const project = db.prepare('SELECT id,name,path,device,inode,scratch FROM project WHERE id=?').get(ref.projectId)
+    if (!project || loadProjectState(project).fingerprint !== ref.fingerprint) rejectCode('INVALID_TARGET', '请重新核实项目')
+    const selected = sessionRef === undefined ? null : resolveSessionRef(sessionRef)
+    if (selected) {
+      const row = loadSessionRow(selected.threadId, ref.projectId)
+      if (!row || selected.projectId !== ref.projectId || sessionFingerprint(row) !== selected.fingerprint) {
+        rejectCode('INVALID_TARGET', '请重新核实会话')
+      }
+    }
+    return { projectId: ref.projectId, threadId: selected?.threadId ?? null }
+  }
+
   function sessionCreate(args, origin) {
     assertAllowedKeys(args, ['projectRef', 'text'])
     const ref = resolveProjectRef(args.projectRef)
@@ -706,13 +743,7 @@ export function createCompanionHandoff({
       }
       if (!state.isAvailable) rejectCode('PROJECT_UNAVAILABLE', '目标项目不可用，未创建会话。')
       const picked = state.selection
-      if (!picked.ok) rejectCode(picked.code, picked.message)
-      const threadId = randomUUID()
-      const time = now()
-      db.prepare(`INSERT INTO thread (id,projectId,provider,instanceId,model,effort,draft,updatedAt,agyPermission)
-        VALUES (?,?,?,?,?,?,?,?,?)`)
-        .run(threadId, ref.projectId, driverOf(picked.provider), picked.provider.includes('.') ? picked.provider : null,
-          picked.model, picked.effort, '', time, picked.agyPermission)
+      const threadId = insertThread(ref.projectId, picked)
       const started = turns.start({ threadId, inputId, draft: text }, true, undefined, 'companion')
       afterCommit = started.afterCommit
       const createdRow = loadSessionRow(threadId, ref.projectId)
@@ -1331,6 +1362,7 @@ export function createCompanionHandoff({
   }
 
   function recordReportEvent({ eventKind, threadId, turnId, pendingId = null, followUpId = null, reason = null }) {
+    if (scheduled(threadId)) return false
     if (isClosing() || !reportEnabled()) {
       clearReports()
       return false
@@ -1394,6 +1426,7 @@ export function createCompanionHandoff({
     const checked = validateReportReadEnvelope(request, limits)
     if (!checked.ok) return failReport(checked.code, checked.message)
     const entry = reportEvents.get(checked.reportRef)
+    if (entry && scheduled(entry.threadId)) return failReport('STALE_REPORT', '请在工作台核对。')
     if (!entry) return failReport('STALE_REPORT', '汇报引用已失效。')
     try {
       const thread = db.prepare(`SELECT t.id,t.projectId,t.title,t.turnId,coalesce(t.instanceId,t.provider) provider,
@@ -1590,5 +1623,6 @@ export function createCompanionHandoff({
     }
   }
 
-  return { handle, handleReportRead, recordReportEvent, clearRefs, clearReports }
+  return { handle, handleReportRead, recordReportEvent, clearRefs, clearReports,
+    targets: { scopedTarget, insertThread, loadProjectState } }
 }

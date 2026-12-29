@@ -304,3 +304,14 @@ html[data-settings-overlay="true"] #quotaBar {
   visibility: hidden !important;
   pointer-events: none !important;
 }
+
+.message.is-jump-highlight {
+  outline: 2px solid color-mix(in srgb, var(--cf-accent) 70%, transparent);
+  outline-offset: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--cf-accent-soft) 65%, transparent);
+  transition: outline-color 220ms var(--cf-ease-out), background-color 220ms var(--cf-ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .message.is-jump-highlight { transition: none; }
+}

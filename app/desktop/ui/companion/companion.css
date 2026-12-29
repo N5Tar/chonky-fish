@@ -41,6 +41,12 @@ body.cf-companion-body {
 .cf-companion-messages .msg-avatar.is-main img {
   width: 100%; height: 100%; display: block; object-fit: cover;
 }
+.cf-companion-messages .message.is-jump-highlight {
+  border-radius: 12px;
+  background: var(--cf-accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cf-accent) 45%, transparent);
+  transition: background-color 280ms ease, box-shadow 280ms ease;
+}
 
 /* Toolbar compact feed/balance pill and new-chat button */
 .cf-companion-feed-tool {

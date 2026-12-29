@@ -326,7 +326,7 @@ export async function codex(rpc) {
         return { status: 'completed', ...((compacted || compact) && { compacted: true, memoryFingerprint }) }
       }
       if (p.turn.status === 'interrupted') return { status: 'cancelled' }
-      if (p.turn.status === 'failed') return failedTurn(p.turn.error)
+      if (p.turn.status === 'failed') return { ...failedTurn(p.turn.error), protocolTurnEnded: true }
       throw new ProtocolError('Codex 未确认本轮结果。')
     } else update(rpc, msg, streamed, steps)
   }
@@ -370,6 +370,22 @@ function retainCodexWork(rpc, threadId, turnId, agents, steps) {
   function cancel(task) {
     rpc.emit({ type: 'step', id: task.nativeId, kind: 'command', title: '执行命令',
       summary: task.label, detail: task.output, status: 'cancelled', discard: true })
+  }
+
+  const prevSync = group.syncLocal
+  group.syncLocal = () => {
+    prevSync?.()
+    if (!group.active || group.stopping || group.lost) return
+    const stepIds = []
+    for (const task of group.items.values()) {
+      if (task.native && task.kind !== 'subagent') stepIds.push(task.nativeId)
+    }
+    if (stepIds.length) steps.flush?.(stepIds)
+  }
+  const prevDispose = group.dispose
+  group.dispose = () => {
+    prevDispose?.()
+    group.syncLocal = null
   }
 
   // A missing item/completed doesn't prove a process is alive. Query once,

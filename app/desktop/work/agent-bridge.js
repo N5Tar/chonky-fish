@@ -12,6 +12,13 @@ import { isEffort } from './models.js'
 
 const limits = DESKTOP.work.crossAgents
 const clean = value => redactSecrets(String(value ?? '')).slice(0, limits.maxReadChars).toWellFormed()
+const codingSubagentInstructions = [
+  'Coding subtask (never overrides repo rules):',
+  '- Stay strictly within assigned scope and write boundaries.',
+  '- Read on demand in targeted slices; batch-read independent relevant files in parallel when tools allow.',
+  '- Reuse existing code/tests first, avoid redundant reads, clean dead/duplicate code in scope, and report needed refactors to the main session instead of working around them.',
+  '- Return brief evidence: files changed, reused code, checks/results, and blockers.',
+].join('\n')
 
 function validatePrompt(prompt) {
   if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('缺少非空的 prompt 字符串。')
@@ -115,7 +122,6 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
   const endpoint = channel.listen(directory, DESKTOP.files.agentSocket)
   const active = new Map(), controllers = new Map()
   let turn = null, closed = false, groupSource = backgroundGroups
-  const emit = event => turn?.onEvent?.(event)
 
   const availableProviderIds = () => providerRoster().map(r => r.id)
   function available(id) {
@@ -195,16 +201,15 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     const routing = roles.length ? [
       '团队成员：',
       ...roles.map(r => `- ${r.id} · ${r.title} · ${r.whenToUse}`),
-      '每轮动手前按完整任务匹配职责，方案确认后也要重新判断。功能实现、多文件改动、独立 UI、批量检索等实质任务默认按匹配的 role 派发，无需用户明说委派。用工作台派发，不用宿主内置子智能体。',
-      '问答、方案讨论、例行自查、单文件几行的小改及无匹配职责的工作由主会话处理。用户要求审查当前改动时交给已配置的 review 角色独立只读审查。遵循用户指定的执行方式或不委派要求。',
-      `单角色直接派发示例： "$CHONKYFISH_AGENT" spawn '{"role":"${roles[0].id}","title":"...","prompt":"..."}'`,
+      '每轮动手或方案确认后按完整任务匹配职责：实现、多文件改动、独立 UI、批量检索默认按匹配的 role 派发，无需用户明说委派（不用宿主内置子智能体）；问答、讨论、自查、单文件几行的小改及无匹配任务由主会话处理；代码审查交给已配置的 review 角色独立只读审查；遵循用户指定的执行方式或不委派要求。',
+      `单任务直接派发： "$CHONKYFISH_AGENT" spawn '{"role":"${roles[0].id}","title":"...","prompt":"..."}'`,
+      `同角色或多角色并行（最多 ${limits.maxConcurrent} 项，写入互斥）： "$CHONKYFISH_AGENT" spawn '{"tasks":[{"role":"${roles[0].id}","title":"...","prompt":"..."}]}'`,
     ] : [
       '尚未配置已授权角色，普通任务由主会话处理。仅当用户指定执行器或独立并行有明确收益时，查询 models 并用可用的 provider 派发。',
     ]
     return shellInstructions(['<fish_agents>', '主会话负责分工和验收。"$CHONKYFISH_AGENT" (guide, models, roles, spawn, send, read, stop)',
       ...routing,
-      '继续同一任务时用 send 联系原子智能体。运行中可直接纠偏： "$CHONKYFISH_AGENT" send \'{"agentId":"agt_...","prompt":"停止扩大排查，立即收尾。"}\'。steered 表示已送达，pending 待确认，用 read 核对，勿重复发送。结束后 send 会发起追问。',
-      '派发成功后结束本轮，唤醒后核对结果与证据，再整合交付。',
+      '继续同一任务时用 send 联系原子智能体（运行中可纠偏，steered 已送达，pending 用 read 核对勿重发；结束后 send 为追问）。派发成功后结束本轮，唤醒后核对证据再交付。',
       '</fish_agents>'].join('\n'))
   }
 
@@ -220,12 +225,12 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     if (!['models','roles','spawn','send','read','stop'].includes(command)) throw new Error('未知子智能体命令。')
     if (Buffer.byteLength(JSON.stringify(payload)) > limits.maxFrameBytes) throw new Error('Agent request is too large')
   }
-  function spawnOne(task, existingId, continuation) {
+  function spawnOne(task, existingId, continuation, batch) {
     const publicFields = new Set(['role','provider','model','effort','title','prompt'])
     if (!task || typeof task !== 'object' || Array.isArray(task) || Object.keys(task).some(key => !publicFields.has(key))) {
       throw new Error('子任务参数无效；仅支持 role、provider、model、effort、title 和 prompt。')
     }
-    const roles = roster()
+    const roles = batch?.roles || roster()
     const role = task.role && roles.find(r => r.id === task.role)
     const providerId = task.provider || role?.provider
     if (!providerId) {
@@ -245,10 +250,16 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     const invocationId = randomUUID()
     const roleId = role?.id || continuation?.roleId || null
     let memoryInstructions
-    if (roleId && db.prepare('SELECT 1 FROM agentRole WHERE id=?').get(roleId)) {
-      // Missing or unavailable memory storage must not block ordinary dispatch.
-      try { memoryInstructions = memories?.readRoleHandbook(roleId, projectId) || '' } catch { memoryInstructions = '' }
+    if (roleId && (role || db.prepare('SELECT 1 FROM agentRole WHERE id=?').get(roleId))) {
+      if (batch?.handbooks.has(roleId)) {
+        memoryInstructions = batch.handbooks.get(roleId)
+      } else {
+        // Missing or unavailable memory storage must not block ordinary dispatch.
+        try { memoryInstructions = memories?.readRoleHandbook(roleId, projectId) || '' } catch { memoryInstructions = '' }
+        batch?.handbooks.set(roleId, memoryInstructions)
+      }
     }
+    const codingInstructions = roleId === 'coding' ? codingSubagentInstructions : ''
     const emitInvocation = turn.agentContext?.onAgentEvent || turn.onEvent
     const boundModel=role?.model && p.models?.some(item=>item.id===role.model) ? role.model : ''
     const resolvedModel = task.model ? resolveModel(p, providerId, task.model) : ''
@@ -295,6 +306,13 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     const parentItem = turn.background.items.get('agent:' + agentId)
     if (!parentItem) { controller.abort(); outputs.delete(invocationId); active.delete(agentId); controllers.delete(agentId); unregister(); throw new Error('父轮次已结束。') }
     parentItem.stop = () => controller.abort()
+    const syncProgress = () => {
+      if (closed || persistenceFailed || controller.signal.aborted) return
+      if (active.get(agentId)?.invocationId !== invocationId) return
+      if (pendingSteps.size) flushAllSteps()
+      if (deltas.get(agentId)?.invocationId === invocationId) flushDelta(agentId)
+    }
+    parentItem.syncProgress = syncProgress
     const instructions = liveInstructions(parentItem, controller.signal, message => {
       if (message.status === 'running') {
         flushAllSteps()
@@ -370,6 +388,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     const child = { provider:driverOf(providerId), instanceId:providerId, project:turn.project, projectId, cwd,
       threadId:undefined, turnId:turn.turnId, text:task.prompt, model, effort, sessionId:continuation?.sessionId,
       ...(!continuation?.sessionId && continuation?.handoff && { handoff:continuation.handoff }), signal:controller.signal,
+      ...(!continuation?.sessionId && codingInstructions && { workbenchInstructions:codingInstructions }),
       ...(memoryInstructions && { memoryInstructions, ...(continuation?.sessionId && { injectMemory:true }) }),
       background:undefined, subagent:true, canApprove:()=>false, approve:undefined, ask:undefined,
       onSteerReady: instructions.ready,
@@ -383,6 +402,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       } },
     }
     const finishCleanup = () => {
+      if (parentItem.syncProgress === syncProgress) delete parentItem.syncProgress
       for (const entry of pendingSteps.values()) clearTimeout(entry.timer)
       pendingSteps.clear()
       active.delete(agentId); controllers.delete(agentId)
@@ -391,7 +411,8 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     }
     const childPromise = execute(child).then(async result => {
       if (continuation?.sessionId && !sessionAccepted && !controller.signal.aborted && result?.status === 'failed' && !outputSeen.has(invocationId)) {
-        return execute({ ...child, sessionId:undefined, text:task.prompt, handoff:continuation?.handoff || '' })
+        return execute({ ...child, sessionId:undefined, text:task.prompt, handoff:continuation?.handoff || '',
+          ...(codingInstructions && { workbenchInstructions:codingInstructions }) })
       }
       return result
     }).finally(instructions.close).then(result => {
@@ -536,8 +557,9 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       if (Array.isArray(payload.tasks)) {
         if (Object.keys(payload).some(key => key !== 'tasks')) throw new Error('批量 spawn 仅支持 tasks 字段。')
         if (!payload.tasks.length || payload.tasks.length > limits.maxConcurrent) throw new Error(`批量任务数量无效（需为 1–${limits.maxConcurrent} 项）。`)
-        const results = payload.tasks.map(task => { try { return spawnOne(task) }
-          catch (error) { return { error:clean(error.message), roles:roster().map(x=>x.id), providers:availableProviderIds() } } })
+        const batch = { roles: roster(), handbooks: new Map() }
+        const results = payload.tasks.map(task => { try { return spawnOne(task, undefined, undefined, batch) }
+          catch (error) { return { error:clean(error.message), roles:batch.roles.map(x=>x.id), providers:availableProviderIds() } } })
         return { results }
       }
       return spawnOne(payload)

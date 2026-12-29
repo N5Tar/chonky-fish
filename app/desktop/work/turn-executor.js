@@ -17,7 +17,8 @@ import { shellInstructions } from './tool-socket.js'
 // A CLI inherits the project's cwd and the thread's tool environment at spawn.
 // Keep at most one idle process per conversation, never lend it to a different
 // thread or checkout. Active turns are owned and cancelled by the timeline.
-export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile, cuaFile) {
+export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile, cuaFile, options = {}) {
+  const executorOptions = options
   const idle = new Map(), stopping = new Set()
   let closed = false
 
@@ -140,7 +141,8 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       }
       if (!options.subagent && options.background && process.env.CHONKYFISH_WORK_WAIT) {
         const { waitBridge } = await import('./wait-bridge.js')
-        wait = entry?.wait ?? await waitBridge(process.env.CHONKYFISH_WORK_WAIT).catch(() => undefined)
+        wait = entry?.wait ?? await waitBridge(process.env.CHONKYFISH_WORK_WAIT,
+          executorOptions.clock ? { clock: executorOptions.clock } : undefined).catch(() => undefined)
       }
       const agentPath = !options.wake && options.background && !options.subagent && options.agentContext && process.env.CHONKYFISH_WORK_AGENT
       const environment = { ...visual?.environment, ...browser?.environment, ...wait?.environment,
@@ -173,7 +175,14 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         entry = null
       }
       if (closed || signal.aborted) return { status: 'cancelled' }
-      if (!entry && options.wake) return { status: 'failed', error: '后台任务已结束，原执行器连接已关闭，未自动续跑。' }
+      if (!entry && options.wake) {
+        return {
+          status: 'failed',
+          error: options.monitorWake
+            ? '原执行器连接已关闭，本次后台巡检未自动续跑。'
+            : '后台任务已结束，原执行器连接已关闭，未自动续跑。',
+        }
+      }
       agent = entry?.agent
       if (!agent && agentPath) {
         agent = createAgentBridge({ ...options.agentContext, agentPath,
@@ -258,6 +267,8 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
             entry.expire?.()
           }
         }
+      } else if (options.monitorWake && result.status === 'failed' && result.protocolTurnEnded && !disconnected(entry)) {
+        reusable = !!threadId && !!transport.session
       }
       return result
     } catch {

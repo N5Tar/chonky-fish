@@ -19,6 +19,7 @@ export async function handleScheduleRequest({ service, method }) {
           title: item.title,
           prompt: item.prompt,
           recurrence: item.recurrence,
+          misfirePolicy: item.misfirePolicy,
           at: item.at,
           timezone: item.timezone,
           daysOfWeek: Array.isArray(item.daysOfWeek) ? item.daysOfWeek : null,

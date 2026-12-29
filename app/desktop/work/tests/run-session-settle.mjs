@@ -264,7 +264,7 @@ test('DB schema 49→50 迁移：纯增表、无数据修改、审计在 settled
   })
   const migrated = openDatabase(f.directory)
   try {
-    assert.equal(DESKTOP.work.schema, 51)
+    assert.equal(DESKTOP.work.schema, 52)
     assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
     const tables = new Set(migrated.db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r => r.name))
     assert.ok(tables.has('sessionSettleExecution'))

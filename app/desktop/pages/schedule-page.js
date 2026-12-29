@@ -7,7 +7,7 @@ import { SCHEDULE_LIST_CLIENT_JS, renderPageShell, safeJsonScript } from './page
 export function schedulePageHtml({ notice, hostContext }) {
   const headControlsHtml = `<button type="button" class="btn btn-ghost" id="schedule-refresh">刷新</button>`
   const bodyHtml = `
-  <div class="info-banner" role="note">只读查看内部日程 · 改日程请跟鱼鱼说，让它用 fish_schedule 调整。</div>
+  <div class="info-banner" role="note">这里只读显示月月的提醒。请从左侧窄栏进入「定时任务」管理。</div>
   <section class="card section-main" aria-label="内部日程列表">
     <div class="card-head">
       <h2>日程列表</h2>

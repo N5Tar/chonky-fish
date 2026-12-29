@@ -1,3 +1,4 @@
+import { DESKTOP } from '../../../core/contracts/spec.js'
 import { desktopPlugins } from '../../desktop/modules/index.js'
 import { activationRequirements, planPlugins } from '../../desktop/plugin-host.js'
 import { windowsWorkPlugins } from '../../desktop/work/manifest.js'
@@ -7,6 +8,7 @@ import { windowsWorkPlugins } from '../../desktop/work/manifest.js'
 const work = new Map(windowsWorkPlugins.map(entry => [entry.id, entry]))
 const supported = new Set([
   ...work.keys(),
+  DESKTOP.scheduledTasks.pluginId,
   'desktop.plugins', 'desktop.appearance', 'desktop.home', 'desktop.preferences', 'desktop.config',
   'desktop.hello', 'desktop.migration', 'connections.models', 'connections.mcp', 'connections.cua',
   'companion.state', 'companion.wallet', 'companion.persona', 'companion.codex', 'companion.chat',

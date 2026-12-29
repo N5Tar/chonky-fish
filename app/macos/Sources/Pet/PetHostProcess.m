@@ -44,6 +44,34 @@ static BOOL IsPluginEnabledInCatalog(NSDictionary *catalog, NSString *identifier
     return NO;
 }
 
+static NSDictionary *CatalogPluginEntry(NSDictionary *catalog, NSString *identifier) {
+    for (id item in catalog[@"plugins"]) {
+        if ([item isKindOfClass:NSDictionary.class] && [item[@"id"] isEqual:identifier]) {
+            return item;
+        }
+    }
+    return nil;
+}
+
+static BOOL ValidScheduledTaskId(id value) {
+    if (![value isKindOfClass:NSString.class] || ![value length] || [value length] > CHONKYFISH_SCHEDULED_TASKS_MAX_REQUEST_ID) return NO;
+    static NSCharacterSet *invalid;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        invalid = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"].invertedSet;
+    });
+    return [value rangeOfCharacterFromSet:invalid].location == NSNotFound;
+}
+
+static NSDictionary *ScheduledTaskFailure(id requestId, NSString *code, NSString *message) {
+    return @{
+        @"requestId": [requestId isKindOfClass:NSString.class] ? requestId : NSNull.null,
+        @"ok": @NO,
+        @"error": @{ @"code": code, @"message": message },
+    };
+}
+
 static NSDictionary *HandoffFailure(NSString *requestId, NSString *code, NSString *message) {
     return @{
         @"type": @"work.handoff.result",
@@ -138,8 +166,10 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     NSString *_currentLocale;
     NSString *_availabilityID;
     void (^_whenAvailable)(void);
+    void (^_scheduledWorkHandler)(NSDictionary *request, void (^reply)(NSDictionary *result));
     void (^_workHandoffHandler)(NSDictionary *request, void (^reply)(NSDictionary *result));
     void (^_workReportReadHandler)(NSDictionary *request, void (^reply)(NSDictionary *result));
+    NSMutableDictionary<NSString *, void (^)(NSDictionary *)> *_scheduledTaskReplies;
 }
 
 + (NSString *)productRoot {
@@ -165,6 +195,7 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
         _lifecycleQueue = dispatch_queue_create("local.chonkyfish.pet.host-process", DISPATCH_QUEUE_SERIAL);
         _stateLock = [NSObject new];
         _stdoutBuffer = [NSMutableData data];
+        _scheduledTaskReplies = [NSMutableDictionary dictionary];
         _currentLocale = @"zh-CN";
     }
     return self;
@@ -230,6 +261,35 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                         show();
                     });
                 }
+            } else if ([line hasPrefix:@"SCHEDULED_WORK="]) {
+                if (nl.location > CHONKYFISH_SCHEDULED_TASKS_MAX_BYTES + @"SCHEDULED_WORK=".length) continue;
+                NSDictionary *request = ReadObject(line, @"SCHEDULED_WORK=");
+                NSString *identifier = request[@"requestId"];
+                if (!ValidHandoffId(identifier) || request.count != 4 || ![request[@"type"] isEqual:@"scheduledWork"] ||
+                    ![request[@"args"] isKindOfClass:NSDictionary.class] || ![CHONKYFISH_SCHEDULED_WORK_OPS containsObject:request[@"op"]]) continue;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    void (^handler)(NSDictionary *, void (^)(NSDictionary *));
+                    @synchronized (self->_stateLock) {
+                        if (self->_task != task || self->_shuttingDown) return;
+                        BOOL allowed = [self isScheduledTasksAuthorizedLocked] &&
+                            [self->_active containsObject:@CHONKYFISH_PLUGIN_WORK] &&
+                            IsPluginEnabledInCatalog(self->_catalog, @CHONKYFISH_PLUGIN_WORK);
+                        if ([request[@"op"] isEqual:@"delegate"]) allowed = allowed &&
+                            [self->_active containsObject:@CHONKYFISH_PLUGIN_WORK_HANDOFF] &&
+                            IsPluginEnabledInCatalog(self->_catalog, @CHONKYFISH_PLUGIN_WORK_HANDOFF);
+                        handler = allowed ? self->_scheduledWorkHandler : nil;
+                        if (!handler) {
+                            SendCommand(task, @{@"type":@"scheduledWorkResult", @"requestId":identifier, @"ok":@NO, @"code":@"DISABLED"});
+                            return;
+                        }
+                    }
+                    handler(request, ^(NSDictionary *result) {
+                        @synchronized (self->_stateLock) {
+                            if (self->_task == task && !self->_shuttingDown && [result[@"type"] isEqual:@"scheduledWorkResult"] &&
+                                [result[@"requestId"] isEqual:identifier]) SendCommand(task, result);
+                        }
+                    });
+                });
             } else if ([line hasPrefix:@"WORK_HANDOFF="]) {
                 NSUInteger payloadBytes = nl.location - @"WORK_HANDOFF=".length;
                 NSDictionary *request = payloadBytes <= CHONKYFISH_WORK_HANDOFF_MAX_FRAME_BYTES
@@ -310,6 +370,15 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                         });
                     });
                 }
+            } else if ([line hasPrefix:@CHONKYFISH_SCHEDULED_TASKS_REPLY "="]) {
+                NSDictionary *result = ReadObject(line, @CHONKYFISH_SCHEDULED_TASKS_REPLY "=");
+                NSString *requestId = [result[@"requestId"] isKindOfClass:NSString.class] ? result[@"requestId"] : nil;
+                void (^reply)(NSDictionary *) = requestId ? _scheduledTaskReplies[requestId] : nil;
+                if (!reply) continue;
+                [_scheduledTaskReplies removeObjectForKey:requestId];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    reply(result);
+                });
             } else if ([line hasPrefix:@"PLUGIN_RESULT="] && _changePending) {
                 _changePending = NO;
                 NSDictionary *result = ReadObject(line, @"PLUGIN_RESULT=");
@@ -374,8 +443,17 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
                     host->_catalog = nil;
                     host->_availabilityID = nil;
                     host->_whenAvailable = nil;
+                    host->_scheduledWorkHandler = nil;
                     host->_workHandoffHandler = nil;
                     host->_workReportReadHandler = nil;
+                    NSArray *pendingReplies = host->_scheduledTaskReplies.allValues;
+                    [host->_scheduledTaskReplies removeAllObjects];
+                    if (pendingReplies.count) {
+                        NSDictionary *cancelled = ScheduledTaskFailure(nil, @"CANCELLED", @"宿主连接已断开。");
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            for (void (^pending)(NSDictionary *) in pendingReplies) pending(cancelled);
+                        });
+                    }
                     [PetPowerGuard.shared releaseAssertion];
                     [host post:ChonkyFishHostStoppedNotification task:nil info:@{@"pending":@(host->_changePending)}];
                     host->_changePending = NO;
@@ -482,6 +560,13 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     });
 }
 
+- (void)setScheduledWorkHandler:(nullable void (^)(NSDictionary *request, void (^reply)(NSDictionary *result)))handler {
+    @synchronized (_stateLock) {
+        _scheduledWorkHandler = [handler copy];
+        if (handler && [self isScheduledTasksAuthorizedLocked]) SendCommand(_task, @{@"type":@"scheduledWorkReady"});
+    }
+}
+
 - (void)setWorkHandoffHandler:(nullable void (^)(NSDictionary *request, void (^reply)(NSDictionary *result)))handler {
     @synchronized (_stateLock) {
         _workHandoffHandler = [handler copy];
@@ -557,6 +642,125 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     }
 }
 
+- (BOOL)isScheduledTasksAuthorizedLocked {
+    if (_shuttingDown || !_task.running || !_port) return NO;
+    if (![_active containsObject:@CHONKYFISH_PLUGIN_SCHEDULED_TASKS] ||
+        ![_active containsObject:@"companion.schedule"]) return NO;
+    NSDictionary *manager = CatalogPluginEntry(_catalog, @CHONKYFISH_PLUGIN_SCHEDULED_TASKS);
+    NSDictionary *schedule = CatalogPluginEntry(_catalog, @"companion.schedule");
+    NSArray *perms = [manager[@"permissions"] isKindOfClass:NSArray.class] ? manager[@"permissions"] : nil;
+    return manager[@"enabled"] == (__bridge id)kCFBooleanTrue &&
+        [manager[@"status"] isEqual:@"active"] &&
+        [perms containsObject:@"schedule.manage"] &&
+        schedule[@"enabled"] == (__bridge id)kCFBooleanTrue &&
+        [schedule[@"status"] isEqual:@"active"];
+}
+
+- (BOOL)isScheduledTasksAuthorized {
+    @synchronized (_stateLock) {
+        return [self isScheduledTasksAuthorizedLocked];
+    }
+}
+
+- (void)requestScheduledTask:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply {
+    if (!reply) return;
+    void (^fail)(id, NSString *, NSString *) = ^(id requestId, NSString *code, NSString *message) {
+        NSDictionary *payload = ScheduledTaskFailure(requestId, code, message);
+        dispatch_async(dispatch_get_main_queue(), ^{ reply(payload); });
+    };
+    if (![request isKindOfClass:NSDictionary.class]) {
+        fail(nil, @"VALIDATION", @"定时任务请求格式无效。");
+        return;
+    }
+    id rawId = request[@"requestId"];
+    if (!ValidScheduledTaskId(rawId)) {
+        fail(nil, @"VALIDATION", @"请求编号无效。");
+        return;
+    }
+    NSString *requestId = (NSString *)rawId;
+    if (request.count != 4) {
+        fail(requestId, @"VALIDATION", @"定时任务请求字段不完整。");
+        return;
+    }
+    NSSet *allowedKeys = [NSSet setWithArray:@[@"type", @"requestId", @"revision", @"input"]];
+    for (id key in request) {
+        if (![allowedKeys containsObject:key]) {
+            fail(requestId, @"VALIDATION", @"定时任务请求包含未允许字段。");
+            return;
+        }
+    }
+    if (![request[@"type"] isEqual:@CHONKYFISH_SCHEDULED_TASKS_COMMAND]) {
+        fail(requestId, @"VALIDATION", @"不支持的控制命令。");
+        return;
+    }
+    id revision = request[@"revision"];
+    id input = request[@"input"];
+    if (![revision isKindOfClass:NSString.class] || ![revision length] || ![input isKindOfClass:NSDictionary.class]) {
+        fail(requestId, @"VALIDATION", @"定时任务参数无效。");
+        return;
+    }
+    id action = input[@"action"];
+    if (![action isKindOfClass:NSString.class] || ![CHONKYFISH_SCHEDULED_TASKS_ACTIONS containsObject:action]) {
+        fail(requestId, @"VALIDATION", @"不支持的定时任务操作。");
+        return;
+    }
+    NSDictionary *frame = @{
+        @"type": @CHONKYFISH_SCHEDULED_TASKS_COMMAND,
+        @"requestId": requestId,
+        @"revision": revision,
+        @"input": input,
+    };
+    if (![NSJSONSerialization isValidJSONObject:frame]) {
+        fail(requestId, @"VALIDATION", @"定时任务请求无法序列化。");
+        return;
+    }
+    NSData *encoded = [NSJSONSerialization dataWithJSONObject:frame options:0 error:NULL];
+    if (!encoded || encoded.length > CHONKYFISH_SCHEDULED_TASKS_MAX_BYTES) {
+        fail(requestId, @"VALIDATION", @"定时任务请求超过大小限制。");
+        return;
+    }
+    if ([encoded rangeOfData:[NSData dataWithBytes:"\n" length:1] options:0 range:NSMakeRange(0, encoded.length)].location != NSNotFound ||
+        [encoded rangeOfData:[NSData dataWithBytes:"\r" length:1] options:0 range:NSMakeRange(0, encoded.length)].location != NSNotFound) {
+        fail(requestId, @"VALIDATION", @"定时任务请求包含非法换行。");
+        return;
+    }
+    @synchronized (_stateLock) {
+        if (![self isScheduledTasksAuthorizedLocked]) {
+            fail(requestId, @"DISABLED", @"定时任务管理未授权或已停用。");
+            return;
+        }
+        if (![_catalog[@"revision"] isEqual:revision]) {
+            fail(requestId, @"VERSION_CONFLICT", @"插件状态已变更，请刷新页面。");
+            return;
+        }
+        if (_scheduledTaskReplies[requestId]) {
+            fail(requestId, @"VALIDATION", @"重复的请求编号。");
+            return;
+        }
+        _scheduledTaskReplies[requestId] = [reply copy];
+        if (!SendCommand(_task, frame)) {
+            [_scheduledTaskReplies removeObjectForKey:requestId];
+            fail(requestId, @"DISABLED", @"桌面宿主管道不可用。");
+        }
+    }
+}
+
+- (void)cancelAllScheduledTaskRequests {
+    NSArray *pendingReplies = nil;
+    @synchronized (_stateLock) {
+        if (_scheduledTaskReplies.count) {
+            pendingReplies = _scheduledTaskReplies.allValues;
+            [_scheduledTaskReplies removeAllObjects];
+        }
+    }
+    if (pendingReplies.count) {
+        NSDictionary *cancelled = ScheduledTaskFailure(nil, @"CANCELLED", @"页面已切换或连接中断，请求已取消。");
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (void (^pending)(NSDictionary *) in pendingReplies) pending(cancelled);
+        });
+    }
+}
+
 - (void)syncPreventIdleSleepPreference:(BOOL)enabled {
     if (![self isPluginActive:@CHONKYFISH_PLUGIN_PREFERENCES]) return;
     NSInteger port = [self currentPort];
@@ -578,8 +782,11 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
         _shuttingDown = YES;
         _availabilityID = nil;
         _whenAvailable = nil;
+        _scheduledWorkHandler = nil;
         _workHandoffHandler = nil;
         _workReportReadHandler = nil;
+        NSArray *pendingReplies = _scheduledTaskReplies.allValues;
+        [_scheduledTaskReplies removeAllObjects];
         _port = 0;
         task = _task;
         ended = _ended;
@@ -587,6 +794,12 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
             SendCommand(task, @{@"type":@"shutdown"});
             NSPipe *input = task.standardInput;
             [input.fileHandleForWriting closeAndReturnError:NULL];
+        }
+        if (pendingReplies.count) {
+            NSDictionary *cancelled = ScheduledTaskFailure(nil, @"CANCELLED", @"桌面宿主正在关闭。");
+            dispatch_async(dispatch_get_main_queue(), ^{
+                for (void (^pending)(NSDictionary *) in pendingReplies) pending(cancelled);
+            });
         }
     }
     [PetPowerGuard.shared releaseAssertion];

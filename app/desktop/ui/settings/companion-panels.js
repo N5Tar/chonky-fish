@@ -36,13 +36,6 @@ function errorText(result, fallback) {
   return fallback
 }
 
-function formatTime(value) {
-  if (!value) return '—'
-  const date = new Date(value)
-  if (!Number.isFinite(date.getTime())) return String(value)
-  return date.toLocaleString()
-}
-
 function formatBytes(bytes = 0) {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
@@ -711,86 +704,6 @@ export function mountCompanionVoice(pane, api) {
     refresh.textContent = t('companion.settings.refresh')
   })
   return { load, stopPreview: () => stopPreview('', { rerender: false }) }
-}
-
-const WEEK_DAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六']
-const REC_LABELS = { once: '单次', daily: '每天', weekly: '每周' }
-
-export function mountCompanionSchedule(pane, api) {
-  const group = el('div', 'prefs-group')
-  const head = el('div', 'cp-head')
-  const heading = el('h2', '', t('companion.settings.tabSchedule'))
-  const refresh = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.refresh'))
-  refresh.type = 'button'
-  head.append(heading, refresh)
-  const errBox = el('p', 'cp-error')
-  errBox.hidden = true
-  errBox.setAttribute('role', 'alert')
-  const listWrap = el('div')
-  group.append(head, errBox, listWrap)
-  pane.replaceChildren(group)
-
-  async function load() {
-    errBox.hidden = true
-    try {
-      const res = await api.http('scheduleRead')
-      if (!res?.ok || res.data?.ok !== true) {
-        errBox.textContent = errorText(res, '日程暂不可用')
-        errBox.hidden = false
-        listWrap.replaceChildren()
-        return
-      }
-      const items = Array.isArray(res.data.items) ? res.data.items : []
-      const tzDefault = res.data.timezoneDefault || 'Asia/Shanghai'
-      if (!items.length) {
-        const empty = el('div', 'cp-empty')
-        empty.append(el('strong', '', '还没有日程'), el('span', '', '可以跟鱼鱼说想让它什么时候提醒你。'))
-        listWrap.replaceChildren(empty)
-        return
-      }
-      const ul = el('ul', 'cp-schedule-list')
-      for (const item of items) {
-        const li = el('li', 'cp-schedule-item')
-        const top = el('div', 'cp-schedule-top')
-        const enabled = item.enabled === true
-        top.append(
-          el('strong', '', item.title || item.id || ''),
-          el('span', 'cf-pill ' + (enabled ? 'is-ok' : ''), enabled ? '开启' : '关闭'),
-        )
-        const meta = el('div', 'cp-schedule-meta')
-        const rec = REC_LABELS[item.recurrence] || item.recurrence || '—'
-        const at = item.recurrence === 'once' ? formatTime(item.at) : (item.at || '—')
-        const days = item.recurrence === 'weekly' && Array.isArray(item.daysOfWeek)
-          ? item.daysOfWeek.map(d => WEEK_DAYS[d] || `周${d}`).join('、') : '—'
-        for (const [label, value] of [
-          ['重复方式与时间', `${rec} · ${at}（${item.timezone || tzDefault}）`],
-          ['星期', days],
-          ['下次触发', formatTime(item.nextFireAt)],
-          ['上次触发', formatTime(item.lastFiredAt)],
-        ]) {
-          const cell = el('div')
-          cell.append(el('span', '', label), el('strong', '', value))
-          meta.append(cell)
-        }
-        li.append(top, meta)
-        if (item.prompt) li.append(el('div', 'cp-schedule-prompt', `提示词：${item.prompt}`))
-        ul.append(li)
-      }
-      listWrap.replaceChildren(ul)
-    } catch {
-      errBox.textContent = '无法连接日程接口。'
-      errBox.hidden = false
-      listWrap.replaceChildren()
-    }
-  }
-
-  refresh.addEventListener('click', load)
-  onLocaleChange(() => {
-    heading.textContent = t('companion.settings.tabSchedule')
-    refresh.textContent = t('companion.settings.refresh')
-  })
-
-  return { load }
 }
 
 const WARNING_TEXT = {

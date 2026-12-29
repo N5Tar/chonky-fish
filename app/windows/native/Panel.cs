@@ -21,6 +21,7 @@ internal sealed class Panel : Window
     private readonly Companion host;
     private readonly Action work;
     private readonly Action<string?>? openSettings;
+    private readonly Func<string, string, string, Task<(bool Ok, string? Reason)>>? openWorkRun;
     private readonly Appearance? appearance;
     private readonly Welcome? welcome;
     private readonly CompanionVoice companionVoice;
@@ -28,6 +29,8 @@ internal sealed class Panel : Window
     private bool pending;
     private bool exiting;
     private bool trusted;
+    private long scheduledTasksGeneration;
+    private readonly Dictionary<string, long> pendingScheduledTasks = new();
     private bool companionLoaded;
     private bool workspaceLoaded;
     private bool showingWorkspace;
@@ -44,11 +47,12 @@ internal sealed class Panel : Window
         if (source == "work" && view.CoreWebView2 != null && !string.IsNullOrEmpty(Browser.Source)) Browser.Reload();
     }
 
-    public Panel(Companion host, Action work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false, Action<string?>? openSettings = null)
+    public Panel(Companion host, Action work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false, Action<string?>? openSettings = null, Func<string, string, string, Task<(bool Ok, string? Reason)>>? openWorkRun = null)
     {
         this.host = host;
         this.work = work;
         this.openSettings = openSettings;
+        this.openWorkRun = openWorkRun;
         this.appearance = appearance;
         this.welcome = welcome;
         this.smoke = smoke;
@@ -73,7 +77,15 @@ internal sealed class Panel : Window
         view.IsVisibleChanged += (_, _) => { if (!view.IsVisible) companionVoice.Stop(); };
         Content = pages;
         Closing += (_, e) => { if (!exiting) { e.Cancel = true; Hide(); } };
-        Closed += (_, _) => { companionVoice.Dispose(); host.PluginResult -= PluginResult; view.Dispose(); };
+        Closed += (_, _) =>
+        {
+            CancelPendingScheduledTasks(false);
+            companionVoice.Dispose();
+            host.PluginResult -= PluginResult;
+            host.ScheduledTasksResult -= OnScheduledTasksResult;
+            host.Disconnected -= OnHostDisconnected;
+            view.Dispose();
+        };
     }
 
     public async Task Initialize(string dataDirectory, bool verifyPages, bool deferInitialNavigate = false)
@@ -99,6 +111,7 @@ internal sealed class Panel : Window
             if (!e.Cancel)
             {
                 trusted = false;
+                CancelPendingScheduledTasks(false);
                 companionVoice.Stop();
             }
         };
@@ -132,6 +145,8 @@ internal sealed class Panel : Window
         if (welcome != null) await welcome.Attach(view, allowedPages, "companion");
         Browser.WebMessageReceived += OnMessage;
         host.PluginResult += PluginResult;
+        host.ScheduledTasksResult += OnScheduledTasksResult;
+        host.Disconnected += OnHostDisconnected;
         if (verifyPages) await VerifyPages();
         else if (!deferInitialNavigate) Browser.Navigate(host.Pages[DefaultView]);
     }
@@ -195,6 +210,12 @@ internal sealed class Panel : Window
         Open();
     }
 
+    public void AttachWorkspaceHidden(Workspace page)
+    {
+        if (exiting) return;
+        EnsureWorkspaceAttached(page);
+    }
+
     public void ShowSettingsOverlay(Workspace page, string? section = null)
     {
         if (exiting || showingWorkspace) return;
@@ -233,6 +254,12 @@ internal sealed class Panel : Window
         string source = view.CoreWebView2?.Source ?? "";
         string? target = host.Pages.ContainsKey("chat") && !Is("chat", source) ? "chat" : null;
         Open(target, true);
+    }
+
+    public void ShowScheduledTasks()
+    {
+        welcome?.RecordSurface("companion");
+        Open(host.Config.ScheduledTasks.View, true);
     }
 
     public void Open(string? target = null, bool companion = false)
@@ -322,8 +349,204 @@ internal sealed class Panel : Window
     public void Shutdown()
     {
         exiting = true;
+        CancelPendingScheduledTasks(false);
         companionVoice.Dispose();
         Close();
+    }
+
+    private void OnHostDisconnected() => CancelPendingScheduledTasks(false);
+
+    private void CancelPendingScheduledTasks(bool notifyPage)
+    {
+        scheduledTasksGeneration += 1;
+        var ids = pendingScheduledTasks.Keys.ToArray();
+        pendingScheduledTasks.Clear();
+        if (!notifyPage || exiting || !trusted || view.CoreWebView2 == null) return;
+        foreach (var id in ids) PostScheduledTaskError(id, "CANCELLED", "页面已切换或连接中断，请求已取消。");
+    }
+
+    private bool ValidScheduledTaskId(string? value) =>
+        !string.IsNullOrEmpty(value) && value.Length <= host.Config.ScheduledTasks.RequestIdChars &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or ':' or '-');
+
+    private void PostScheduledTaskError(string? requestId, string code, string message)
+    {
+        if (exiting || view.CoreWebView2 == null) return;
+        var payload = JsonSerializer.Serialize(new
+        {
+            type = host.Config.ScheduledTasks.Reply,
+            requestId,
+            ok = false,
+            error = new { code, message },
+        });
+        Browser.PostWebMessageAsJson(payload);
+    }
+
+    private void HandleScheduledTaskMessage(string rawJson, JsonElement value)
+    {
+        var policy = host.Config.ScheduledTasks;
+        string? requestId = value.TryGetProperty("requestId", out var idEl) && idEl.ValueKind == JsonValueKind.String
+            ? idEl.GetString()
+            : null;
+        if (!ValidScheduledTaskId(requestId))
+        {
+            PostScheduledTaskError(null, "VALIDATION", "请求编号无效。");
+            return;
+        }
+        if (rawJson.Contains('\n') || rawJson.Contains('\r') || Encoding.UTF8.GetByteCount(rawJson) > policy.RequestBytes)
+        {
+            PostScheduledTaskError(requestId, "VALIDATION", "定时任务请求超过大小限制或包含非法换行。");
+            return;
+        }
+        var allowedKeys = new HashSet<string>(StringComparer.Ordinal) { "type", "requestId", "revision", "input" };
+        if (value.EnumerateObject().Count() != 4 || value.EnumerateObject().Any(prop => !allowedKeys.Contains(prop.Name)))
+        {
+            PostScheduledTaskError(requestId, "VALIDATION", "定时任务请求字段无效。");
+            return;
+        }
+        if (!host.IsScheduledTasksAuthorized())
+        {
+            PostScheduledTaskError(requestId, "DISABLED", "定时任务管理未授权或已停用。");
+            return;
+        }
+        if (!value.TryGetProperty("revision", out var revEl) || revEl.ValueKind != JsonValueKind.String ||
+            !revEl.ValueEquals(host.Catalog.Revision))
+        {
+            PostScheduledTaskError(requestId, "VERSION_CONFLICT", "插件状态已变更，请刷新页面。");
+            return;
+        }
+        if (!value.TryGetProperty("input", out var inputEl) || inputEl.ValueKind != JsonValueKind.Object ||
+            !inputEl.TryGetProperty("action", out var actionEl) || actionEl.ValueKind != JsonValueKind.String ||
+            !policy.Actions.Contains(actionEl.GetString()))
+        {
+            PostScheduledTaskError(requestId, "VALIDATION", "不支持的定时任务操作。");
+            return;
+        }
+        if (pendingScheduledTasks.ContainsKey(requestId!))
+        {
+            PostScheduledTaskError(requestId, "VALIDATION", "重复的请求编号。");
+            return;
+        }
+        var frame = new
+        {
+            type = policy.Command,
+            requestId = requestId!,
+            revision = revEl.GetString()!,
+            input = inputEl.Clone(),
+        };
+        pendingScheduledTasks[requestId!] = scheduledTasksGeneration;
+        if (!host.Send(frame))
+        {
+            pendingScheduledTasks.Remove(requestId!);
+            PostScheduledTaskError(requestId, "DISABLED", "桌面宿主管道不可用。");
+        }
+    }
+
+    private void HandleOpenWorkRunMessage(string rawJson, JsonElement value)
+    {
+        var policy = host.Config.ScheduledTasks;
+        string? requestId = value.TryGetProperty("requestId", out var idEl) && idEl.ValueKind == JsonValueKind.String
+            ? idEl.GetString()
+            : null;
+        if (!ValidScheduledTaskId(requestId))
+        {
+            PostScheduledTaskError(null, "VALIDATION", "请求编号无效。");
+            return;
+        }
+        if (rawJson.Contains('\n') || rawJson.Contains('\r') || Encoding.UTF8.GetByteCount(rawJson) > policy.RequestBytes)
+        {
+            PostScheduledTaskError(requestId, "VALIDATION", "工作会话跳转请求无效。");
+            return;
+        }
+        var allowedKeys = new HashSet<string>(StringComparer.Ordinal) { "type", "requestId", "revision", "projectId", "threadId", "turnId" };
+        if (value.EnumerateObject().Count() != 6 || value.EnumerateObject().Any(prop => !allowedKeys.Contains(prop.Name)))
+        {
+            PostScheduledTaskError(requestId, "VALIDATION", "工作会话跳转字段无效。");
+            return;
+        }
+        if (!host.IsScheduledTasksAuthorized())
+        {
+            PostScheduledTaskError(requestId, "DISABLED", "定时任务管理未授权或已停用。");
+            return;
+        }
+        if (!value.TryGetProperty("revision", out var revEl) || revEl.ValueKind != JsonValueKind.String ||
+            !revEl.ValueEquals(host.Catalog.Revision))
+        {
+            PostScheduledTaskError(requestId, "VERSION_CONFLICT", "插件状态已变更，请刷新页面。");
+            return;
+        }
+        if (!host.Has("work") || openWorkRun == null)
+        {
+            PostScheduledTaskError(requestId, "DISABLED", "工作台插件未启用。");
+            return;
+        }
+        string? projectId = value.TryGetProperty("projectId", out var pEl) && pEl.ValueKind == JsonValueKind.String ? pEl.GetString() : null;
+        string? threadId = value.TryGetProperty("threadId", out var tEl) && tEl.ValueKind == JsonValueKind.String ? tEl.GetString() : null;
+        string? turnId = value.TryGetProperty("turnId", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() : null;
+        if (!ValidScheduledTaskId(projectId) || !ValidScheduledTaskId(threadId) || !ValidScheduledTaskId(turnId))
+        {
+            PostScheduledTaskError(requestId, "VALIDATION", "工作会话标识无效。");
+            return;
+        }
+        if (pendingScheduledTasks.ContainsKey(requestId!))
+        {
+            PostScheduledTaskError(requestId, "VALIDATION", "重复的请求编号。");
+            return;
+        }
+        var gen = scheduledTasksGeneration;
+        pendingScheduledTasks[requestId!] = gen;
+        _ = Dispatcher.InvokeAsync(async () =>
+        {
+            try
+            {
+                var (ok, reason) = await openWorkRun(projectId!, threadId!, turnId!);
+                if (!pendingScheduledTasks.TryGetValue(requestId!, out var activeGen) || activeGen != gen) return;
+                pendingScheduledTasks.Remove(requestId!);
+                if (exiting || !trusted || view.CoreWebView2 == null) return;
+                if (!ok)
+                {
+                    var payload = JsonSerializer.Serialize(new
+                    {
+                        type = policy.Reply,
+                        requestId,
+                        ok = false,
+                        reason = reason ?? "work_thread_missing",
+                        error = new { code = reason == "work_unavailable" ? "WORK_UNAVAILABLE" : "NOT_FOUND", message = "原工作会话不可用。" },
+                    });
+                    Browser.PostWebMessageAsJson(payload);
+                    return;
+                }
+                var done = JsonSerializer.Serialize(new { type = policy.Reply, requestId, ok = true });
+                Browser.PostWebMessageAsJson(done);
+            }
+            catch (Exception)
+            {
+                if (!pendingScheduledTasks.TryGetValue(requestId!, out var activeGen) || activeGen != gen) return;
+                pendingScheduledTasks.Remove(requestId!);
+                PostScheduledTaskError(requestId, "WORK_UNAVAILABLE", "工作台暂不可用。");
+            }
+        });
+    }
+
+    private void OnScheduledTasksResult(string rawJson)
+    {
+        if (exiting || !trusted || view.CoreWebView2 == null) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("requestId", out var idEl) || idEl.ValueKind != JsonValueKind.String) return;
+            var requestId = idEl.GetString();
+            if (requestId == null || !pendingScheduledTasks.TryGetValue(requestId, out var gen)) return;
+            pendingScheduledTasks.Remove(requestId);
+            if (gen != scheduledTasksGeneration || !Is(host.Config.ScheduledTasks.View, Browser.Source)) return;
+            var node = System.Text.Json.Nodes.JsonNode.Parse(rawJson)?.AsObject();
+            if (node == null) return;
+            node["type"] = host.Config.ScheduledTasks.Reply;
+            Browser.PostWebMessageAsJson(node.ToJsonString());
+        }
+        catch (JsonException) { }
     }
 
     private bool Is(string viewId, string uri) => host.Pages.GetValueOrDefault(viewId) == uri;
@@ -359,6 +582,18 @@ internal sealed class Panel : Window
             if (type.ValueEquals("work.open") && value.EnumerateObject().Count() == 1 && host.Has("work"))
             {
                 Dispatcher.InvokeAsync(work);
+                return;
+            }
+            if (type.ValueEquals(host.Config.ScheduledTasks.Command))
+            {
+                if (!Is(host.Config.ScheduledTasks.View, e.Source)) return;
+                HandleScheduledTaskMessage(json, value);
+                return;
+            }
+            if (type.ValueEquals("scheduledTasks.openWorkRun"))
+            {
+                if (!Is(host.Config.ScheduledTasks.View, e.Source)) return;
+                HandleOpenWorkRunMessage(json, value);
                 return;
             }
             if (pending || !Is("plugins", e.Source) || !type.ValueEquals("plugins.set") ||
@@ -406,6 +641,9 @@ internal sealed class Panel : Window
             if (plugin.Id == "work.browser.automation")
                 lines.Add(L("执行器可读取和截图当前工作会话的内嵌网页、执行网页脚本、填写和提交表单。网页内容可能发送给模型，网页操作可能更改线上数据。登录时请先接管。",
                     "Executors can inspect, screenshot, run scripts, and submit forms in the active conversation's embedded browser. Take over manually for logins."));
+            if (plugin.Permissions.Contains("schedule.manage"))
+                lines.Add(L("默认启用，依赖「日程」，可随时停用。不开放 HTTP 写接口或通用命令透传。主人可在「定时任务」页主框架通过专用原生桥接管理月月定时任务。",
+                    "Enabled by default, depends on Schedule, and can be disabled anytime. No HTTP write endpoints or generic command passthrough. Companion scheduled tasks are managed through the trusted main-frame native bridge."));
         }
         else
         {

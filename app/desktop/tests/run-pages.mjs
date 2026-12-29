@@ -59,7 +59,7 @@ function createFakeElement(id = '') {
   }
 }
 
-await test('三张桌面独立页返回 200、包含标题、顶栏导航且脚本语法合法', async () => {
+await test('桌面独立页返回 200、包含标题、顶栏导航且脚本语法合法', async () => {
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-pages-'))
   const server = await startPageServer({
     homeRoot: home,
@@ -68,12 +68,17 @@ await test('三张桌面独立页返回 200、包含标题、顶栏导航且脚�
   try {
     const base = `http://127.0.0.1:${server.port}`
 
+    // 下列页面标记使用中文，隔离测试不能依赖运行机器的系统语言。
+    assert.equal((await fetch(base + DESKTOP.routes.locale, {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ locale: 'zh-CN' }),
+    })).status, 200)
     const pages = [
       {
         path: DESKTOP.routes.schedulePage,
         navId: 'schedule',
         title: '鱼鱼的日程',
-        markers: ['改日程请跟鱼鱼说，让它用 fish_schedule 调整', ROUTES.schedule],
+        markers: ['这里只读显示月月的提醒', ROUTES.schedule],
       },
       {
         path: DESKTOP.routes.skillsPage,
@@ -88,7 +93,7 @@ await test('三张桌面独立页返回 200、包含标题、顶栏导航且脚�
         markers: [
           '通用开关', '主动搭话', '日记', '技能', '感知', '记忆',
           '锁屏保持运行（不休眠）', 'desktop-sleep-switch', DESKTOP.routes.preferences,
-          '语音设置', '鱼鱼的日程', '资料导入 / 导出',
+          '语音设置', '资料导入 / 导出',
           ROUTES.config, ROUTES.voiceSettings, ROUTES.voiceCapabilities,
           ROUTES.migrationExport, ROUTES.migrationImportInspect,
           ROUTES.migrationImportCommit, ROUTES.migrationImportCancel, ROUTES.migrationStatus,
@@ -114,10 +119,14 @@ await test('三张桌面独立页返回 200、包含标题、顶栏导航且脚�
       assert.equal(html.includes('href="/page"'), true, `${spec.path} back home`)
       assert.equal(html.includes('全权限'), true, `${spec.path} full access notice`)
       if (spec.navId === 'preferences') {
+        assert.doesNotMatch(html, /tab-btn-schedule|settings-schedule|loadSettingsSchedule/)
+        assert.ok(!html.includes(ROUTES.schedule))
+      }
+      if (spec.navId === 'preferences' || spec.navId === 'schedule') {
         assert.equal(
           html.includes(`class="desktop-nav-pill is-active" href="${spec.path}"`),
           false,
-          `${spec.path} should not duplicate settings nav pill`,
+          `${spec.path} should not duplicate ${spec.navId} nav pill`,
         )
       } else {
         assert.equal(
@@ -145,7 +154,7 @@ await test('三张桌面独立页返回 200、包含标题、顶栏导航且脚�
   }
 })
 
-await test('日程页在有日程数据时能拉取并渲染每条日程的全部字段', async () => {
+await test('停用管理后保留窄栏和月月只读降级，旧日程页仍能渲染提醒', async () => {
   const home = mkdtempSync(join(tmpdir(), 'chonkyfish-pages-schedule-'))
   const server = await startPageServer({
     homeRoot: home,
@@ -164,10 +173,22 @@ await test('日程页在有日程数据时能拉取并渲染每条日程的全�
     })
     assert.match(createdText, /已创建日程「喝水提醒」/)
 
+    server.setEnabled({ id: DESKTOP.scheduledTasks.pluginId, enabled: false, revision: server.catalog.revision })
+    const homeHtml = await (await fetch(base + DESKTOP.routes.page)).text()
+    assert.equal(homeHtml.split('data-rail-nav="scheduled-tasks"').length - 1, 1)
+    assert.ok(!homeHtml.includes(`href="${DESKTOP.routes.schedulePage}"`))
+    assert.ok(!homeHtml.includes(ROUTES.schedule))
+    const fallback = await (await fetch(base + DESKTOP.routes.scheduledTasksPage)).text()
+    assert.match(fallback, /"manageActive":false/)
+    assert.match(fallback, /"scheduleActive":true/)
+    assert.ok(fallback.includes(ROUTES.schedule))
+    assert.ok(!fallback.includes(server.catalog.revision))
+    assert.equal((await fetch(base + ROUTES.schedule, { method: 'POST' })).status, 405)
     const apiRes = await fetch(`${base}${ROUTES.schedule}`)
     assert.equal(apiRes.status, 200)
     const apiBody = await apiRes.json()
     assert.equal(apiBody.ok, true)
+    assert.ok(!Object.hasOwn(apiBody, 'runs'))
     assert.equal(apiBody.items.length, 1)
     assert.equal(apiBody.items[0].title, '喝水提醒')
     assert.deepEqual(apiBody.items[0].daysOfWeek, [1, 3, 5])

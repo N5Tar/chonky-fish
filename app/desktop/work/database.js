@@ -572,6 +572,10 @@ export function openDatabase(directory, { configurationOnly = false } = {}) {
           AND provider NOT LIKE 'api.%';
       `)
     }
+    // 收尾后即使手动恢复，也必须由主人重新选择定时任务目标。
+    if (version < 52 && !db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'scheduleGeneration')) {
+      db.exec('ALTER TABLE thread ADD COLUMN scheduleGeneration INTEGER NOT NULL DEFAULT 0')
+    }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // A companion configuration write shares SQLite transactions only. Never
     // acquire the scheduler lock, recover live turns or initialize a workspace.

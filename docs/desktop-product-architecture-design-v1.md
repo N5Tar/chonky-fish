@@ -19,6 +19,7 @@
 | --- | --- | --- |
 | [整体产品架构与文档入口](desktop-product-architecture-design-v1.md)（本文） | 产品定位、信息与权限边界、身份与规范分层、记忆/技能隔离 | 方向确认，细项待定 |
 | [统一导航与设置](desktop-navigation-settings-design-v1.md) | 导航结构、单一全局设置、入口三分法与主要入口归属草案 | 目标确认，映射待定 |
+| [桌面端定时任务](desktop-scheduled-tasks-design-v1.md) | 主人统一管理，月月与工作台独立执行，单向代建与执行记录 | 已接通，双端实机待验收 |
 | [全局陪伴与自由活动](desktop-companion-presence-design-v1.md) | 自由活动形态、交互与隐私边界、状态关系、远期场景联动预留 | 形态确认，交互建议 |
 | [统一模型设置与会话选模](desktop-model-providers-design-v1.md) | `全局设置 → 模型 → 连接/用途`、权限隔离、迁移与验收 | 原型完成，待实施 |
 
@@ -83,7 +84,7 @@ flowchart LR
 
 | 编号 | 待决事项 | 对应文档 |
 | --- | --- | --- |
-| O-1 | 顶层四入口与「工作台作为默认首页」是否拍板 | [统一导航与设置 §6](desktop-navigation-settings-design-v1.md#6-未定事项) |
+| O-1 | 是否将工作台设为默认首页 | [统一导航与设置 §6](desktop-navigation-settings-design-v1.md#6-未定事项) |
 | O-2 | 可选昵称字段命名、编辑位置及语音称呼接入时机 | 本文 §3.1 / [统一导航与设置 §6](desktop-navigation-settings-design-v1.md#6-未定事项) |
 | O-3 | 记忆与技能统一入口采用独立视图还是设置内分域 | [统一导航与设置 §6](desktop-navigation-settings-design-v1.md#6-未定事项) |
 | O-4 | 桌面与工作台如何交接同一形象，以及是否另增状态来源 | [全局陪伴与自由活动 §4](desktop-companion-presence-design-v1.md#4-工作状态与-abs--日程的关系建议及未定) |

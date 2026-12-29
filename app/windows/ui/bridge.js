@@ -1,5 +1,6 @@
 import { createInspectorAdapter, showInspectorMenu } from './inspector-adapter.js'
 import { installWindowsSettings } from './settings-adapter.js'
+import { normalizeThreadMenuRequest } from '../../desktop/ui/work/algorithms/worktree-session.js'
 
 // The document is served from an isolated WebView2 profile. No work ports are
 // registered in the companion window, a preview frame or a browser tab.
@@ -38,7 +39,10 @@ const ports = { ...window.webkit?.messageHandlers, work: { postMessage } }
 window.webkit = { messageHandlers: ports }
 Object.assign(ports, createInspectorAdapter({ request, getState: () => latest, grants, webview }))
 ports.workThreadMenu = {
-  postMessage: ({ x, y }) => showInspectorMenu({ items: ['rename'], disabled: [], x, y }, { rename: '重命名' }),
+  postMessage: body => {
+    const { items, disabled, labels } = normalizeThreadMenuRequest(body, document.documentElement.lang === 'en')
+    return showInspectorMenu({ items, disabled, x: body?.x, y: body?.y }, labels)
+  },
 }
 function nativePort(type) {
   return { async postMessage(input) {
@@ -109,6 +113,27 @@ webview.addEventListener('message', async ({ data }) => {
   if (data.type === 'browserChanged') {
     const { type, ...change } = data
     window.workBrowserChanged?.(change)
+    return
+  }
+  if (data.type === 'openScheduledWorkRun') {
+    let result = { ok: false, reason: 'work_unavailable' }
+    try {
+      if (typeof window.openScheduledWorkRun === 'function') {
+        result = (await window.openScheduledWorkRun({
+          projectId: data.projectId,
+          threadId: data.threadId,
+          turnId: data.turnId,
+        })) || { ok: false, reason: 'work_unavailable' }
+      }
+    } catch {
+      result = { ok: false, reason: 'work_unavailable' }
+    }
+    webview.postMessage({
+      type: 'scheduledWorkRunOpened',
+      requestId: data.requestId,
+      ok: Boolean(result?.ok),
+      reason: result?.reason || null,
+    })
     return
   }
   if (data.type === 'disconnected') {

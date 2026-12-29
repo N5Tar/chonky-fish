@@ -162,7 +162,7 @@ static BOOL ValidStorageInput(NSDictionary *input) {
 
 static BOOL ValidWorkMessage(NSDictionary *body) {
     NSString *type = body[@"type"];
-    if ([type isEqual:@"openCompanion"] && body.count == 1) return YES;
+    if (([type isEqual:@"openCompanion"] || [type isEqual:@"openScheduledTasks"]) && body.count == 1) return YES;
     if (!ValidIdentifier(body[@"requestId"])) return NO;
     if ([type isEqual:@"issues"]) return ValidIssueMessage(body);
     if ([type isEqual:@"memories"]) return body.count == 3 && [body[@"input"] isKindOfClass:NSDictionary.class] &&
@@ -171,7 +171,7 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
         ValidAgentRolesInput(body[@"input"]);
     if ([type isEqual:@"storage"]) return body.count == 3 && [body[@"input"] isKindOfClass:NSDictionary.class] &&
         ValidStorageInput(body[@"input"]);
-    if (body.count == 2) return [@[@"snapshot", @"callMonitor", @"loadModels", @"refreshModels", @"chooseProject", @"openScratch", @"openCompanion", @"listWorktrees"] containsObject:type];
+    if (body.count == 2) return [@[@"snapshot", @"callMonitor", @"loadModels", @"refreshModels", @"chooseProject", @"openScratch", @"openCompanion", @"openScheduledTasks", @"listWorktrees"] containsObject:type];
     if ([type isEqual:@"pinProject"]) return body.count == 4 && ValidWorkUUID(body[@"projectId"]) && ValidWorkFlag(body[@"pinned"]);
     if ([type isEqual:@"cleanWorktrees"]) {
         NSArray *ids = body[@"worktreeIds"];
@@ -323,6 +323,8 @@ static BOOL ConfirmWorktreeCleanup(NSArray<NSString *> *paths) {
 @property(nonatomic) BOOL settingsOverlay;
 @property(nonatomic) BOOL pickingMigration;
 @property(nonatomic, copy) NSString *pendingOverlaySection;
+@property(nonatomic, copy) NSDictionary *pendingScheduledJump;
+@property(nonatomic, copy) void (^pendingScheduledJumpReply)(NSDictionary *);
 @property(nonatomic, copy) NSNumber *revision;
 @property(nonatomic, copy) NSArray<NSDictionary *> *projects;
 @property(nonatomic, copy) NSArray<NSDictionary *> *threads;
@@ -603,6 +605,52 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         }];
 }
 
+- (void)openScheduledRunProject:(NSString *)projectId thread:(NSString *)threadId turn:(NSString *)turnId reply:(void (^)(NSDictionary *))reply {
+    if (!reply) return;
+    if (!WorkEnabled() || _quitting || _disconnected || !_web) {
+        reply(@{ @"ok": @NO, @"reason": @"work_unavailable", @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台暂不可用。" } });
+        return;
+    }
+    if (_pendingScheduledJumpReply) {
+        void (^prev)(NSDictionary *) = _pendingScheduledJumpReply;
+        _pendingScheduledJumpReply = nil;
+        _pendingScheduledJump = nil;
+        prev(@{ @"ok": @NO, @"error": @{ @"code": @"CANCELLED", @"message": @"已被新的跳转请求取代。" } });
+    }
+    if (_web.loading || _initialLoad || ![_web.URL isEqual:_document]) {
+        _pendingScheduledJump = @{ @"projectId": projectId, @"threadId": threadId, @"turnId": turnId };
+        _pendingScheduledJumpReply = [reply copy];
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [_web callAsyncJavaScript:@"return await globalThis.openScheduledWorkRun?.({projectId, threadId, turnId})"
+        arguments:@{ @"projectId": projectId, @"threadId": threadId, @"turnId": turnId }
+        inFrame:nil inContentWorld:WKContentWorld.pageWorld
+        completionHandler:^(id result, NSError *error) {
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf || strongSelf != CurrentWork || strongSelf.quitting || strongSelf.disconnected || !WorkEnabled()) {
+                reply(@{ @"ok": @NO, @"reason": @"work_unavailable", @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台暂不可用。" } });
+                return;
+            }
+            if (error || ![result isKindOfClass:NSDictionary.class]) {
+                reply(@{ @"ok": @NO, @"reason": @"work_unavailable", @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台暂不可用。" } });
+                return;
+            }
+            if ([result[@"ok"] isEqual:@YES]) {
+                [strongSelf show];
+                reply(@{ @"ok": @YES });
+            } else {
+                NSString *reason = [result[@"reason"] isKindOfClass:NSString.class] ? result[@"reason"] : @"work_thread_missing";
+                NSString *code = [reason isEqual:@"work_unavailable"] ? @"WORK_UNAVAILABLE" : @"NOT_FOUND";
+                reply(@{
+                    @"ok": @NO,
+                    @"reason": reason,
+                    @"error": @{ @"code": code, @"message": @"原工作会话不可用。" },
+                });
+            }
+        }];
+}
+
 - (void)closeSettingsOverlay {
     BOOL hadOverlay = _settingsOverlay || (_web.superview != nil && _window.contentView != _web);
     _settingsOverlay = NO;
@@ -634,6 +682,12 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     for (NSString *name in @[@"workMcp", @"workCua", @"workCompanionSettings", @"workCodexAppIcon", @"workTerminal", @"workTabMenu", @"workThreadMenu", @"workFiles", @"workBrowser", @"workAutomation", @"workQuickDecision", @"workAttachments", @"workDictation", @"workDetails"])
         [_web.configuration.userContentController removeScriptMessageHandlerForName:name];
     [PanelAppearance setOverlayWebView:nil];
+    if (_pendingScheduledJumpReply) {
+        void (^pendingJump)(NSDictionary *) = _pendingScheduledJumpReply;
+        _pendingScheduledJumpReply = nil;
+        _pendingScheduledJump = nil;
+        pendingJump(@{ @"ok": @NO, @"reason": @"work_unavailable", @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台已关闭。" } });
+    }
     if (_web.superview && _window.contentView != _web) [_web removeFromSuperview];
     for (void (^pendingReply)(id, NSString *) in _quickReplies.allValues) pendingReply(nil, @"工作台已关闭。");
     [_quickReplies removeAllObjects];
@@ -656,6 +710,12 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     // and the live CLI may still be running.
     for (void (^pendingReply)(id, NSString *) in _quickReplies.allValues) pendingReply(nil, @"工作台已重新加载。");
     [_quickReplies removeAllObjects];
+    if (_pendingScheduledJumpReply) {
+        void (^pendingJump)(NSDictionary *) = _pendingScheduledJumpReply;
+        _pendingScheduledJumpReply = nil;
+        _pendingScheduledJump = nil;
+        pendingJump(@{ @"ok": @NO, @"reason": @"work_unavailable", @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台已重新加载。" } });
+    }
     [_terminals reset]; // Terminal canvases belonged to the terminated document.
     [_browser beginReload];
     [self loadDocument];
@@ -669,6 +729,13 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
             NSString *section = _pendingOverlaySection;
             _pendingOverlaySection = nil;
             [self presentOverlayWithSection:section];
+        }
+        if (_pendingScheduledJump && _pendingScheduledJumpReply) {
+            NSDictionary *jump = _pendingScheduledJump;
+            void (^jumpReply)(NSDictionary *) = _pendingScheduledJumpReply;
+            _pendingScheduledJump = nil;
+            _pendingScheduledJumpReply = nil;
+            [self openScheduledRunProject:jump[@"projectId"] thread:jump[@"threadId"] turn:jump[@"turnId"] reply:jumpReply];
         }
     }
 }
@@ -1313,8 +1380,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     } else if ([message.name isEqual:@"workDictation"] && _dictation && (self.isForeground || ![body[@"action"] isEqual:@"start"])) {
         [_dictation handle:body web:_web reply:reply];
     } else if ([message.name isEqual:@"workThreadMenu"] && self.isForeground) {
-        WorkTabMenu *menu = [WorkTabMenu menuFor:@{@"items":@[@"rename"], @"disabled":@[]}];
-        reply([menu choose:body inView:_web], nil);
+        reply([[WorkTabMenu threadMenuFor:body] choose:body inView:_web], nil);
     } else if ([message.name isEqual:@"workTabMenu"] && self.isForeground) {
         reply([[WorkTabMenu menuFor:body] choose:body inView:_web], nil);
     } else if ([message.name isEqual:@"workTerminal"] && _terminals &&
@@ -1362,6 +1428,10 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     NSString *type = body[@"type"];
     if ([type isEqual:@"openCompanion"]) {
         if (self.isForeground && !_quitting) { [_dictation cancel]; PetOpenCompanionChat(); }
+        return;
+    }
+    if ([type isEqual:@"openScheduledTasks"]) {
+        if (self.isForeground && !_quitting) { [_dictation cancel]; PetOpenScheduledTasks(); }
         return;
     }
     BOOL scan = [type isEqual:@"listWorktrees"], clean = [type isEqual:@"cleanWorktrees"];
@@ -1576,6 +1646,24 @@ void OpenWorkWindow(void) {
     [CurrentWork show];
 }
 
+void OpenWorkScheduledRun(NSString *projectId, NSString *threadId, NSString *turnId, void (^reply)(NSDictionary *result)) {
+    if (!reply) return;
+    if (!WorkEnabled()) {
+        reply(@{ @"ok": @NO, @"reason": @"work_disabled", @"error": @{ @"code": @"DISABLED", @"message": @"工作台插件未启用。" } });
+        return;
+    }
+    if (!ValidIdentifier(projectId) || !ValidIdentifier(threadId) || !ValidIdentifier(turnId)) {
+        reply(@{ @"ok": @NO, @"reason": @"work_thread_missing", @"error": @{ @"code": @"VALIDATION", @"message": @"工作会话标识无效。" } });
+        return;
+    }
+    if (!CurrentWork) CurrentWork = [WorkWindowController new];
+    if (!CurrentWork) {
+        reply(@{ @"ok": @NO, @"reason": @"work_unavailable", @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台暂不可用。" } });
+        return;
+    }
+    [CurrentWork openScheduledRunProject:projectId thread:threadId turn:turnId reply:reply];
+}
+
 void OpenWorkSettingsOverlay(NSString *section) {
     if (!WorkEnabled()) return;
     if (!CurrentWork) CurrentWork = [WorkWindowController new];
@@ -1614,6 +1702,18 @@ void CancelWorkQuit(void) {
 
 void SetWorkNoticeHandler(void (^handler)(WorkNoticeKind)) {
     NoticeHandler = [handler copy];
+}
+
+void ForwardScheduledWork(NSDictionary *request, void (^reply)(NSDictionary *result)) {
+    WorkHostProcess *host = nil;
+    if (WorkEnabled() && PetHostProcess.shared.isScheduledTasksAuthorized && !CurrentWork.quitting && !CurrentWork.disconnected) {
+        host = CurrentWork ? CurrentWork.host : EnsureSharedWorkHost();
+    }
+    if (!host) {
+        reply(@{@"type":@"scheduledWorkResult", @"requestId":request[@"requestId"], @"ok":@NO, @"code":@"WORK_UNAVAILABLE"});
+        return;
+    }
+    [host sendScheduledWork:request reply:reply];
 }
 
 void ForwardWorkHandoff(NSDictionary *request, void (^reply)(NSDictionary *result)) {

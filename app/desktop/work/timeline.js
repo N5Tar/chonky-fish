@@ -21,17 +21,17 @@ export const titleOf = draft => Array.from(draftSummary(draft).split(/\r?\n/, 1)
 
 // Only the current, live driver can attach a callback to a persisted pending item.
 // Replies and cancellation are dispatched after COMMIT, never while rolling back.
-export function timeline({ db, transaction, available, runner, resolveApi, translate, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories, onReportEvent = () => {} }) {
+export function timeline({ db, transaction, available, runner, resolveApi, translate, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories, onReportEvent = () => {}, clock, monitorLimits, onMonitorEvent }) {
   const live = new Map()
   const turnSource = turnId => db.prepare('SELECT source FROM turn WHERE id=?').get(turnId)?.source || 'unknown'
-  const follow = followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue })
+  const follow = followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue, onQueueUnblocked: () => background.schedule() })
   const message = db.prepare('INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,?,?,?,?)')
   const saveStep = db.prepare(`INSERT INTO stepInfo(messageId,kind,summary,startedAt,exitCode,durationMs,viewedImagePath,appId)
     VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(messageId) DO UPDATE SET kind=excluded.kind,summary=excluded.summary,
     exitCode=excluded.exitCode,durationMs=excluded.durationMs,viewedImagePath=excluded.viewedImagePath,appId=excluded.appId`)
   const setStatus = db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?')
   const background = backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus,
-    onReportEvent, turnSource,
+    onReportEvent, turnSource, clock, monitorLimits, onMonitorEvent,
     onDiscard: turnId => memories?.discardTurn(turnId),
     onFinish(task) {
       memories?.onTurnSettled(task.threadId)
@@ -138,7 +138,9 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     ).get(threadId, instanceId) ?? {}
     const sessionId = storedId || null
     const changeModel = !!sessionId && model !== appliedModel
-    if (wake && (!sessionId || sessionId !== wake.sessionId)) reject('原会话已失效。')
+    if (wake && (thread.settledAt || !sessionId || sessionId !== wake.sessionId)) {
+      reject(thread.settledAt ? '会话已收尾。' : '原会话已失效。')
+    }
     // A fresh context has seen neither provider's completed turns. Keep this
     // true through failed first sends until a successful turn advances seenSeq.
     const newTree = plan.row?.mode === 'worktree' || plan.row?.cleaned
@@ -171,8 +173,15 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
         forkPoint: fork && handoff ? thread.turnId : null,
         nameThread: !thread.turnId && !thread.title && !isNativeCommand(draft), projectId: thread.projectId,
         controller: new AbortController(), questions: new Map(), source: acceptedSource }
-      if (provider !== 'api' && runner.background?.()) task.background = backgroundGroup(background.schedule)
+      if (provider !== 'api' && runner.background?.()) {
+        task.background = backgroundGroup(background.schedule, { clock })
+        background.attach(task)
+      }
       task.wake = !!wake
+      task.monitorWake = !!wake?.monitor
+      task.scheduled = inputId.startsWith(DESKTOP.scheduledTasks.workInputPrefix)
+      task.startedAtMs = (clock?.now ?? Date.now)()
+      background.noteTurnStart(threadId, task.startedAtMs)
       memories?.onTurnStart(threadId)
       live.set(turnId, task)
       task.done = new Promise(resolve => setImmediate(resolve)).then(() => execute(task))
@@ -209,6 +218,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     return { threadId, turnId, afterCommit() {
       task.questions.delete(approvalId)
       item.resolve(option.id)
+      background.schedule()
     } }
   }
 
@@ -441,13 +451,15 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
           }).catch(() => {})
         }
         const native = isNativeCommand(text)
-        if (!native && provider !== 'api') memory = memories?.beginTurn({ threadId, turnId, signal })
+        // 自动输入和回复不能作为主人发言参与共享记忆提取。
+        if (!native && !task.scheduled && !task.monitorWake && provider !== 'api') memory = memories?.beginTurn({ threadId, turnId, signal })
         const run = provider === 'api'
           ? options => runWorkApi({ ...options, resolve: resolveApi, generation: task.generation, translate })
           : options => runner.run(options)
         result = await run({
           agyPermission: task.agyPermission,
-          background: task.background, wake: task.wake, onBackgroundChange: push,
+          background: task.background, wake: task.wake, monitorWake: task.monitorWake,
+          onBackgroundChange: () => { push(); background.schedule() },
           agentContext: { db, transaction, runner, inspect, providerRoster: () => agentProviders(task.projectId),
             agentRoles, memories, roleSettingsAllowed: !task.wake && !native,
             backgroundGroups: () => [task.background, ...background.thread(threadId).map(item => item.background)].filter(Boolean),
@@ -514,12 +526,23 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
         { status: 'failed', error: error instanceof WorkError ? error.message : '无法准备工作区，未启动执行器。' }
     }
     if (fault || questions.size || !terminal.has(result?.status)) result = { status: 'unknown', error: '本轮执行中断，结果未知。' }
+    const keepBackgroundOnMonitorFailure = task.monitorWake && !signal.aborted && result.status === 'failed' &&
+      (!launched || result.protocolTurnEnded) && background.thread(threadId).length > 0
     if (result.status !== 'completed' || signal.aborted) {
       task.background?.close()
-      background.discard(threadId)
-      runner.release?.(threadId)
+      if (!keepBackgroundOnMonitorFailure) {
+        background.discard(threadId)
+        runner.release?.(threadId)
+      }
     }
     live.delete(turnId)
+    if (task.monitorWake) {
+      background.onMonitorWakeOutcome(threadId, {
+        turnId,
+        succeeded: result.status === 'completed' && !signal.aborted,
+        keepBackground: keepBackgroundOnMonitorFailure,
+      })
+    }
     abandon()
     const advance = result.status === 'completed' && !signal.aborted
     const retained = advance && background.retain(task, result)
@@ -548,8 +571,9 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
           db.prepare(`UPDATE providerSession SET seenSeq=coalesce((SELECT max(seq) FROM message WHERE turnId=?),seenSeq)
             WHERE threadId=? AND provider=?`).run(turnId, threadId, task.instanceId)
         }
+        const backgroundPending = retained || (task.monitorWake && background.snapshot(threadId).backgroundWaiting)
         db.prepare('UPDATE thread SET updatedAt=?,unread=? WHERE id=? AND turnId=?')
-          .run(now(), Number(advance && !retained), threadId, turnId)
+          .run(now(), Number(advance && !backgroundPending), threadId, turnId)
       })
       // Retaining a non-awaited command also frees the foreground for other threads.
       memories?.onTurnSettled(threadId)
@@ -561,12 +585,13 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
       return
     }
     push()
+    background.noteTurnSettled(threadId, { continued: continued.continued })
     background.schedule()
     const noticeKind = result.status === 'completed' || result.status === 'failed' ? result.status : ''
     const backgroundWaiting = background.snapshot(threadId).backgroundWaiting
     if (!continued.continued && !backgroundWaiting && noticeKind) notice(noticeKind)
     const committedSource = turnSource(turnId)
-    const reportKind = committedSource === 'companion'
+    const reportKind = !keepBackgroundOnMonitorFailure && committedSource === 'companion'
       ? deriveContinuationDisposition({
           status: result.status,
           backgroundWaiting,

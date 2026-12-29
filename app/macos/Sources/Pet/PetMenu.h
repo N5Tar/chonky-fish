@@ -8,6 +8,7 @@ void PetShowPanelPage(NSView *page, BOOL work);
 void PetOpenMenu(NSView * _Nullable view);
 
 void PetOpenPlugins(void);
+void PetOpenScheduledTasks(void);
 void PetBringCompanionForward(void);
 void PetOpenCompanionChat(void);
 void PetRestoreCompanionSettingsFocus(void);

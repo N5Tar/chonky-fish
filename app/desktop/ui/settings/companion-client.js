@@ -10,7 +10,6 @@ import mcpCss from '../mcp-panel.css'
 import {
   mountCompanionFeatures,
   mountCompanionLocaleCard,
-  mountCompanionSchedule,
   mountCompanionStorage,
   mountCompanionTransfer,
   mountCompanionVoice,
@@ -345,15 +344,6 @@ function start() {
     dialog.append(voicePane)
   }
 
-  let scheduleCtrl = null
-  if (active.schedule) {
-    const schedulePane = document.createElement('section')
-    schedulePane.dataset.panel = 'companionSchedule'
-    schedulePane.dataset.available = 'true'
-    scheduleCtrl = mountCompanionSchedule(schedulePane, api)
-    dialog.append(schedulePane)
-  }
-
   let transferCtrl = null
   if (active.migration) {
     const transferPane = document.createElement('section')
@@ -400,7 +390,6 @@ function start() {
       else if (id === 'storage') storageCtrl?.load()
       else if (id === 'companionFeatures') featuresCtrl?.load()
       else if (id === 'companionVoice') voiceCtrl?.load()
-      else if (id === 'companionSchedule') scheduleCtrl?.load()
       else if (id === 'companionTransfer') transferCtrl?.load()
     },
   })

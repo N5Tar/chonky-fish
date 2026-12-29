@@ -426,6 +426,7 @@ get('draftProject').addEventListener('change', event => {
   else workspace.action('moveSessionDraft', target)
 })
 get('companion').addEventListener('click', () => workspace.action('openCompanion'))
+get('scheduledTasks').addEventListener('click', () => workspace.action('openScheduledTasks'))
 get('earlier').addEventListener('click', () => workspace.action('history'))
 get('notice').addEventListener('change', event => workspace.action('setNotice', event.currentTarget.value))
 get('reconnect').addEventListener('click', () => workspace.action('snapshot'))
@@ -456,5 +457,25 @@ window.addEventListener('pagehide', event => {
 })
 window.receiveWork = reply => workspace.receive(reply)
 window.flushWorkDrafts = () => Promise.resolve(true)
+window.openScheduledWorkRun = async ({ projectId, threadId, turnId } = {}) => {
+  if (!projectId || !threadId) return { ok: false, reason: 'work_thread_missing' }
+  if (!workspace.view().ready) {
+    const deadline = Date.now() + 5000
+    while (!workspace.view().ready && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 40))
+    }
+    if (!workspace.view().ready) return { ok: false, reason: 'work_unavailable' }
+  }
+  const result = workspace.openScheduledRun({ projectId, threadId })
+  if (!result.ok) return result
+  beforePanel()
+  get('issuePage').hidden = true
+  issues.close?.()
+  sidebar.reveal(result.thread)
+  if (turnId && typeof timeline.revealTurn === 'function') {
+    void timeline.revealTurn(turnId)
+  }
+  return { ok: true }
+}
 get('work-surf').addEventListener('retry', workspace.retryInitialSnapshot)
 workspace.action('snapshot')

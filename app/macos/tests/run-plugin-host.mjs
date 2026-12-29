@@ -26,7 +26,8 @@ const pages = buildConfig.match(/^#define CHONKYFISH_PANEL_PAGES (.+)$/m)[1]
 assert.doesNotMatch(pages, /view=sense|companion\.events/)
 const { routes } = DESKTOP
 const expected = {
-  home: routes.page, plugins: routes.plugins, schedule: routes.schedulePage, skills: routes.skillsPage,
+  home: routes.page, plugins: routes.plugins, [DESKTOP.scheduledTasks.view]: routes.scheduledTasksPage,
+  schedule: routes.schedulePage, skills: routes.skillsPage,
   preferences: routes.settingsPage, 'ui-kit': routes.uiKitPage, models: ROUTES.modelsPage, mcp: ROUTES.mcpPage, cua: ROUTES.cuaPage,
 }
 for (const view of VIEWS) expected[view] = routes.page + '?view=' + view
@@ -52,6 +53,13 @@ try {
     '#define CHONKYFISH_WORK_HANDOFF_OPS @[' + DESKTOP.work.companion.operations.map(op => '@' + JSON.stringify(op)).join(', ') + ']',
     '#define CHONKYFISH_WORK_REPORT_MAX_EVENT_BYTES ' + DESKTOP.work.companion.maxReportEventBytes,
     '#define CHONKYFISH_WORK_REPORT_KINDS @[' + DESKTOP.work.companion.reportEventKinds.map(kind => '@' + JSON.stringify(kind)).join(', ') + ']',
+    '#define CHONKYFISH_PLUGIN_SCHEDULED_TASKS ' + JSON.stringify(DESKTOP.scheduledTasks.pluginId),
+    '#define CHONKYFISH_SCHEDULED_TASKS_COMMAND ' + JSON.stringify(DESKTOP.scheduledTasks.command),
+    '#define CHONKYFISH_SCHEDULED_TASKS_REPLY ' + JSON.stringify(DESKTOP.scheduledTasks.reply),
+    '#define CHONKYFISH_SCHEDULED_TASKS_MAX_BYTES ' + DESKTOP.scheduledTasks.requestBytes,
+    '#define CHONKYFISH_SCHEDULED_TASKS_MAX_REQUEST_ID ' + DESKTOP.scheduledTasks.requestIdChars,
+    '#define CHONKYFISH_SCHEDULED_WORK_OPS @[' + DESKTOP.scheduledTasks.workOps.map(op => '@' + JSON.stringify(op)).join(', ') + ']',
+    '#define CHONKYFISH_SCHEDULED_TASKS_ACTIONS @[' + DESKTOP.scheduledTasks.actions.map(a => '@' + JSON.stringify(a)).join(', ') + ']',
     '#define CHONKYFISH_PLUGIN_CHAT "companion.chat"',
     '#define CHONKYFISH_WORK_ATTACHMENT_DIR ' + JSON.stringify(DESKTOP.files.workAttachments),
   ].join('\n'))
@@ -63,8 +71,10 @@ if (!existsSync('attempt')) {
   process.stdout.write('PLUGINS={}\nPORT=4531\n')
   process.exit(1)
 }
-const active = ['pet.avatar', 'pet.quick-chat', 'desktop.preferences']
+const active = ['pet.avatar', 'pet.quick-chat', 'desktop.preferences', 'companion.schedule', 'desktop.scheduled-tasks']
 const plugins = ${JSON.stringify(native.map(({ id, native, version }) => ({ id, native, version })))}
+plugins.push({ id: 'companion.schedule', version: '1.0.0', enabled: true, status: 'active', permissions: ['routes', 'tools', 'chat.deliver', 'timer'] })
+plugins.push({ id: 'desktop.scheduled-tasks', version: '1.0.0', enabled: true, status: 'active', permissions: ['schedule.manage'] })
 active.push(...plugins.filter(row => row.id.startsWith('work.')).map(row => row.id))
 plugins.find(row => row.native === 'workBrowser').version = 'stale'
 plugins.find(row => row.native === 'avatar').title = '鱼鱼'
@@ -86,6 +96,10 @@ for await (const line of createInterface({ input: process.stdin })) {
     writeFileSync('drained.json', JSON.stringify(commands))
     process.exit(0)
   }
+  if (command.type === 'scheduledTasks.request') {
+    process.stdout.write('SCHEDULED_TASKS_RESULT=' + JSON.stringify({ requestId: command.requestId, ok: true, action: command.input.action, items: [] }) + '\n')
+    continue
+  }
   if (command.enabled) {
     process.stdout.write('PLUGIN_RESULT={"ok":false,"error":"数据只读"}\n')
     continue
@@ -97,6 +111,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   writeFileSync(file('main.m'), `
 #import "PetHostProcess.h"
 #import "PetPowerGuard.h"
+#import "PetBuildConfig.h"
 int main(void) {
     @autoreleasepool {
         NSString *home = NSProcessInfo.processInfo.environment[@"HOME"];
@@ -133,6 +148,24 @@ int main(void) {
         assert([result[@"ok"] isEqual:@NO]);
         assert([result[@"error"] isEqual:@"数据只读"]);
         assert([host plugin:@"pet.avatar" revision:@"b"]);
+        assert([host isScheduledTasksAuthorized]);
+        __block NSDictionary *stReply = nil;
+        [host requestScheduledTask:@{@"type":@"scheduledTasks.request", @"requestId":@"bad-rev", @"revision":@"stale", @"input":@{@"action":@"list"}} reply:^(NSDictionary *r) { stReply = r; }];
+        for (int i=0;i<100 && !stReply;i++) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        assert([stReply[@"ok"] isEqual:@NO] && [stReply[@"error"][@"code"] isEqual:@"VERSION_CONFLICT"]);
+        stReply = nil;
+        [host requestScheduledTask:@{@"type":@"scheduledTasks.request", @"requestId":@"bad-cmd", @"revision":@"b", @"input":@{@"action":@"shell"}} reply:^(NSDictionary *r) { stReply = r; }];
+        for (int i=0;i<100 && !stReply;i++) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        assert([stReply[@"ok"] isEqual:@NO] && [stReply[@"error"][@"code"] isEqual:@"VALIDATION"]);
+        stReply = nil;
+        NSString *huge = [@"" stringByPaddingToLength:CHONKYFISH_SCHEDULED_TASKS_MAX_BYTES + 100 withString:@"x" startingAtIndex:0];
+        [host requestScheduledTask:@{@"type":@"scheduledTasks.request", @"requestId":@"too-big", @"revision":@"b", @"input":@{@"action":@"create", @"prompt":huge}} reply:^(NSDictionary *r) { stReply = r; }];
+        for (int i=0;i<100 && !stReply;i++) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        assert([stReply[@"ok"] isEqual:@NO] && [stReply[@"error"][@"code"] isEqual:@"VALIDATION"]);
+        stReply = nil;
+        [host requestScheduledTask:@{@"type":@"scheduledTasks.request", @"requestId":@"ok-list", @"revision":@"b", @"input":@{@"action":@"list"}} reply:^(NSDictionary *r) { stReply = r; }];
+        for (int i=0;i<100 && !stReply;i++) [NSRunLoop.currentRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        assert([stReply[@"ok"] isEqual:@YES] && [stReply[@"requestId"] isEqual:@"ok-list"]);
         [NSNotificationCenter.defaultCenter removeObserver:token];
         [host shutdown];
         [host shutdown];
@@ -150,6 +183,7 @@ int main(void) {
   assert.deepEqual(JSON.parse(readFileSync(file('drained.json'), 'utf8')), [
     { type: 'plugins.set', id: 'pet.avatar', enabled: false, revision: 'a' },
     { type: 'plugins.set', id: 'pet.avatar', enabled: true, revision: 'b' },
+    { type: 'scheduledTasks.request', requestId: 'ok-list', revision: 'b', input: { action: 'list' } },
     { type: 'shutdown' },
   ])
   console.log('PASS macOS startup recovery, UTF-8 frames, revision checks, rejected save, restart boundary and shutdown')

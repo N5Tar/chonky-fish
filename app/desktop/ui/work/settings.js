@@ -3,7 +3,6 @@ import { mountCuaPanel } from '../cua-panel.js'
 import { createSettingsShell } from '../settings/shell.js'
 import {
   mountCompanionFeatures,
-  mountCompanionSchedule,
   mountCompanionTransfer,
   mountCompanionVoice,
   mountKeepAwakeCard,
@@ -61,7 +60,6 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   const keepAwakeHost = get('keepAwakeHost')
   const companionFeaturesPane = dialog.querySelector('[data-panel=companionFeatures]')
   const companionVoicePane = dialog.querySelector('[data-panel=companionVoice]')
-  const companionSchedulePane = dialog.querySelector('[data-panel=companionSchedule]')
   const companionTransferPane = dialog.querySelector('[data-panel=companionTransfer]')
   const companionMcpPane = dialog.querySelector('[data-panel=companionMcp]')
   const companionCuaPane = dialog.querySelector('[data-panel=companionCua]')
@@ -74,7 +72,7 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
     voiceSynthesize: input => companionBridge.postMessage({ action: 'voiceSynthesize', input }),
   } : null
   let companionMeta = null, keepAwakeCtrl = null, companionFeaturesCtrl = null
-  let companionVoiceCtrl = null, companionScheduleCtrl = null, companionTransferCtrl = null
+  let companionVoiceCtrl = null, companionTransferCtrl = null
   let companionMcpMounted = false, companionCuaMounted = false
   let shell
   const settledRetentionSettings = mountSettledRetentionSettings(get('settledRetentionGroup'), workspace, settledRetention)
@@ -111,12 +109,6 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
       companionVoicePane.dataset.available = String(Boolean(active.voice))
       if (active.voice && !companionVoiceCtrl) {
         companionVoiceCtrl = mountCompanionVoice(companionVoicePane, companionApi)
-      }
-    }
-    if (companionSchedulePane) {
-      companionSchedulePane.dataset.available = String(Boolean(active.schedule))
-      if (active.schedule && !companionScheduleCtrl) {
-        companionScheduleCtrl = mountCompanionSchedule(companionSchedulePane, companionApi)
       }
     }
     if (companionTransferPane) {
@@ -170,7 +162,6 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
       if (id === 'general') keepAwakeCtrl?.load()
       else if (id === 'companionFeatures') companionFeaturesCtrl?.load()
       else if (id === 'companionVoice') companionVoiceCtrl?.load()
-      else if (id === 'companionSchedule') companionScheduleCtrl?.load()
       else if (id === 'companionTransfer') companionTransferCtrl?.load()
       if (id === 'worktrees') scan()
     },

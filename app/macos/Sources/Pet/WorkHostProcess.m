@@ -15,6 +15,7 @@ static dispatch_group_t ClosingHosts(void) {
     dispatch_queue_t _writer;
     dispatch_semaphore_t _ended;
     NSMutableSet<NSString *> *_pending;
+    NSMutableDictionary<NSString *, void (^)(NSDictionary *)> *_scheduledPending;
     NSMutableDictionary<NSString *, NSDictionary *> *_handoffPending;
     NSMutableDictionary<NSString *, void (^)(NSDictionary *)> *_reportPending;
     void (^_reply)(NSDictionary *);
@@ -25,6 +26,7 @@ static dispatch_group_t ClosingHosts(void) {
     if (self) {
         _writer = dispatch_queue_create("local.chonkyfish.work.write", DISPATCH_QUEUE_SERIAL);
         _pending = [NSMutableSet set];
+        _scheduledPending = [NSMutableDictionary dictionary];
         _handoffPending = [NSMutableDictionary dictionary];
         _reportPending = [NSMutableDictionary dictionary];
         _reply = [reply copy];
@@ -41,6 +43,12 @@ static BOOL IsHandoffWriteOp(NSString *op) {
 }
 
 - (void)failAllHandoffs:(NSString *)reason {
+    NSDictionary *scheduled = [_scheduledPending copy];
+    [_scheduledPending removeAllObjects];
+    for (NSString *key in scheduled) {
+        void (^callback)(NSDictionary *) = scheduled[key];
+        callback(@{@"type":@"scheduledWorkResult", @"requestId":key, @"ok":@NO, @"code":@"WORK_UNAVAILABLE"});
+    }
     NSDictionary<NSString *, NSDictionary *> *pending = [_handoffPending copy];
     [_handoffPending removeAllObjects];
     for (NSString *identifier in pending) {
@@ -173,6 +181,14 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
         else if ([kind isEqual:@"failed"]) _notice(WorkNoticeFailed);
         return;
     }
+    if ([response[@"type"] isEqual:@"scheduledWorkResult"]) {
+        NSString *key = response[@"requestId"];
+        void (^callback)(NSDictionary *) = [key isKindOfClass:NSString.class] ? _scheduledPending[key] : nil;
+        if (!callback) return;
+        [_scheduledPending removeObjectForKey:key];
+        callback(response);
+        return;
+    }
     if ([response[@"type"] isEqual:@"companionHandoffResult"]) {
         NSString *identifier = response[@"requestId"];
         NSDictionary *entry = [identifier isKindOfClass:NSString.class] ? _handoffPending[identifier] : nil;
@@ -227,6 +243,10 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
         if ([host isPluginActive:plugin]) [plugins addObject:plugin];
     }
     if ([host isPluginActive:@CHONKYFISH_PLUGIN_MODELS]) [plugins addObject:@CHONKYFISH_PLUGIN_MODELS];
+    if (host.isScheduledTasksAuthorized) {
+        [plugins addObject:@CHONKYFISH_PLUGIN_SCHEDULED_TASKS];
+        [plugins addObject:@"companion.schedule"];
+    }
     environment[@"CHONKYFISH_WORK_PLUGINS"] = [plugins componentsJoinedByString:@","];
     if ([plugins containsObject:@CHONKYFISH_PLUGIN_WORK_MEMORIES]) {
         NSURL *tool = [NSBundle.mainBundle URLForAuxiliaryExecutable:@CHONKYFISH_WORK_MEMORY_TOOL];
@@ -319,6 +339,26 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
     _task = task;
     _ended = ended;
     return YES;
+}
+
+- (void)sendScheduledWork:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply {
+    NSString *key = request[@"requestId"];
+    NSMutableData *frame = [[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL] mutableCopy];
+    if (!frame || frame.length > CHONKYFISH_SCHEDULED_TASKS_MAX_BYTES ||
+        ![request[@"type"] isEqual:@"scheduledWork"] || ![CHONKYFISH_SCHEDULED_WORK_OPS containsObject:request[@"op"]] ||
+        !PetHostProcess.shared.isScheduledTasksAuthorized || _scheduledPending[key] || (!_task && ![self launch])) {
+        reply(@{@"type":@"scheduledWorkResult", @"requestId":key, @"ok":@NO, @"code":@"WORK_UNAVAILABLE"});
+        return;
+    }
+    _scheduledPending[key] = [reply copy];
+    [frame appendBytes:"\n" length:1];
+    NSTask *task = _task;
+    dispatch_async(_writer, ^{
+        NSPipe *input = task.standardInput;
+        if (![input.fileHandleForWriting writeData:frame error:NULL]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self disconnected:task]; });
+        }
+    });
 }
 
 - (void)sendCompanionHandoff:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply {

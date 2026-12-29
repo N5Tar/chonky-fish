@@ -44,11 +44,12 @@ function atShanghai(y, m, d, h, min) {
 }
 
 {
+  const now = Date.parse('2026-11-23T01:00:00Z')
   const future = parseOnceAt('2099-01-01T12:00', TZ)
-  assert.ok(Date.parse(future) > Date.now())
+  assert.ok(Date.parse(future) > now)
   const past = computeNextFireAt(
     { recurrence: 'once', at: '2020-01-01T00:00:00.000Z', timezone: TZ },
-    Date.now(),
+    now,
   )
   assert.equal(past, null)
 }

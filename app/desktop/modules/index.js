@@ -27,6 +27,8 @@ import { createEpisodeMemory } from './episode-memory.js'
 import { install as installVoice } from './voice.js'
 import { install as installTasks } from './tasks.js'
 import { schedulePlugin, skillsPlugin, migrationPlugin, perceptionPlugin } from './services.js'
+import { scheduleGrant, managerGrant } from '../scheduled-work.js'
+import { scheduledTasksPlugin } from './scheduled-tasks.js'
 import { statePlugin } from './panel-state.js'
 import { homePlugin, absPlugin, diaryPlugin, socialPlugin, connectionPlugin } from './desktop-services.js'
 
@@ -104,6 +106,7 @@ function plugin(id, title, permissions, install, options = {}) {
       const context = { resources, hostContext, logger, isActive: key => active.has(key) }
       const ports = {
         runtime, ctx, route, peer, ...context, context, track, ready, signal: host.signal, notice: runtime.notice,
+        ...(entry.id === scheduleGrant.id && { scheduledWorkBridge: host.scheduledWorkBridge }),
         ...(entry.id === 'desktop.preferences' && { desktopDir: host.desktopDir, onPreferenceChange: host.onPreferenceChange }),
         ...(['connections.models', 'companion.pi'].includes(entry.id) && { desktopDir: host.desktopDir }),
         ...(entry.id === 'companion.memory' && {
@@ -121,7 +124,13 @@ function plugin(id, title, permissions, install, options = {}) {
               enabled: () => active.has('work.memories') && active.has('companion.memory') &&
                 !host.signal.aborted && resources.getConfig().memory?.enabled === true,
             }),
-            workHandoff: ({ sessionId, epoch, messageId, signal }) => turnWorkHandoff({
+            workHandoff: ({ sessionId, epoch, messageId, ownerText, signal }) => turnWorkHandoff({
+              ownerText,
+              schedule: {
+                enabled: () => active.get(managerGrant.id)?.canDelegate() && active.get('companion.chat')?.epoch === epoch &&
+                  active.get('companion.chat')?.sessionId === sessionId,
+                create: (...args) => active.get(managerGrant.id).delegate(...args),
+              },
               bridge: host.workHandoffBridge,
               source: null,
               origin: { sessionId, epoch, messageId },
@@ -192,7 +201,8 @@ const page = key => ({ page: key, views: [key] })
 export const desktopPlugins = [
   plugin('desktop.plugins', '插件管理', ['routes', 'plugins.manage'], ({ runtime, context }) => {
     installUiAssets(runtime, context)
-  }, { ...page('plugins'), ...native('plugins'), required: true, recovery: true }),
+    installPage(runtime, context, DESKTOP.scheduledTasks.view)
+  }, { page: 'plugins', views: ['plugins', DESKTOP.scheduledTasks.view], ...native('plugins'), required: true, recovery: true }),
   plugin('desktop.appearance', '外观与皮肤', [], null, {
     ...native('appearance', ['desktop.plugins']), defaultWith: 'desktop.plugins',
     introducedAfter: DESKTOP.plugins.preAppearanceSchema,
@@ -232,8 +242,10 @@ export const desktopPlugins = [
     { requires: [...chat, 'connections.cua'], defaultEnabled: false, introducedAfter: DESKTOP.plugins.preCuaSchema }),
   plugin('companion.proactive', '主动搭话', ['routes', 'chat.deliver'], ({ runtime, context, desktopResources }) =>
     installProactive(runtime, { ...context, desktopResources }), { requires: chat }),
-  plugin('companion.schedule', '日程', ['routes', 'tools', 'chat.deliver', 'timer'], ports =>
+  plugin(scheduleGrant.id, '日程', scheduleGrant.permissions, ports =>
     schedulePlugin({ ...ports, getActiveSessionId: ports.peer('companion.proactive')?.service?.activeSessionId }), { ...page('schedule'), optional: [...chat, 'companion.proactive'] }),
+  plugin(DESKTOP.scheduledTasks.pluginId, '定时任务管理', managerGrant.permissions, scheduledTasksPlugin,
+    { requires: managerGrant.requires, defaultWith: 'companion.schedule', introducedAfter: DESKTOP.plugins.preScheduledTasksSchema }),
   plugin('companion.skills', '技能', ['tools', 'routes', 'skills.write'], skillsPlugin, page('skills')),
   plugin('companion.diary', '日记', ['tools', 'routes', 'diary.write'], diaryPlugin, { views: ['diary'], requires: ['companion.state'] }),
   plugin('companion.memory', '记忆', ['events', 'chat.read', 'memory.write'], ({ runtime, context, episodeMemory, createEpisodes }) =>

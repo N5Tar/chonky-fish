@@ -3,7 +3,7 @@
  */
 import { DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.js'
 import { hostI18n, isPluginActive } from '../nav.js'
-import { SCHEDULE_LIST_CLIENT_JS, escapeHtml, renderPageShell, safeJsonScript } from './page-shell.js'
+import { escapeHtml, renderPageShell, safeJsonScript } from './page-shell.js'
 
 export function settingsPageHtml({ notice, hostContext }) {
   const { t } = hostI18n(hostContext)
@@ -11,11 +11,9 @@ export function settingsPageHtml({ notice, hostContext }) {
   const active = id => isPluginActive(hostContext, id)
   const preferences = active('desktop.preferences')
   const voice = active('companion.voice')
-  const schedule = active('companion.schedule')
   const migration = active('desktop.migration')
   const tabs = [
     ['voice', t('companion.settings.tabVoice'), voice],
-    ['schedule', t('companion.settings.tabSchedule'), schedule],
     ['transfer', t('companion.settings.tabTransfer'), migration],
   ].filter(([, , available]) => available)
   const switches = [
@@ -329,23 +327,7 @@ ${voice ? `    <!-- Tab 1: 语音设置 -->
       </div>
     </div>` : ''}
 
-${schedule ? `    <!-- Tab 2: 鱼鱼的日程 -->
-    <div id="panel-schedule" role="tabpanel" aria-labelledby="tab-btn-schedule" hidden>
-      <div class="card-head">
-        <div>
-          <h3>只读查看内部日程</h3>
-          <p class="field-hint">到点会投递到桌面会话；改日程请跟鱼鱼说，让它用 fish_schedule 调整。</p>
-        </div>
-        <div class="head-controls">
-          <button type="button" class="btn btn-ghost btn-compact" id="settings-schedule-refresh">刷新</button>
-          <a class="btn btn-ghost btn-compact" href="${escapeHtml(DESKTOP.routes.schedulePage)}">打开独立日程页</a>
-        </div>
-      </div>
-      <div id="settings-schedule-error" class="error-banner" role="alert" hidden style="margin-bottom:12px"></div>
-      <div id="settings-schedule-list"><div class="empty-state">正在读取日程…</div></div>
-    </div>` : ''}
-
-${migration ? `    <!-- Tab 3: 资料导入 / 导出 -->
+${migration ? `    <!-- Tab 2: 资料导入 / 导出 -->
     <div id="panel-transfer" role="tabpanel" aria-labelledby="tab-btn-transfer" hidden>
       <div class="form-stack">
         <div>
@@ -437,16 +419,12 @@ ${voice ? `  var VOICE_SETTINGS_URL = ${safeJsonScript(ROUTES.voiceSettings)}
   var VOICE_CAPABILITIES_URL = ${safeJsonScript(ROUTES.voiceCapabilities)}
   var VOICE_PREVIEW_URL = ${safeJsonScript(ROUTES.voicePreview)}` : ''}
 
-${schedule ? `  var SCHEDULE_URL = ${safeJsonScript(ROUTES.schedule)}` : ''}
-
 ${migration ? `  var MIGRATION_EXPORT_URL = ${safeJsonScript(ROUTES.migrationExport)}
   var MIGRATION_INSPECT_URL = ${safeJsonScript(ROUTES.migrationImportInspect)}
   var MIGRATION_COMMIT_URL = ${safeJsonScript(ROUTES.migrationImportCommit)}
   var MIGRATION_CANCEL_URL = ${safeJsonScript(ROUTES.migrationImportCancel)}
   var MIGRATION_STATUS_URL = ${safeJsonScript(ROUTES.migrationStatus)}
   var MIGRATION_MAX_BYTES = ${safeJsonScript(LIMITS.migrationArchiveBytes)}` : ''}
-
-  ${schedule ? SCHEDULE_LIST_CLIENT_JS : ''}
 
   /* ---------------- 通用开关 ---------------- */
   var SWITCH_ITEMS = ${safeJsonScript(switches)}
@@ -766,7 +744,6 @@ ${preferences ? `  /* ---------------- 桌面端防休眠开关 ----------------
       btn.tabIndex = selected ? 0 : -1
       panel.hidden = !selected
     })
-    ${schedule ? "if (tab === 'schedule') loadSettingsSchedule(false)" : ''}
     ${migration ? "if (tab === 'transfer') loadMigrationStatus()" : ''}
   }
   tabOrder.forEach(function (name, idx) {
@@ -1131,33 +1108,6 @@ ${voice ? `  /* ---------------- 语音设置 ---------------- */
       voiceState.previewAbort = null
       btn.textContent = '生成试听'
     }
-  })` : ''}
-
-${schedule ? `  /* ---------------- 设置页内嵌日程 ---------------- */
-  async function loadSettingsSchedule(notify) {
-    var wrap = document.getElementById('settings-schedule-list')
-    var errEl = document.getElementById('settings-schedule-error')
-    errEl.hidden = true
-    try {
-      var res = await fetch(SCHEDULE_URL, { cache: 'no-store' })
-      var data = null
-      try { data = await res.json() } catch (_) { data = null }
-      if (!res.ok || !data || data.ok !== true) {
-        errEl.textContent = describeHttpError(res.status, data, '日程暂不可用')
-        errEl.hidden = false
-        wrap.innerHTML = ''
-        return
-      }
-      renderScheduleItems(wrap, Array.isArray(data.items) ? data.items : [], data.timezoneDefault || 'Asia/Shanghai')
-      if (notify) showToast('日程已刷新')
-    } catch (_) {
-      errEl.textContent = '无法连接日程接口'
-      errEl.hidden = false
-      wrap.innerHTML = ''
-    }
-  }
-  document.getElementById('settings-schedule-refresh').addEventListener('click', function () {
-    loadSettingsSchedule(true)
   })` : ''}
 
 ${migration ? `  /* ---------------- 导入导出 ---------------- */

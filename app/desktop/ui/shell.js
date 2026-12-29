@@ -44,7 +44,7 @@ export function renderDesktopToolbar({ activeId, hostContext, title = '', notice
   return `<header id="desktop-access-notice" class="cf-toolbar"><div class="cf-toolbar-left">${isViewActive(hostContext, 'home') ? `<a class="desktop-back" href="${DESKTOP.routes.page}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg><span>${t('companion.nav.homeShort')}</span></a>` : ''}${safeTitle ? `<span class="cf-toolbar-title">${safeTitle}</span>` : ''}<nav class="desktop-nav" aria-label="${t('companion.nav.quickSwitch')}">${navItems}</nav></div><div class="desktop-right">${rightExtra}<details class="desktop-notice-wrap"><summary title="${safeNotice}"><span class="desktop-notice-dot" aria-hidden="true"></span><span>${escapeHtml(hostContext?.shell?.noticeLabel || t('companion.nav.fullAccess'))}</span></summary><div class="desktop-notice-pop" role="note">${safeNotice}</div></details></div></header>`
 }
 
-export function renderDesktopSidebar({ activeId, hostContext } = {}) {
+export function renderDesktopSidebar({ activeId, hostContext, railOnly = false } = {}) {
   const { t } = hostI18n(hostContext)
   const avatar = readAvatarSrc()
   const avatarImg = avatar
@@ -52,15 +52,25 @@ export function renderDesktopSidebar({ activeId, hostContext } = {}) {
     : `<span class="cf-page-switch-fallback" aria-hidden="true">🐟</span>`
   const workLabel = escapeHtml(t('nav.work'))
   const companionLabel = escapeHtml(t('nav.companion'))
+  const tasksLabel = escapeHtml(t('nav.scheduledTasks'))
   const workEnabled = hostContext?.catalog?.active.includes(workWindow.id)
   const workBtn = workEnabled
     ? `<button type="button" class="rail-btn" data-open-work="${escapeHtml(activeId || 'home')}"${hostContext.shell?.webview2 ? ' data-webview2' : ''} title="${workLabel}" aria-label="${workLabel}" hidden>${MENU_ICONS.work}</button>`
     : ''
+  const onTasks = activeId === DESKTOP.scheduledTasks.view
   const canOpenChat = activeId !== 'chat' && isViewActive(hostContext, 'chat')
-  const companion = canOpenChat
-    ? `<a class="rail-btn is-active" aria-current="page" href="${DESKTOP.routes.page}?view=chat" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</a>`
-    : `<button type="button" class="rail-btn is-active" aria-current="page" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</button>`
-  const switcher = `<nav class="page-switch" aria-label="${escapeHtml(t('nav.switchPage'))}">${workBtn}${companion}</nav>`
+  const companionHref = canOpenChat
+    ? `${DESKTOP.routes.page}?view=chat`
+    : (isViewActive(hostContext, 'home') ? DESKTOP.routes.page : DESKTOP.routes.plugins)
+  const companion = onTasks
+    ? `<a class="rail-btn" href="${companionHref}" data-rail-nav="companion" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</a>`
+    : canOpenChat
+      ? `<a class="rail-btn is-active" aria-current="page" href="${DESKTOP.routes.page}?view=chat" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</a>`
+      : `<button type="button" class="rail-btn is-active" aria-current="page" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</button>`
+  const tasksBtn = onTasks
+    ? `<button type="button" class="rail-btn is-active" aria-current="page" data-rail-nav="scheduled-tasks" title="${tasksLabel}" aria-label="${tasksLabel}">${MENU_ICONS.scheduledTasks}</button>`
+    : `<a class="rail-btn" href="${DESKTOP.routes.scheduledTasksPage}" data-rail-nav="scheduled-tasks" title="${tasksLabel}" aria-label="${tasksLabel}">${MENU_ICONS.scheduledTasks}</a>`
+  const switcher = `<nav class="page-switch" aria-label="${escapeHtml(t('nav.switchPage'))}">${workBtn}${companion}${tasksBtn}</nav>`
   const active = id => isPluginActive(hostContext, id)
   const settingsMeta = {
     workActive: Boolean(workEnabled),
@@ -76,7 +86,6 @@ export function renderDesktopSidebar({ activeId, hostContext } = {}) {
       perception: active('companion.perception'),
       memory: active('companion.memory'),
       voice: active('companion.voice'),
-      schedule: active('companion.schedule'),
       migration: active('desktop.migration'),
       models: active('connections.models'),
       mcp: active('connections.mcp'),
@@ -84,6 +93,9 @@ export function renderDesktopSidebar({ activeId, hostContext } = {}) {
     },
   }
   const rail = `<div class="activity-rail" aria-label="${escapeHtml(t('sidebar.rail'))}">${switcher}<span class="rail-sep" aria-hidden="true"></span><div class="rail-tools"></div><div class="rail-bottom" data-cf-settings-meta="${escapeHtml(JSON.stringify(settingsMeta))}"></div></div>`
+  if (railOnly) {
+    return `<aside class="cf-sidebar is-rail-only" aria-label="${escapeHtml(t('companion.nav.desktopNav'))}">${rail}</aside>`
+  }
   return `<aside class="cf-sidebar" aria-label="${escapeHtml(t('companion.nav.desktopNav'))}">${rail}<div class="sidebar-pane">${renderSidebarGroups(activeId, hostContext)}</div></aside>`
 }
 

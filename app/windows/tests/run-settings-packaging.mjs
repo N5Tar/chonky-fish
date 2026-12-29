@@ -34,6 +34,12 @@ assert.ok(cfg.work.companionCuaRoutes?.read, 'companionCuaRoutes.read missing')
 assert.equal(cfg.work.companionMcpRoutes.read[1].includes('scope=work'), false, 'companionMcpRoutes must not carry work scope')
 assert.equal(cfg.work.companionCuaRoutes.read[1].includes('scope=work'), false, 'companionCuaRoutes must not carry work scope')
 assert.ok(cfg.work.commands.includes('setSettledRetentionDays'), 'setSettledRetentionDays command missing')
+assert.equal(cfg.pages[DESKTOP.scheduledTasks.view], DESKTOP.routes.scheduledTasksPage)
+assert.equal(cfg.scheduledTasks.pluginId, DESKTOP.scheduledTasks.pluginId)
+assert.equal(cfg.scheduledTasks.command, DESKTOP.scheduledTasks.command)
+assert.equal(cfg.scheduledTasks.reply, DESKTOP.scheduledTasks.reply)
+assert.deepEqual(cfg.scheduledTasks.actions, DESKTOP.scheduledTasks.actions)
+assert.deepEqual(cfg.scheduledTasks.workOps, DESKTOP.scheduledTasks.workOps)
 
 // 2. Exercise the packaged Node host and its actual resource filter without a Windows SDK.
 const pagesSrc = readText('app/desktop/modules/pages.js')
@@ -47,6 +53,9 @@ try {
     assert.equal(existsSync(join(res, path)), false, path)
   }
   const settingsJs = readFileSync(join(res, 'app/windows/settings.js'), 'utf8')
+  const scheduledTasksJs = readFileSync(join(res, 'app/windows/scheduled-tasks.js'), 'utf8')
+  assert.ok(scheduledTasksJs.length > 1000)
+  assert.equal(existsSync(join(res, 'app/desktop/ui/scheduled-tasks')), false, 'staged resources must exclude app/desktop/ui/scheduled-tasks')
   assert.equal(existsSync(join(res, 'app/dsh')), false)
   assert.equal(existsSync(join(res, 'app/desktop/ui/companion')), false)
   const voiceJs = readFileSync(join(res, 'app/windows/voice.js'), 'utf8')
@@ -79,7 +88,10 @@ try {
     await models().select({ provider: provider.id, model: 'manual', generation: provider.generation })
     assert.equal(models().lock('pi').provider.model, 'manual')
     assert.throws(() => windowsHostOptions({}), /Windows/)
-    const shell = { settingsBundle: () => readFileSync(new URL('./app/windows/settings.js', import.meta.url), 'utf8') }
+    const shell = {
+      settingsBundle: () => readFileSync(new URL('./app/windows/settings.js', import.meta.url), 'utf8'),
+      scheduledTasksBundle: () => readFileSync(new URL('./app/windows/scheduled-tasks.js', import.meta.url), 'utf8'),
+    }
     const routes = new Map()
     const runtime = {
       routes: {
@@ -119,7 +131,26 @@ try {
     assert.equal(fallbackRes.status, 500)
     assert.match(fallbackRes.body, /SETTINGS_BUNDLE_UNAVAILABLE/)
     fallback.close()
+    const { installPage } = await import('./app/desktop/modules/pages.js')
+    const stPage = installPage(runtime, { hostContext: { shell, catalog: { active: ['desktop.plugins', 'companion.schedule'], plugins: [] } } }, DESKTOP.scheduledTasks.view)
+    const stHtml = await call(routes.get(DESKTOP.routes.scheduledTasksPage), 'GET')
+    assert.equal(stHtml.status, 200)
+    assert.match(stHtml.body, /id="scheduled-tasks-root"/)
+    const stBundle = await call(routes.get(DESKTOP.routes.uiScheduledTasksJs), 'GET')
+    assert.equal(stBundle.status, 200)
+    assert.match(stBundle.body, /desktopScheduledTasks|scheduledTasks/)
+    assert.equal((await call(routes.get(DESKTOP.routes.scheduledTasksPage), 'POST')).status, 405)
+    stPage.close()
     const catalog = { plugins: windowsPlugins, active: windowsPlugins.map(p => p.id) }
+    const stEntry = windowsPlugins.find(p => p.id === DESKTOP.scheduledTasks.pluginId)
+    assert.ok(stEntry, 'windowsPlugins missing scheduled tasks plugin')
+    assert.equal(stEntry.defaultEnabled, true)
+    assert.equal(stEntry.defaultWith, 'companion.schedule')
+    assert.equal(stEntry.introducedAfter, DESKTOP.plugins.preScheduledTasksSchema)
+    assert.deepEqual(stEntry.requires, ['companion.schedule'])
+    for (const id of ['work.notice', 'connections.cua', 'work.cua', 'companion.codex']) {
+      assert.equal(windowsPlugins.find(p => p.id === id)?.defaultEnabled, false, id + ' must stay default-off')
+    }
     installViewRouter({
       registry: { routes: runtime.routes, track() {} },
       resources: { clientState: () => ({ paths: {} }) },
@@ -155,6 +186,7 @@ try {
   assert.ok(workHtml.includes('voiceSynthesize'), 'Windows work UI missing voiceSynthesize')
   assert.ok(workHtml.includes('data-panel="companionVoice"') || workHtml.includes('companionVoice'), 'Windows work UI missing companionVoice panel')
   assert.ok(workHtml.includes('data-settings-overlay'), 'Windows work UI missing settings overlay CSS')
+  assert.ok(workHtml.includes('openScheduledWorkRun'), 'Windows work UI missing openScheduledWorkRun')
   console.log('PASS staged Windows host serves desktop sections and settings with prebuilt voice and work assets')
 } finally {
   rmSync(stage, { recursive: true, force: true })
@@ -197,6 +229,21 @@ assert.equal((panelCs.match(/page\.PageReady \+=/g) || []).length, 1, 'Panel.cs 
 assert.match(panelCs, /if \(!workspaceLoaded\)\s*\{\s*page\.Visibility = Visibility\.Hidden;/, 'Panel.cs must keep cold overlay hidden until loaded')
 assert.match(panelCs, /await page\.SetOverlayMode\(true, section\);[\s\S]{0,200}page\.Visibility = Visibility\.Visible;/, 'Panel.cs must apply overlay mode before revealing page')
 assert.match(panelCs, /!workspace\.IsOverlayMode/, 'Panel.CloseSettingsOverlay must not close a normal Workbench modal')
+assert.match(companionCs, /IsScheduledTasksAuthorized\(\)/, 'Companion.cs must gate scheduled tasks authorization')
+assert.match(companionCs, /Config\.ScheduledTasks\.Reply/, 'Companion.cs must route scheduled tasks reply')
+assert.match(panelCs, /Is\(host\.Config\.ScheduledTasks\.View, e\.Source\)/, 'Panel.cs must restrict scheduledTasks.request to trusted page')
+assert.match(panelCs, /CancelPendingScheduledTasks\(/, 'Panel.cs must cancel pending requests on navigation/close')
+assert.match(panelCs, /ShowScheduledTasks\(\)/, 'Panel.cs must expose ShowScheduledTasks')
+assert.match(panelCs, /scheduledTasks\.openWorkRun/, 'Panel.cs must handle scheduledTasks.openWorkRun')
+assert.match(panelCs, /HandleOpenWorkRunMessage[\s\S]{0,1200}value\.EnumerateObject\(\)\.Count\(\) != 6/, 'Panel.cs must validate 6 exact fields for openWorkRun')
+assert.match(panelCs, /HandleOpenWorkRunMessage[\s\S]{0,1200}IsScheduledTasksAuthorized\(\)/, 'Panel.cs must gate openWorkRun authorization')
+assert.match(workspaceCs, /if \(type == "openScheduledTasks"\)/, 'Workspace.cs must forward openScheduledTasks')
+assert.match(workspaceCs, /OpenScheduledWorkRunAsync\(/, 'Workspace.cs must expose OpenScheduledWorkRunAsync')
+assert.match(workspaceCs, /scheduledWorkRunOpened/, 'Workspace.cs must receive scheduledWorkRunOpened')
+assert.match(programCs, /ShowScheduledTasks\(\)/, 'Program.cs must wire Workspace -> Panel.ShowScheduledTasks')
+assert.match(programCs, /OpenScheduledWorkRunAsync[\s\S]{0,160}if \(result\.Ok && !exiting\) panel!\.ShowWorkspace/, 'Program.cs must only show workspace when jump succeeds')
+const winBridgeJs = readText('app/windows/ui/bridge.js')
+assert.match(winBridgeJs, /data\.type === 'openScheduledWorkRun'[\s\S]{0,600}scheduledWorkRunOpened/, 'Windows bridge.js must forward openScheduledWorkRun and reply scheduledWorkRunOpened')
 
 assert.doesNotMatch(panelsJs, /innerHTML|insertAdjacentHTML|fetch\(|localStorage/, 'companion-panels.js must stay pure DOM without direct fetch/localStorage')
 assert.match(panelsJs, /data:audio\/wav;base64,/, 'companion-panels.js voice preview must use data:audio/wav;base64, for Work CSP')

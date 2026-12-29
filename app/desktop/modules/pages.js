@@ -2,13 +2,14 @@
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { FULL_ACCESS_NOTICE } from '../pi-host.js'
 import { schedulePageHtml } from '../pages/schedule-page.js'
+import { scheduledTasksPageHtml } from '../pages/scheduled-tasks-page.js'
 import { skillsPageHtml } from '../pages/skills-page.js'
 import { settingsPageHtml } from '../pages/settings-page.js'
 import { pluginsPageHtml } from '../plugins-page.js'
 import { uiKitPageHtml } from '../ui/kit-page.js'
 import { handleDesktopUiAsset } from '../ui/assets.js'
 
-export { schedulePageHtml, skillsPageHtml, settingsPageHtml, uiKitPageHtml }
+export { schedulePageHtml, scheduledTasksPageHtml, skillsPageHtml, settingsPageHtml, uiKitPageHtml }
 
 function registerHtmlRoute(runtime, path, renderHtml) {
   return runtime.routes.register({
@@ -47,6 +48,7 @@ function registerUiAssetRoute(runtime, path) {
 
 const pages = new Map([
   ['schedule', [DESKTOP.routes.schedulePage, schedulePageHtml]],
+  [DESKTOP.scheduledTasks.view, [DESKTOP.routes.scheduledTasksPage, scheduledTasksPageHtml]],
   ['skills', [DESKTOP.routes.skillsPage, skillsPageHtml]],
   ['preferences', [DESKTOP.routes.settingsPage, settingsPageHtml]],
   ['ui-kit', [DESKTOP.routes.uiKitPage, uiKitPageHtml]],
@@ -59,8 +61,43 @@ export function installPage(runtime, context, view) {
   const [path, render] = registration
   const notice = runtime.notice || context?.notice || FULL_ACCESS_NOTICE
   const hostContext = context?.hostContext || {}
-  const close = registerHtmlRoute(runtime, path, () => render({ notice, hostContext, catalog: hostContext.catalog }))
-  return { close }
+  const disposers = [registerHtmlRoute(runtime, path, () => render({ notice, hostContext, catalog: hostContext.catalog }))]
+  if (view === DESKTOP.scheduledTasks.view) {
+    disposers.push(runtime.routes.register({
+      kind: 'exact',
+      path: DESKTOP.routes.uiScheduledTasksJs,
+      async handler(request, response) {
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+          response.writeHead(405, { allow: 'GET, HEAD' })
+          response.end()
+          return
+        }
+        try {
+          const bundle = hostContext?.shell?.scheduledTasksBundle
+          const code = bundle
+            ? await bundle()
+            : (await import('../ui/scheduled-tasks/build.mjs')).buildScheduledTasksBundle()
+          response.writeHead(200, {
+            'content-type': 'text/javascript; charset=utf-8',
+            'cache-control': 'no-cache',
+            'x-content-type-options': 'nosniff',
+          })
+          response.end(request.method === 'HEAD' ? undefined : code)
+        } catch {
+          response.writeHead(500, {
+            'content-type': 'application/json; charset=utf-8',
+            'cache-control': 'no-store',
+          })
+          response.end(request.method === 'HEAD' ? undefined : JSON.stringify({ ok: false, error: 'SCHEDULED_TASKS_BUNDLE_UNAVAILABLE' }))
+        }
+      },
+    }))
+  }
+  return {
+    close() {
+      while (disposers.length) disposers.pop()()
+    },
+  }
 }
 
 export function installUiAssets(runtime, context) {

@@ -40,6 +40,7 @@ body.cf-app-body {
   z-index: 60;
 }
 .cf-sidebar::-webkit-scrollbar { display: none; }
+.cf-window > .cf-sidebar.is-rail-only { width: var(--cf-rail-w); }
 
 /* Shared left narrow rail across Workbench and Companion */
 .activity-rail {

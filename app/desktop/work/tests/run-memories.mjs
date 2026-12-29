@@ -386,7 +386,7 @@ test('v48 新库无 memoryMode 列；v47 旧库移除该列、不回溯禁用期
   const freshDir = tempDirectory(t, 'cf-memory-v48-fresh-')
   const fresh = openDatabase(freshDir)
   try {
-    assert.equal(DESKTOP.work.schema, 51)
+    assert.equal(DESKTOP.work.schema, 52)
     assert.equal(fresh.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
     const cols = new Set(fresh.db.prepare('PRAGMA table_info(thread)').all().map(c => c.name))
     assert.equal(cols.has('memoryMode'), false)

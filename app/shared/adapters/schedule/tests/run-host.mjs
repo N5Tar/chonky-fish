@@ -60,7 +60,7 @@ const host = createScheduleHost({
 await host.scan()
 assert.equal(deliveries.length, 0)
 
-// 长等待时定时器按 30s 切片，且系统休眠后墙钟跳过目标时刻时醒来立刻补发（不 missSkip）
+// 长等待时按 30s 切片，休眠错过单次默认跳过。
 {
   const dueAt = new Date(nowMs + 8 * 3600 * 1000).toISOString()
   await repository.update((doc) => {
@@ -84,12 +84,14 @@ assert.equal(deliveries.length, 0)
   assert.equal(timers.length, 1)
   assert.equal(timers[0].ms, 30_000)
 
-  // 模拟电脑休眠 10 小时醒来，切片到期时核对墙钟已过点并立刻投递
+  // 模拟电脑休眠 10 小时醒来，切片到期时核对墙钟。
   nowMs += 10 * 3600 * 1000
-  timers.shift().fn()
-  await new Promise((resolve) => setTimeout(resolve, 20))
-  assert.equal(deliveries.length, 1)
-  assert.equal(deliveries[0].text, '该喝水了')
+  await timers.shift().fn()
+  assert.equal(deliveries.length, 0)
+  const skipped = await service.load()
+  assert.equal(skipped.items[0].enabled, false)
+  assert.equal(skipped.fires[0].scheduledAt, dueAt)
+  assert.equal(skipped.fires[0].outcome, 'skipped_missed')
 
   // 为后续测试用例恢复一条未来 once 日程
   await service.create({
@@ -107,7 +109,7 @@ assert.equal(deliveries.length, 0)
   })
 }
 
-// 之后再变 due，常规扫描应投递（不再 missSkip）
+// 常规轮询晚一秒仍应投递。
 await repository.update((doc) => {
   doc.items[0] = {
     ...doc.items[0],
@@ -119,10 +121,10 @@ await repository.update((doc) => {
 })
 
 await host.scan()
-assert.equal(deliveries.length, 2)
-assert.equal(deliveries[1].text, '该喝水了')
-assert.equal(deliveries[1].source.kind, 'chonkyfish-schedule')
-assert.equal(deliveries[1].source.form, 'notice')
+assert.equal(deliveries.length, 1)
+assert.equal(deliveries[0].text, '该喝水了')
+assert.equal(deliveries[0].source.kind, 'chonkyfish-schedule')
+assert.equal(deliveries[0].source.form, 'notice')
 
 const after = (await service.list()).items[0]
 assert.equal(after.enabled, false)

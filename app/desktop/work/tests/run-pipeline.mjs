@@ -164,6 +164,7 @@ async function pipeline(t, run = drive, issuesEnabled) {
     output.end()
     rmSync(root, { recursive: true, force: true })
   })
+  let nextProject = project
   const ui = createWorkspace({
     prefix: 'test', maxDraftChars: DESKTOP.work.maxDraftChars, maxTitleChars: DESKTOP.work.maxTitleChars,
     maxRequestBytes: DESKTOP.work.maxRequestBytes, maxRequestIdChars: DESKTOP.work.maxRequestIdChars,
@@ -174,7 +175,7 @@ async function pipeline(t, run = drive, issuesEnabled) {
         expectedProjectId: ui.view().project.id, expectedProvider: ui.view().thread.provider, expectedModel: ui.view().thread.model,
         expectedEffort: ui.view().thread.effort,
       })
-      if (request.type === 'chooseProject') Object.assign(request, { type: 'openProject', path: project })
+      if (request.type === 'chooseProject') Object.assign(request, { type: 'openProject', path: nextProject })
       input.write(JSON.stringify(request) + '\n')
     },
   })
@@ -204,7 +205,7 @@ async function pipeline(t, run = drive, issuesEnabled) {
   await until(view => view.state.noticeLevel === 'all')
   ui.action('chooseProject')
   await until(view => view.project)
-  return { ui, until, commands, invoked, project, file, notices }
+  return { ui, until, commands, invoked, project, file, notices, root, changed, setNextProject: path => { nextProject = path } }
 }
 
 const mac = { skip: process.platform !== 'darwin', timeout: 10000 }
@@ -492,3 +493,86 @@ for (const [first, second] of [['codex', 'agy'], ['agy', 'codex']]) {
     assert.deepEqual(notices, calls.map(() => ({ v: 1, kind: 'completed' })))
   })
 }
+
+test('跨项目与多工作树在当前工作树新建会话复用精确路径，不建新树且不回退主目录', mac, async t => {
+  const { ui, until, invoked, project: projA, root, changed, setNextProject } = await pipeline(t)
+  const projB = join(root, 'project-b')
+  mkdirSync(projB)
+  writeFileSync(join(projB, 'report.md'), '草稿')
+  const git = (...args) => execFileSync('/usr/bin/git', ['-c', 'core.hooksPath=/dev/null',
+    '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], {
+    cwd: projB, env: { HOME: projB, PATH: '/usr/bin:/bin' }, encoding: 'utf8',
+  })
+  git('init', '-qb', 'main')
+  git('add', 'report.md')
+  git('commit', '-qm', 'initial')
+
+  setNextProject(projB)
+  ui.action('chooseProject')
+  await until(view => view.project?.path === projB)
+  const projectB = ui.view().project
+  const createInNewTree = async text => {
+    ui.action('newSession', projectB.id)
+    ui.loadRefs()
+    await until(view => view.git.isRepo)
+    ui.action('setWorkspace', { envMode: 'worktree', startFromOrigin: false })
+    await until(view => view.thread.envMode === 'worktree' && !view.git.busy)
+    ui.action('setModel', { provider: 'codex', model: models.codex, effort: 'high' })
+    ui.editDraft(text)
+    ui.action('startTurn')
+    await until(view => view.thread.status === 'waiting')
+    const created = ui.view().thread
+    const [approval] = created.approvals
+    ui.action('answer', { threadId: created.id, turnId: created.turnId, approvalId: approval.id,
+      optionId: approval.options.find(option => option.label === '允许本次').id })
+    await until(view => view.thread.status === 'completed')
+    return created
+  }
+  const wt1 = await createInNewTree('第一棵树')
+  const wt2 = await createInNewTree('第二棵树')
+  assert.notEqual(wt1.worktreePath, wt2.worktreePath)
+  const treeCountBefore = git('worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).length
+  const headBefore = git('branch', '--show-current').trim()
+
+  // 切回项目 A 后，对项目 B 的 wt2 触发「在当前工作树新建会话」
+  const projectA = ui.view().state.projects.find(p => p.path === projA)
+  ui.select(projectA.id)
+  ui.action('newSession', { fromThreadId: wt2.id, expectedWorktreePath: wt2.worktreePath })
+  await until(view => view.project?.id === projectB.id && view.thread?.isDraft && view.thread?.worktreePath === wt2.worktreePath)
+  const reused = ui.view().thread
+  assert.equal(reused.branch, wt2.branch)
+  assert.equal(reused.messages.length, 0)
+  const treeCountAfter = git('worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).length
+  assert.equal(treeCountAfter, treeCountBefore)
+  assert.equal(git('branch', '--show-current').trim(), headBefore)
+
+  // 发送消息确认 CLI 运行在 wt2 精确路径
+  ui.editDraft('复用 wt2')
+  ui.action('startTurn')
+  await until(view => view.thread.id === reused.id && view.thread.status === 'waiting')
+  assert.equal(invoked.at(-1)[2], wt2.worktreePath)
+  const [approval] = ui.view().thread.approvals
+  ui.action('answer', { threadId: reused.id, turnId: ui.view().thread.turnId, approvalId: approval.id,
+    optionId: approval.options.find(option => option.label === '允许本次').id })
+  await until(view => view.thread.id === reused.id && view.thread.status === 'completed')
+
+  // 外部移除 wt1 后，再从 wt1 新建应报错且停留在当前会话，不回退主目录
+  git('worktree', 'remove', '--force', wt1.worktreePath)
+  ui.action('snapshot')
+  await until(view => view.state.threads.find(item => item.id === wt1.id)?.worktreeUnavailable)
+  const prevId = ui.view().thread.id
+  ui.action('newSession', { fromThreadId: wt1.id, expectedWorktreePath: wt1.worktreePath })
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout waiting for worktree error')), 2000)
+    function observe() {
+      if (!ui.view().error) return
+      clearTimeout(timer)
+      changed.off('update', observe)
+      resolve()
+    }
+    changed.on('update', observe)
+    observe()
+  })
+  assert.equal(ui.view().thread.id, prevId)
+  assert.ok(ui.view().error)
+})

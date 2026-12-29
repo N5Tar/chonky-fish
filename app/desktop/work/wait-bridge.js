@@ -17,6 +17,7 @@ const instructions = `For a long finite command whose result you need (build, te
 export async function waitBridge(tool, options = {}) {
   if (!isAbsolute(tool) || basename(tool) !== files.workWait || !lstatSync(tool).isFile()) return
   const watchdogLimits = { ...limits, ...options.limits }
+  const nowMs = options.clock?.now ?? Date.now
   const directory = mkdtempSync(join(realpathSync(tmpdir()), files.waitTempPrefix))
   const sockets = new Set(), jobs = new Map()
   let path, current, retained
@@ -28,13 +29,16 @@ export async function waitBridge(tool, options = {}) {
     socket.setEncoding('utf8')
     socket.setTimeout(work.setupTimeoutMs, () => socket.destroy())
     let line = '', job
-    function update(status, exitCode) {
+    function update(status, exitCode, { silentHint = false } = {}) {
       owner.onEvent({ type: 'step', id: job.id, helper: true, awaited: true, backgroundKind: 'command',
         title: '执行命令', kind: 'command', summary: job.command, detail: job.output, progress: job.progress,
+        ...(silentHint && { silentHint: true }),
+        ...(job.outputSeq && { outputSeq: job.outputSeq }),
         status, exitCode, discard: job.item?.released })
     }
     function finish(status, exitCode) {
       if (!job || !jobs.delete(job.id)) return
+      if (job.item?.syncProgress) delete job.item.syncProgress
       clearTimeout(job.timer)
       clearInterval(job.watchdog)
       job.progress = ''
@@ -61,20 +65,27 @@ export async function waitBridge(tool, options = {}) {
         }
         if (typeof data.command !== 'string' || !data.command.trim() || data.command.length > limits.commandChars ||
             jobs.size >= limits.maxTasks || group.items.size >= limits.maxTasks) return socket.destroy()
-        const started = Date.now()
+        const started = nowMs()
         job = { id: randomUUID(), command: data.command, output: '', progress: '',
-          lastHeartbeatAt: started, lastOutputAt: started, watchdog: null }
+          outputSeq: 0, lastHeartbeatAt: started, lastOutputAt: started, watchdog: null }
         update('running')
         job.item = group.items.get('step:' + job.id)
         if (!job.item) return socket.destroy()
         job.item.stop = () => socket.end('stop\n')
+        const syncProgress = () => {
+          if (!job.timer || !jobs.has(job.id)) return
+          clearTimeout(job.timer)
+          job.timer = null
+          try { update('running') } catch { socket.destroy() }
+        }
+        job.item.syncProgress = syncProgress
         jobs.set(job.id, job)
         socket.setTimeout(0)
         const probeMs = Math.max(25, Math.min(5000, Math.floor(watchdogLimits.heartbeatTimeoutMs / 4)))
         job.watchdog = setInterval(() => {
           if (!jobs.has(job.id)) return
           const health = evaluateWaitHealth({
-            now: Date.now(),
+            now: nowMs(),
             lastHeartbeatAt: job.lastHeartbeatAt,
             lastOutputAt: job.lastOutputAt,
           }, watchdogLimits)
@@ -88,7 +99,7 @@ export async function waitBridge(tool, options = {}) {
           const hint = formatSilentHint(health.silentMs, watchdogLimits.silentWarnMs)
           if (hint !== job.progress) {
             job.progress = hint
-            try { update('running') } catch { socket.destroy() }
+            try { update('running', undefined, { silentHint: true }) } catch { socket.destroy() }
           }
         }, probeMs)
         job.watchdog.unref()
@@ -97,19 +108,22 @@ export async function waitBridge(tool, options = {}) {
       }
       if (!jobs.has(job.id)) return
       if (data.heartbeat === true) {
-        job.lastHeartbeatAt = Date.now()
+        job.lastHeartbeatAt = nowMs()
         return
       }
       if (typeof data.output === 'string') {
-        const nowTs = Date.now()
+        const nowTs = nowMs()
         job.lastHeartbeatAt = nowTs
-        job.lastOutputAt = nowTs
-        job.progress = ''
-        job.output = (job.output + data.output).slice(-work.maxStepChars).toWellFormed()
-        job.timer ??= setTimeout(() => {
-          job.timer = null
-          try { update('running') } catch { socket.destroy() }
-        }, work.pushDelayMs)
+        if (data.output.length > 0) {
+          job.lastOutputAt = nowTs
+          job.outputSeq += 1
+          job.progress = ''
+          job.output = (job.output + data.output).slice(-work.maxStepChars).toWellFormed()
+          job.timer ??= setTimeout(() => {
+            job.timer = null
+            try { update('running') } catch { socket.destroy() }
+          }, work.pushDelayMs)
+        }
       } else if (data.finished === true) {
         finish(data.exitCode === 0 ? 'completed' : 'failed', Number.isSafeInteger(data.exitCode) ? data.exitCode : null)
         socket.end()

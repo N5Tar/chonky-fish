@@ -74,10 +74,10 @@ Windows PowerShell：长任务 JSON 先写到 `$env:TEMP\fish-agents.json`，用
 "$CHONKYFISH_AGENT" spawn '{"provider":"codex","model":"gpt-5.4","effort":"high","title":"后端实现","prompt":"..."}'
 ```
 
-并行任务用一次 `spawn` 传入 `{ "tasks": [...] }`，最多四项：
+并行任务用一次 `spawn` 传入 `{ "tasks": [...] }`，最多四项，可对同一角色并行派发多个独立子任务（各分配独立 `agentId`，写入范围互斥）：
 
 ```sh
-"$CHONKYFISH_AGENT" spawn '{"tasks":[{"provider":"codex","title":"后端实现","prompt":"..."},{"provider":"agy","model":"...","title":"前端实现","prompt":"..."}]}'
+"$CHONKYFISH_AGENT" spawn '{"tasks":[{"role":"coding","title":"实现模块 A","prompt":"只改 module-a，按约定接口实现并补单测。"},{"role":"coding","title":"实现模块 B","prompt":"只改 module-b，按约定接口实现并补单测。"}]}'
 ```
 
 同一主会话后续轮次也能给运行中的同事纠偏，直接用原 `agentId`，无需停止或重新派发。

@@ -20,11 +20,15 @@ extern NSNotificationName const ChonkyFishLocaleChangedNotification;
 - (void)updateLocale:(NSString *)locale source:(NSString *)source;
 - (void)ifPetAvailable:(void (^)(void))show;
 - (void)setWorkHandoffHandler:(nullable void (^)(NSDictionary *request, void (^reply)(NSDictionary *result)))handler;
+- (void)setScheduledWorkHandler:(nullable void (^)(NSDictionary *request, void (^reply)(NSDictionary *result)))handler;
 - (void)setWorkReportReadHandler:(nullable void (^)(NSDictionary *request, void (^reply)(NSDictionary *result)))handler;
 - (void)forwardWorkReportEvent:(NSDictionary *)event;
 - (nullable NSDictionary *)plugin:(NSString *)identifier revision:(NSString *)revision;
 - (NSArray<NSDictionary *> *)dependentsOf:(NSString *)identifier revision:(NSString *)revision;
 - (BOOL)requestPlugin:(NSString *)identifier enabled:(BOOL)enabled revision:(NSString *)revision;
+- (BOOL)isScheduledTasksAuthorized;
+- (void)requestScheduledTask:(NSDictionary *)request reply:(void (^)(NSDictionary *result))reply;
+- (void)cancelAllScheduledTaskRequests;
 - (void)syncPreventIdleSleepPreference:(BOOL)enabled;
 - (void)shutdown;
 @end

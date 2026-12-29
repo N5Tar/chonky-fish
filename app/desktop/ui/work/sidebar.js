@@ -25,7 +25,7 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
   const list = get('projects'), search = get('findThread')
   const rows = document.createElement('div')
   list.append(rows)
-  const rename = threadRename(list, workspace)
+  const rename = threadRename(list, workspace, newSession)
   const menu = get('projectScope'), filter = get('findProject')
   const scope = new Set(), collapsed = new Set()
   const restore = get('restoreIssueFilters')

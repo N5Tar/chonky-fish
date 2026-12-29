@@ -23,12 +23,15 @@ internal sealed partial class Workspace : Grid, IDisposable
     private readonly string home;
     private readonly string[] grants;
     private readonly Action companion;
+    private readonly Action? scheduledTasks;
     private readonly WorkbenchBrowser? browser;
     private readonly bool smoke;
     private readonly Appearance? appearance;
     private readonly Welcome? welcome;
     private Exception? pageError;
     private readonly HashSet<string> starting = new();
+    private readonly Dictionary<string, Action<object>> scheduledReplies = new();
+    private readonly Dictionary<string, TaskCompletionSource<(bool Ok, string? Reason)>> pendingScheduledJumps = new();
     private readonly Dictionary<string, (string Op, Action<string> Reply)> handoffReplies = new();
     private readonly Dictionary<string, Action<string>> reportReplies = new();
     public bool IsActive => !overlayMode && IsVisible && Window.GetWindow(this)?.IsActive == true;
@@ -58,10 +61,11 @@ internal sealed partial class Workspace : Grid, IDisposable
         outgoing?.Writer.TryWrite(JsonSerializer.Serialize(new { type = "snapshot", requestId = "locale-" + Guid.NewGuid().ToString("N") }));
     }
 
-    public Workspace(string home, string[] activated, string companionOrigin, Action companion, bool smoke, Appearance? appearance, Welcome? welcome = null, Func<object>? companionMeta = null, Action? closeSettingsOverlay = null)
+    public Workspace(string home, string[] activated, string companionOrigin, Action companion, bool smoke, Appearance? appearance, Welcome? welcome = null, Func<object>? companionMeta = null, Action? closeSettingsOverlay = null, Action? scheduledTasks = null)
     {
         this.home = home;
         this.companion = companion;
+        this.scheduledTasks = scheduledTasks;
         this.smoke = smoke;
         this.appearance = appearance;
         this.welcome = welcome;
@@ -122,9 +126,34 @@ internal sealed partial class Workspace : Grid, IDisposable
         catch (Exception error) { Fail(error); }
     }
 
+    public async Task<(bool Ok, string? Reason)> OpenScheduledWorkRunAsync(string projectId, string threadId, string turnId)
+    {
+        if (stopped || disconnected) return (false, "work_unavailable");
+        try { await ready.Task.WaitAsync(TimeSpan.FromSeconds(5)); }
+        catch { return (false, "work_unavailable"); }
+        if (stopped || disconnected || view.CoreWebView2 == null) return (false, "work_unavailable");
+        var requestId = "jump-" + Guid.NewGuid().ToString("N");
+        var tcs = new TaskCompletionSource<(bool Ok, string? Reason)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        pendingScheduledJumps[requestId] = tcs;
+        try
+        {
+            Browser.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "openScheduledWorkRun", requestId, projectId, threadId, turnId }));
+            return await tcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch { return (false, "work_unavailable"); }
+        finally { pendingScheduledJumps.Remove(requestId); }
+    }
+
+    private void CancelScheduledJumps()
+    {
+        foreach (var entry in pendingScheduledJumps.Values) entry.TrySetResult((false, "work_unavailable"));
+        pendingScheduledJumps.Clear();
+    }
+
     public void Dispose()
     {
         stopped = true;
+        CancelScheduledJumps();
         CancelBrowserRequests();
         FailAllHandoffs("工作台已关闭，未能完成请求。");
         FailAllReportReads("工作台已关闭，未能完成请求。");
@@ -215,6 +244,7 @@ internal sealed partial class Workspace : Grid, IDisposable
     {
         if (stopped || disconnected) return;
         disconnected = true;
+        CancelScheduledJumps();
         EndSpeech();
         CloseTerminals();
         CancelBrowserRequests();
@@ -264,6 +294,13 @@ internal sealed partial class Workspace : Grid, IDisposable
                     // Only the worker can initiate a command. A web message can
                     // resolve its presentation, never provide a command.
                     _ = ForwardBrowserCommand(child, JsonSerializer.Deserialize<JsonElement>(line));
+                    continue;
+                }
+                if (line.StartsWith("{\"type\":\"scheduledWorkResult\",", StringComparison.Ordinal))
+                {
+                    var result = JsonSerializer.Deserialize<JsonElement>(line);
+                    if (result.GetProperty("requestId").GetString() is string key && scheduledReplies.Remove(key, out var reply))
+                        reply(result);
                     continue;
                 }
                 if (line.StartsWith("{\"type\":\"companionHandoffResult\",", StringComparison.Ordinal))
@@ -329,6 +366,9 @@ internal sealed partial class Workspace : Grid, IDisposable
 
     private void FailAllHandoffs(string reason)
     {
+        var scheduled = scheduledReplies.ToArray();
+        scheduledReplies.Clear();
+        foreach (var (id, callback) in scheduled) callback(ScheduledUnavailable(id));
         var items = handoffReplies.ToArray();
         handoffReplies.Clear();
         foreach (var (requestId, entry) in items)
@@ -443,6 +483,26 @@ internal sealed partial class Workspace : Grid, IDisposable
         if (reportReplies.ContainsKey(requestId)) return;
         reportReplies[requestId] = reply;
         Write(line);
+    }
+
+    private static object ScheduledUnavailable(string requestId) =>
+        new { type = "scheduledWorkResult", requestId, ok = false, code = "WORK_UNAVAILABLE" };
+
+    internal void SendScheduledWork(string id, string json, Action<object> reply)
+    {
+        if (stopped || shutdown != null || disconnected || !grants.Contains("companion.schedule") ||
+            !grants.Contains("desktop.scheduled-tasks") || scheduledReplies.ContainsKey(id))
+        {
+            reply(ScheduledUnavailable(id));
+            return;
+        }
+        if (worker == null)
+        {
+            try { StartWorker(); }
+            catch (Exception error) { Fail(error); reply(ScheduledUnavailable(id)); return; }
+        }
+        scheduledReplies[id] = reply;
+        Write(json);
     }
 
     internal void SendCompanionHandoff(string requestId, string op, JsonElement args, JsonElement? origin, Action<string> reply)
@@ -633,7 +693,19 @@ internal sealed partial class Workspace : Grid, IDisposable
                     targets.TryGetValue(key, out var target)) target.TrySetResult(msg.GetProperty("state"));
                 return;
             }
+            if (type == "scheduledWorkRunOpened")
+            {
+                if (msg.TryGetProperty("requestId", out var jIdEl) && jIdEl.GetString() is string jId &&
+                    pendingScheduledJumps.Remove(jId, out var pendingJump))
+                {
+                    bool ok = msg.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+                    string? reason = msg.TryGetProperty("reason", out var rEl) && rEl.ValueKind == JsonValueKind.String ? rEl.GetString() : null;
+                    pendingJump.TrySetResult((ok, reason));
+                }
+                return;
+            }
             if (type == "openCompanion") { if (!overlayMode) Dispatcher.InvokeAsync(companion); return; }
+            if (type == "openScheduledTasks") { if (!overlayMode && scheduledTasks != null) Dispatcher.InvokeAsync(scheduledTasks); return; }
             if (type == "loaded") { ready.TrySetResult(); return; }
             if (type == "pageError" && smoke)
             {

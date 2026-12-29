@@ -169,7 +169,28 @@ const JEV_MODEL = Object.freeze({
 /** 产品根下的桌面数据与陪伴资料分别管理。 */
 export const DESKTOP = Object.freeze({
   sessionId: 'desktop',
+  scheduledTasks: Object.freeze({
+    pluginId: 'desktop.scheduled-tasks',
+    view: 'scheduled-tasks',
+    command: 'scheduledTasks.request',
+    reply: 'SCHEDULED_TASKS_RESULT',
+    actions: Object.freeze(['list', 'runs', 'create', 'update', 'enable', 'disable', 'delete', 'trial', 'projects', 'sessions']),
+    workOps: Object.freeze(['projects', 'sessions', 'resolve', 'delegate', 'start', 'inspect']),
+    workTimeoutMs: 15000,
+    workPageSize: 100,
+    workInputPrefix: 'scheduled:',
+    requestBytes: 32 * 1024,
+    requestIdChars: 128,
+  }),
   productDir: '.chonkyfish',
+  macosSigning: Object.freeze({
+    directory: 'macos-signing',
+    keychain: 'local-codesign.keychain-db',
+    identity: 'identity.json',
+    secret: 'keychain.secret',
+    helper: 'fish-codesign',
+    version: 1,
+  }),
   windows: Object.freeze({
     dataDir: 'ChonkyFish',
     webDataDir: 'WebView2',
@@ -303,7 +324,7 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 51,
+    schema: 52,
     settledRetention: Object.freeze({
       defaultDays: 30, disabledValue: 0, minDays: 1, maxDays: 3650, intervalMs: 3_600_000,
     }),
@@ -347,7 +368,16 @@ export const DESKTOP = Object.freeze({
     background: Object.freeze({ maxTasks: 20, previewChars: 160, tailChars: 4096, commandChars: 8192,
       maxFrameBytes: 65536, maxContinuationChars: 16384, maxPages: 50, stopTimeoutMs: 10000, maxSettledTurns: 2048,
       postExitDrainMs: 800, heartbeatIntervalMs: 15000, heartbeatTimeoutMs: 60000, silentWarnMs: 60000,
-      acpCommandIdleMs: 1800000, acpReplyIdleMs: 120000, acpSettleMs: 3000 }),
+      acpCommandIdleMs: 1800000, acpReplyIdleMs: 120000, acpSettleMs: 3000,
+      monitor: Object.freeze({
+        checkIntervalMs: 3 * 60_000,
+        stallTimeoutMs: 5 * 60_000,
+        reviewIntervalMs: 10 * 60_000,
+        retryDelaysMs: Object.freeze([15_000, 30_000, 60_000]),
+        maxRetryBackoffMs: 3 * 60_000,
+        maxTailChars: 600,
+        maxPromptChars: 4096,
+      }) }),
     details: Object.freeze({
       maxFiles: 3000, maxPatchBytes: 384 * 1024, maxStatBytes: 8 * 1024 * 1024, maxScripts: 50,
       maxCommandChars: 8192, maxLabelChars: 100, maxLogChars: 64000, maxJobs: 24,
@@ -415,6 +445,7 @@ export const DESKTOP = Object.freeze({
         'work_session_send',
         'work_session_settle_preview',
         'work_session_settle',
+        'work_schedule_create',
       ]),
       operations: Object.freeze([
         'project_list',
@@ -594,7 +625,8 @@ export const DESKTOP = Object.freeze({
     envCaches: 'CHONKYFISH_STORAGE_CACHES',
   }),
   plugins: Object.freeze({
-    schema: 17,
+    schema: 18,
+    preScheduledTasksSchema: 17,
     preWorkHandoffReportSchema: 16,
     preWorkHandoffSchema: 15,
     preEpisodesSchema: 14,
@@ -632,6 +664,7 @@ export const DESKTOP = Object.freeze({
     chatReset: '/desktop/chat/reset',
     chatStop: '/desktop/chat/stop',
     schedulePage: '/desktop/schedule',
+    scheduledTasksPage: '/desktop/scheduled-tasks',
     skillsPage: '/desktop/skills',
     settingsPage: '/desktop/settings',
     uiKitPage: '/desktop/ui-kit',
@@ -639,6 +672,7 @@ export const DESKTOP = Object.freeze({
     uiComponentsCss: '/desktop/ui/components.css',
     uiComponentsJs: '/desktop/ui/components.js',
     uiSettingsJs: '/desktop/ui/settings.js',
+    uiScheduledTasksJs: '/desktop/ui/scheduled-tasks.js',
   }),
   chat: Object.freeze({
     context: Object.freeze({ defaultWindow: 128000, reserveTokens: 16384, keepRecentTokens: 20000 }),
@@ -680,7 +714,11 @@ export const LIMITS = Object.freeze({
     maxPromptChars: 2000,
     maxScanDeliveries: 5,
     scanContinueMs: 5000,
+    timerSliceMs: 30_000,
+    // 启动和运行中共用。容纳定时器切片及同一时刻多批扫描的延迟。
+    misfireGraceMs: 60_000,
     maxFireRecords: 200,
+    maxRunRecords: 200,
     maxBackoffAccumMs: 30 * 60 * 1000,
     maxTimerMs: 2 ** 31 - 1,
   }),

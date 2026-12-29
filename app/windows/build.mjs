@@ -16,6 +16,7 @@ import { buildCompanionBundle } from '../desktop/ui/companion/build.mjs'
 import { buildPiSdk } from '../desktop/companion/build-pi.mjs'
 import { windowsPlugins } from './host/plugins.js'
 import { buildCompanionSettingsBundle } from '../desktop/ui/settings/companion-build.mjs'
+import { buildScheduledTasksBundle } from '../desktop/ui/scheduled-tasks/build.mjs'
 import { buildAppearance } from '../desktop/ui/appearance/build.mjs'
 import { buildWelcome } from '../desktop/ui/welcome/build.mjs'
 import { visualHead } from '../desktop/ui/work/visual-head.mjs'
@@ -62,7 +63,7 @@ export function nsisCompiler() {
 export function shellConfig() {
   const { routes, windows, chat, work } = DESKTOP
   const views = new Set(windowsPlugins.flatMap(p => p.views))
-  const pages = { home: routes.page }
+  const pages = { home: routes.page, [DESKTOP.scheduledTasks.view]: routes.scheduledTasksPage }
   for (const [id, , , , href] of MENUS) {
     if (views.has(id)) pages[id] = href || routes.page + '?view=' + id
   }
@@ -72,6 +73,7 @@ export function shellConfig() {
   const avatar = read(join(root, 'assets/avatar/random/manifest.json'))
   return {
     ...windows, pages, factories, avatar, chat, appearance: DESKTOP.appearance, welcome: DESKTOP.welcome, turn: routes.turn,
+    scheduledTasks: DESKTOP.scheduledTasks,
     chatSend: routes.chatSend, chatStream: routes.chatStream, chatStop: routes.chatStop,
     noticeCooldownMs: work.noticeCooldownMs, availabilityTimeoutMs: work.availabilityTimeoutMs,
     work: { maxRequestBytes: work.maxRequestBytes, maxResponseBytes: work.maxResponseBytes, maxNoticeBytes: work.maxNoticeBytes,
@@ -151,7 +153,7 @@ export function stageHostResources(res) {
   const copy = (path, dest = path) => cpSync(join(root, path), join(res, dest), {
     recursive: true, filter(src) {
       const item = relative(root, src).replaceAll('\\', '/')
-      if (['app/desktop/ui/work', 'app/desktop/ui/conversation', 'app/desktop/ui/companion', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/desktop/ui/settings', 'app/desktop/work/tools', 'app/desktop/ui/AppIcon.png'].includes(item)) return false
+      if (['app/desktop/ui/work', 'app/desktop/ui/conversation', 'app/desktop/ui/companion', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/desktop/ui/settings', 'app/desktop/ui/scheduled-tasks', 'app/desktop/work/tools', 'app/desktop/ui/AppIcon.png'].includes(item)) return false
       return !/(^|\/)(?:tests?|\.build|\.git|\.env.*|native|__snapshots__)(\/|$)/.test(item) &&
         !/\.(?:log|pem|key|sqlite|bak|pfx|zip|tgz)$/i.test(item)
     },
@@ -174,6 +176,7 @@ export function stageHostResources(res) {
   writeFileSync(join(res, 'app/windows/voice.js'), buildVoiceBundle())
   writeFileSync(join(res, 'app/windows/companion.js'), buildCompanionBundle())
   writeFileSync(join(res, 'app/windows/settings.js'), buildCompanionSettingsBundle())
+  writeFileSync(join(res, 'app/windows/scheduled-tasks.js'), buildScheduledTasksBundle())
 }
 
 export function copyRuntime(stage, config) {

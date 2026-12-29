@@ -2,16 +2,30 @@ import { randomUUID } from 'node:crypto'
 import { now, reject } from './database.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { stepContent } from './algorithms/step.js'
-import { holdsCompletion, continuation } from './algorithms/background.js'
+import {
+  holdsCompletion,
+  continuation,
+  classifyProgressUpdate,
+  monitorRetryDelayMs,
+  evaluateBackgroundMonitor,
+  monitorPrompt,
+} from './algorithms/background.js'
 import { deriveBackgroundWakeSource } from './algorithms/companion-report.js'
 
 const limits = DESKTOP.work.background
+const MAX_TIMER_MS = 2_147_483_647
 const preview = text => text?.replace(/\s+/gu, ' ').trim().slice(0, limits.previewChars).toWellFormed()
 const keyOf = event => event.type === 'agent' ? 'agent:' + event.agentId : 'step:' + event.id
+const resolveClock = clock => ({
+  now: clock?.now ?? Date.now,
+  setTimeout: clock?.setTimeout ?? setTimeout,
+  clearTimeout: clock?.clearTimeout ?? clearTimeout,
+})
 
 // A roster belongs to the original turn even when a new prompt uses the
 // same transport. Native ids, process ids and stop callbacks stay off the wire.
-export function backgroundGroup(changed) {
+export function backgroundGroup(changed, options = {}) {
+  const nowMs = options.clock?.now ?? Date.now
   const items = new Map(), results = []
   let detached = false, closed = false
   const group = {
@@ -27,20 +41,29 @@ export function backgroundGroup(changed) {
     observe(event, id, fields) {
       if (closed) return
       const key = keyOf(event)
+      const ts = nowMs()
       let item = items.get(key)
+      let created = false
       if (!item) {
         if (detached || event.status !== 'running') return
         const kind = event.type === 'agent' ? 'subagent' : event.backgroundKind
         if (!kind) return
         // Saturating the background roster must not abort a foreground turn.
         if (items.size >= limits.maxTasks) return
-        item = { id, kind, startedAt: Date.now(), awaited: !!event.awaited, processId: event.processId,
+        created = true
+        item = { id, kind, startedAt: ts, updatedAt: ts, lastProgressAt: ts, progressSeq: 0,
+          stallNotifiedSeq: -1, lastRealProgress: '', progressSignal: '', outputSeq: 0,
+          awaited: !!event.awaited, processId: event.processId,
           native: !event.helper, nativeId: event.agentId ?? event.id,
           ...(event.type === 'agent' && { agentId:event.agentId, provider:event.instanceId, model:event.model }) }
         items.set(key, item)
       }
-      item.updatedAt = Date.now()
+      const prevOutput = item.output ?? ''
+      const prevSignal = item.progressSignal ?? ''
+      const prevOutputSeq = item.outputSeq ?? 0
+      item.updatedAt = ts
       if (event.processId) item.processId = event.processId
+      let progressEvent = event
       if (item.kind === 'subagent') {
         item.agentId = event.agentId || item.agentId
         item.provider = event.instanceId || item.provider
@@ -52,6 +75,15 @@ export function backgroundGroup(changed) {
           const data = stepContent({ detail: message.text, summary: message.summary || message.title }, DESKTOP.work)
           item.progress = preview(message.role === 'step' ? data.summary : data.detail)
           if (message.role === 'assistant' && typeof event.output !== 'string') item.output = data.detail
+          progressEvent = {
+            ...event,
+            message: {
+              ...message,
+              title: message.title ? stepContent({ title: message.title }, DESKTOP.work).title : '',
+              summary: data.summary,
+              text: data.detail,
+            },
+          }
         }
         if (typeof event.output === 'string') item.output = stepContent({ detail: event.output }, DESKTOP.work).detail
       } else {
@@ -59,6 +91,28 @@ export function backgroundGroup(changed) {
         item.exitCode = fields.exitCode
         item.output = fields.detail
         if (typeof event.progress === 'string') item.progress = preview(event.progress)
+      }
+      const progressState = classifyProgressUpdate({
+        kind: item.kind,
+        event: progressEvent,
+        output: item.output ?? '',
+        prevOutput,
+        prevSignal,
+        prevOutputSeq,
+      })
+      if (created) {
+        item.progressSignal = progressState.signal
+        item.outputSeq = progressState.outputSeq
+        if (progressState.progressed && progressState.summary) {
+          item.lastRealProgress = preview(progressState.summary)
+        }
+      } else if (progressState.progressed) {
+        item.lastProgressAt = ts
+        item.progressSeq += 1
+        item.progressSignal = progressState.signal
+        item.outputSeq = progressState.outputSeq
+        if (progressState.summary) item.lastRealProgress = preview(progressState.summary)
+        if (detached || group.holding) group.onProgress?.()
       }
       if (event.status === 'running') return
       items.delete(key)
@@ -96,9 +150,14 @@ export function backgroundGroup(changed) {
 
 // Delivery is serialized with user prompts. A completion arriving while a
 // different turn is active stays here until that turn has settled.
-export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onDiscard, onReportEvent, turnSource }) {
+export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onDiscard, onReportEvent, turnSource, clock, monitorLimits, onMonitorEvent }) {
+  const timerClock = resolveClock(clock)
+  const nowMs = timerClock.now
+  const monitorConfig = { ...limits.monitor, ...monitorLimits }
   const waiting = new Map()
   const finishedTurns = new Set()
+  const monitors = new Map()
+  let monitorTimer = null, inFlush = false
   function rememberFinished(turnId) {
     if (finishedTurns.has(turnId)) return false
     finishedTurns.add(turnId)
@@ -109,8 +168,353 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
   let closed = false, scheduled
   const forThread = id => [...waiting.values()].filter(t => t.threadId === id)
   const busy = id => [...live.values()].some(t => t.threadId === id)
-  const current = db.prepare('SELECT turnId FROM thread WHERE id=?')
+  const heldForThread = id => [...live.values()].find(t => t.threadId === id && t.background?.holding) ?? null
+  const hasActiveGroups = id => forThread(id).some(t => t.background.active) || Boolean(heldForThread(id)?.background?.active)
+  const current = db.prepare('SELECT turnId, settledAt FROM thread WHERE id=?')
+  const pendingApproval = db.prepare('SELECT 1 FROM pending p JOIN turn t ON t.id=p.turnId WHERE t.threadId=? LIMIT 1')
+  const pendingFollowUp = db.prepare("SELECT 1 FROM followUp WHERE threadId=? AND (state IN ('queued','steering') OR savedDraft IS NOT NULL) LIMIT 1")
   const mark = db.prepare("UPDATE message SET status=? WHERE turnId=? AND status='running'")
+
+  function ensureMonitorState(threadId, seedAt) {
+    let state = monitors.get(threadId)
+    if (!state) {
+      const originAt = seedAt ?? nowMs()
+      const currentNow = nowMs()
+      const lastCheckAt = currentNow - originAt < monitorConfig.checkIntervalMs ? originAt : currentNow
+      state = {
+        originAt,
+        lastCheckAt,
+        reviewCount: 0,
+        checkCount: 0,
+        failureCount: 0,
+        nextRetryAt: null,
+        inFlightAttempt: null,
+      }
+      monitors.set(threadId, state)
+    }
+    return state
+  }
+
+  function collectThreadContext(threadId) {
+    const tasks = forThread(threadId)
+    const held = heldForThread(threadId)
+    const groups = [...tasks.map(task => task.background), ...(held?.background ? [held.background] : [])]
+    const entries = []
+    const seen = new Set()
+    tasks.forEach((task, taskIndex) => {
+      for (const [itemKey, item] of task.background.items) {
+        if (!holdsCompletion(item)) continue
+        const key = `w:${taskIndex}:${itemKey}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        entries.push({ key, item, task, group: task.background })
+      }
+    })
+    if (held?.background) {
+      for (const [itemKey, item] of held.background.items) {
+        if (!holdsCompletion(item)) continue
+        const key = `h:${itemKey}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        entries.push({ key, item, task: held, group: held.background })
+      }
+    }
+    const items = entries.map(({ key, item }) => ({ ...item, key }))
+    return { tasks, held, groups, entries, items }
+  }
+
+  function monitoredThreadIds() {
+    const ids = new Set()
+    for (const task of waiting.values()) ids.add(task.threadId)
+    for (const task of live.values()) {
+      if (task.background?.holding) ids.add(task.threadId)
+    }
+    return ids
+  }
+
+  function recordMonitorFailure(threadId, state, mode, at, reason) {
+    state.failureCount += 1
+    state.nextRetryAt = at + monitorRetryDelayMs(state.failureCount, monitorConfig)
+    onMonitorEvent?.({
+      type: 'backoff',
+      mode,
+      threadId,
+      at,
+      failureCount: state.failureCount,
+      nextRetryAt: state.nextRetryAt,
+      reason,
+    })
+  }
+
+  function attach(task) {
+    if (task.background) task.background.onProgress = () => { if (!inFlush) rescheduleMonitor() }
+  }
+
+  function noteTurnStart(threadId, startedAtMs = nowMs()) {
+    if (!monitors.has(threadId)) {
+      monitors.set(threadId, {
+        originAt: startedAtMs,
+        lastCheckAt: startedAtMs,
+        reviewCount: 0,
+        checkCount: 0,
+        failureCount: 0,
+        nextRetryAt: null,
+        inFlightAttempt: null,
+      })
+    }
+  }
+
+  function noteTurnSettled(threadId, { continued = false } = {}) {
+    if (!continued && !busy(threadId) && !hasActiveGroups(threadId)) {
+      monitors.delete(threadId)
+      rescheduleMonitor()
+    }
+  }
+
+  function onMonitorWakeOutcome(threadId, { turnId, succeeded, keepBackground }) {
+    const state = monitors.get(threadId)
+    if (!state?.inFlightAttempt || state.inFlightAttempt.turnId !== turnId) return
+    const attempt = state.inFlightAttempt
+    state.inFlightAttempt = null
+    if (succeeded) {
+      state.failureCount = 0
+      state.nextRetryAt = null
+      return
+    }
+    if (keepBackground) {
+      state.reviewCount = attempt.prevReviewCount
+      for (const entry of attempt.stalled) {
+        if (entry.item.progressSeq === entry.seq) entry.item.stallNotifiedSeq = entry.prev
+      }
+      const at = nowMs()
+      state.failureCount += 1
+      state.nextRetryAt = at + monitorRetryDelayMs(state.failureCount, monitorConfig)
+      onMonitorEvent?.({
+        type: 'backoff',
+        mode: 'queue',
+        threadId,
+        turnId,
+        at,
+        failureCount: state.failureCount,
+        nextRetryAt: state.nextRetryAt,
+        reason: 'turn_failed',
+      })
+      rescheduleMonitor()
+    }
+  }
+
+  function checkMonitors() {
+    if (closed) return
+    for (const threadId of monitoredThreadIds()) {
+      let ctx = collectThreadContext(threadId)
+      if (!ctx.items.length) continue
+      if (ctx.groups.some(g => g.stopping || g.lost) || ctx.held?.controller?.signal?.aborted) continue
+      if (ctx.tasks.some(t => t.background.results.length > 0)) continue
+      const earliestStart = Math.min(...ctx.items.map(item => item.startedAt))
+      const state = ensureMonitorState(threadId, earliestStart)
+      const nowTs = nowMs()
+      let evaluation = evaluateBackgroundMonitor({
+        now: nowTs,
+        originAt: state.originAt,
+        lastCheckAt: state.lastCheckAt,
+        reviewCount: state.reviewCount,
+        nextRetryAt: state.nextRetryAt,
+        items: ctx.items,
+      }, monitorConfig)
+      if (!evaluation.active) {
+        if (!busy(threadId) && !hasActiveGroups(threadId)) monitors.delete(threadId)
+        continue
+      }
+      if (!evaluation.localCheckDue && !evaluation.wakeDue) continue
+      let synced = false
+      for (const group of ctx.groups) {
+        if (typeof group.syncLocal !== 'function') continue
+        synced = true
+        try { group.syncLocal() } catch { /* Local sync failure must not break monitoring. */ }
+      }
+      for (const entry of ctx.entries) {
+        if (typeof entry.item.syncProgress !== 'function') continue
+        synced = true
+        try { entry.item.syncProgress() } catch { /* Local progress sync failure must not break monitoring. */ }
+      }
+      if (synced) {
+        ctx = collectThreadContext(threadId)
+        if (ctx.groups.some(g => g.stopping || g.lost) || ctx.held?.controller?.signal?.aborted) continue
+        if (ctx.tasks.some(t => t.background.results.length > 0)) continue
+        evaluation = evaluateBackgroundMonitor({
+          now: nowTs,
+          originAt: state.originAt,
+          lastCheckAt: state.lastCheckAt,
+          reviewCount: state.reviewCount,
+          nextRetryAt: state.nextRetryAt,
+          items: ctx.items,
+        }, monitorConfig)
+        if (!evaluation.active) {
+          if (!busy(threadId) && !hasActiveGroups(threadId)) monitors.delete(threadId)
+          continue
+        }
+      }
+      if (evaluation.localCheckDue) {
+        state.lastCheckAt = nowTs
+        state.checkCount += 1
+        onMonitorEvent?.({
+          type: 'check',
+          threadId,
+          at: nowTs,
+          checkCount: state.checkCount,
+          items: evaluation.items,
+          reasons: evaluation.reasons,
+        })
+      }
+      if (!evaluation.wakeDue) continue
+      const entryByKey = new Map(ctx.entries.map(entry => [entry.key, entry]))
+      const stalledEntries = evaluation.stalledKeys.map(key => entryByKey.get(key)).filter(Boolean)
+      const prompt = monitorPrompt({
+        reasons: evaluation.reasons,
+        elapsedMs: evaluation.elapsedMs,
+        reviewCount: evaluation.reasons.includes('review') ? evaluation.dueReviewCount : state.reviewCount,
+        items: evaluation.items,
+        limits: monitorConfig,
+      })
+      if (ctx.held) {
+        if (!ctx.held.background.canDeliverMonitor?.() || pendingApproval.get(threadId) || pendingFollowUp.get(threadId)) {
+          continue
+        }
+        const outcome = ctx.held.background.deliverMonitor(prompt)
+        if (outcome?.ok) {
+          for (const entry of stalledEntries) entry.item.stallNotifiedSeq = entry.item.progressSeq
+          if (evaluation.reasons.includes('review')) state.reviewCount = evaluation.dueReviewCount
+          state.failureCount = 0
+          state.nextRetryAt = null
+          state.lastCheckAt = nowTs
+          onMonitorEvent?.({
+            type: 'wake',
+            mode: 'holding',
+            threadId,
+            at: nowTs,
+            reasons: evaluation.reasons,
+            stalledKeys: evaluation.stalledKeys,
+            reviewCount: state.reviewCount,
+            elapsedMs: evaluation.elapsedMs,
+            items: evaluation.items,
+          })
+        } else if (outcome?.reason === 'failed') {
+          recordMonitorFailure(threadId, state, 'holding', nowTs, 'deliver_failed')
+        }
+        continue
+      }
+      if (busy(threadId)) continue
+      const row = current.get(threadId)
+      if (!row || row.settledAt != null) {
+        if (!hasActiveGroups(threadId)) monitors.delete(threadId)
+        continue
+      }
+      if (pendingApproval.get(threadId) || pendingFollowUp.get(threadId)) continue
+      const activeTasks = [...new Set(ctx.entries.map(entry => entry.task))]
+      const source = activeTasks.at(-1) ?? ctx.tasks[0]
+      if (!source?.identity) continue
+      const wakeSource = deriveBackgroundWakeSource(activeTasks.map(task => ({ source: sourceOf(task) })))
+      try {
+        if (!runner.background?.()) throw new Error('background_disabled')
+        const next = transaction(() => {
+          const fresh = current.get(threadId)
+          if (!fresh || fresh.settledAt != null || pendingApproval.get(threadId) || pendingFollowUp.get(threadId)) {
+            throw new Error('deferred')
+          }
+          const wake = start({
+            threadId,
+            expectedProjectId: source.projectId,
+            expectedWorkspaceId: source.plan?.row?.id,
+            inputId: randomUUID(),
+            draft: prompt,
+          }, true, { ...source.identity, monitor: true }, wakeSource)
+          if (!wake?.turnId || typeof wake.afterCommit !== 'function') throw new Error('wake_failed')
+          return wake
+        })
+        const prevReviewCount = state.reviewCount
+        const stalledSnapshot = stalledEntries.map(entry => ({
+          item: entry.item,
+          seq: entry.item.progressSeq,
+          prev: entry.item.stallNotifiedSeq,
+        }))
+        for (const entry of stalledEntries) entry.item.stallNotifiedSeq = entry.item.progressSeq
+        if (evaluation.reasons.includes('review')) state.reviewCount = evaluation.dueReviewCount
+        state.nextRetryAt = null
+        state.lastCheckAt = nowTs
+        state.inFlightAttempt = {
+          turnId: next.turnId,
+          prevReviewCount,
+          stalled: stalledSnapshot,
+        }
+        next.afterCommit()
+        push()
+        onMonitorEvent?.({
+          type: 'wake',
+          mode: 'queue',
+          threadId,
+          turnId: next.turnId,
+          at: nowTs,
+          reasons: evaluation.reasons,
+          stalledKeys: evaluation.stalledKeys,
+          reviewCount: state.reviewCount,
+          elapsedMs: evaluation.elapsedMs,
+          items: evaluation.items,
+        })
+      } catch (error) {
+        if (error?.message === 'deferred') continue
+        recordMonitorFailure(threadId, state, 'queue', nowTs, error?.message || 'wake_failed')
+      }
+    }
+  }
+
+  function rescheduleMonitor() {
+    if (monitorTimer != null) {
+      timerClock.clearTimeout(monitorTimer)
+      monitorTimer = null
+    }
+    if (closed) return
+    const currentNow = nowMs()
+    let earliest = Infinity
+    for (const threadId of monitoredThreadIds()) {
+      const ctx = collectThreadContext(threadId)
+      if (!ctx.items.length) continue
+      if (ctx.groups.some(g => g.stopping || g.lost) || ctx.held?.controller?.signal?.aborted) continue
+      if (busy(threadId) && !ctx.held) continue
+      const state = ensureMonitorState(threadId, Math.min(...ctx.items.map(item => item.startedAt)))
+      const evaluation = evaluateBackgroundMonitor({
+        now: currentNow,
+        originAt: state.originAt,
+        lastCheckAt: state.lastCheckAt,
+        reviewCount: state.reviewCount,
+        nextRetryAt: state.nextRetryAt,
+        items: ctx.items,
+      }, monitorConfig)
+      if (!evaluation.active) continue
+      const row = current.get(threadId)
+      const blocked = ctx.held
+        ? (!ctx.held.background.canDeliverMonitor?.() || pendingApproval.get(threadId) || pendingFollowUp.get(threadId))
+        : (!row || row.settledAt != null || pendingApproval.get(threadId) || pendingFollowUp.get(threadId))
+      let candidate = evaluation.nextDeadlineAt
+      if (evaluation.wakeDue) {
+        if (blocked) {
+          if (evaluation.localCheckDue) candidate = currentNow
+          else candidate = state.lastCheckAt + monitorConfig.checkIntervalMs
+        } else {
+          candidate = currentNow
+        }
+      } else if (evaluation.localCheckDue) {
+        candidate = currentNow
+      }
+      if (candidate != null && candidate < earliest) earliest = candidate
+    }
+    if (!Number.isFinite(earliest)) return
+    const waitMs = Math.max(0, Math.min(MAX_TIMER_MS, earliest - currentNow))
+    monitorTimer = timerClock.setTimeout(() => {
+      monitorTimer = null
+      flush()
+    }, waitMs)
+    monitorTimer?.unref?.()
+  }
 
   function finish(task, status, error = '', notify = true, reportReason) {
     const { turnId, background } = task
@@ -137,6 +541,7 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
   function flush() {
     scheduled = null
     if (closed) return
+    inFlush = true
     try {
       for (const id of new Set([...waiting.values()].map(task => task.threadId))) {
         const tasks = forThread(id)
@@ -146,6 +551,7 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
           if (!disconnected && tasks.some(t => t.background.active)) continue
           for (const task of tasks) finish(task, stopped ? 'cancelled' : 'failed',
             stopped ? '' : '执行器已断开，后台任务未能继续。', true, disconnected ? 'background_disconnected' : undefined)
+          monitors.delete(id)
           if (!stopped) notice('failed')
           push()
           continue
@@ -194,24 +600,37 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
             notice('needs_attention')
           }
         } else {
-          for (const task of tasks) if (!task.background.items.size) finish(task,'completed')
+          const currentTurnId = current.get(id)?.turnId
+          for (const task of tasks) {
+            if (!task.background.items.size) finish(task, 'completed', '', currentTurnId === task.turnId)
+          }
+          if (!forThread(id).length && !busy(id)) monitors.delete(id)
         }
         push()
       }
-    } catch { push(true) }
+      checkMonitors()
+      rescheduleMonitor()
+    } catch { push(true) } finally { inFlush = false }
   }
   function schedule() {
-    if (!closed && waiting.size && !scheduled) scheduled = setImmediate(flush)
+    if (!closed && !scheduled && (waiting.size || monitors.size || [...live.values()].some(t => t.background?.holding))) {
+      scheduled = setImmediate(flush)
+    }
   }
   function retain(task, result) {
     const group = task.background
     if (!group?.active) { group?.close(); return false }
+    attach(task)
     group.detach()
     task.identity = { sessionId: result.sessionId, provider: task.provider, instanceId: task.instanceId,
       model: task.model, effort: task.effort, agyPermission: task.agyPermission }
     task.settlementTurnId = task.turnId
     waiting.set(task.turnId, task)
+    if ([...group.items.values()].some(holdsCompletion)) {
+      ensureMonitorState(task.threadId, Math.min(...[...group.items.values()].filter(holdsCompletion).map(item => item.startedAt)))
+    }
     group.verify?.()
+    rescheduleMonitor()
     return true
   }
   function stop({ threadId, turnId }) {
@@ -244,15 +663,22 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
   }
   function discard(id) {
     for (const task of forThread(id)) finish(task, 'cancelled')
+    monitors.delete(id)
+    rescheduleMonitor()
   }
   function shutdown() {
     closed = true
     clearImmediate(scheduled)
+    if (monitorTimer != null) {
+      timerClock.clearTimeout(monitorTimer)
+      monitorTimer = null
+    }
+    monitors.clear()
     for (const task of waiting.values()) {
       task.background.stop()
       finish(task, 'cancelled')
     }
   }
-  return { retain, schedule, stop, discard, snapshot, shutdown, has: id => waiting.has(id),
+  return { retain, attach, noteTurnStart, noteTurnSettled, onMonitorWakeOutcome, schedule, stop, discard, snapshot, shutdown, has: id => waiting.has(id),
     thread: forThread }
 }

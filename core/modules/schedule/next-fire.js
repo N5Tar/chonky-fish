@@ -2,7 +2,8 @@
  * 日程下次触发时刻（纯函数）。时区用 Intl.DateTimeFormat，禁止 getTimezoneOffset。
  */
 
-import { isValidClock, isValidIsoInstant, isValidTimeZone } from './schema.js'
+import { recurringInstant, selectDueSlot } from './algorithms/recurrence.js'
+import { isValidClock, isValidIsoInstant, isValidTimeZone, SCHEDULE_LIMITS } from './schema.js'
 
 const WEEKDAY = Object.freeze({
   Sun: 0,
@@ -88,13 +89,10 @@ export function zonedTimeToUtc(year, month, day, hour, minute, timeZone, second 
   return utc
 }
 
-function addCalendarDays(year, month, day, delta) {
-  const utc = Date.UTC(year, month - 1, day) + delta * 86400000
-  return {
-    year: new Date(utc).getUTCFullYear(),
-    month: new Date(utc).getUTCMonth() + 1,
-    day: new Date(utc).getUTCDate(),
-  }
+const calendar = { zonedParts, zonedTimeToUtc, graceMs: SCHEDULE_LIMITS.misfireGraceMs }
+
+export function dueSlot(item, nowMs) {
+  return selectDueSlot(item, nowMs, calendar)
 }
 
 /**
@@ -115,43 +113,21 @@ export function computeNextFireAt(item, fromInstant) {
   }
 
   if (!isValidClock(item.at)) return null
-  const [hh, mm] = item.at.split(':').map(Number)
-  const local = zonedParts(fromMs, timeZone)
-  if (!local) return null
-
-  if (item.recurrence === 'daily') {
-    let y = local.year
-    let m = local.month
-    let d = local.day
-    let candidate = zonedTimeToUtc(y, m, d, hh, mm, timeZone)
-    if (!(candidate > fromMs)) {
-      const next = addCalendarDays(y, m, d, 1)
-      candidate = zonedTimeToUtc(next.year, next.month, next.day, hh, mm, timeZone)
-    }
-    return Number.isFinite(candidate) ? new Date(candidate).toISOString() : null
-  }
-
-  if (item.recurrence === 'weekly') {
-    const days = Array.isArray(item.daysOfWeek) ? [...new Set(item.daysOfWeek)].filter((d) => d >= 0 && d <= 6) : []
-    if (days.length === 0) return null
-    days.sort((a, b) => a - b)
-    for (let offset = 0; offset <= 14; offset++) {
-      const cal = addCalendarDays(local.year, local.month, local.day, offset)
-      const candidate = zonedTimeToUtc(cal.year, cal.month, cal.day, hh, mm, timeZone)
-      if (!Number.isFinite(candidate) || !(candidate > fromMs)) continue
-      const parts = zonedParts(candidate, timeZone)
-      if (parts && days.includes(parts.weekday)) return new Date(candidate).toISOString()
-    }
-    return null
-  }
-
-  return null
+  if (item.recurrence !== 'daily' && item.recurrence !== 'weekly') return null
+  if (item.recurrence === 'weekly' && !Array.isArray(item.daysOfWeek)) return null
+  const candidate = recurringInstant(item, fromMs, 1, calendar)
+  return candidate == null ? null : new Date(candidate).toISOString()
 }
 
 /** 解析工具入参 once：本地墙钟 YYYY-MM-DDTHH:mm + timezone → UTC ISO；或已是 ISO。 */
 export function parseOnceAt(at, timeZone) {
   if (typeof at !== 'string' || !at.trim()) return null
   const trimmed = at.trim()
+  // Date.parse 会把 2 月 30 日或 24:00 滚到下一天，不接受这种隐式改期。
+  const date = trimmed.slice(0, 10)
+  const midnight = Date.parse(date + 'T00:00:00Z')
+  if (!Number.isFinite(midnight) || !new Date(midnight).toISOString().startsWith(date) ||
+      !isValidClock(trimmed.slice(11, 16))) return null
   if (isValidIsoInstant(trimmed)) return new Date(Date.parse(trimmed)).toISOString()
   const local = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(trimmed)
   if (!local || !isValidTimeZone(timeZone)) return null

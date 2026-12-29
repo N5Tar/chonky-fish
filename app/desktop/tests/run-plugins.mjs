@@ -249,6 +249,56 @@ async function verifyWorkGrants() {
   assert.equal(active(host, report.id), false)
   await host.close()
   assert.equal(byId('work.tasks'), undefined)
+  // Scheduled tasks management default-enable and upgrade matrix.
+  const stDeps = ['companion.schedule', DESKTOP.scheduledTasks.pluginId].map(id => ({ ...byId(id), start() {} }))
+  const stDefinitions = [...definitions, ...chatDeps, ...stDeps]
+  const stDefaultOff = ['companion.pi', 'companion.codex', 'work.notice', 'connections.cua', 'work.cua', 'companion.cua-tools']
+  rmSync(file)
+  host = await launch(stDefinitions)
+  assert.equal(active(host, 'companion.schedule'), true)
+  assert.equal(active(host, DESKTOP.scheduledTasks.pluginId), true)
+  const stBaseSelection = JSON.parse(readFileSync(file, 'utf8')).selection
+  await host.close()
+  const stMissing = { ...stBaseSelection }
+  delete stMissing[DESKTOP.scheduledTasks.pluginId]
+  for (const [name, schema, selection, expectedSchedule, expectedManage, expectReauth] of [
+    ['preScheduledTasks missing key with schedule enabled', DESKTOP.plugins.preScheduledTasksSchema, stMissing, true, true, false],
+    ['preScheduledTasks explicit false preserved', DESKTOP.plugins.preScheduledTasksSchema, { ...stMissing, [DESKTOP.scheduledTasks.pluginId]: false }, true, false, false],
+    ['preScheduledTasks schedule false keeps manage off', DESKTOP.plugins.preScheduledTasksSchema, { ...stMissing, 'companion.schedule': false }, false, false, false],
+    ['preScheduledTasks stale fingerprint requires re-auth', DESKTOP.plugins.preScheduledTasksSchema, { ...stMissing, [DESKTOP.scheduledTasks.pluginId]: 'd'.repeat(64) }, true, false, true],
+    ['legacy schema with schedule enabled enables manage', DESKTOP.plugins.legacySchema, { 'companion.schedule': stBaseSelection['companion.schedule'] }, true, true, false],
+    ['legacy schema with schedule false keeps manage off', DESKTOP.plugins.legacySchema, { 'companion.schedule': false }, false, false, false],
+    ['current schema missing key is not recreated', DESKTOP.plugins.schema, stMissing, true, false, false],
+  ]) {
+    writeFileSync(file, JSON.stringify({ schema, revision: 'st-' + schema, selection }))
+    host = await launch(stDefinitions)
+    assert.equal(active(host, 'companion.schedule'), expectedSchedule, name + ' (schedule)')
+    assert.equal(active(host, DESKTOP.scheduledTasks.pluginId), expectedManage, name + ' (manage)')
+    if (expectReauth) assert.match(row(host, DESKTOP.scheduledTasks.pluginId).error, /重新授权/, name)
+    for (const id of stDefaultOff) {
+      if (byId(id)) assert.equal(active(host, id), false, name + ' default-off ' + id)
+    }
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).schema, DESKTOP.plugins.schema, name)
+    await host.close()
+  }
+  // Independent disable persists across restart without disabling companion.schedule.
+  writeFileSync(file, JSON.stringify({ schema: DESKTOP.plugins.schema, revision: 'st-toggle', selection: stBaseSelection }))
+  host = await launch(stDefinitions)
+  assert.equal(active(host, 'companion.schedule'), true)
+  assert.equal(active(host, DESKTOP.scheduledTasks.pluginId), true)
+  set(host, DESKTOP.scheduledTasks.pluginId, false)
+  await host.close()
+  host = await launch(stDefinitions)
+  assert.equal(active(host, 'companion.schedule'), true)
+  assert.equal(active(host, DESKTOP.scheduledTasks.pluginId), false)
+  await host.close()
+  // Corrupt selection fails closed (recovery mode never auto-enables scheduled-tasks).
+  writeFileSync(file, '{')
+  host = await launch(stDefinitions)
+  assert.equal(active(host, DESKTOP.scheduledTasks.pluginId), false)
+  assert.match(row(host, DESKTOP.scheduledTasks.pluginId).error, /损坏/)
+  assert.deepEqual(host.catalog.active, [])
+  await host.close()
   for (const schema of [DESKTOP.plugins.preTasksSchema, DESKTOP.plugins.schema]) {
     for (const value of ['b'.repeat(64), false]) {
       writeFileSync(file, JSON.stringify({ schema, revision: 'retire-tasks-' + schema,
@@ -426,6 +476,7 @@ async function verifyToggles() {
     set(first, 'connections.cua', true)
     set(first, 'work.cua', true)
     set(first, 'companion.cua-tools', true)
+    assert.ok(active(first, DESKTOP.scheduledTasks.pluginId))
   } finally { await first.close() }
 
   let count = 0
@@ -542,7 +593,7 @@ async function verifyControl() {
   })
   const timeout = setTimeout(() => child.kill('SIGKILL'), DESKTOP.plugins.startupTimeoutMs)
   const exited = once(child, 'exit')
-  let catalog, result, drained = false
+  let catalog, result, drained = false, sawDefaultList = false, sawAfterDisable = false
   try {
     for await (const line of createInterface({ input: child.stdout })) {
       if (line.startsWith('PLUGINS=')) catalog = JSON.parse(line.slice('PLUGINS='.length))
@@ -550,7 +601,7 @@ async function verifyControl() {
         assert.ok(catalog)
         assert.equal(Object.hasOwn(catalog, 'readOnly'), false)
         const port = Number(line.slice('PORT='.length))
-        for (const id of ['companion.tools', 'companion.tasks', 'companion.voice', 'desktop.migration', 'work.dsh', 'work.handoff', 'work.handoff.report']) {
+        for (const id of ['companion.tools', 'companion.tasks', 'companion.voice', 'desktop.migration', 'work.dsh', 'work.handoff', 'work.handoff.report', DESKTOP.scheduledTasks.pluginId]) {
           assert.ok(catalog.active.includes(id), id)
         }
         assert.ok(!catalog.active.includes('companion.codex'))
@@ -564,19 +615,37 @@ async function verifyControl() {
         assert.equal((await save()).status, 204)
         assert.equal((await save()).status, 409)
         assert.equal((await (await get({ port }, ROUTES.state)).json()).state.name, '桌面鱼')
-        child.stdin.write(JSON.stringify({ type: 'plugins.set', revision: catalog.revision, id: 'pet.avatar', enabled: false }) + '\n')
+        child.stdin.write(JSON.stringify({ type: DESKTOP.scheduledTasks.command,
+          requestId: 'default-list', revision: catalog.revision, input: { action: 'list' } }) + '\n')
+      }
+      if (line.startsWith(DESKTOP.scheduledTasks.reply + '=')) {
+        const reply = JSON.parse(line.slice(DESKTOP.scheduledTasks.reply.length + 1))
+        if (reply.requestId === 'default-list') {
+          assert.equal(reply.ok, true, JSON.stringify(reply))
+          assert.ok(Array.isArray(reply.items))
+          sawDefaultList = true
+          child.stdin.write(JSON.stringify({ type: 'plugins.set', revision: catalog.revision, id: DESKTOP.scheduledTasks.pluginId, enabled: false }) + '\n')
+        } else if (reply.requestId === 'after-disable') {
+          assert.equal(reply.ok, false)
+          assert.equal(reply.error.code, 'DISABLED')
+          sawAfterDisable = true
+          child.stdin.end()
+        } else {
+          assert.fail('Unexpected scheduledTasks reply: ' + line)
+        }
       }
       if (line.startsWith('PLUGIN_RESULT=')) {
         result = JSON.parse(line.slice('PLUGIN_RESULT='.length))
         assert.ok(result.ok)
         assert.equal(result.revision, catalog.revision)
-        assert.ok(catalog.plugins.find(p => p.id === 'pet.avatar').pendingRestart)
-        child.stdin.end()
+        assert.ok(catalog.plugins.find(p => p.id === DESKTOP.scheduledTasks.pluginId).pendingRestart)
+        child.stdin.write(JSON.stringify({ type: DESKTOP.scheduledTasks.command,
+          requestId: 'after-disable', revision: catalog.revision, input: { action: 'list' } }) + '\n')
       }
       if (line === 'SHUTDOWN=OK') drained = true
     }
     assert.equal((await exited)[0], 0)
-    assert.ok(drained && result.ok)
+    assert.ok(drained && result.ok && sawDefaultList && sawAfterDisable)
     assert.ok(existsSync(join(home, 'desktop', files.pluginState)))
     assert.deepEqual(readdirSync(env.DSH_HOME), ['marker'])
     assert.equal(readFileSync(join(env.DSH_HOME, 'marker'), 'utf8'), 'CLI')

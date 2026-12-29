@@ -7,6 +7,7 @@ import { embeddedPageHtml } from '../../embedded-page.js'
 import { homePageHtml } from '../../home-page.js'
 import { installPage, installUiAssets } from '../../modules/pages.js'
 import { settingsPageHtml } from '../../pages/settings-page.js'
+import { scheduledTasksPageHtml } from '../../pages/scheduled-tasks-page.js'
 import { pluginsPageHtml } from '../../plugins-page.js'
 
 function entry(id, title, views = [], options = {}) {
@@ -104,10 +105,10 @@ test('依赖未启用时给出原因，授权变更和启动失败分别展示',
   assert.deepEqual(runScripts(settings).requests, [ROUTES.config])
 })
 
-test('设置页可任意组合语音、日程、资料迁移与防休眠，未启用的控件和请求均不产生', () => {
-  const ids = ['companion.voice', 'companion.schedule', 'desktop.migration', 'desktop.preferences']
-  const controls = ['tab-btn-voice', 'tab-btn-schedule', 'tab-btn-transfer', 'desktop-sleep-switch']
-  const routes = [ROUTES.voiceSettings, ROUTES.schedule, ROUTES.migrationStatus, DESKTOP.routes.preferences]
+test('设置页按授权加载语音、资料迁移与防休眠，日程启停均不产生旧页签或请求', () => {
+  const ids = ['companion.voice', 'desktop.migration', 'desktop.preferences', 'companion.schedule']
+  const controls = ['tab-btn-voice', 'tab-btn-transfer', 'desktop-sleep-switch']
+  const routes = [ROUTES.voiceSettings, ROUTES.migrationStatus, DESKTOP.routes.preferences]
   for (let mask = 0; mask < 16; mask++) {
     const active = ids.filter((_, index) => mask & (1 << index))
     const hostContext = { catalog: catalog(...active.map(id => entry(id, id)), entry('companion.memory', '记忆')) }
@@ -115,8 +116,10 @@ test('设置页可任意组合语音、日程、资料迁移与防休眠，未�
     const { requests, nodes } = runScripts(html)
     assert.match(html, /"key":"memory"/)
     assert.doesNotMatch(html, /"key":"eventEngine"/)
-    for (const id of controls.slice(0, 3)) nodes.get(id)?.click()
-    for (const [index, id] of ids.entries()) {
+    for (const id of controls.slice(0, 2)) nodes.get(id)?.click()
+    assert.doesNotMatch(html, /tab-btn-schedule|settings-schedule|loadSettingsSchedule/)
+    assert.ok(!requests.includes(ROUTES.schedule))
+    for (const [index, id] of ids.slice(0, controls.length).entries()) {
       assert.equal(html.includes(`id="${controls[index]}"`), active.includes(id), id)
       assert.equal(requests.includes(routes[index]), active.includes(id), id)
     }
@@ -183,13 +186,23 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
   assert.doesNotMatch(homeHtml, /cf-segmented page-switch/)
   const homeWorkPos = homeHtml.indexOf('data-open-work="home"')
   const homeAvatarPos = homeHtml.indexOf('class="rail-btn is-active" aria-current="page" href="/page?view=chat"')
-  assert.ok(homeWorkPos > 0 && homeAvatarPos > homeWorkPos, '公文包应位于头像上方')
+  const homeTasksPos = homeHtml.indexOf('data-rail-nav="scheduled-tasks"')
+  assert.ok(homeWorkPos > 0 && homeAvatarPos > homeWorkPos && homeTasksPos > homeAvatarPos, '窄栏顺序应为 工作台 → 陪伴 → 定时任务')
   assert.match(homeHtml, /class="rail-btn" data-open-work="home" title="工作台" aria-label="工作台" hidden><svg/)
   assert.match(homeHtml, /class="rail-btn is-active" aria-current="page" href="\/page\?view=chat" title="宠物陪伴" aria-label="宠物陪伴">/)
+  assert.match(homeHtml, /<a class="rail-btn" href="\/desktop\/scheduled-tasks" data-rail-nav="scheduled-tasks" title="定时任务" aria-label="定时任务">/)
   assert.match(homeHtml, /<div class="rail-tools"><\/div><div class="rail-bottom" data-cf-settings-meta="[^"]+"><\/div>/)
   assert.doesNotMatch(homeHtml, /href="\/desktop\/settings"/, '侧栏不应保留重复的同名设置链接')
+  assert.doesNotMatch(homeHtml, /<div class="sidebar-pane">[\s\S]*href="\/desktop\/schedule"/, '侧栏不应保留重复的日程菜单')
   assert.match(homeHtml, /<div class="sidebar-pane">[\s\S]*href="\/page\?view=diary"/)
   assert.doesNotMatch(homeHtml, /Desktop Studio/)
+
+  const tasksHtml = scheduledTasksPageHtml({ hostContext })
+  assert.match(tasksHtml, /<aside class="cf-sidebar is-rail-only"/)
+  assert.doesNotMatch(tasksHtml, /<div class="sidebar-pane">/)
+  assert.match(tasksHtml, /<a class="rail-btn" href="\/page\?view=chat" data-rail-nav="companion"/)
+  assert.match(tasksHtml, /<button type="button" class="rail-btn is-active" aria-current="page" data-rail-nav="scheduled-tasks"/)
+  assert.ok(!tasksHtml.includes(hostContext.catalog.revision), '未启用定时任务管理时不得暴露 revision')
 
   const chatHtml = embeddedPageHtml({
     view: 'chat', hostContext,
@@ -291,6 +304,11 @@ test('统一设置路由清单与面板脚本满足安全约束，且无重复�
   const { companionSettingsRoutes } = await import('../../modules/companion-settings-routes.js')
   const { buildCompanionSettingsBundle } = await import('../settings/companion-build.mjs')
   const { renderNavItems } = await import('../../nav.js')
+  assert.ok(!Object.hasOwn(companionSettingsRoutes, 'scheduleRead'))
+  for (const file of ['../work/body.html', '../work/settings.js', '../settings/shell.js', '../settings/companion-client.js']) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8')
+    assert.doesNotMatch(src, /companionSchedule|mountCompanionSchedule|scheduleRead/, file)
+  }
   const serializedRoutes = JSON.stringify(companionSettingsRoutes)
   assert.doesNotMatch(serializedRoutes, /\/chonkyfish\/state/, '不得向工作台暴露完整陪伴 state 路由')
   for (const file of ['../settings/shell.js', '../settings/companion-panels.js']) {
@@ -300,8 +318,10 @@ test('统一设置路由清单与面板脚本满足安全约束，且无重复�
   const bundle = buildCompanionSettingsBundle({ refresh: true })
   assert.ok(bundle.length > 1000)
   new vm.Script(bundle)
-  const navHtml = renderNavItems('home', { catalog: catalog(management, chat, entry('desktop.config', '设置', ['preferences'])) })
+  assert.doesNotMatch(bundle, /companionSchedule|cp-schedule-|scheduleRead/)
+  const navHtml = renderNavItems('home', { catalog: catalog(management, chat, entry('desktop.config', '设置', ['preferences']), entry('companion.schedule', '日程', ['schedule'])) })
   assert.doesNotMatch(navHtml, /\/desktop\/settings/, '窄窗顶栏不应出现重复的设置标签')
+  assert.doesNotMatch(navHtml, /\/desktop\/schedule/, '窄窗顶栏不应出现重复的日程标签')
   const compatHtml = settingsPageHtml({ hostContext: { catalog: catalog(management, entry('desktop.config', '设置', ['preferences'])) } })
   assert.match(compatHtml, /id="config-switches"/, '旧设置页兼容路由应仍可用')
 })

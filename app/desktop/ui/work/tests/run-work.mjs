@@ -31,6 +31,7 @@ import { mountSettledRetentionSettings } from '../settled-retention-settings.js'
 import { AGENT_AVATAR_IDS, resolveAgentGroupRoster, resolveAgentPersona, resolveThreadAvatar } from '../algorithms/agent-persona.js'
 import { messageSpeaker, messageSpeakerSignature, resolveMessageAvatarLayout, resolveMessageSpeakers } from '../algorithms/message-speaker.js'
 import { syncLocale } from '../../i18n.js'
+import { cachedWorktreeMatches, isReusableWorktreeThread, normalizeThreadMenuRequest, resolveThreadWorktreeTarget, threadContextMenuSpec } from '../algorithms/worktree-session.js'
 
 test('记忆列表按项目、会话、来源和证据筛选，分页保留编号，未标注记录不猜发言者', () => {
   const user = { projectId: 'p', project: 'Fish', threadId: 't', thread: '设置', topic: '颜色',
@@ -2937,4 +2938,340 @@ test('工作台窄栏与陪伴侧一致，切换失败时不中断运行任务�
   model.action('openCompanion')
   assert.deepEqual(posted.map(c => c.type), ['openCompanion'])
   assert.equal(Object.keys(posted[0]).sort().join(','), 'requestId,type')
+})
+
+test('worktree-session 纯算法覆盖可用性、菜单 allowlist、本地化与缓存匹配', () => {
+  assert.equal(isReusableWorktreeThread({ worktreePath: '/wt/1' }), true)
+  assert.equal(isReusableWorktreeThread({ worktreePath: '/wt/1', worktreeUnavailable: true }), false)
+  assert.equal(isReusableWorktreeThread({ worktreePath: '/wt/1', worktreeCleaned: true }), false)
+  assert.equal(isReusableWorktreeThread({ worktreePath: '/wt/1', preparingWorktree: true }), false)
+  assert.equal(isReusableWorktreeThread({ worktreePath: '' }), false)
+
+  const repo = { id: 'p', name: 'Repo', path: '/repo' }
+  const scratch = { id: 's', name: '无项目', path: '/scratch', scratch: true }
+  const offline = { id: 'o', name: 'Offline', path: '/off', unavailable: true }
+  const baseState = { supportsWorktrees: true, projects: [repo, scratch, offline], threads: [] }
+
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, null, repo), { ok: false, reason: 'missing', showInMenu: false })
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'd', projectId: 'p', isDraft: true }, repo), { ok: false, reason: 'missing', showInMenu: false })
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'sc', projectId: 's' }, scratch), { ok: false, reason: 'scratch', showInMenu: false })
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'off', projectId: 'o' }, offline), { ok: false, reason: 'projectUnavailable', showInMenu: true })
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'prep', projectId: 'p', preparingWorktree: true }, repo), { ok: false, reason: 'preparingWorktree', showInMenu: true })
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'pend', projectId: 'p', envMode: 'worktree', worktreePath: '' }, repo), { ok: false, reason: 'preparingWorktree', showInMenu: true })
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'bad', projectId: 'p', worktreePath: '/wt/1', worktreeUnavailable: true }, repo), { ok: false, reason: 'worktreeUnavailable', showInMenu: true })
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'cln', projectId: 'p', worktreePath: '/wt/1', worktreeCleaned: true }, repo), { ok: false, reason: 'worktreeCleaned', showInMenu: true })
+  assert.deepEqual(resolveThreadWorktreeTarget({ ...baseState, supportsWorktrees: false }, { id: 'wt', projectId: 'p', worktreePath: '/wt/1' }, repo), { ok: false, reason: 'worktreesUnsupported', showInMenu: true })
+  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'wt', projectId: 'p', worktreePath: '/wt/1' }, repo), {
+    ok: true, kind: 'worktree', projectId: 'p', previousThreadId: 'wt', worktreePath: '/wt/1',
+  })
+  assert.deepEqual(resolveThreadWorktreeTarget({ ...baseState, supportsWorktrees: false }, { id: 'loc', projectId: 'p' }, repo), {
+    ok: true, kind: 'local', projectId: 'p', worktreePath: '',
+  })
+
+  const menuState = {
+    ...baseState,
+    threads: [
+      { id: 't-wt', projectId: 'p', worktreePath: '/wt/1' },
+      { id: 't-bad', projectId: 'p', worktreePath: '/wt/2', worktreeUnavailable: true },
+      { id: 't-sc', projectId: 's' },
+      { id: 't-draft', projectId: 'p', isDraft: true },
+    ],
+  }
+  assert.deepEqual(threadContextMenuSpec({ ready: true, state: menuState }, 't-wt').items, ['rename', 'newWorktreeSession'])
+  assert.deepEqual(threadContextMenuSpec({ ready: true, state: menuState }, 't-wt').disabled, [])
+  assert.deepEqual(threadContextMenuSpec({ ready: false, state: menuState }, 't-wt').disabled, ['rename', 'newWorktreeSession'])
+  assert.deepEqual(threadContextMenuSpec({ ready: true, state: menuState }, 't-bad').disabled, ['newWorktreeSession'])
+  assert.deepEqual(threadContextMenuSpec({ ready: true, state: menuState }, 't-sc').items, ['rename'])
+  assert.deepEqual(threadContextMenuSpec({ ready: true, state: menuState }, 't-draft'), {
+    items: ['rename'],
+    disabled: ['rename'],
+    target: { ok: false, reason: 'missing', showInMenu: false },
+  })
+
+  assert.equal(cachedWorktreeMatches({ isRepo: true, worktrees: [{ path: '/wt/1', branch: 'feat/a' }] }, '/wt/1', 'feat/a'), true)
+  assert.equal(cachedWorktreeMatches({ isRepo: true, worktrees: [{ path: '/wt/1', branch: 'feat/b' }] }, '/wt/1', 'feat/a'), false)
+  assert.equal(cachedWorktreeMatches({ isRepo: true, error: 'boom', worktrees: [{ path: '/wt/1', branch: 'feat/a' }] }, '/wt/1', 'feat/a'), false)
+  assert.equal(cachedWorktreeMatches({ isRepo: true, worktrees: [{ path: '/wt/1', branch: null }] }, '/wt/1', ''), true)
+
+  assert.deepEqual(normalizeThreadMenuRequest({ items: ['copy', 'rename', 'rename', 'newWorktreeSession', 'close'], disabled: ['close', 'newWorktreeSession'] }, false), {
+    items: ['rename', 'newWorktreeSession'],
+    disabled: ['newWorktreeSession'],
+    labels: { rename: '重命名', newWorktreeSession: '在当前工作树新建会话' },
+  })
+  assert.deepEqual(normalizeThreadMenuRequest({ items: ['invalid'], labels: { rename: 'Custom Rename' } }, true), {
+    items: ['rename'],
+    disabled: [],
+    labels: { rename: 'Custom Rename', newWorktreeSession: 'New conversation in this worktree' },
+  })
+})
+
+test('在当前工作树新建会话支持跨项目、多工作树隔离、空白草稿复用与缓存刷新', () => {
+  const projA = { id: 'p', name: '项目A', path: '/repo-a' }
+  const projB = { id: 'q', name: '项目B', path: '/repo-b' }
+  const wt1 = { ...thread('wt1'), projectId: 'p', status: 'completed', turnId: 'turn-1', worktreePath: '/wt/a1', branch: 'feat/a1' }
+  const wt2 = { ...thread('wt2'), projectId: 'p', status: 'settled', turnId: 'turn-2', settledAt: '2026-01-01T00:00:00Z', worktreePath: '/wt/a2', branch: 'feat/a2' }
+  const wtB = { ...thread('wtB'), projectId: 'q', status: 'running', turnId: 'turn-3', worktreePath: '/wt/b1', branch: 'feat/b1' }
+  const waitB = { ...thread('waitB'), projectId: 'q', status: 'waiting', turnId: 'turn-4', worktreePath: '/wt/b2', branch: 'feat/b2' }
+  const bgB = { ...thread('bgB'), projectId: 'q', status: 'completed', turnId: 'turn-5', background: [{ id: 'bg-1' }], worktreePath: '/wt/b3', branch: 'feat/b3' }
+  const localB = { ...thread('locB'), projectId: 'q', status: 'completed', turnId: 'turn-6' }
+  const { model, sent, state, reply } = fixture({
+    revision: 1,
+    supportsWorktrees: true,
+    projects: [projA, projB],
+    threads: [wt1, wt2, wtB, waitB, bgB, localB],
+    providers,
+  })
+  const draftOf = cmd => {
+    const row = savedDraft(cmd)
+    state.threads.unshift(row)
+    return row
+  }
+
+  // 1. 当前在 wt1，对同项目非选中且已收尾的 wt2 发起新建；确认前不切走当前会话
+  model.select('p', 'wt1')
+  model.editDraft('保留的输入')
+  model.action('newSession', { fromThreadId: 'wt2', expectedWorktreePath: '/wt/a2' })
+  assert.equal(model.view().thread.id, 'wt1')
+  assert.equal(model.view().draft, '保留的输入')
+  const save1 = sent.shift()
+  assert.equal(save1.type, 'saveSessionDraft')
+  assert.equal(save1.projectId, 'p')
+  assert.equal(save1.draft, '')
+  const d1 = draftOf(save1)
+  reply(save1)
+  const set1 = sent.shift()
+  assert.equal(set1.type, 'setWorkspace')
+  assert.deepEqual(
+    Object.keys(set1).sort(),
+    ['branch', 'envMode', 'isRemote', 'previousThreadId', 'projectId', 'requestId', 'startFromOrigin', 'threadId', 'type'],
+  )
+  assert.equal(set1.projectId, 'p')
+  assert.equal(set1.threadId, d1.id)
+  assert.equal(set1.envMode, 'local')
+  assert.equal(set1.branch, '')
+  assert.equal(set1.isRemote, false)
+  assert.equal(set1.startFromOrigin, false)
+  assert.equal(set1.previousThreadId, 'wt2')
+  // 确认前仍停留在 wt1
+  assert.equal(model.view().thread.id, 'wt1')
+  d1.worktreePath = '/wt/a2'
+  d1.branch = 'feat/a2'
+  reply(set1)
+  assert.equal(model.view().thread.id, d1.id)
+  assert.equal(model.view().project.id, 'p')
+  assert.equal(model.view().thread.worktreePath, '/wt/a2')
+  assert.equal(model.view().draft, '')
+  assert.equal(sent.length, 0)
+
+  // 2. 再次点击相同工作树且当前空白草稿未编辑 -> 0 IPC 直接复用
+  model.action('newSession', { fromThreadId: 'wt2', expectedWorktreePath: '/wt/a2' })
+  assert.equal(model.view().thread.id, d1.id)
+  assert.equal(sent.length, 0)
+
+  // 3. 普通新建不会误复用工作树草稿
+  model.action('newSession', 'p')
+  const mainDraftId = model.view().thread.id
+  assert.notEqual(mainDraftId, d1.id)
+  assert.equal(model.view().thread.worktreePath, undefined)
+  assert.equal(sent.length, 0)
+
+  // 4. 在主工作副本目标上右键新建 -> 复用主工作副本空白草稿且 0 IPC
+  model.select('p', 'wt1')
+  model.action('newSession', { fromThreadId: 'locB', expectedWorktreePath: '' })
+  assert.equal(model.view().project.id, 'q')
+  assert.equal(model.view().thread.worktreePath, undefined)
+  assert.equal(sent.length, 0)
+
+  // 5. 给 wt2 草稿输入内容后再新建 -> 不再复用 d1，而是创建新草稿
+  model.select('p', d1.id)
+  model.editDraft('已编辑')
+  model.action('newSession', { fromThreadId: 'wt2', expectedWorktreePath: '/wt/a2' })
+  const save2 = sent.shift()
+  const d2 = draftOf(save2)
+  reply(save2)
+  const set2 = sent.shift()
+  d2.worktreePath = '/wt/a2'
+  d2.branch = 'feat/a2'
+  reply(set2)
+  assert.notEqual(model.view().thread.id, d1.id)
+  assert.equal(model.view().thread.id, d2.id)
+  assert.equal(model.view().draft, '')
+
+  // 6. 对 wt1（不同工作树）新建不会误复用 wt2 草稿，且运行/等待/后台目标均可复用有效工作树
+  for (const target of [wt1, wtB, waitB, bgB]) {
+    model.action('newSession', { fromThreadId: target.id, expectedWorktreePath: target.worktreePath })
+    const save = sent.shift()
+    const created = draftOf(save)
+    reply(save)
+    const set = sent.shift()
+    assert.equal(set.previousThreadId, target.id)
+    assert.equal(set.projectId, target.projectId)
+    created.worktreePath = target.worktreePath
+    created.branch = target.branch
+    reply(set)
+    assert.equal(model.view().thread.id, created.id)
+    assert.equal(model.view().thread.worktreePath, target.worktreePath)
+  }
+
+  // 7. 跨项目冷缓存：setWorkspace 之前 0 次 loadRefs
+  model.select('p', 'wt1')
+  assert.equal(sent.length, 0)
+
+  // 8. 跨项目热缓存复用与过期刷新 + 非活动项目缓存驱逐
+  model.select('q', 'locB')
+  model.loadRefs()
+  const refQ = sent.shift()
+  assert.equal(refQ.type, 'loadRefs')
+  model.receive({
+    requestId: refQ.requestId,
+    ok: true,
+    git: { isRepo: true, currentBranch: 'main', refs: [], worktrees: [{ path: '/wt/b1', branch: 'feat/b1' }] },
+  })
+  // 切回 p，并预热 p 的缓存
+  model.select('p', 'wt1')
+  model.loadRefs()
+  const refP = sent.shift()
+  model.receive({
+    requestId: refP.requestId,
+    ok: true,
+    git: { isRepo: true, currentBranch: 'main', refs: [], worktrees: [{ path: '/wt/a1', branch: 'feat/a1' }] },
+  })
+  // 跨项目新建到 wtB（q 的缓存已命中且路径+分支匹配 -> 不发 loadRefs）
+  model.action('newSession', { fromThreadId: 'wtB', expectedWorktreePath: '/wt/b1' })
+  assert.equal(sent.length, 0)
+  assert.equal(model.view().project.id, 'q')
+  assert.equal(model.view().thread.worktreePath, '/wt/b1')
+
+  // 切回 p，对 wtB 之外的 waitB（/wt/b2 不在 q 的缓存里）触发新建 -> 命中缓存缺失 -> 发 1 次 loadRefs(true)
+  model.select('p', 'wt1')
+  model.action('newSession', { fromThreadId: 'waitB', expectedWorktreePath: '/wt/b2' })
+  const refQ2 = sent.shift()
+  assert.equal(refQ2.type, 'loadRefs')
+  assert.equal(refQ2.projectId, 'q')
+  model.receive({
+    requestId: refQ2.requestId,
+    ok: true,
+    git: { isRepo: true, currentBranch: 'main', refs: [], worktrees: [{ path: '/wt/b2', branch: 'feat/b2' }] },
+  })
+
+  // 非活动项目 p 的工作树被清理 -> 仅驱逐 p 的缓存，不影响当前项目 q
+  state.revision++
+  state.threads.find(item => item.id === 'wt1').worktreeCleaned = true
+  model.receive({ type: 'update', state: structuredClone(state) })
+  assert.equal(sent.length, 0)
+  model.loadRefs()
+  assert.equal(sent.length, 0) // q 缓存仍保留
+  model.select('p', 'wt2')
+  model.loadRefs()
+  assert.equal(sent.shift()?.type, 'loadRefs') // p 缓存已被驱逐，重新拉取
+})
+
+test('在当前工作树新建会话处理不可用状态、并发去重、竞态与失败回滚（零静默回退）', () => {
+  const projA = { id: 'p', name: '项目A', path: '/repo-a' }
+  const projB = { id: 'q', name: '项目B', path: '/repo-b' }
+  const projOff = { id: 'off', name: '离线', path: '/off', unavailable: true }
+  const scratch = { id: 's', name: '无项目', path: '/scratch', scratch: true }
+  const current = { ...thread('cur'), projectId: 'p', status: 'completed', turnId: 't-cur' }
+  const src = { ...thread('src'), projectId: 'q', status: 'completed', turnId: 't-src', worktreePath: '/wt/q1', branch: 'feat/q1' }
+  const cases = [
+    { ...thread('u'), projectId: 'q', worktreePath: '/wt/u', worktreeUnavailable: true },
+    { ...thread('c'), projectId: 'q', worktreePath: '/wt/c', worktreeCleaned: true },
+    { ...thread('pr'), projectId: 'q', preparingWorktree: true },
+    { ...thread('pe'), projectId: 'q', envMode: 'worktree', worktreePath: '' },
+    { ...thread('o'), projectId: 'off' },
+    { ...thread('sc'), projectId: 's' },
+  ]
+  const { model, sent, state, reply } = fixture({
+    revision: 1,
+    supportsWorktrees: true,
+    projects: [projA, projB, projOff, scratch],
+    threads: [current, src, ...cases],
+    providers: {
+      codex: { available: true, generation: 'gen-new' },
+      agy: { available: true, generation: 'gen-agy' },
+    },
+  })
+  // 当前选中线程带有旧 generation + reconfirm，跨项目新建应选择干净 provider/generation
+  current.reconfirm = true
+  current.modelGeneration = 'gen-old'
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+  model.select('p', 'cur')
+  model.editDraft('不要丢失')
+
+  for (const item of cases) {
+    model.action('newSession', { fromThreadId: item.id, expectedWorktreePath: item.worktreePath || '' })
+    assert.equal(sent.length, 0, item.id)
+    assert.equal(model.view().thread.id, 'cur')
+    assert.equal(model.view().draft, '不要丢失')
+    assert.ok(model.view().error, item.id)
+  }
+
+  // supportsWorktrees 关闭时拒绝工作树新建
+  state.supportsWorktrees = false
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
+  assert.equal(sent.length, 0)
+  assert.ok(model.view().error)
+  state.supportsWorktrees = true
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+
+  // expectedWorktreePath 过期竞态
+  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/stale' })
+  assert.equal(sent.length, 0)
+  assert.equal(model.view().error, '会话工作区已变化，请重新选择。')
+
+  // 快速双击去重 + 干净 generation
+  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
+  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
+  assert.equal(sent.length, 1)
+  const saveDup = sent.shift()
+  assert.equal(saveDup.modelGeneration, 'gen-new')
+  // saveSessionDraft 期间源会话工作树变成已清理 -> pump 拦截且不发 setWorkspace
+  src.worktreeCleaned = true
+  state.threads.unshift(savedDraft(saveDup))
+  reply(saveDup)
+  assert.equal(sent.length, 0)
+  assert.equal(model.view().thread.id, 'cur')
+  assert.equal(model.view().draft, '不要丢失')
+  assert.equal(model.view().error, '会话工作区已变化，请重新选择。')
+
+  // 恢复 src，测试 saveSessionDraft 被宿主拒绝 -> 清理 local、丢弃队列 setWorkspace、展示全局错误
+  src.worktreeCleaned = false
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
+  const saveFail = sent.shift()
+  model.receive({ requestId: saveFail.requestId, ok: false, error: '保存失败' })
+  assert.equal(sent.length, 0)
+  assert.equal(model.view().thread.id, 'cur')
+  assert.equal(model.view().error, '保存失败')
+  assert.equal(model.view().localDrafts.length, 0)
+
+  // setWorkspace 被宿主拒绝 -> 不切走当前会话，展示全局错误
+  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
+  const saveOk = sent.shift()
+  const drafted = savedDraft(saveOk)
+  state.threads.unshift(drafted)
+  reply(saveOk)
+  const setFail = sent.shift()
+  model.receive({ requestId: setFail.requestId, ok: false, error: '工作树已失效' })
+  assert.equal(model.view().thread.id, 'cur')
+  assert.equal(model.view().draft, '不要丢失')
+  assert.equal(model.view().error, '工作树已失效')
+
+  // setWorkspace 在途时用户主动切换会话 -> 迟到回执不抢焦点
+  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
+  const saveLate = sent.shift()
+  const draftedLate = savedDraft(saveLate)
+  state.threads.unshift(draftedLate)
+  reply(saveLate)
+  const setLate = sent.shift()
+  model.select('q', 'src')
+  draftedLate.worktreePath = '/wt/q1'
+  draftedLate.branch = 'feat/q1'
+  reply(setLate)
+  assert.equal(model.view().thread.id, 'src')
 })

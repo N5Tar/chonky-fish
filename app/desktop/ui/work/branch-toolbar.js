@@ -1,5 +1,6 @@
 import { element, get } from './timeline.js'
 import { shortcutLabel } from './algorithms/shortcut.js'
+import { isReusableWorktreeThread } from './algorithms/worktree-session.js'
 
 const icons = { local: 'folder-icon', current: 'worktree-icon', worktree: 'new-worktree-icon' }
 const labels = { local: '当前工作副本', current: '当前工作树', worktree: '新工作树' }
@@ -22,7 +23,7 @@ function context({ thread, project, state, git }) {
   const remote = thread.startFromOrigin !== false
   const selected = refs.find(ref => ref.name === branch)
   const previous = state.threads.find(item => item.projectId === project.id &&
-    !item.isDraft && item.worktreePath && item.worktreePath !== path && !item.worktreeUnavailable && !item.worktreeCleaned)
+    !item.isDraft && item.worktreePath !== path && isReusableWorktreeThread(item))
   return { base, current, refs, branch, checkout, mode, remote, previous,
     workspaceLabel: thread.isDraft || base ? labels[mode] : path ? tail(path) : '本地工作副本',
     branchLabel: !branch ? '选择引用' : base

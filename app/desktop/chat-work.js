@@ -1,10 +1,30 @@
 import { randomUUID } from 'node:crypto'
+import { requestsWorkSchedule } from './algorithms/schedule-request.js'
 import { DESKTOP } from '../../core/contracts/spec.js'
 
 const limits = DESKTOP.work.companion
 const settleLimits = limits.settle
 const retentionLimits = DESKTOP.work.settledRetention
 const WRITE_OPS = new Set(['session_create', 'session_send', 'session_settle'])
+
+const scheduleTool = {
+  type: 'function',
+  function: {
+    name: 'work_schedule_create',
+    description: '仅当主人本轮明确要求安排工作台定时任务时使用。先查询当前轮项目引用，默认每次新建会话，指定未收尾会话须再提供同项目 sessionRef。只代建，不执行、不读写其他任务、不主动汇报。禁止带入私聊、记忆、路径和凭据。',
+    parameters: {
+      type: 'object', additionalProperties: false, required: ['projectRef', 'title', 'prompt', 'recurrence', 'at'],
+      properties: {
+        projectRef: { type: 'string' }, sessionRef: { type: 'string' }, title: { type: 'string' }, prompt: { type: 'string' },
+        recurrence: { type: 'string', enum: ['once', 'daily', 'weekly'] },
+        at: { type: 'string', description: '单次 YYYY-MM-DDTHH:mm，周期 HH:mm' }, timezone: { type: 'string' },
+        daysOfWeek: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 6 }, description: '每周必填，0 为周日' },
+        misfirePolicy: { type: 'string', enum: ['skip', 'catchup_latest'] },
+        itemIndex: { type: 'integer', minimum: 1, maximum: limits.maxItemsPerTurn },
+      },
+    },
+  },
+}
 
 const TOOL_TO_OP = Object.freeze({
   work_project_list: 'project_list',
@@ -178,6 +198,7 @@ export const workHandoffToolDefs = Object.freeze([
 ])
 
 export const workHandoffInstructions = [
+  '- 含定时工作轮次的会话只在工作台查看，私聊不读取、代发或主动汇报这些会话。',
   '## 工作台会话工具指引（仅本轮可用）',
   '- 区分意图：纯讨论、闲聊、“先别做/先别开始/再想想”或转述他人要求，不调用写入工具；“先出设计文档且不改代码”这类只交付文档的明确交办，可在目标明确时调用 work_session_create 或 work_session_send 只交办文档，并在正文中写明“本轮只交付设计文档，不改代码，等主人确认后再决定是否实现”，禁止擅自扩大到改代码；询问进度或核实结果只调用只读工具（work_project_list / work_session_list / work_session_read）；只有主人本人明确交办且目标唯一时才调用 work_session_create（原子创建并首发，成功后不要再 send）或 work_session_send（续接已核实的原会话，忙时排队并保留草稿）。',
   '- 定位与参数：work_project_list（query/cursor/limit）核对同名候选、available 与 providerStatus，不接受任意目录路径；work_session_list（projectRef/query/status/includeSettled/cursor/limit）可跨项目或按项目查找全部用户会话（含主人手动发起的会话），不含正文，有 nextCursor 时按需继续翻页，只看第一页勿断言“没有”或“全部完成”；work_session_read（sessionRef/turnRef/cursor/limit）核对状态、pending、background、followUps、latestTurn.hasFinalReply、truncated 与脱敏公开问答/最终回复，追问历史某一轮时核对 turnRef，勿拿最新回复替代历史结果。',
@@ -410,11 +431,13 @@ export function createWorkHandoffBridge({
 }
 
 // Turn-local capability matching turnMemory: never persisted into chat-session.json or memory extraction.
-export function turnWorkHandoff({ bridge, enabled = () => false, source = null, origin = null, signal, onReadTurns } = {}) {
+export function turnWorkHandoff({ bridge, enabled = () => false, source = null, origin = null, signal, onReadTurns, ownerText, schedule } = {}) {
   const privateIds = new Set()
   const observedReadTurns = []
   let unknownWriteBlocked = false
-  const owns = name => Object.hasOwn(TOOL_TO_OP, name)
+  const created = new Map()
+  const owns = name => name === scheduleTool.function.name || Object.hasOwn(TOOL_TO_OP, name)
+  const canSchedule = () => canUse() && schedule?.enabled() && requestsWorkSchedule(ownerText)
   const canUse = () => Boolean(
     !source &&
     bridge &&
@@ -428,10 +451,13 @@ export function turnWorkHandoff({ bridge, enabled = () => false, source = null, 
 
   return {
     get definitions() {
-      return canUse() ? workHandoffToolDefs : []
+      return canSchedule() ? [...workHandoffToolDefs, scheduleTool] : canUse() ? workHandoffToolDefs : []
     },
     get instructions() {
-      return canUse() ? workHandoffInstructions : ''
+      if (!canUse()) return ''
+      return workHandoffInstructions + (canSchedule()
+        ? '\n- 主人明确要求定时工作时仅用 work_schedule_create 代建，不能用 fish_schedule 中转。只交付主人要求的工作正文。收到 scheduled 仅表示已创建，查看结果或修改须由主人进入定时任务页。'
+        : '')
     },
     owns,
     recordReadTurns(turns) {
@@ -447,6 +473,22 @@ export function turnWorkHandoff({ bridge, enabled = () => false, source = null, 
       if (!owns(name)) return errorResult('INVALID_OPERATION', '不支持的工作台工具。')
       if (!canUse()) {
         return errorResult('HANDOFF_DISABLED', '当前来源无权调用工作台工具，或权限已停用/撤回。')
+      }
+      if (name === scheduleTool.function.name) {
+        if (!canSchedule() || unknownWriteBlocked) return errorResult('DISABLED', '当前轮次不能代建定时工作。')
+        if (!isPlainObject(args)) return errorResult('INVALID_ARGUMENTS', '参数无效。')
+        const { itemIndex = 1, ...input } = args
+        if (!Number.isSafeInteger(itemIndex) || itemIndex < 1 || itemIndex > limits.maxItemsPerTurn) return errorResult('INVALID_ARGUMENTS', '交办序号无效。')
+        if (created.has(itemIndex)) return errorResult('DUPLICATE', '当前交办已提交，请主人在定时任务中核实。')
+        created.set(itemIndex, true)
+        try {
+          return await schedule.create(input, origin, canSchedule)
+        } catch (error) {
+          if (!['VALIDATION', 'ONCE_IN_PAST', 'INVALID_TARGET', 'DISABLED'].includes(error?.code)) unknownWriteBlocked = true
+          else created.delete(itemIndex)
+          return errorResult(unknownWriteBlocked ? 'OUTCOME_UNKNOWN' : error.code,
+            unknownWriteBlocked ? '无法确认创建结果，请主人在定时任务中核实，不要重发。' : '未代建，请核实权限、当前轮次的目标与排期。')
+        }
       }
       const validationError = validateArgs(name, args)
       if (validationError) return errorResult('INVALID_ARGUMENTS', validationError)

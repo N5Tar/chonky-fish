@@ -5,6 +5,7 @@
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 
 import {
   emptyScheduleDoc,
@@ -33,8 +34,8 @@ export function createScheduleRepository({
 
   async function readRaw() {
     try {
-      const text = await readFile(path, 'utf8')
-      if (!text.trim()) return emptyScheduleDoc()
+      // 只有 ENOENT 可以创建空日程。截断、空白或编码损坏的原件不能被初始化覆盖。
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(await readFile(path))
       return validateScheduleDoc(JSON.parse(text))
     } catch (error) {
       if (error && error.code === 'ENOENT') return emptyScheduleDoc()
@@ -42,7 +43,7 @@ export function createScheduleRepository({
         corrupt = error
         throw error
       }
-      if (error instanceof SyntaxError) {
+      if (error instanceof SyntaxError || error?.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') {
         corrupt = scheduleError(ERROR_CODES.CORRUPT, 'schedule.json is not valid JSON')
         throw corrupt
       }
@@ -77,6 +78,7 @@ export function createScheduleRepository({
           if (corrupt) throw corrupt
           const current = await readRaw()
           const next = await mutator(structuredClone(current))
+          if (isDeepStrictEqual(current, next)) return current
           const validated = validateScheduleDoc(next)
           await mkdir(dirname(path), { recursive: true, mode: 0o700 })
           const temp = path + '.' + randomUUID() + '.tmp'

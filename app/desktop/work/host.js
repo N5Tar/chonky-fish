@@ -14,6 +14,7 @@ import { createPluginGrantReader } from '../plugin-host.js'
 import { workAutomation, workCua, workDetails, workHandoff, workHandoffReport, workIssues, workMemories, workMcp, workPlugins, workWindow } from './manifest.js'
 import { createQuickDecisions, withQuickDecisions } from './jev/index.js'
 import { createStorageService } from '../storage/service.js'
+import { scheduleGrant, managerGrant } from '../scheduled-work.js'
 import { openWorkspace } from './store.js'
 
 const invalid = { requestId: '', ok: false, error: '工作请求格式无效或过长。' }
@@ -69,6 +70,13 @@ export async function serveWorkspace(input, output, workspace, browser) {
         browser.receive(request)
         continue
       }
+      if (request?.type === 'scheduledWork') {
+        const result = workspace.handleScheduledWork?.(request) ?? {
+          type: 'scheduledWorkResult', requestId: request.requestId, ok: false, code: 'DISABLED',
+        }
+        if (!write(result) && !input.destroyed) await once(output, 'drain')
+        continue
+      }
       if (request?.type === 'companionHandoff') {
         const result = workspace.handleCompanion
           ? workspace.handleCompanion(request)
@@ -120,7 +128,7 @@ export async function startWorkHost(platform = {}) {
   const directory = desktopDataDirectory({ homeRoot })
   const defaultRoot = defaultDesktopHomeRoot()
   const activated = new Set((process.env.CHONKYFISH_WORK_PLUGINS || '').split(','))
-  const enabled = createPluginGrantReader(directory, [...(platform.plugins ?? workPlugins), modelPlugin], activated)
+  const enabled = createPluginGrantReader(directory, [...(platform.plugins ?? workPlugins), modelPlugin, scheduleGrant, managerGrant], activated)
   if (!enabled(workWindow)) throw new Error()
   const browser = enabled(workAutomation)
     ? (await import('./browser.js')).browserBroker(request => process.stdout.write(JSON.stringify(request) + '\n'),
@@ -158,6 +166,7 @@ export async function startWorkHost(platform = {}) {
       details, detailsEnabled: () => enabled(workWindow) && enabled(workDetails),
       issuesEnabled: () => enabled(workIssues),
       memoriesEnabled: () => enabled(workMemories),
+      scheduleEnabled: () => enabled(workWindow) && enabled(managerGrant),
       handoffEnabled: () => enabled(workWindow) && enabled(workHandoff),
       reportEnabled: () => enabled(workWindow) && enabled(workHandoff) && enabled(workHandoffReport),
       directory, runner, quick, storage,

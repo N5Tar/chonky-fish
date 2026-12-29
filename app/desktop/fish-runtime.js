@@ -610,7 +610,7 @@ export function createFishRuntime({
     const memory = turnMemory({ execute, workSearch, signal: memorySignal, residentSummary: active?.residentSummary?.() })
     const isOwnerTurn = !source && entry.role === 'user' && entry.visible === true && !entry.source
     const handoff = isOwnerTurn && workHandoff
-      ? workHandoff({ sessionId: session.sessionId, epoch: job.epoch, messageId: entry.id, signal })
+      ? workHandoff({ sessionId: session.sessionId, epoch: job.epoch, messageId: entry.id, ownerText: textOf(entry.content), signal })
       : turnWorkHandoff({})
     job.handoff = handoff
     job.ownerVisible = false
@@ -809,7 +809,13 @@ export function createFishRuntime({
       controller = null
       if (session.epoch === job.epoch) emit('turn/end', { ...event, error }, session)
       changed()
-      job.resolve({ ok: !error, error: error ? String(error.message || error) : undefined })
+      const result = { ok: !error, error: error ? String(error.message || error) : undefined }
+      if (error && job.source?.kind === 'chonkyfish-schedule') {
+        // 持久化记录只接收固定原因，不带模型错误正文、请求或凭据。
+        result.failure = error.name === 'AbortError' ? 'turn_cancelled'
+          : error.code === 'MODEL_NOT_CONFIGURED' ? 'model_not_configured' : 'turn_failed'
+      }
+      job.resolve(result)
       if (queue.length) await pump()
     }
   }
@@ -926,12 +932,14 @@ export function createFishRuntime({
       if (typeof sessionId !== 'string' || !sessionId.trim()) return { ok: false, error: 'missing-session-id' }
       if (typeof text !== 'string' || !text.trim()) return { ok: false, error: 'empty-text' }
       if (sessionId !== session.sessionId) return { ok: false, error: 'no-agent' }
+      const epoch = session.epoch
+      if (options.epoch !== undefined && options.epoch !== epoch) return { ok: false, error: 'no-agent' }
       if (running || queue.length) return { ok: false, error: 'agent-busy' }
       const source = options && typeof options.source === 'object' && options.source ? { ...options.source } : { kind: 'internal' }
       const entry = append({ role: 'user', content: text, visible: false, source })
       const done = enqueue(source, entry)
       if (options.wait) await done
-      return { ok: true, messageId: entry.id, sessionId: session.sessionId, done }
+      return { ok: true, messageId: entry.id, sessionId, epoch, done }
     },
 
     /**
@@ -1087,8 +1095,12 @@ export function createFishRuntime({
     /** 页面看到的消息：主人发言与鱼鱼的最终可见回复（排除中间 tool_calls 步骤与泄漏标记）；跑的时候带一条流式草稿。 */
     getMessages() {
       const list = []
+      let currentTurnId = null
       for (let seq = 0; seq < session.entries.length; seq += 1) {
         const entry = session.entries[seq]
+        if (entry.role === 'user') {
+          currentTurnId = entry.id
+        }
         if (!entry.visible) continue
         if (entry.role === 'user') {
           list.push({ id: entry.id, role: 'user', text: textOf(entry.content), time: timeLabel(entry.at), at: entry.at })
@@ -1099,6 +1111,8 @@ export function createFishRuntime({
           const message = { id: entry.id, role: 'fish', text: clean, time: timeLabel(entry.at), at: entry.at }
           // sourceRef.seq is the real session.entries index matching voice.js sessionQuery.
           if (voiceClean) message.sourceRef = { sessionId: session.sessionId, seq }
+          const isWorkReport = entry.source?.kind === DESKTOP.work.companion.reportSourceKind
+          if (!isWorkReport && currentTurnId) message.turnMessageId = currentTurnId
           list.push(message)
         }
       }

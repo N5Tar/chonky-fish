@@ -96,6 +96,7 @@ internal sealed partial class Program : Application
                 : customHome);
             host = new Companion(config, home);
             host.Available += DisplayNotice;
+            host.ScheduledWork += json => Dispatcher.InvokeAsync(() => ForwardScheduledWork(json));
             host.WorkHandoff += json => Dispatcher.InvokeAsync(() => ForwardWorkHandoff(json));
             host.WorkReportRead += json => Dispatcher.InvokeAsync(() => ForwardWorkReportRead(json));
             host.Power += enabled => SetThreadExecutionState(Continuous | (enabled && !smoke ? SystemRequired : 0));
@@ -136,8 +137,17 @@ internal sealed partial class Program : Application
                 if (!host.Has("work")) return;
                 workspace ??= CreateWorkspace();
                 panel!.ShowSettingsOverlay(workspace, section);
+            }, async (projectId, threadId, turnId) =>
+            {
+                if (!host.Has("work") || exiting) return (false, "work_disabled");
+                workspace ??= CreateWorkspace();
+                panel!.AttachWorkspaceHidden(workspace);
+                var result = await workspace.OpenScheduledWorkRunAsync(projectId, threadId, turnId);
+                if (result.Ok && !exiting) panel!.ShowWorkspace(workspace);
+                return result;
             });
             MainWindow = panel;
+            if (!smoke && host.Has("work") && host.IsScheduledTasksAuthorized()) host.Send(new { type = "scheduledWorkReady" });
             await panel.Initialize(webData, verifyAllPages, openWorkOnLaunch).WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));
             if (exiting) return;
             if (coldSwitch != null)
@@ -209,7 +219,8 @@ internal sealed partial class Program : Application
 
     private Workspace CreateWorkspace()
     {
-        var active = host!.Activated.Where(id => id == "connections.models" || id.StartsWith("work.", StringComparison.Ordinal)).ToArray();
+        var active = host!.Activated.Where(id => id == "connections.models" || id.StartsWith("work.", StringComparison.Ordinal) ||
+            id == host.Config.ScheduledTasks.PluginId || id == "companion.schedule").ToArray();
         var window = new Workspace(home, active, host.Origin, () => panel!.ShowCompanion(), smoke, appearance, welcome, () => new
         {
             ok = true,
@@ -229,7 +240,7 @@ internal sealed partial class Program : Application
                 mcp = host.Activated.Contains("connections.mcp"),
                 cua = host.Activated.Contains("connections.cua"),
             },
-        }, () => panel!.CloseSettingsOverlay());
+        }, () => panel!.CloseSettingsOverlay(), () => panel!.ShowScheduledTasks());
         window.Notice += RequestNotice;
         window.ReportEvent += ForwardWorkReportEvent;
         window.LocaleChanged += locale => host.UpdateLocale(locale, "work");
@@ -279,6 +290,37 @@ internal sealed partial class Program : Application
             ok = false,
             error = new { code, message },
         });
+    }
+
+    private void ForwardScheduledWork(string json)
+    {
+        var parent = host;
+        if (parent == null || smoke || exiting || Encoding.UTF8.GetByteCount(json) > parent.Config.ScheduledTasks.RequestBytes) return;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var frame = doc.RootElement;
+            if (frame.ValueKind != JsonValueKind.Object || frame.EnumerateObject().Count() != 4 ||
+                !frame.GetProperty("type").ValueEquals("scheduledWork") ||
+                frame.GetProperty("args").ValueKind != JsonValueKind.Object ||
+                frame.GetProperty("requestId").GetString() is not string id || !ValidHandoffId(id) ||
+                frame.GetProperty("op").GetString() is not string op || !parent.Config.ScheduledTasks.WorkOps.Contains(op)) return;
+            bool authorized = parent.IsScheduledTasksAuthorized() && parent.Has("work") &&
+                parent.Catalog.Plugins.Any(p => p.Id == "work.workspace" && p.Enabled) &&
+                (op != "delegate" || (parent.Has("workHandoff") && parent.Activated.Contains("companion.chat") &&
+                 parent.Catalog.Plugins.Any(p => p.Id == "work.handoff" && p.Enabled)));
+            if (!authorized)
+            {
+                parent.Send(new { type = "scheduledWorkResult", requestId = id, ok = false, code = "DISABLED" });
+                return;
+            }
+            workspace ??= CreateWorkspace();
+            workspace.SendScheduledWork(id, json, result =>
+            {
+                if (!exiting && host == parent && parent.Running) parent.Send(result);
+            });
+        }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException) { }
     }
 
     private void ForwardWorkHandoff(string json)

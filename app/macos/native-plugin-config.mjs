@@ -74,7 +74,10 @@ export function nativePluginConfig(plugins) {
 export function petBuildConfig() {
   const routes = DESKTOP.routes
   // Only publish exact navigation targets. The shell persists a view ID, never a URL or a port.
-  const paths = new Map([['home', routes.page]])
+  const paths = new Map([
+    ['home', routes.page],
+    [DESKTOP.scheduledTasks.view, routes.scheduledTasksPage],
+  ])
   for (const [view, , , , href] of MENUS) paths.set(view, href || `${routes.page}?view=${view}`)
   const pages = []
   for (const [view, path] of paths) {
@@ -173,12 +176,18 @@ export function petBuildConfig() {
     STARTUP_TIMEOUT_MS: DESKTOP.plugins.startupTimeoutMs,
     SHUTDOWN_TIMEOUT_MS: DESKTOP.plugins.shutdownTimeoutMs,
     ROUTE_PLUGINS: routes.plugins,
+    ROUTE_SCHEDULED_TASKS: routes.scheduledTasksPage,
     ROUTE_PAGE: routes.page,
     ROUTE_CHAT_PAGE: paths.get('chat'),
     ROUTE_PREFERENCES: routes.preferences,
     ROUTE_CHAT_SEND: routes.chatSend,
     ROUTE_CHAT_STREAM: routes.chatStream,
     ROUTE_CHAT_STOP: routes.chatStop,
+    PLUGIN_SCHEDULED_TASKS: DESKTOP.scheduledTasks.pluginId,
+    SCHEDULED_TASKS_COMMAND: DESKTOP.scheduledTasks.command,
+    SCHEDULED_TASKS_REPLY: DESKTOP.scheduledTasks.reply,
+    SCHEDULED_TASKS_MAX_BYTES: DESKTOP.scheduledTasks.requestBytes,
+    SCHEDULED_TASKS_MAX_REQUEST_ID: DESKTOP.scheduledTasks.requestIdChars,
   }
   const mcp = Object.entries(workMcpRoutes()).map(([action, [method, path]]) =>
     `@"${action}": @[@"${method}", @"${path}"]`)
@@ -192,9 +201,12 @@ export function petBuildConfig() {
     `@"${action}": @[@"${method}", @"${path}"]`)
   const handoffOps = DESKTOP.work.companion.operations.map(op => `@${JSON.stringify(op)}`).join(', ')
   const reportKinds = DESKTOP.work.companion.reportEventKinds.map(kind => `@${JSON.stringify(kind)}`).join(', ')
+  const scheduledTaskActions = DESKTOP.scheduledTasks.actions.map(action => `@${JSON.stringify(action)}`).join(', ')
   return [nativePluginConfig(desktopPlugins),
     '#define CHONKYFISH_WORK_HANDOFF_OPS @[' + handoffOps + ']',
     '#define CHONKYFISH_WORK_REPORT_KINDS @[' + reportKinds + ']',
+    '#define CHONKYFISH_SCHEDULED_WORK_OPS @[' + DESKTOP.scheduledTasks.workOps.map(op => `@${JSON.stringify(op)}`).join(', ') + ']',
+    '#define CHONKYFISH_SCHEDULED_TASKS_ACTIONS @[' + scheduledTaskActions + ']',
     '#define CHONKYFISH_WORK_MCP_ROUTES @{' + mcp.join(', ') + '}',
     '#define CHONKYFISH_COMPANION_MCP_ROUTES @{' + companionMcp.join(', ') + '}',
     '#define CHONKYFISH_WORK_CUA_ROUTES @{' + cua.join(', ') + '}',

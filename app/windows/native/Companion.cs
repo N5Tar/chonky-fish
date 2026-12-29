@@ -17,8 +17,11 @@ internal record AppearanceConfig(string Directory, string State, string Images, 
     int MaxBytes, int MaxPixels, int MaxStateBytes);
 internal record WelcomeConfig(string Directory, string State, string Resources, string Script,
     int Schema, int MaxStateBytes, int MinLoadingMs, int MaxLoadingMs, int FadeOutMs, string[] Surfaces);
+internal record ScheduledTasksConfig(string PluginId, string View, string Command, string Reply, string[] Actions,
+    int RequestBytes, int RequestIdChars, string[] WorkOps);
 internal record ShellConfig(string DataDir, string WebDataDir, Dictionary<string, string> Pages, Dictionary<string, Factory> Factories,
-    string Turn, ChatConfig Chat, Avatar Avatar, AppearanceConfig Appearance, WelcomeConfig Welcome, JsonElement Work, int StartupTimeoutMs, int ShutdownTimeoutMs, int MaxControlBytes,
+    string Turn, ChatConfig Chat, Avatar Avatar, AppearanceConfig Appearance, WelcomeConfig Welcome, ScheduledTasksConfig ScheduledTasks,
+    JsonElement Work, int StartupTimeoutMs, int ShutdownTimeoutMs, int MaxControlBytes,
     int NoticeCooldownMs, int AvailabilityTimeoutMs)
 {
     public static ShellConfig Load() => JsonSerializer.Deserialize<ShellConfig>(
@@ -77,12 +80,20 @@ internal sealed class Companion : IDisposable
     public event Action<bool>? Power;
     public event Action<string, string>? LocaleChanged;
     public event Action<bool>? PluginResult;
+    public event Action<string>? ScheduledTasksResult;
     public event Action<string>? Available;
+    public event Action<string>? ScheduledWork;
     public event Action<string>? WorkHandoff;
     public event Action<string>? WorkReportRead;
     public event Action? Disconnected;
     public bool Running => !closing && !child.Process.HasExited;
     public bool Has(string native) => Catalog.Plugins.Any(p => p.Native == native && Activated.Contains(p.Id));
+    public bool IsScheduledTasksAuthorized() =>
+        Running && Origin.Length > 0 &&
+        Activated.Contains(Config.ScheduledTasks.PluginId) &&
+        Activated.Contains("companion.schedule") &&
+        Catalog.Plugins.Any(p => p.Id == Config.ScheduledTasks.PluginId && p.Enabled && p.Permissions.Contains("schedule.manage")) &&
+        Catalog.Plugins.Any(p => p.Id == "companion.schedule" && p.Enabled);
 
     public Companion(ShellConfig config, string home)
     {
@@ -144,6 +155,9 @@ internal sealed class Companion : IDisposable
                 using (var message = JsonDocument.Parse(value))
                     PluginResult?.Invoke(message.RootElement.GetProperty("ok").GetBoolean());
                 break;
+            case var key when key == Config.ScheduledTasks.Reply:
+                ScheduledTasksResult?.Invoke(value);
+                break;
             case "PET_AVAILABILITY":
                 using (var response = JsonDocument.Parse(value))
                 {
@@ -151,6 +165,9 @@ internal sealed class Companion : IDisposable
                     if (obj.EnumerateObject().Count() == 2 && obj.GetProperty("available").GetBoolean()
                         && obj.GetProperty("requestId").GetString() is string id) Available?.Invoke(id);
                 }
+                break;
+            case "SCHEDULED_WORK":
+                ScheduledWork?.Invoke(value);
                 break;
             case "WORK_HANDOFF":
                 WorkHandoff?.Invoke(value);

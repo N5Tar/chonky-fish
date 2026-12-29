@@ -608,9 +608,25 @@ static int run(BOOL enabled, NSURL *project) {
     response = request(work,@{@"type":@"setLocale", @"locale":@"en"});
     CHECK([response[@"ok"] boolValue] && [response[@"state"][@"locale"] isEqual:@"en"] && [response[@"state"][@"resolvedLocale"] isEqual:@"en"]);
     CHECK(waitUntil(^BOOL { return PetHostProcess.shared.isEnglish && [HomeWindow.title isEqual:@"ChonkyFish · Workbench"]; }, 3));
+    WorkTabMenu *enThreadMenu = [WorkTabMenu threadMenuFor:@{
+        @"items": @[@"copy", @"rename", @"rename", @"newWorktreeSession", @"close"],
+        @"disabled": @[@"close", @"newWorktreeSession"],
+    }];
+    CHECK(enThreadMenu.numberOfItems == 2 &&
+        [enThreadMenu.itemArray[0].title isEqual:@"Rename"] && enThreadMenu.itemArray[0].enabled &&
+        [enThreadMenu.itemArray[1].title isEqual:@"New conversation in this worktree"] && !enThreadMenu.itemArray[1].enabled);
     response = request(work,@{@"type":@"setLocale", @"locale":@"zh-CN"});
     CHECK([response[@"ok"] boolValue] && [response[@"state"][@"locale"] isEqual:@"zh-CN"] && [response[@"state"][@"resolvedLocale"] isEqual:@"zh-CN"]);
     CHECK(waitUntil(^BOOL { return !PetHostProcess.shared.isEnglish && [HomeWindow.title isEqual:@"大肥鱼 · 工作台"]; }, 3));
+    WorkTabMenu *zhThreadMenu = [WorkTabMenu threadMenuFor:@{
+        @"items": @[@"rename", @"newWorktreeSession"],
+        @"disabled": @[],
+    }];
+    CHECK(zhThreadMenu.numberOfItems == 2 &&
+        [zhThreadMenu.itemArray[0].title isEqual:@"重命名"] && zhThreadMenu.itemArray[0].enabled &&
+        [zhThreadMenu.itemArray[1].title isEqual:@"在当前工作树新建会话"] && zhThreadMenu.itemArray[1].enabled);
+    WorkTabMenu *defaultThreadMenu = [WorkTabMenu threadMenuFor:@{@"items": @[@"copy"]}];
+    CHECK(defaultThreadMenu.numberOfItems == 1 && [defaultThreadMenu.itemArray[0].title isEqual:@"重命名"]);
     response = request(work,@{@"type":@"setLocale", @"locale":@"system"});
     CHECK([response[@"ok"] boolValue] && [response[@"state"][@"locale"] isEqual:@"system"] && [response[@"state"][@"resolvedLocale"] isEqual:@"zh-CN"]);
     NSUInteger memoryPrompts = prompts;
@@ -1366,13 +1382,14 @@ static int runRestore(void) {
     // at both wide (1100x760) and narrow (720x560) sizes, including entering chat directly from non-chat pages.
     NSString *railMetricsJS = @"(()=>{const r=document.querySelector('.activity-rail')?.getBoundingClientRect();"
         "const btns=Array.from(document.querySelectorAll('.page-switch .rail-btn'));"
-        "const b=btns[0]?.getBoundingClientRect(),a=btns[1]?.getBoundingClientRect();"
-        "return r && btns.length===2 ? JSON.stringify({rw:Math.round(r.width),"
+        "const b=btns[0]?.getBoundingClientRect(),a=btns[1]?.getBoundingClientRect(),c=btns[2]?.getBoundingClientRect();"
+        "return r && btns.length===3 ? JSON.stringify({rw:Math.round(r.width),"
         "bx:Math.round(b.left),by:Math.round(b.top),bw:Math.round(b.width),bh:Math.round(b.height),"
         "ax:Math.round(a.left),ay:Math.round(a.top),aw:Math.round(a.width),ah:Math.round(a.height),"
-        "bCur:btns[0].getAttribute('aria-current'),aCur:btns[1].getAttribute('aria-current'),"
-        "bLabel:btns[0].getAttribute('aria-label'),aLabel:btns[1].getAttribute('aria-label'),"
-        "bTag:btns[0].tagName,aTag:btns[1].tagName,"
+        "cx:Math.round(c.left),cy:Math.round(c.top),cw:Math.round(c.width),ch:Math.round(c.height),"
+        "bCur:btns[0].getAttribute('aria-current'),aCur:btns[1].getAttribute('aria-current'),cCur:btns[2].getAttribute('aria-current'),"
+        "bLabel:btns[0].getAttribute('aria-label'),aLabel:btns[1].getAttribute('aria-label'),cLabel:btns[2].getAttribute('aria-label'),"
+        "bTag:btns[0].tagName,aTag:btns[1].tagName,cTag:btns[2].tagName,"
         "gear:!!document.querySelector('.rail-bottom .rail-btn')?.getBoundingClientRect().width,"
         "sep:(()=>{const s=document.querySelector('.rail-sep');return !!s && getComputedStyle(s).display!=='none' && s.getBoundingClientRect().height>0})(),"
         "overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth}) : null})()";
@@ -1384,7 +1401,7 @@ static int runRestore(void) {
         CHECK(waitUntil(^BOOL { return panel.contentView == CurrentWork.web; }, 3));
         NSDictionary *workM = [NSJSONSerialization JSONObjectWithData:[(NSString *)script(CurrentWork.web, railMetricsJS) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
         CHECK(compM && workM);
-        for (NSString *k in @[@"rw", @"bx", @"by", @"bw", @"bh", @"ax", @"ay", @"aw", @"ah", @"bLabel", @"aLabel"]) {
+        for (NSString *k in @[@"rw", @"bx", @"by", @"bw", @"bh", @"ax", @"ay", @"aw", @"ah", @"cx", @"cy", @"cw", @"ch", @"bLabel", @"aLabel", @"cLabel"]) {
             CHECK([compM[k] isEqual:workM[k]]);
         }
         CHECK([compM[@"rw"] intValue] == 44 && ![compM[@"overflow"] boolValue] && ![workM[@"overflow"] boolValue]);
@@ -1397,11 +1414,11 @@ static int runRestore(void) {
             "rem.hidden=true;const hiddenOk=!shown();"
             "rem.hidden=false;const visibleOk=shown();"
             "rem.hidden=prev;return hiddenOk && visibleOk})()") boolValue]);
-        CHECK([compM[@"aCur"] isEqual:@"page"] && compM[@"bCur"] == NSNull.null);
-        CHECK([workM[@"bCur"] isEqual:@"page"] && workM[@"aCur"] == NSNull.null);
-        CHECK([compM[@"bLabel"] isEqual:@"工作台"] && [compM[@"aLabel"] isEqual:@"宠物陪伴"]);
-        CHECK([compM[@"bTag"] isEqual:@"BUTTON"] && [compM[@"aTag"] isEqual:@"BUTTON"]);
-        CHECK([workM[@"bTag"] isEqual:@"BUTTON"] && [workM[@"aTag"] isEqual:@"BUTTON"]);
+        CHECK([compM[@"aCur"] isEqual:@"page"] && compM[@"bCur"] == NSNull.null && compM[@"cCur"] == NSNull.null);
+        CHECK([workM[@"bCur"] isEqual:@"page"] && workM[@"aCur"] == NSNull.null && workM[@"cCur"] == NSNull.null);
+        CHECK([compM[@"bLabel"] isEqual:@"工作台"] && [compM[@"aLabel"] isEqual:@"宠物陪伴"] && [compM[@"cLabel"] isEqual:@"定时任务"]);
+        CHECK([compM[@"bTag"] isEqual:@"BUTTON"] && [compM[@"aTag"] isEqual:@"BUTTON"] && [compM[@"cTag"] isEqual:@"A"]);
+        CHECK([workM[@"bTag"] isEqual:@"BUTTON"] && [workM[@"aTag"] isEqual:@"BUTTON"] && [workM[@"cTag"] isEqual:@"BUTTON"]);
         CHECK([script(CurrentWork.web, @"document.getElementById('companion').click();true") boolValue]);
         CHECK(waitUntil(^BOOL { return panel.contentView == CompanionWeb; }, 3));
     }

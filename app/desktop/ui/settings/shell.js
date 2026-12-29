@@ -12,7 +12,6 @@ const iconSpecs = {
   storage: [['ellipse', { cx: '12', cy: '6', rx: '8', ry: '3' }], ['path', { d: 'M4 6v6c0 1.66 3.58 3 8 3s8-1.34 8-3V6M4 12v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6' }]],
   companionFeatures: [['path', { d: 'M4 7h10M18 7h2M4 17h4M12 17h8' }], ['circle', { cx: '16', cy: '7', r: '2' }], ['circle', { cx: '10', cy: '17', r: '2' }]],
   companionVoice: [['rect', { x: '9', y: '2', width: '6', height: '12', rx: '3' }], ['path', { d: 'M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8' }]],
-  companionSchedule: [['rect', { x: '3.5', y: '5', width: '17', height: '15', rx: '3' }], ['path', { d: 'M8 3v4M16 3v4M3.5 10h17M8 14h3M8 17h6' }]],
   companionTransfer: [['path', { d: 'M12 3v12m0 0-4-4m4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2' }]],
   companionMcp: [['path', { d: 'M9 6v7m6-7v7M6 10h12v4a6 6 0 0 1-12 0v-4ZM12 20v2M9 2v4M15 2v4' }]],
   companionCua: [['rect', { x: '3', y: '4', width: '18', height: '12', rx: '2.2' }], ['path', { d: 'M8 20h8M12 16v4' }], ['path', { d: 'm10.5 8 4.8 2.4-2.1.7-.7 2.1Z' }]],
@@ -55,7 +54,6 @@ const sections = [
   // 陪伴配置 (label follows current pet name safely)
   ['companionFeatures', 'companion', 'settings.section.companionFeatures', '功能开关 主动搭话 proactive 日记 diary 技能 skills 感知 perception 记忆 memory 陪伴 companion 月月 鱼鱼'],
   ['companionVoice', 'companion', 'settings.section.companionVoice', '语音 voice tts 音色 语速 阿里云 百炼 系统语音 试听 preview'],
-  ['companionSchedule', 'companion', 'settings.section.companionSchedule', '日程 schedule 提醒 闹钟 定时 重复'],
   ['companionTransfer', 'companion', 'settings.section.companionTransfer', '导入 导出 迁移 migration transfer fishpack 备份 恢复 backup export import'],
   ['companionMcp', 'companion', 'settings.section.companionMcp', 'MCP 服务 servers 工具 tools 陪伴 companion 外部连接 HTTP stdio Google 导入 JSON'],
   ['companionCua', 'companion', 'settings.section.companionCua', '桌面操控 desktop control Cua cua-driver 陪伴 companion 辅助功能 录屏 无障碍 自动化'],

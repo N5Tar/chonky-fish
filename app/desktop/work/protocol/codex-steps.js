@@ -167,7 +167,32 @@ function bounded(value) {
 export function codexSteps(rpc, agents) {
   const active = new Map(), closed = new Set()
   let reportedDiff, fallback = '', plan
-  return ({ method, params: p }) => {
+  function emitStep(id, row, { done = false, item = null, p = null } = {}) {
+    row.dirty = false
+    if ((row.kind === 'reasoning' || row.kind === 'plan') && !row.output.trim()) return
+    const failed = item?.success === false || ['failed', 'declined', 'cancelled'].includes(item?.status)
+    const end = item?.completedAtMs ?? p?.completedAtMs
+    const durationMs = item?.durationMs ?? (Number.isFinite(row.started) && Number.isFinite(end) ? end - row.started : null)
+    const detail = join([row.prefix, row.output], '\n\n')
+    const step = {
+      type: 'step', id, kind: row.kind, title: row.title,
+      status: !done ? 'running' : failed ? 'failed' : 'completed',
+      summary: row.summary ?? headline(row.output), detail,
+      ...(row.backgroundKind && { backgroundKind: row.backgroundKind, processId: row.processId }),
+      ...(row.appId && { appId: row.appId }),
+      ...(row.viewedImagePath && { viewedImagePath: row.viewedImagePath }),
+      ...(Number.isInteger(item?.exitCode) && { exitCode: item.exitCode }),
+      ...(Number.isFinite(durationMs) && durationMs >= 0 && { durationMs }),
+    }
+    rpc.emit(step)
+    if (done && !failed && reportedDiff === undefined && row.kind === 'edit' && row.output) {
+      fallback = join([fallback, row.output])
+      if (fallback.length > limits.maxMessageChars) {
+        fallback = fallback.slice(0, limits.maxMessageChars).toWellFormed() + '\n… 部分差异已省略 …'
+      }
+    }
+  }
+  const handler = ({ method, params: p }) => {
     if (method === 'turn/diff/updated' && typeof p.diff === 'string') {
       if (p.diff === reportedDiff) return
       reportedDiff = p.diff
@@ -226,6 +251,7 @@ export function codexSteps(rpc, agents) {
       if (fields.prefix) row.prefix = bounded(fields.prefix)
       if (fields.output) row.output = row.kind === 'edit' ? fields.output : bounded(fields.output)
       if (done) {
+        row.dirty = false
         active.delete(id)
         closed.add(id)
       } else active.set(id, row)
@@ -241,30 +267,22 @@ export function codexSteps(rpc, agents) {
       const separate = type === 'mcpToolCall' || type === 'reasoning' && p.summaryIndex !== row.index
       row.index = p.summaryIndex
       row.output = bounded(row.output + (row.output && separate ? '\n\n' : '') + chunk)
-      if (row.last != null && Date.now() - row.last < limits.pushDelayMs) return
+      if (row.last != null && Date.now() - row.last < limits.pushDelayMs) {
+        row.dirty = true
+        return
+      }
       row.last = Date.now()
     }
-    if ((row.kind === 'reasoning' || row.kind === 'plan') && !row.output.trim()) return
-    const failed = item?.success === false || ['failed', 'declined', 'cancelled'].includes(item?.status)
-    const end = item?.completedAtMs ?? p.completedAtMs
-    const durationMs = item?.durationMs ?? (Number.isFinite(row.started) && Number.isFinite(end) ? end - row.started : null)
-    const detail = join([row.prefix, row.output], '\n\n')
-    const step = {
-      type: 'step', id, kind: row.kind, title: row.title,
-      status: !done ? 'running' : failed ? 'failed' : 'completed',
-      summary: row.summary ?? headline(row.output), detail,
-      ...(row.backgroundKind && { backgroundKind: row.backgroundKind, processId: row.processId }),
-      ...(row.appId && { appId: row.appId }),
-      ...(row.viewedImagePath && { viewedImagePath: row.viewedImagePath }),
-      ...(Number.isInteger(item?.exitCode) && { exitCode: item.exitCode }),
-      ...(Number.isFinite(durationMs) && durationMs >= 0 && { durationMs }),
-    }
-    rpc.emit(step)
-    if (done && !failed && reportedDiff === undefined && row.kind === 'edit' && row.output) {
-      fallback = join([fallback, row.output])
-      if (fallback.length > limits.maxMessageChars) {
-        fallback = fallback.slice(0, limits.maxMessageChars).toWellFormed() + '\n… 部分差异已省略 …'
-      }
+    emitStep(id, row, { done, item, p })
+  }
+  handler.flush = ids => {
+    for (const id of ids) {
+      if (closed.has(id)) continue
+      const row = active.get(id)
+      if (!row?.dirty || !row.backgroundKind) continue
+      row.last = Date.now()
+      emitStep(id, row)
     }
   }
+  return handler
 }

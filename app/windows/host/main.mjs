@@ -46,6 +46,7 @@ function allowRequest(request) {
 let voice
 let companion
 let settings
+let scheduledTasks
 export function windowsHostOptions(env = process.env) {
   const homeRoot = requireWindowsDesktopHome(env)
   return {
@@ -74,6 +75,7 @@ export function windowsHostOptions(env = process.env) {
       noticeLabel: '本机权限',
       notice: '陪伴使用独立资料目录，未启用通用文件与命令工具。工作台的 Codex 执行器以全权限运行，可执行命令、联网和读写项目外的文件，无需逐次确认。工作内容可能发送给模型。',
       permissionLabels: { 'work.projects': '选择本机项目文件夹',
+        'schedule.manage': '管理定时任务（创建、编辑、启停、试跑与删除），仅通过受信任任务页主框架原生桥接写入，不开放 HTTP 写接口。',
         'work.handoff': '读取所有项目与工作台用户会话（含手动发起的会话），并向工作台新建或续接会话发送纯文本需求。脱敏内容可能发送给远端陪伴模型，转交需求会以工作台执行器权限运行。',
         'work.handoff.report': '仅对从桌宠新建或追加的需求接收无正文状态信号，并在当前陪伴聊天中按需读取脱敏结果生成无工具摘要。工作台直接输入、接管或来源不明的工作不主动汇报；原始材料不写入记忆、日记或社交。',
         'work.automate': '允许执行器读取、截图和操作当前会话网页、运行网页脚本。网页内容可能发送给模型，上传文件需手动选择。' },
@@ -87,6 +89,9 @@ export function windowsHostOptions(env = process.env) {
       },
       settingsBundle() {
         return settings ??= readFileSync(new URL('../settings.js', import.meta.url), 'utf8')
+      },
+      scheduledTasksBundle() {
+        return scheduledTasks ??= readFileSync(new URL('../scheduled-tasks.js', import.meta.url), 'utf8')
       },
     },
   }

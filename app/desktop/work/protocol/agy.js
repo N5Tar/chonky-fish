@@ -272,9 +272,9 @@ function updateTool(rpc, event, tools, agents) {
 
 function terminal(response, tools) {
   const reason = response.result?.stopReason
-  if (response.error) return { status: 'failed', error: response.error.code === -32000 ? authError : 'ACP 执行失败。' }
+  if (response.error) return { status: 'failed', error: response.error.code === -32000 ? authError : 'ACP 执行失败。', protocolTurnEnded: true }
   if (reason === 'cancelled') return { status: 'cancelled' }
-  if (Object.hasOwn(stopErrors, reason)) return { status: 'failed', error: stopErrors[reason] }
+  if (Object.hasOwn(stopErrors, reason)) return { status: 'failed', error: stopErrors[reason], protocolTurnEnded: true }
   if (reason !== 'end_turn') throw new ProtocolError('ACP 未返回可确认的结束原因。')
   // A failed tool is a finished step. Only the prompt determines the turn outcome.
   if (tools.some(tool => !['completed', 'failed'].includes(tool.status))) {
@@ -394,7 +394,7 @@ export async function agy(rpc) {
   const group = rpc.options.background
   const nativeWaits = () => group && rpc.options.provider === 'agy'
     ? [...group.items.values()].filter(task => task.native && task.awaited) : []
-  let settled = false, replyOpen = false
+  let settled = false, replyOpen = false, nativeReplyActive = false
   function holding(value) {
     if (!group || !!group.holding === value) return
     group.holding = value
@@ -418,7 +418,27 @@ export async function agy(rpc) {
     holding(false)
     return true
   }
-  if (group) group.onResult = () => { queueMicrotask(() => { deliverHeldResults() }) }
+  function canDeliverMonitor() {
+    return !!group && settled && !prompts.size && !rpc.waitingForInput && !nativeReplyActive &&
+      !group.stopping && !group.results.length && !compact && !rpc.signal.aborted && nativeWaits().length > 0
+  }
+  function deliverMonitor(text) {
+    if (!canDeliverMonitor()) return { ok: false, reason: 'busy' }
+    try {
+      const request = rpc.send('session/prompt', { sessionId, prompt: [{ type: 'text', text }] })
+      prompts.set(request, null)
+      holding(false)
+      return { ok: true }
+    } catch {
+      return { ok: false, reason: 'failed' }
+    }
+  }
+  if (group) {
+    group.onResult = () => { queueMicrotask(() => { deliverHeldResults() }) }
+    group.canDeliverMonitor = canDeliverMonitor
+    group.deliverMonitor = deliverMonitor
+    group.syncLocal = () => agents.sync()
+  }
   rpc.options.onSteerReady?.(supportsSteer && !compact ? steer : null)
   let handedOff = false
   try {
@@ -459,6 +479,7 @@ export async function agy(rpc) {
       // is still open. Keep the same RPC reader alive through the answer.
       if (rpc.options.provider === 'agy' && rpc.waitingForInput && !failure && last.result?.stopReason === 'end_turn') {
         settled = replyOpen = true
+        nativeReplyActive = false
         continue
       }
       const result = terminal(failure || last, remaining)
@@ -470,6 +491,7 @@ export async function agy(rpc) {
       }
       if (result.status === 'completed' && nativeWaits().length) {
         settled = replyOpen = true
+        nativeReplyActive = false
         if (!deliverHeldResults()) holding(true)
         continue
       }
@@ -485,6 +507,7 @@ export async function agy(rpc) {
         const prevDispose = group.dispose
         group.dispose = () => {
           prevDispose?.()
+          group.syncLocal = null
           agents.close(group.stopping ? 'cancelled' : group.lost ? 'failed' : 'completed')
         }
         group.receive = ({ method, params }) => {
@@ -525,7 +548,10 @@ export async function agy(rpc) {
       const kind = event?.sessionUpdate
       const isText = ['agent_message_chunk', 'agent_message', 'agent_thought_chunk', 'agent_thought'].includes(kind)
       const newTool = ['tool_call', 'tool_call_update'].includes(kind) && !tools.has(event.toolCallId)
-      if (waiting && (isText || newTool)) replyOpen = true
+      if (waiting && (isText || newTool)) {
+        replyOpen = true
+        nativeReplyActive = true
+      }
       if (kind === 'compaction_update' || kind === 'compaction_summary_chunk') {
         if (!isToken(event.compactionId)) continue
         stream.close()
@@ -546,6 +572,10 @@ export async function agy(rpc) {
       }
       if (kind === 'usage_update') {
         if (waiting && !held.length) replyOpen = false
+        if (nativeReplyActive) {
+          nativeReplyActive = false
+          if (waiting) rpc.options.onBackgroundChange?.()
+        }
         if (Number.isFinite(event.used)) rpc.options.onUsage?.({ used:event.used, size:event.size })
         stream.close()
         boundary = true
@@ -567,7 +597,12 @@ export async function agy(rpc) {
     }
   }
   } finally {
-    if (group?.onResult) group.onResult = null
+    if (group) {
+      if (group.onResult) group.onResult = null
+      group.canDeliverMonitor = null
+      group.deliverMonitor = null
+      if (!handedOff) group.syncLocal = null
+    }
     if (!handedOff) agents.close(rpc.signal?.aborted ? 'cancelled' : 'failed')
     // On EOF keep text and confirmed receipts. The queue owns unanswered inputs.
     display.boundary(true)

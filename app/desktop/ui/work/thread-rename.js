@@ -1,5 +1,8 @@
 // SidebarThreadRow / ThreadRenameInput, T3 Code (MIT, see T3-LICENSE.txt).
-export function threadRename(list, workspace) {
+import { t } from '../i18n.js'
+import { threadContextMenuSpec } from './algorithms/worktree-session.js'
+
+export function threadRename(list, workspace, newSession) {
   let editing, lastClick
   const buttonFor = id => [...list.querySelectorAll('.thread')].find(el => el.dataset.threadId === id)
 
@@ -64,9 +67,24 @@ export function threadRename(list, workspace) {
     const threadId = button.dataset.threadId
     const bridge = window.webkit?.messageHandlers?.workThreadMenu
     if (!bridge) return start(threadId)
+    const { items, disabled, target } = threadContextMenuSpec(workspace.view(), threadId)
     try {
-      const choice = await bridge.postMessage({ action: 'show', x, y })
+      const choice = await bridge.postMessage({
+        action: 'show',
+        x,
+        y,
+        items,
+        disabled,
+        labels: {
+          rename: t('sidebar.rename'),
+          newWorktreeSession: t('sidebar.newThreadInWorktree'),
+        },
+      })
       if (choice === 'rename') start(threadId)
+      else if (choice === 'newWorktreeSession' && newSession && !disabled.includes('newWorktreeSession')) {
+        finish(true)
+        newSession({ fromThreadId: threadId, expectedWorktreePath: target.worktreePath })
+      }
     } catch { /* window closed while the native menu was tracking */ }
   }
 

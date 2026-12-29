@@ -30,6 +30,7 @@ import { providers } from './manifest.js'
 import { isEffort, isModelId } from './models.js'
 import { workIssues } from './issues.js'
 import { createMemories } from './memories/index.js'
+import { scheduledWork } from './scheduled-tasks.js'
 import { createCompanionHandoff } from './companion-handoff.js'
 import { defaultAgentRoles, normalizeAgentRole } from './algorithms/agent-routing.js'
 import { monitorCalls, monitorContext } from './algorithms/call-monitor.js'
@@ -73,6 +74,7 @@ function validField(key, value, request) {
     new Set(value).size === value.length && value.every(identifier)
   if (['startFromOrigin', 'isRemote', 'create', 'deleteWorktree', 'settled', 'pinned'].includes(key)) return typeof value === 'boolean'
   if (typeof value !== 'string') return false
+  if (key === 'inputId' && value.startsWith(DESKTOP.scheduledTasks.workInputPrefix)) return false
   if (key === 'title') return value.isWellFormed() && !/[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(value)
   if (key === 'mode') return value === 'queue' || value === 'steer'
   if (key === 'agyPermission') return value === 'full' || value === 'ask'
@@ -121,7 +123,7 @@ function validate(request) {
 }
 
 export function openWorkspace({ directory, protectedRoots, runner = disabled, details, detailsEnabled, issuesEnabled = () => false,
-  memoriesEnabled = () => false, handoffEnabled = () => false, reportEnabled = () => false, providerDrivers, allowTextGeneration = true, modelsFile, modelsEnabled = () => true, quick, storage }) {
+  memoriesEnabled = () => false, scheduleEnabled = () => false, handoffEnabled = () => false, reportEnabled = () => false, providerDrivers, allowTextGeneration = true, modelsFile, modelsEnabled = () => true, quick, storage, clock, monitorLimits, onMonitorEvent }) {
   const database = openDatabase(directory)
   const { db, transaction } = database
   installHistoryViews(db)
@@ -253,18 +255,18 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   }
   function applySettle(threadId, settled, time = now(), { onlyIfUnsettled = false } = {}) {
     if (onlyIfUnsettled) {
-      return db.prepare('UPDATE thread SET settledAt=?,updatedAt=?,unread=0 WHERE id=? AND settledAt IS NULL')
+      return db.prepare('UPDATE thread SET scheduleGeneration=scheduleGeneration+1,settledAt=?,updatedAt=?,unread=0 WHERE id=? AND settledAt IS NULL')
         .run(time, time, threadId).changes === 1
     }
-    return db.prepare('UPDATE thread SET settledAt=?,updatedAt=?,unread=0 WHERE id=?')
-      .run(settled ? time : null, time, threadId).changes === 1
+    return db.prepare('UPDATE thread SET scheduleGeneration=scheduleGeneration+?,settledAt=?,updatedAt=?,unread=0 WHERE id=?')
+      .run(settled ? 1 : 0, settled ? time : null, time, threadId).changes === 1
   }
   function afterThreadSettled(threadId) {
     runner.release?.(threadId)
     panel?.settled(threadId)
   }
   turns = timeline({ ...database, available, runner, inspect, resolveApi, translate, agentProviders, agentRoles: agentRolesFromTurn, push, notice, workspaces, issues, memories,
-    onReportEvent: event => companion?.recordReportEvent(event) })
+    onReportEvent: event => companion?.recordReportEvent(event), clock, monitorLimits, onMonitorEvent })
   companion = createCompanionHandoff({
     db, transaction, available, settings, inspect, runner, turns, push,
     enabled: handoffEnabled,
@@ -824,6 +826,8 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   })
   return {
     handle,
+    handleScheduledWork: scheduledWork({ db, transaction, available, turns, push, targets: companion.targets,
+      enabled: scheduleEnabled, closing: () => closing || broken }),
     handleCompanion: companion.handle,
     handleReportRead: companion.handleReportRead,
     subscribe(callback) { publish = callback },

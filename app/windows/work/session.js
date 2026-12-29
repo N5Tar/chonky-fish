@@ -1,3 +1,4 @@
+import { managerGrant } from '../../desktop/scheduled-work.js'
 import { commands } from '../../desktop/work/commands.js'
 import { decodeDraft, encodeDraft, drivePath } from '../../desktop/work/algorithms/composer.js'
 import { workAutomation, windowsCodexPlugin, workDetails, workBrowser, workBackground, workAttachments, workFiles, workHandoff, workHandoffReport, workIssues, workNotice, workWindow, windowsWorkPlugins } from '../../desktop/work/manifest.js'
@@ -89,6 +90,12 @@ export function windowsWorkspace(workspace, enabled) {
       }
       const reply = workspace.handle(request)
       return reply instanceof Promise ? reply.then(value => project(value)) : project(reply)
+    },
+    handleScheduledWork(request) {
+      if (closed || !enabled(workWindow) || !enabled(managerGrant) || !workspace.handleScheduledWork) {
+        return { type: 'scheduledWorkResult', requestId: request?.requestId, ok: false, code: 'DISABLED' }
+      }
+      return workspace.handleScheduledWork(request)
     },
     handleCompanion(request) {
       if (closed || !enabled(workWindow) || !enabled(workHandoff) || !workspace.handleCompanion) {

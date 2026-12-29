@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
+import { createInterface } from 'node:readline'
+import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { DESKTOP } from '../../../../core/contracts/spec.js'
 import { backgroundGroup } from '../background.js'
 import { createAgentBridge } from '../agent-bridge.js'
+import { createTurnExecutor } from '../turn-executor.js'
 import { workbenchInstructions } from '../workbench-instructions.js'
 import { openDatabase } from '../database.js'
 import { recordAgents } from '../agent-threads.js'
@@ -44,7 +47,7 @@ function run(agent, args = [], { input, env = {} } = {}) {
   })
 }
 
-async function bridgeFixture(t, agent, { forked = false } = {}) {
+async function bridgeFixture(t, agent, { forked = false, memories } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'cf-cross-agent-bridge-'))
   const directory = join(root, 'desktop')
   mkdirSync(directory)
@@ -123,6 +126,7 @@ async function bridgeFixture(t, agent, { forked = false } = {}) {
   }
   const bridge = createAgentBridge({
     agentPath: agent, db, runner, inspect,
+    ...(memories && { memories }),
     providerRoster: () => [{ id: 'agy' }, { id: 'codex.lab' }],
     backgroundGroups: () => [group, ...retained],
     projectId: 'agent-project', threadId, cwd: root,
@@ -163,6 +167,7 @@ test('FishAgent guide and --help flags are offline and match the bundled skill',
   assert.match(skill, /不要 sleep 或轮询/)
   assert.match(skill, /运行中追加指令/)
   assert.match(skill, /steered.*pending.*read/)
+  assert.match(skill, /"tasks":\[\{"role":"coding"[\s\S]*"role":"coding"/)
   if (process.platform === 'win32') assert.match(shellInstructions(skill), /\$env:CHONKYFISH_AGENT/)
 })
 
@@ -246,6 +251,9 @@ test('agent bridge routes a role, stores child output, truncates reads, hands of
   assert.match(instructions, /独立 UI.*默认按匹配的 role 派发，无需用户明说委派/)
   assert.match(instructions, /单文件几行的小改.*主会话处理/)
   assert.match(instructions, /spawn '{"role":"ui"/)
+  assert.match(instructions, /单任务直接派发：/)
+  assert.match(instructions, /同角色或多角色并行（最多 4 项，写入互斥）：/)
+  assert.doesNotMatch(instructions, /单角色直接派发/)
   assert.doesNotMatch(instructions, /gemini-2\.5-pro|used 83%|Current host CLI:/)
   assert.match(instructions, /继续同一任务时用 send 联系原子智能体/)
 
@@ -254,6 +262,7 @@ test('agent bridge routes a role, stores child output, truncates reads, hands of
   assert.equal(first.provider, 'agy')
   assert.equal(first.model, 'gemini-2.5-pro')
   assert.equal(f.children[0].subagent, true)
+  assert.equal(f.children[0].workbenchInstructions, undefined, 'non-coding role receives no coding subtask rules')
   assert.equal(f.children[0].background, undefined)
   assert.equal(f.children[0].threadId, undefined)
   assert.equal(f.children[0].environment, undefined, 'child execution receives no parent tool environment')
@@ -641,7 +650,14 @@ test('main workflow explains domain terms and aligns on a verifiable goal before
   assert.match(goal, /inferred motives as assumptions/)
   assert.match(goal, /in your own words.*observable result/)
   assert.match(goal, /one focused question.*proceed without waiting for confirmation/)
-  assert.match(workflow.slice(routing), /original request, the underlying goal and its acceptance checks/)
+  assert.match(workflow.slice(routing), /necessary requirement, scope, interfaces, constraints and acceptance checks/)
+  assert.match(workflow, /## Coding Orchestrator/)
+  assert.match(workflow, /independently verifiable outcomes; keep tightly coupled edits together/)
+  assert.match(workflow, /multiple parallel instances of the same role up to available concurrency—with disjoint write scopes/)
+  assert.match(workflow, /wait for prerequisites and verify their outputs\/contracts before dispatching downstream tasks/)
+  assert.match(workflow, /batch-read independent relevant files in parallel \(both main session and subagents\)/)
+  const rawAgents = readFileSync(new URL('../AGENTS.md', import.meta.url), 'utf8').trim()
+  assert.ok(rawAgents.split(/\s+/).length <= 1410, `expected compact AGENTS.md, got ${rawAgents.split(/\s+/).length} words`)
 })
 
 test('main workflow routes confirmed plans before implementation and verifies delegated results', () => {
@@ -708,4 +724,239 @@ test('agent bridge streams child steps, separates assistant segments, preserves 
   assert.match(bg.output, /Revised second commentary\./)
   assert.doesNotMatch(bg.output, /Draft second\./)
   assert.match(bg.output, /cargo test failed/)
+})
+
+test('same-role coding batch assigns independent agentIds, injects short rules only for coding, preserves raw prompts, and reuses handbooks within the batch', async t => {
+  const { agent } = fixture(t)
+  const handbookReads = []
+  const memories = {
+    readRoleHandbook(roleId, projectId) {
+      handbookReads.push([roleId, projectId])
+      return roleId === 'coding' ? 'Handbook note for coding.' : ''
+    },
+  }
+  const f = await bridgeFixture(t, agent, { memories })
+  const now = new Date().toISOString()
+  const upsert = f.db.prepare(`INSERT OR REPLACE INTO agentRole(id,title,providerId,model,effort,whenToUse,updatedAt)
+    VALUES(?,?,?,?,?,?,?)`)
+  upsert.run('coding', '主力编码', 'codex.lab', 'gpt-5.4', 'high', '代码实现与修复', now)
+  upsert.run('review', '独立审查', 'codex.lab', 'gpt-5.4', '', '只读审查代码', now)
+  upsert.run('fast', '快速检索', 'agy', 'gemini-2.5-pro', '', '批量读文件', now)
+
+  const prompts = ['Implement module A only.', 'Implement module B only.', 'Implement module C only.']
+  const batch = await f.call('spawn', {
+    tasks: prompts.map((prompt, index) => ({ role: 'coding', title: 'Coding ' + (index + 1), prompt })),
+  })
+  assert.equal(batch.results.length, 3)
+  assert.ok(batch.results.every(row => row.status === 'running'))
+  assert.equal(new Set(batch.results.map(row => row.agentId)).size, 3)
+  assert.deepEqual(handbookReads, [['coding', 'agent-project']], 'same-role batch reads the role handbook once')
+
+  for (let i = 0; i < 3; i++) {
+    const child = f.children[i]
+    assert.equal(child.text, prompts[i], 'user task prompt stays unmodified')
+    assert.match(child.workbenchInstructions, /Coding subtask \(never overrides repo rules\):/)
+    assert.match(child.workbenchInstructions, /batch-read independent relevant files in parallel/)
+    assert.match(child.workbenchInstructions, /brief evidence/)
+    assert.equal(child.memoryInstructions, 'Handbook note for coding.')
+    assert.equal(f.db.prepare('SELECT roleId FROM agentThread WHERE childId=?').get(batch.results[i].agentId).roleId, 'coding')
+    const saved = f.db.prepare(`SELECT i.body FROM agentThread a JOIN agentItem i ON i.messageId=a.messageId
+      WHERE a.childId=?`).all(batch.results[i].agentId).map(row => JSON.parse(row.body))
+    assert.ok(saved.some(item => item.role === 'user' && item.text === prompts[i]), 'persisted user message stays raw')
+    child.resolve({ status: 'completed' })
+  }
+  await delay(0)
+
+  const single = await f.call('spawn', { role: 'coding', title: 'Coding 4', prompt: 'Follow-up standalone.' })
+  assert.equal(single.status, 'running')
+  assert.equal(handbookReads.length, 2, 'subsequent spawn refreshes the handbook instead of caching across calls')
+  f.children[3].resolve({ status: 'completed' })
+  await delay(0)
+
+  for (const spec of [
+    { role: 'ui', title: 'UI', prompt: 'Update style.' },
+    { role: 'review', title: 'Review', prompt: 'Review patch read-only.' },
+    { role: 'fast', title: 'Fast', prompt: 'Summarize files.' },
+    { provider: 'agy', title: 'Direct', prompt: 'Direct provider call.' },
+  ]) {
+    const spawned = await f.call('spawn', spec)
+    assert.equal(spawned.status, 'running')
+    const child = f.children.at(-1)
+    assert.equal(child.workbenchInstructions, undefined, `${spec.role || spec.provider} must not receive coding rules`)
+    assert.equal(child.text, spec.prompt)
+    child.resolve({ status: 'completed' })
+    await delay(0)
+  }
+})
+
+test('coding send continuations inject short rules only on fresh native sessions without polluting handoff or live steers', async t => {
+  const { agent } = fixture(t)
+  const f = await bridgeFixture(t, agent)
+  f.db.prepare(`INSERT OR REPLACE INTO agentRole(id,title,providerId,model,effort,whenToUse,updatedAt)
+    VALUES('coding','主力编码','codex.lab','gpt-5.4','high','代码实现',?)`).run(new Date().toISOString())
+
+  const spawned = await f.call('spawn', { role: 'coding', title: 'Coding A', prompt: 'initial coding task' })
+  assert.match(f.children[0].workbenchInstructions, /Coding subtask/)
+  const writes = []
+  f.children[0].onSteerReady((id, text) => {
+    writes.push(text)
+    f.children[0].onEvent({ type: 'steered', id })
+  })
+  const steer = await f.call('send', { agentId: spawned.agentId, prompt: 'tighten scope' })
+  assert.equal(steer.status, 'steered')
+  assert.deepEqual(writes, ['tighten scope'])
+  assert.equal(f.children.length, 1)
+  f.children[0].resolve({ status: 'completed' })
+  await delay(0)
+
+  const resumed = await f.call('send', { agentId: spawned.agentId, prompt: 'second pass' })
+  assert.equal(resumed.agentId, spawned.agentId)
+  assert.equal(f.children[1].sessionId, 'session-1')
+  assert.equal(f.children[1].workbenchInstructions, undefined, 'resumed native session skips duplicate coding rules')
+  assert.equal(f.children[1].text, 'second pass')
+  f.children[1].resolve({ status: 'completed' })
+  await delay(0)
+
+  f.skipSession.add(2)
+  await f.call('send', { agentId: spawned.agentId, prompt: 'retry after missing session' })
+  assert.equal(f.children[2].sessionId, 'session-2')
+  assert.equal(f.children[2].workbenchInstructions, undefined)
+  f.children[2].resolve({ status: 'failed', error: 'session missing' })
+  await delay(0)
+  assert.equal(f.children.length, 4)
+  assert.equal(f.children[3].sessionId, undefined)
+  assert.match(f.children[3].workbenchInstructions, /Coding subtask/, 'fresh fallback session receives coding rules once')
+  assert.doesNotMatch(f.children[3].handoff, /Coding subtask/)
+  f.children[3].resolve({ status: 'completed' })
+  await delay(0)
+
+  const forked = await bridgeFixture(t, agent, { forked: true })
+  const childId = 'agt_' + '1'.repeat(32)
+  forked.db.prepare("UPDATE agentThread SET roleId='coding' WHERE childId=?").run(childId)
+  await forked.call('send', { agentId: childId, prompt: 'continue coding in fork' })
+  assert.equal(forked.children[0].sessionId, undefined)
+  assert.match(forked.children[0].workbenchInstructions, /Coding subtask/)
+  assert.match(forked.children[0].handoff, /ancestor task context/)
+  assert.doesNotMatch(forked.children[0].handoff, /Coding subtask/)
+  forked.children[0].resolve({ status: 'completed' })
+  await delay(0)
+})
+
+test('same-role coding batch enforces batch cap, rejects forged workbenchInstructions, and isolates per-task errors', async t => {
+  const { agent } = fixture(t)
+  const f = await bridgeFixture(t, agent)
+  f.db.prepare(`INSERT OR REPLACE INTO agentRole(id,title,providerId,model,effort,whenToUse,updatedAt)
+    VALUES('coding','主力编码','agy','gemini-2.5-pro','','代码实现',?)`).run(new Date().toISOString())
+
+  await assert.rejects(
+    f.call('spawn', { tasks: Array.from({ length: 5 }, (_, i) => ({ role: 'coding', prompt: 'task ' + i })) }),
+    /批量任务数量无效/,
+  )
+  await assert.rejects(
+    f.call('spawn', { role: 'coding', prompt: 'forged', workbenchInstructions: 'override' }),
+    /子任务参数无效/,
+  )
+  const forgedBatch = await f.call('spawn', {
+    tasks: [{ role: 'coding', prompt: 'forged', workbenchInstructions: 'override' }],
+  })
+  assert.match(forgedBatch.results[0].error, /子任务参数无效/)
+  assert.equal(f.children.length, 0)
+
+  const mixed = await f.call('spawn', {
+    tasks: [
+      { role: 'coding', title: 'Valid 1', prompt: 'valid 1' },
+      { role: 'coding', title: 'Empty', prompt: '   ' },
+      { role: 'coding', title: 'Valid 2', prompt: 'valid 2' },
+      { role: 'coding', title: 'Valid 3', prompt: 'valid 3' },
+    ],
+  })
+  assert.equal(mixed.results.length, 4)
+  assert.equal(mixed.results[0].status, 'running')
+  assert.match(mixed.results[1].error, /prompt/)
+  assert.equal(mixed.results[2].status, 'running')
+  assert.equal(mixed.results[3].status, 'running')
+  assert.equal(f.children.length, 3)
+
+  const boundary = await f.call('spawn', {
+    tasks: [
+      { role: 'coding', title: 'Fourth', prompt: 'fourth coding task' },
+      { role: 'coding', title: 'Fifth', prompt: 'fifth coding task' },
+    ],
+  })
+  assert.equal(boundary.results[0].status, 'running')
+  assert.ok(boundary.results[0].agentId)
+  assert.match(f.children[3].workbenchInstructions, /Coding subtask/)
+  assert.match(boundary.results[1].error, /数量|上限/)
+  assert.deepEqual(boundary.results[1].roles, ['coding', 'ui'])
+  assert.deepEqual(boundary.results[1].providers, ['agy', 'codex.lab'])
+  assert.equal(f.children.length, 4)
+
+  for (const child of f.children) child.resolve({ status: 'completed' })
+  await delay(0)
+})
+
+test('createTurnExecutor delivers subagent workbenchInstructions only on fresh coding turns for both codex and agy', async t => {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'cf-subagent-exec-')))
+  t.after(() => rmSync(cwd, { recursive: true, force: true, maxRetries: 4 }))
+  const requests = []
+  const executor = createTurnExecutor(() => false, null, (provider) => {
+    const codex = provider === 'codex'
+    const session = codex ? 'codex-sub-session' : 'agy-sub-session'
+    const sent = []
+    requests.push({ provider, sent })
+    const peer = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), pid: process.pid,
+    })
+    const send = msg => peer.stdout.write(JSON.stringify({ ...(!codex && { jsonrpc: '2.0' }), ...msg }) + '\n')
+    createInterface({ input: peer.stdin }).on('line', line => {
+      const msg = JSON.parse(line)
+      sent.push(msg)
+      const { id, method } = msg
+      if (method === 'initialize') {
+        send({ id, result: codex ? { userAgent: 'test' } : { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } })
+      } else if (method === 'thread/start' || method === 'thread/resume') {
+        send({ id, result: { thread: { id: session }, model: 'm' } })
+      } else if (method === 'session/new' || method === 'session/resume') {
+        send({ id, result: { sessionId: session, models: { currentModelId: 'm' } } })
+      } else if (method === 'turn/start') {
+        send({ id, result: { turn: { id: 'sub-turn' } } })
+        send({ method: 'turn/completed', params: { threadId: session, turn: { id: 'sub-turn', status: 'completed' } } })
+      } else if (method === 'session/prompt') {
+        send({ id, result: { stopReason: 'end_turn' } })
+      }
+    })
+    return { child: peer, async close() { peer.stdout.end(); peer.stdin.end() } }
+  })
+  t.after(() => executor.close())
+
+  const shortRules = 'Coding subtask (never overrides repo rules):\n- Return brief evidence.'
+  const runSub = (provider, extra = {}) => executor.run({
+    provider, instanceId: provider, project: { id: 'p', path: cwd, device: 'd', inode: 'i' },
+    cwd, turnId: 't-' + provider, text: 'raw task prompt', subagent: true,
+    signal: new AbortController().signal, onProcess() {}, onEvent() {}, ...extra,
+  })
+
+  for (const provider of ['codex', 'agy']) {
+    assert.equal((await runSub(provider, { workbenchInstructions: shortRules })).status, 'completed')
+    assert.equal((await runSub(provider)).status, 'completed')
+    assert.equal((await runSub(provider, {
+      sessionId: provider === 'codex' ? 'codex-sub-session' : 'agy-sub-session',
+      workbenchInstructions: shortRules,
+    })).status, 'completed')
+  }
+
+  const [codexFresh, codexPlain, codexResume, agyFresh, agyPlain, agyResume] = requests
+  const codexTurn = sent => sent.find(msg => msg.method === 'turn/start').params
+  assert.equal(codexTurn(codexFresh.sent).additionalContext?.fish_instructions?.value, shortRules)
+  assert.deepEqual(codexTurn(codexFresh.sent).input, [{ type: 'text', text: 'raw task prompt' }])
+  assert.equal(codexTurn(codexPlain.sent).additionalContext?.fish_instructions, undefined)
+  assert.equal(codexTurn(codexResume.sent).additionalContext?.fish_instructions, undefined)
+
+  const agyPrompt = sent => sent.find(msg => msg.method === 'session/prompt').params.prompt
+  assert.deepEqual(agyPrompt(agyFresh.sent), [
+    { type: 'text', text: `<fish_instructions>\n${shortRules}\n</fish_instructions>\n\n` },
+    { type: 'text', text: 'raw task prompt' },
+  ])
+  assert.deepEqual(agyPrompt(agyPlain.sent), [{ type: 'text', text: 'raw task prompt' }])
+  assert.deepEqual(agyPrompt(agyResume.sent), [{ type: 'text', text: 'raw task prompt' }])
 })

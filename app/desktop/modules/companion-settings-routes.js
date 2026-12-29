@@ -13,7 +13,6 @@ export const companionSettingsRoutes = Object.freeze({
   voiceSettingsWrite: ['PUT', ROUTES.voiceSettings],
   voiceCapabilities: ['GET', ROUTES.voiceCapabilities],
   voicePreview: ['POST', ROUTES.voicePreview],
-  scheduleRead: ['GET', ROUTES.schedule],
   storageRead: ['GET', DESKTOP.routes.storage],
   storageRefresh: ['GET', DESKTOP.routes.storage + '?refresh=1'],
   storageAction: ['POST', DESKTOP.routes.storage],

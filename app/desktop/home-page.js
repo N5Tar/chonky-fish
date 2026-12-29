@@ -50,7 +50,6 @@ export function homePageHtml({ notice, avatarSrc, petSrc, hostContext = null }) 
   const badgeRoutes = Object.fromEntries(Object.entries({
     abs: ROUTES.abs,
     mcp: ROUTES.mcp,
-    schedule: ROUTES.schedule,
     skills: ROUTES.skills,
   }).filter(([view]) => visible.has(view)))
   const card = ([view, title, detail, iconKey, href]) => {
@@ -296,7 +295,6 @@ ${desktopUiHeadTags()}
   .icon-settings { background: #eef1fb; color: #4a62a8; }
   .icon-diary { background: #e8f8f0; color: #248259; }
   .icon-social { background: #eaf4fa; color: #25769c; }
-  .icon-schedule { background: #eef6ff; color: #2b68b3; }
   .icon-skills { background: #fef2ee; color: #c45735; }
   .icon-abs { background: #eaf6f4; color: #1b7a72; }
   .icon-preferences { background: #f1f3f8; color: #4f637f; }
@@ -450,9 +448,6 @@ ${renderDesktopWindow({
     connected: t('companion.home.badgeConnected'),
     unconfigured: t('companion.home.badgeUnconfigured'),
     abs: { active: t('companion.home.absActive'), shadow: t('companion.home.absShadow'), off: t('companion.home.absOff') },
-    scheduleEnabled: t('companion.home.scheduleEnabled'),
-    scheduleTotal: t('companion.home.scheduleTotal'),
-    scheduleEmpty: t('companion.home.scheduleEmpty'),
     skillsCount: t('companion.home.skillsCount'),
     skillsEmpty: t('companion.home.skillsEmpty'),
   })}
@@ -488,14 +483,6 @@ ${renderDesktopWindow({
     var servers = Array.isArray(b.servers) ? b.servers.length : 0
     var signed = b.google && Array.isArray(b.google.signedIn) ? b.google.signedIn.length : 0
     setBadge('mcp', Math.max(servers, signed), L.unconfigured)
-  }).catch(function () {})
-  if (R.schedule) fetch(R.schedule).then(function (r) { return r.json() }).then(function (b) {
-    var items = Array.isArray(b.items) ? b.items : []
-    var enabled = items.filter(function (item) { return item && item.enabled }).length
-    var node = document.querySelector('[data-count-for="schedule"]')
-    if (!node) return
-    node.textContent = enabled > 0 ? fmt(L.scheduleEnabled, enabled) : (items.length ? fmt(L.scheduleTotal, items.length) : L.scheduleEmpty)
-    node.className = 'card-badge ' + (enabled > 0 ? 'is-connected' : 'is-ready')
   }).catch(function () {})
   if (R.skills) fetch(R.skills + '?action=list&limit=1').then(function (r) { return r.json() }).then(function (b) {
     var total = b && b.data && typeof b.data.total === 'number' ? b.data.total : (Array.isArray(b?.data?.items) ? b.data.items.length : 0)

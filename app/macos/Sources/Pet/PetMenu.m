@@ -199,6 +199,9 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
     if ([permissions containsObject:@"work.handoff.report"]) {
         [details appendString:@"\n\n默认启用，依赖「桌宠访问工作台」，可单独关闭（关闭后仍可手动查询和转交）。启用时，仅对从桌宠新建或追加的需求发出无正文状态信号，并在当前陪伴聊天中按需读取脱敏结果生成无工具摘要；工作台直接输入、接管后手动追加/插话/改写或来源不明的工作不发汇报事件。原始材料仅用于当次概括，不写入聊天记录、记忆、日记或社交。关闭后立即停止接收与汇报。"];
     }
+    if ([permissions containsObject:@"schedule.manage"]) {
+        [details appendString:@"\n\n默认启用，依赖「日程」，可随时停用。不开放 HTTP 写接口或通用命令透传。主人可在「定时任务」页主框架通过专用原生桥接管理月月定时任务（创建、编辑、启停、试跑与删除）。停用后立即拒绝写入与试跑，并保留已有任务与记录。"];
+    }
     if (affected.count) {
         NSMutableArray *titles = [NSMutableArray array];
         for (NSDictionary *row in affected) [titles addObject:row[@"title"] ?: row[@"id"]];
@@ -208,15 +211,40 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
     return details;
 }
 
-@interface PetPluginBridge : NSObject <WKScriptMessageHandler, WKNavigationDelegate>
+@interface PetPluginBridge : NSObject <WKScriptMessageHandler, WKScriptMessageHandlerWithReply, WKNavigationDelegate>
 @property(nonatomic, copy) NSURL *committedDocument;
+@property(nonatomic) NSUInteger scheduledTasksGeneration;
+@property(nonatomic, strong) NSMutableSet<void (^)(NSDictionary *)> *pendingScheduledTasks;
+- (void)cancelPendingScheduledTasks;
 @end
 
 @implementation PetPluginBridge
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _pendingScheduledTasks = [NSMutableSet set];
+    }
+    return self;
+}
+
+- (void)cancelPendingScheduledTasks {
+    self.scheduledTasksGeneration += 1;
+    NSArray<void (^)(NSDictionary *)> *pending = self.pendingScheduledTasks.allObjects;
+    [self.pendingScheduledTasks removeAllObjects];
+    NSDictionary *cancelled = @{
+        @"requestId": NSNull.null,
+        @"ok": @NO,
+        @"error": @{ @"code": @"CANCELLED", @"message": @"页面已切换或关闭，请求已取消。" },
+    };
+    for (void (^finish)(NSDictionary *) in pending) finish(cancelled);
+    [PetHostProcess.shared cancelAllScheduledTaskRequests];
+}
+
 // A same-origin client-side history update does not authorize a different document.
 - (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
     self.committedDocument = nil;
+    [self cancelPendingScheduledTasks];
     if (webView == CompanionWeb) {
         [PetCompanionVoice stop];
         CloseWorkSettingsOverlay();
@@ -237,10 +265,125 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     self.committedDocument = nil;
+    [self cancelPendingScheduledTasks];
     if (webView == CompanionWeb) [PetCompanionVoice stop];
     NSInteger port = PetHostProcess.shared.currentPort;
     if (webView == CompanionWeb && port > 0)
         [webView loadRequest:[NSURLRequest requestWithURL:PageURL(port, EntryPath(NO))]];
+}
+
+- (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message
+                 replyHandler:(void (^)(id, NSString *))replyHandler {
+    (void)controller;
+    PetHostProcess *host = PetHostProcess.shared;
+    NSInteger port = host.currentPort;
+    NSURL *expected = port > 0 ? PageURL(port, @CHONKYFISH_ROUTE_SCHEDULED_TASKS) : nil;
+    WKWebView *web = message.webView;
+    WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
+    id rawId = [message.body isKindOfClass:NSDictionary.class] ? message.body[@"requestId"] : nil;
+    if (![message.name isEqual:@"desktopScheduledTasks"] || port <= 0 || !expected ||
+        !web || web != CompanionWeb || web != HomeWindow.contentView || !HomeWindow.isKeyWindow ||
+        !message.frameInfo.isMainFrame ||
+        ![origin.protocol isEqual:@"http"] || ![origin.host isEqual:@"127.0.0.1"] || origin.port != port ||
+        ![self.committedDocument isEqual:expected] ||
+        ![message.frameInfo.request.URL isEqual:expected] || ![web.URL isEqual:expected]) {
+        replyHandler(@{
+            @"requestId": [rawId isKindOfClass:NSString.class] ? rawId : NSNull.null,
+            @"ok": @NO,
+            @"error": @{ @"code": @"FORBIDDEN", @"message": @"仅允许在受信任的定时任务页面主框架中操作。" },
+        }, nil);
+        return;
+    }
+    if (![host isScheduledTasksAuthorized]) {
+        replyHandler(@{
+            @"requestId": [rawId isKindOfClass:NSString.class] ? rawId : NSNull.null,
+            @"ok": @NO,
+            @"error": @{ @"code": @"DISABLED", @"message": @"定时任务管理未授权或已停用。" },
+        }, nil);
+        return;
+    }
+    NSUInteger gen = self.scheduledTasksGeneration;
+    __block BOOL completed = NO;
+    __weak PetPluginBridge *weakSelf = self;
+    __block void (^finish)(NSDictionary *) = nil;
+    finish = ^(NSDictionary *payload) {
+        if (completed) return;
+        completed = YES;
+        PetPluginBridge *strongSelf = weakSelf;
+        if (strongSelf && finish) [strongSelf.pendingScheduledTasks removeObject:finish];
+        replyHandler(payload, nil);
+        finish = nil;
+    };
+    if ([message.body isKindOfClass:NSDictionary.class] && [message.body[@"type"] isEqual:@"scheduledTasks.openWorkRun"]) {
+        NSDictionary *body = message.body;
+        NSSet *allowed = [NSSet setWithArray:@[@"type", @"requestId", @"revision", @"projectId", @"threadId", @"turnId"]];
+        NSCharacterSet *invalid = [NSCharacterSet characterSetWithCharactersInString:
+            @"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"].invertedSet;
+        BOOL (^validId)(id) = ^BOOL(id value) {
+            return [value isKindOfClass:NSString.class] && [value length] > 0 &&
+                [value length] <= CHONKYFISH_SCHEDULED_TASKS_MAX_REQUEST_ID &&
+                [value rangeOfCharacterFromSet:invalid].location == NSNotFound;
+        };
+        if (body.count != 6 || ![allowed isEqualToSet:[NSSet setWithArray:body.allKeys]] ||
+            !validId(body[@"requestId"]) || ![body[@"revision"] isKindOfClass:NSString.class] ||
+            !validId(body[@"projectId"]) || !validId(body[@"threadId"]) || !validId(body[@"turnId"])) {
+            replyHandler(@{
+                @"requestId": [rawId isKindOfClass:NSString.class] ? rawId : NSNull.null,
+                @"ok": @NO,
+                @"error": @{ @"code": @"VALIDATION", @"message": @"工作会话跳转参数无效。" },
+            }, nil);
+            return;
+        }
+        if (![body[@"revision"] isEqual:[host valueForKey:@"catalog"][@"revision"]]) {
+            replyHandler(@{
+                @"requestId": body[@"requestId"],
+                @"ok": @NO,
+                @"error": @{ @"code": @"VERSION_CONFLICT", @"message": @"插件状态已变更，请刷新页面。" },
+            }, nil);
+            return;
+        }
+        if (![host isPluginActive:@CHONKYFISH_PLUGIN_WORK]) {
+            replyHandler(@{
+                @"requestId": body[@"requestId"],
+                @"ok": @NO,
+                @"reason": @"work_disabled",
+                @"error": @{ @"code": @"DISABLED", @"message": @"工作台插件未启用。" },
+            }, nil);
+            return;
+        }
+        NSString *requestId = body[@"requestId"];
+        [self.pendingScheduledTasks addObject:finish];
+        OpenWorkScheduledRun(body[@"projectId"], body[@"threadId"], body[@"turnId"], ^(NSDictionary *result) {
+            PetPluginBridge *strongSelf = weakSelf;
+            if (!strongSelf || strongSelf.scheduledTasksGeneration != gen ||
+                web != CompanionWeb || ![strongSelf.committedDocument isEqual:expected] || ![web.URL isEqual:expected]) {
+                finish(@{
+                    @"requestId": requestId,
+                    @"ok": @NO,
+                    @"error": @{ @"code": @"CANCELLED", @"message": @"页面已切换或导航，请求已取消。" },
+                });
+                return;
+            }
+            NSMutableDictionary *payload = [result mutableCopy] ?: [NSMutableDictionary dictionary];
+            payload[@"requestId"] = requestId;
+            finish(payload);
+        });
+        return;
+    }
+    [self.pendingScheduledTasks addObject:finish];
+    [host requestScheduledTask:message.body reply:^(NSDictionary *result) {
+        PetPluginBridge *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf.scheduledTasksGeneration != gen ||
+            web != CompanionWeb || ![strongSelf.committedDocument isEqual:expected] || ![web.URL isEqual:expected]) {
+            finish(@{
+                @"requestId": [result[@"requestId"] isKindOfClass:NSString.class] ? result[@"requestId"] : NSNull.null,
+                @"ok": @NO,
+                @"error": @{ @"code": @"CANCELLED", @"message": @"页面已切换或导航，请求已取消。" },
+            });
+            return;
+        }
+        finish(result);
+    }];
 }
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
@@ -344,7 +487,11 @@ void PetClosePages(void) {
     }
     [PetCompanionVoice stop];
     PetCompanionVoice = nil;
+    PetPluginBridge *bridge = [CompanionWeb.navigationDelegate isKindOfClass:PetPluginBridge.class]
+        ? (PetPluginBridge *)CompanionWeb.navigationDelegate : nil;
+    [bridge cancelPendingScheduledTasks];
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"desktopPlugins"];
+    [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"desktopScheduledTasks" contentWorld:WKContentWorld.pageWorld];
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"openWork"];
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"openSettings"];
     [CompanionWeb.configuration.userContentController removeScriptMessageHandlerForName:@"companionVoice"];
@@ -357,12 +504,15 @@ void PetClosePages(void) {
     HomeWindow = nil;
 }
 
-static void openHome(NSInteger port, BOOL plugins, BOOL preferChat, BOOL forceChat) {
+static void openHome(NSInteger port, BOOL plugins, BOOL preferChat, BOOL forceChat, BOOL scheduledTasks) {
     if (!CompanionWeb) {
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
         PetPluginBridge *bridge = [PetPluginBridge new];
         if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_PLUGINS]) {
             [config.userContentController addScriptMessageHandler:bridge name:@"desktopPlugins"];
+        }
+        if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_SCHEDULED_TASKS]) {
+            [config.userContentController addScriptMessageHandlerWithReply:bridge contentWorld:WKContentWorld.pageWorld name:@"desktopScheduledTasks"];
         }
         if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK]) {
             [config.userContentController addScriptMessageHandler:bridge name:@"openWork"];
@@ -394,6 +544,11 @@ static void openHome(NSInteger port, BOOL plugins, BOOL preferChat, BOOL forceCh
         if (![current isEqual:@"plugins"]) {
             [CompanionWeb loadRequest:[NSURLRequest requestWithURL:PageURL(port, EntryPath(YES))]];
         }
+    } else if (scheduledTasks) {
+        NSURL *tasksURL = PageURL(port, @CHONKYFISH_ROUTE_SCHEDULED_TASKS);
+        if (![current isEqual:@"scheduled-tasks"] && (!CompanionWeb.loading || ![CompanionWeb.URL isEqual:tasksURL])) {
+            [CompanionWeb loadRequest:[NSURLRequest requestWithURL:tasksURL]];
+        }
     } else if (chatPath && (forceChat ? ![current isEqual:@"chat"] : [current isEqual:@"home"])) {
         NSURL *chatURL = PageURL(port, chatPath);
         if (!forceChat || !CompanionWeb.loading || ![CompanionWeb.URL isEqual:chatURL]) {
@@ -406,7 +561,7 @@ static void openHome(NSInteger port, BOOL plugins, BOOL preferChat, BOOL forceCh
 }
 
 typedef NS_ENUM(NSInteger, PanelDestination) {
-    PanelResume, PanelCompanion, PanelCompanionChat, PanelPlugins
+    PanelResume, PanelCompanion, PanelCompanionChat, PanelPlugins, PanelScheduledTasks
 };
 
 static void OpenPanel(PanelDestination destination) {
@@ -424,7 +579,7 @@ static void OpenPanel(PanelDestination destination) {
             return;
         }
         BOOL preferChat = destination == PanelCompanion || destination == PanelCompanionChat;
-        openHome(port, destination == PanelPlugins, preferChat, destination == PanelCompanionChat);
+        openHome(port, destination == PanelPlugins, preferChat, destination == PanelCompanionChat, destination == PanelScheduledTasks);
     };
     NSInteger port = host.currentPort;
     if (port > 0) show(port);
@@ -438,6 +593,10 @@ void PetOpenMenu(NSView *view) {
 
 void PetOpenPlugins(void) {
     OpenPanel(PanelPlugins);
+}
+
+void PetOpenScheduledTasks(void) {
+    OpenPanel(PanelScheduledTasks);
 }
 
 void PetBringCompanionForward(void) {
