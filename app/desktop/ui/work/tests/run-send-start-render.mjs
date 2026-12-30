@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+import { DESKTOP } from '../../../../../core/contracts/spec.js'
+import { currentLocale, syncLocale } from '../../i18n.js'
 import { isPendingFollowUpVisible, isPendingStartCommitted, isSendStartLayoutOnly, pendingUserBubble } from '../algorithms/send-start-render.js'
+import { createFollowUpControls } from '../follow-ups.js'
+import { createWorkspace } from '../workspace.js'
 
 const makeSnapshot = (overrides = {}) => {
   const messages = overrides.messages ?? []
@@ -115,4 +124,463 @@ test('生成式属性测试：按 inputId 精确接替，区分多窗口同文�
     assert.equal(isPendingFollowUpVisible(followTask, { followUps: [], messages: [...unrelated, { id: 'promoted-' + trial, inputId: fId, role: 'user', text: draft }] }), false)
     assert.equal(isPendingFollowUpVisible(followTask, { followUps: [], messages: [...unrelated, { id: 'other-steer-' + trial, inputId: fId, role: 'user', text: draft, steeredAt: '2026-12-30T00:00:00Z' }] }), true)
   }
+})
+
+let cachedTimeline
+async function loadTimeline() {
+  if (cachedTimeline) return cachedTimeline
+  const dir = mkdtempSync(join(tmpdir(), 'fish-send-start-'))
+  const stubs = {
+    'markdown/message.jsx': `export function mountMessage(host) {
+  const body = document.createElement('div')
+  body.className = 'body'
+  host.append(body)
+  return { update(item) { body.textContent = item.text || '' }, dispose() {} }
+}`,
+    'timeline-minimap.js': `export function createTimelineMinimap() {
+  return { update() {}, refresh() {}, revealRow() {}, navigating: () => false }
+}`,
+    'agents.js': `export function createAgentView() {
+  return { sync() {}, open() {}, close() {}, card: () => ({ row: document.createElement('div'), update() {} }) }
+}`,
+    'selection-toolbar.js': `export function selectionToolbar() {
+  return { selecting: false, dismiss() {}, beforeUpdate() {}, syncPublication() {} }
+}`,
+    'fork-divider.jsx': `export function forkDivider() { return { row: document.createElement('div'), update() {} } }`,
+    'viewed-images.jsx': `export function createViewedImages() { return { update() {}, dispose() {} } }`,
+    'computer.js': `export function showComputer() {}`,
+  }
+  const built = await build({
+    entryPoints: [fileURLToPath(new URL('../timeline.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm', platform: 'node',
+    define: {
+      __WORK_COMPOSER__: JSON.stringify(DESKTOP.work.composer),
+      __WORK_APP_ICONS__: String(DESKTOP.work.maxAppIcons),
+      __THOUGHT_PREVIEW_CHARS__: String(DESKTOP.work.thoughtPreviewSourceChars),
+      __MINIMAP_PREVIEW_CHARS__: String(DESKTOP.work.minimapPreviewChars),
+    },
+    plugins: [{
+      name: 'stub-timeline-leaves',
+      setup(b) {
+        const sharedI18n = pathToFileURL(fileURLToPath(new URL('../../i18n.js', import.meta.url))).href
+        b.onResolve({ filter: /\/i18n\.js$/ }, () => ({ path: sharedI18n, external: true }))
+        for (const name of Object.keys(stubs)) {
+          const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          b.onResolve({ filter: new RegExp(`^\\.\\/${escaped}$`) }, () => ({ path: name, namespace: 'stub' }))
+        }
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
+      },
+    }],
+  })
+  const out = join(dir, 'timeline.mjs')
+  writeFileSync(out, built.outputFiles[0].text)
+  try {
+    return (cachedTimeline = await import(pathToFileURL(out).href))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+function createFakeNode(tag, className = '') {
+  const attrs = new Map()
+  const listeners = new Map()
+  const classes = new Set(String(className || '').split(/\s+/).filter(Boolean))
+  const node = {
+    tagName: tag.toUpperCase(),
+    namespaceURI: 'http://www.w3.org/1999/xhtml',
+    dataset: {},
+    style: { setProperty() {}, removeProperty() {} },
+    hidden: false,
+    disabled: false,
+    title: '',
+    value: '',
+    placeholder: '',
+    clientWidth: 800,
+    clientHeight: 600,
+    scrollTop: 0,
+    scrollLeft: 0,
+    scrollHeight: 1000,
+    parentNode: null,
+    children: [],
+    get firstChild() { return this.children[0] || null },
+    get firstElementChild() { return this.children[0] || null },
+    get lastElementChild() { return this.children.at(-1) || null },
+    get nextSibling() {
+      if (!this.parentNode) return null
+      const i = this.parentNode.children.indexOf(this)
+      return i >= 0 ? this.parentNode.children[i + 1] || null : null
+    },
+    get textContent() {
+      if (this._text !== undefined) return this._text
+      return this.children.map(child => child.textContent).join('')
+    },
+    set textContent(value) {
+      this._text = String(value)
+      this.children = []
+    },
+    get className() { return [...classes].join(' ') },
+    set className(value) {
+      classes.clear()
+      for (const c of String(value || '').split(/\s+/)) if (c) classes.add(c)
+    },
+    classList: {
+      add: (...cs) => cs.forEach(c => c && classes.add(c)),
+      remove: (...cs) => cs.forEach(c => classes.delete(c)),
+      toggle: (c, force) => ((force === undefined ? !classes.has(c) : force) ? classes.add(c) : classes.delete(c)),
+      contains: c => classes.has(c),
+    },
+    setAttribute(k, v) {
+      if (k === 'class') this.className = String(v)
+      else attrs.set(k, String(v))
+    },
+    getAttribute(k) { return k === 'class' ? this.className : attrs.get(k) ?? null },
+    removeAttribute(k) {
+      if (k === 'class') this.className = ''
+      else attrs.delete(k)
+    },
+    hasAttribute(k) { return k === 'class' ? Boolean(this.className) : attrs.has(k) },
+    getBoundingClientRect() { return { left: 120, right: 680, top: 0, bottom: 600, width: 560, height: 600 } },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(fn)
+    },
+    removeEventListener(type, fn) {
+      const list = listeners.get(type)
+      if (!list) return
+      const i = list.indexOf(fn)
+      if (i >= 0) list.splice(i, 1)
+    },
+    append(...nodes) {
+      delete this._text
+      for (const item of nodes) {
+        if (!item) continue
+        if (item.parentNode) item.remove()
+        item.parentNode = this
+        this.children.push(item)
+      }
+    },
+    insertBefore(item, ref) {
+      delete this._text
+      if (item.parentNode) item.remove()
+      item.parentNode = this
+      const i = ref ? this.children.indexOf(ref) : -1
+      if (i < 0) this.children.push(item)
+      else this.children.splice(i, 0, item)
+    },
+    replaceChildren(...nodes) {
+      delete this._text
+      for (const child of this.children) child.parentNode = null
+      this.children = []
+      this.append(...nodes)
+    },
+    remove() {
+      if (!this.parentNode) return
+      const i = this.parentNode.children.indexOf(this)
+      if (i >= 0) this.parentNode.children.splice(i, 1)
+      this.parentNode = null
+    },
+    cloneNode() {
+      const copy = createFakeNode(this.tagName, this.className)
+      copy.dataset = { ...this.dataset }
+      if (this._text !== undefined) copy._text = this._text
+      for (const [k, v] of attrs) copy.setAttribute(k, v)
+      for (const child of this.children) copy.append(child.cloneNode())
+      return copy
+    },
+    querySelector(sel) {
+      const match = el => {
+        if (sel === 'svg') return el.tagName === 'SVG'
+        if (sel === 'path') return el.tagName === 'PATH'
+        if (sel === 'span') return el.tagName === 'SPAN'
+        if (sel === 'img') return el.tagName === 'IMG'
+        if (sel.startsWith('.')) return el.classList.contains(sel.slice(1))
+        return false
+      }
+      for (const child of this.children) {
+        if (match(child)) return child
+        const hit = child.querySelector(sel)
+        if (hit) return hit
+      }
+      return null
+    },
+    querySelectorAll() { return [] },
+  }
+  return node
+}
+
+function installTimelineDom() {
+  const nodes = new Map()
+  for (const id of ['feed', 'messages', 'changes', 'agentFeed', 'attention', 'timelineMinimap',
+    'layouts', 'latest', 'empty', 'review', 'conversation', 'return', 'agentPane', 'issuePage',
+    'companion', 'draft', 'send', 'followUps']) {
+    nodes.set(id, createFakeNode('div'))
+  }
+  const sendSvg = createFakeNode('svg')
+  sendSvg.append(createFakeNode('path'))
+  nodes.get('send').append(sendSvg)
+
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    ResizeObserver: globalThis.ResizeObserver,
+    getComputedStyle: globalThis.getComputedStyle,
+    CSS: globalThis.CSS,
+  }
+  globalThis.ResizeObserver = class { observe() {} disconnect() {} }
+  globalThis.getComputedStyle = () => ({ getPropertyValue: () => '51px' })
+  globalThis.CSS = { supports: () => false }
+  globalThis.window = {
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener() {},
+  }
+  globalThis.document = {
+    body: createFakeNode('body'),
+    documentElement: createFakeNode('html'),
+    getElementById: id => nodes.get(id) || null,
+    createElement: tag => createFakeNode(tag),
+    createElementNS: (ns, tag) => Object.assign(createFakeNode(tag), { namespaceURI: ns }),
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent() {},
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  }
+  return {
+    nodes,
+    restore() {
+      syncLocale({ locale: 'zh-CN' })
+      for (const [key, value] of Object.entries(prev)) {
+        if (value === undefined) delete globalThis[key]
+        else globalThis[key] = value
+      }
+    },
+  }
+}
+
+function createHarness(dom, state, options = {}) {
+  const sent = [], triggered = [], layoutOnlyLog = []
+  let lastTimeline = null
+  const { createTimeline } = options.mod
+  const timeline = createTimeline(() => render(undefined, true), () => Promise.resolve(null), () => Promise.resolve(null), () => {}, {}, {})
+  const workspace = createWorkspace({
+    post: cmd => sent.push(cmd),
+    prefix: 'ui',
+    maxDraftChars: DESKTOP.work.maxDraftChars,
+    maxRequestBytes: DESKTOP.work.maxRequestBytes,
+    maxRequestIdChars: DESKTOP.work.maxRequestIdChars,
+    settledRetention: DESKTOP.work.settledRetention,
+    changed: reason => render(reason, true),
+    onBloodlust: event => triggered.push(event),
+  })
+  const followUps = createFollowUpControls(workspace, () => false, view => followUps.render(view), () => ({ start: 0, end: 0 }))
+  function render(reason, fromWorkspace = false) {
+    const view = workspace.view()
+    syncLocale(view.state)
+    if (reason === 'status') { followUps.render(view); return }
+    followUps.render(view)
+    const nextTimeline = {
+      fromWorkspace, reason, ready: view.ready, disconnected: view.disconnected, sending: view.sending,
+      thread: view.thread, threads: view.state.threads, messages: view.thread?.messages,
+      pendingMessage: view.pendingMessage, status: view.thread?.status, turnId: view.thread?.turnId,
+      issues: view.state.issues, providers: view.state.providers, cwd: '/project',
+      locale: currentLocale(), forking: view.forking, canRetry: view.canRetry,
+    }
+    const layoutOnly = isSendStartLayoutOnly(lastTimeline, nextTimeline)
+    layoutOnlyLog.push(layoutOnly)
+    timeline.show(view.thread, view.state, '/project', view.forking, view.canRetry, layoutOnly, view.pendingMessage)
+    lastTimeline = nextTimeline
+  }
+  const reply = (cmd, fields) => workspace.receive({ requestId: cmd.requestId, ok: true, state: structuredClone(state), ...fields })
+  const push = () => {
+    state.revision++
+    workspace.receive({ type: 'update', state: structuredClone(state) })
+  }
+  workspace.action('snapshot')
+  reply(sent.shift())
+  return {
+    workspace, followUps, sent, state, triggered, layoutOnlyLog, reply, push, render,
+    dispose: () => timeline.show(null, { projects: [], threads: [] }),
+    messagesEl: dom.nodes.get('messages'), emptyEl: dom.nodes.get('empty'),
+    followUpsEl: dom.nodes.get('followUps'), feedEl: dom.nodes.get('feed'),
+  }
+}
+
+test('空闲首发与续聊同次渲染用户气泡与 thinkingRow 等待动画，并验证交接、语言切换与所有清理边界', async t => {
+  const mod = await loadTimeline()
+  const dom = installTimelineDom()
+  const project = { id: 'p', name: '项目', path: '/project' }
+  const providers = { codex: { available: true }, agy: { available: true }, offline: { available: false } }
+  const state = { projects: [project], threads: [], providers, followUpMode: 'steer', revision: 1 }
+  const h = createHarness(dom, state, { mod })
+  t.after(() => { h.dispose(); dom.restore() })
+
+  // 1. 空白 draft 且无效输入（仅空白或不可用执行器）不得出现气泡或等待动画。
+  assert.equal(h.emptyEl.hidden, false)
+  assert.equal(h.messagesEl.hidden, true)
+  h.workspace.editDraft('   ')
+  h.followUps.submit(false)
+  assert.equal(h.sent.length, 0)
+  assert.equal(h.messagesEl.hidden, true)
+  assert.equal(h.messagesEl.children.length, 0)
+
+  state.providers.codex.available = false
+  h.push()
+  h.workspace.editDraft('/bloodlust')
+  h.followUps.submit(false)
+  assert.equal(h.sent.length, 0)
+  assert.equal(h.messagesEl.hidden, true)
+  state.providers.codex.available = true
+  h.push()
+
+  // 2. 空白会话首发：saveSessionDraft 回执前用户气泡与 thinkingRow 同次同步出现，不伪造运行状态或提前触发嗜血。
+  h.feedEl.scrollTop = 0
+  h.workspace.editDraft('/bloodlust')
+  h.followUps.submit(false)
+  const save = h.sent.shift()
+  assert.equal(save.type, 'saveSessionDraft')
+  assert.equal(h.workspace.view().thread.status, 'idle')
+  assert.equal(h.triggered.length, 0)
+  assert.equal(h.layoutOnlyLog.at(-1), false)
+  assert.equal(h.emptyEl.hidden, true)
+  assert.equal(h.messagesEl.hidden, false)
+  assert.equal(h.feedEl.scrollTop, h.feedEl.scrollHeight)
+  assert.equal(h.messagesEl.children.length, 2)
+  const [pendingNode, thinkingNode] = h.messagesEl.children
+  assert.equal(pendingNode.classList.contains('is-pending'), true)
+  assert.equal(pendingNode.dataset.pending, 'true')
+  assert.equal(pendingNode.dataset.pendingLabel, '正在发送…')
+  assert.equal(pendingNode.getAttribute('aria-busy'), 'true')
+  assert.equal(thinkingNode.className, 'message activity work-line')
+  assert.equal(thinkingNode.dataset.status, 'running')
+  assert.equal(thinkingNode.getAttribute('role'), 'status')
+  assert.equal(thinkingNode.querySelector('svg').classList.contains('active'), true)
+  assert.equal(thinkingNode.textContent, '正在发送…')
+
+  // 3. saveSessionDraft 回执到达且 startTurn 仍在途：复用同一对 DOM 节点，不重建不闪烁。
+  const formal = { id: save.threadId, projectId: 'p', provider: 'codex', model: '', effort: '', isDraft: true, status: 'idle', draft: '', messages: [] }
+  state.threads.push(formal)
+  h.reply(save)
+  const start = h.sent.shift()
+  assert.equal(start.type, 'startTurn')
+  assert.equal(h.messagesEl.children.length, 2)
+  assert.equal(h.messagesEl.children[0], pendingNode)
+  assert.equal(h.messagesEl.children[1], thinkingNode)
+
+  // 4. pending 期间切换语言：原位更新文案为 Sending…，不重建节点。
+  state.locale = 'en'
+  h.push()
+  assert.equal(h.messagesEl.children[0], pendingNode)
+  assert.equal(h.messagesEl.children[1], thinkingNode)
+  assert.equal(pendingNode.dataset.pendingLabel, 'Sending…')
+  assert.equal(thinkingNode.textContent, 'Sending…')
+  state.locale = 'zh-CN'
+  h.push()
+  assert.equal(thinkingNode.textContent, '正在发送…')
+
+  // 5. 宿主先进入 starting（尚无正式用户消息）：由真实 working + thinking('正在连接执行器') 接替，无重复 thinking。
+  Object.assign(formal, { isDraft: false, status: 'starting', turnId: 't1', startedAt: '2026-12-30T00:00:00Z' })
+  h.push()
+  assert.deepEqual(h.messagesEl.children.map(n => n.className), ['message user has-avatar is-pending', 'message work-timer has-avatar', 'message activity work-line'])
+  assert.equal(h.messagesEl.children[2].textContent, '正在连接执行器')
+
+  // 6. 正式用户消息（匹配 inputId）到达：替换 pending 气泡，不重复、不闪空、不提前触发嗜血。
+  formal.messages = [{ id: 'u-1', inputId: start.inputId, turnId: 't1', role: 'user', text: '/bloodlust' }]
+  h.push()
+  assert.equal(h.emptyEl.hidden, true)
+  assert.equal(h.messagesEl.hidden, false)
+  assert.equal(h.messagesEl.children.length, 3)
+  assert.equal(h.messagesEl.children[0].classList.contains('is-pending'), false)
+  assert.equal(h.messagesEl.children[2].textContent, '正在连接执行器')
+  assert.equal(h.triggered.length, 0)
+
+  // 7. running -> startTurn 回执 -> Steer/Queue 仍走 layoutOnly 且保持语义 -> 首段回复。
+  formal.status = 'running'
+  h.push()
+  assert.equal(h.messagesEl.children[2].textContent, '正在思考')
+  assert.equal(h.triggered.length, 0)
+  h.reply(start)
+  assert.deepEqual(h.triggered, [{ threadId: formal.id, inputId: start.inputId, type: 'startTurn' }])
+  h.workspace.editDraft('补充')
+  h.followUps.submit(false)
+  const steer = h.sent.shift()
+  assert.equal(steer.type, 'followUp')
+  assert.equal(steer.mode, 'steer')
+  assert.equal(h.layoutOnlyLog.at(-1), true)
+  assert.equal(h.workspace.view().pendingMessage, null)
+  assert.equal(h.followUpsEl.hidden, false)
+  assert.equal(h.followUpsEl.children[0].dataset.pending, 'true')
+  assert.equal(h.messagesEl.children[2].textContent, '正在思考')
+  formal.followUps = [{ id: steer.inputId, text: '补充', state: 'steering' }]
+  h.reply(steer)
+  h.workspace.editDraft('排队项')
+  h.followUps.submit(true)
+  const queued = h.sent.shift()
+  assert.equal(queued.type, 'followUp')
+  assert.equal(queued.mode, 'queue')
+  assert.equal(h.layoutOnlyLog.at(-1), true)
+  assert.equal(h.workspace.view().pendingMessage, null)
+  formal.followUps = [...formal.followUps, { id: queued.inputId, text: '排队项', state: 'queued' }]
+  h.reply(queued)
+  formal.messages = [...formal.messages, { id: 'a-1', turnId: 't1', role: 'assistant', text: '首段回复' }]
+  h.push()
+  assert.equal(h.messagesEl.children.length, 3)
+  assert.equal(h.messagesEl.children[2].textContent, '首段回复')
+
+  // 8. 空闲续聊（含 completedTurns 折叠）：用户气泡与 thinkingRow 同次出现，失败/取消/断连/切会话均正确清理或隔离。
+  formal.status = 'completed'
+  formal.followUps = []
+  formal.completedTurns = { t1: { startedAt: '2026-12-30T00:00:00Z', completedAt: '2026-12-30T00:00:02Z' } }
+  const other = { id: 'b', projectId: 'p', provider: 'codex', title: 'B', status: 'idle', draft: '', messages: [] }
+  state.threads.push(other)
+  h.push()
+  const baseCount = h.messagesEl.children.length
+  h.workspace.editDraft('续聊失败')
+  h.followUps.submit(false)
+  const failCmd = h.sent.shift()
+  assert.equal(failCmd.type, 'startTurn')
+  assert.equal(h.messagesEl.children.length, baseCount + 2)
+  assert.equal(h.messagesEl.children.at(-2).classList.contains('is-pending'), true)
+  assert.equal(h.messagesEl.children.at(-1).textContent, '正在发送…')
+  // 失败清理（保留当前内存输入）
+  h.reply(failCmd, { ok: false, error: '失败' })
+  assert.equal(h.messagesEl.children.length, baseCount)
+  assert.equal(h.workspace.view().draft, '续聊失败')
+
+  // 取消清理
+  h.followUps.submit(false)
+  const cancelCmd = h.sent.shift()
+  assert.equal(h.messagesEl.children.length, baseCount + 2)
+  h.reply(cancelCmd, { ok: false, cancelled: true })
+  assert.equal(h.messagesEl.children.length, baseCount)
+
+  // 切会话隔离，切回后仍在途则恢复，随后断连清理
+  h.followUps.submit(false)
+  assert.equal(h.sent.shift().type, 'startTurn')
+  assert.equal(h.messagesEl.children.length, baseCount + 2)
+  h.workspace.select('p', 'b')
+  assert.equal(h.messagesEl.hidden, true)
+  assert.equal(h.messagesEl.children.length, 0)
+  h.workspace.select('p', formal.id)
+  assert.equal(h.messagesEl.children.length, baseCount + 2)
+  assert.equal(h.messagesEl.children.at(-1).textContent, '正在发送…')
+  h.workspace.receive({ type: 'disconnected' })
+  assert.equal(h.messagesEl.children.length, baseCount)
+  assert.equal(h.workspace.view().pendingMessage, null)
+
+  // saveSessionDraft 失败（空白草稿回到空态）
+  h.workspace.action('snapshot')
+  h.reply(h.sent.shift())
+  h.workspace.select('p', 'b')
+  h.workspace.action('newSession', 'p')
+  h.workspace.editDraft('首发失败')
+  h.followUps.submit(false)
+  const badSave = h.sent.shift()
+  assert.equal(badSave.type, 'saveSessionDraft')
+  assert.equal(h.messagesEl.hidden, false)
+  assert.equal(h.messagesEl.children.length, 2)
+  h.reply(badSave, { ok: false, error: '磁盘不可写' })
+  assert.equal(h.messagesEl.hidden, true)
+  assert.equal(h.emptyEl.hidden, false)
+  assert.equal(h.messagesEl.children.length, 0)
+  assert.equal(h.workspace.view().draft, '首发失败')
 })

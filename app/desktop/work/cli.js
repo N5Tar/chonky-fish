@@ -353,6 +353,13 @@ export function launchCli(provider, cwd, signal, tools, runtime) {
   return spawnCli(provider, cwd, signal, tools, runtime, launchArguments(provider, runtime))
 }
 
+export const workToolEnvKeys = Object.freeze([
+  'CHONKYFISH_VISUAL', 'CHONKYFISH_VISUAL_DIR', 'CHONKYFISH_BROWSER', 'CHONKYFISH_BROWSER_SOCKET',
+  'CHONKYFISH_WORK_THREAD', 'CHONKYFISH_WAIT', 'CHONKYFISH_WAIT_SOCKET', 'CHONKYFISH_ISSUE', 'CHONKYFISH_ISSUE_SOCKET',
+  'CHONKYFISH_PANEL', 'CHONKYFISH_PANEL_SOCKET', 'CHONKYFISH_MEMORY', 'CHONKYFISH_MEMORY_SOCKET',
+  'CHONKYFISH_AGENT', 'CHONKYFISH_AGENT_SOCKET',
+])
+
 function spawnCli(provider, cwd, signal, tools, runtime, args) {
   if (!isAbsolute(cwd)) throw new Error()
   const path = verifiedPath(provider, runtime?.binaryPath)
@@ -368,10 +375,7 @@ function spawnCli(provider, cwd, signal, tools, runtime, args) {
     delete env.CHONKYFISH_AGENT
     delete env.CHONKYFISH_AGENT_SOCKET
   }
-  for (const key of ['CHONKYFISH_VISUAL', 'CHONKYFISH_VISUAL_DIR', 'CHONKYFISH_BROWSER', 'CHONKYFISH_BROWSER_SOCKET',
-    'CHONKYFISH_WORK_THREAD', 'CHONKYFISH_WAIT', 'CHONKYFISH_WAIT_SOCKET', 'CHONKYFISH_ISSUE', 'CHONKYFISH_ISSUE_SOCKET',
-    'CHONKYFISH_PANEL', 'CHONKYFISH_PANEL_SOCKET', 'CHONKYFISH_MEMORY', 'CHONKYFISH_MEMORY_SOCKET',
-    'CHONKYFISH_AGENT', 'CHONKYFISH_AGENT_SOCKET']) {
+  for (const key of workToolEnvKeys) {
     if (tools?.[key]) env[key] = tools[key]
   }
   if (process.platform === 'win32' && tools) env.CHONKYFISH_NODE = process.execPath

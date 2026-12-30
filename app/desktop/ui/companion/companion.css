@@ -47,6 +47,50 @@ body.cf-companion-body {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--cf-accent) 45%, transparent);
   transition: background-color 280ms ease, box-shadow 280ms ease;
 }
+.cf-companion-messages .message.user.is-pending > .body,
+.cf-companion-messages .message.user.is-pending > .msg-main > .body {
+  opacity: .78;
+}
+.cf-companion-messages .message.user.is-pending .user-actions {
+  display: none;
+}
+.cf-companion-waiting {
+  color: var(--cf-ink-secondary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.cf-companion-waiting-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 29px;
+  padding: 3px 0;
+}
+.cf-companion-waiting-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+}
+.cf-companion-waiting[data-phase="sending"] .cf-companion-waiting-icon {
+  opacity: .72;
+}
+.cf-companion-waiting[data-phase="running"] {
+  color: var(--cf-pond);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cf-companion-waiting-icon {
+    animation: cf-companion-spin 850ms linear infinite;
+  }
+  .cf-companion-waiting:not([data-phase="running"]) .cf-companion-waiting-text {
+    animation: cf-companion-pulse 1.1s ease-in-out infinite alternate;
+  }
+  @keyframes cf-companion-spin { to { transform: rotate(360deg); } }
+  @keyframes cf-companion-pulse { to { opacity: .55; } }
+}
 
 /* Toolbar compact feed/balance pill and new-chat button */
 .cf-companion-feed-tool {
@@ -188,4 +232,6 @@ body.cf-companion-body {
 }
 @media (prefers-reduced-motion: reduce) {
   .cf-companion-toast { transition: none; }
+  .cf-companion-waiting-icon,
+  .cf-companion-waiting-text { animation: none; }
 }

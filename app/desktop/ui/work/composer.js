@@ -1,23 +1,26 @@
 import { decodeDraft, encodeDraft } from '../../work/algorithms/composer.js'
 import { supportsTextOnly } from '../../work/algorithms/follow-up.js'
+import { parseSpellCommand } from '../../work/algorithms/spells.js'
 import { apiId } from '../../providers/algorithms/catalog.js'
 import { currentLocale, t } from '../i18n.js'
 import { responseReference, responseLabel, moveCitations, replaceDraftText } from './algorithms/response.js'
 import { createDictation } from './dictation.js'
 import { attachmentStrip, createIntake } from './composer-files.js'
-import { createComposerMenu } from './composer-menu.js'
+import { createComposerMenu, isSpellDraft, isSpellText } from './composer-menu.js'
 import { issueReference } from './composer-issue.js'
 import { citationEditor } from './citation-editor.js'
 
 const get = id => document.getElementById(id)
+const EMPTY_FILES = []
 
-export function createComposer(workspace, { refresh, fit, submit: sendDraft, newSession, reveal }) {
+export function createComposer(workspace, { refresh, fit, submit: sendDraft, newSession, reveal, openSpell }) {
   const editor = get('draft'), strip = get('attachedFiles'), send = get('send')
   const pick = get('attach'), button = get('dictate'), status = get('composerNotice')
   const { workAttachments: attachments, workDictation: voice } = window.webkit?.messageHandlers || {}
   const limit = editor.maxLength
   const banner = get('replyBanner')
-  let owner = '', files = [], replyTo, citations, issue, key = ''
+  let ownerInit = false, ownerProject, ownerThread, ownerEditing
+  let files = EMPTY_FILES, replyTo, citations, issue, key = ''
   let textOnly = false, incompatible = false
   function notice(text, error = false) {
     status.hidden = !text
@@ -101,6 +104,50 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
   }
   // Button, Enter, comment shortcuts and completed dictation all use this gate.
   function submit(alternate) {
+    if (rich.invalid || intake.busy) return
+    const current = workspace.view()
+    const rawDraft = current.editorDraft ?? current.draft ?? ''
+    if (!current.editing && isSpellDraft(rawDraft)) {
+      if (speech.phase) return speech.stop(true, alternate)
+      if (!rich.flush()) return
+      const latest = workspace.view()
+      const latestDraft = latest.editorDraft ?? latest.draft ?? ''
+      if (!latest.editing && isSpellDraft(latestDraft)) {
+        if (!latest.ready || latest.busy) return
+        const decoded = decodeDraft(latestDraft)
+        const spell = parseSpellCommand(decoded.text)
+        if (spell?.cmd === 'spell') {
+          menu.close()
+          if (decoded.files.length || decoded.replyTo || decoded.citations?.length || decoded.issue || decoded.invalidIssue) {
+            return notice('暂不支持在 /spell 中携带附件、引用或议题，请先移除后再试。', true)
+          }
+          const maxFocus = __WORK_COMPOSER__?.spells?.maxFocusChars
+          if (maxFocus && Array.from(spell.appendix).length > maxFocus) {
+            return notice(`关注点最多 ${maxFocus} 个字，请精简后再试。`, true)
+          }
+          const failSpell = msg => notice(msg || '魔法书暂不可用，请稍后重试。', true)
+          if (typeof openSpell !== 'function') return failSpell()
+          const activeThreadId = latest.thread?.id
+          const sameDraft = () => {
+            const now = workspace.view()
+            return now.thread?.id === activeThreadId && !now.editing && (now.editorDraft ?? now.draft ?? '') === latestDraft
+          }
+          notice('')
+          let result
+          try { result = openSpell(spell.appendix) } catch (error) { return failSpell(error?.message) }
+          if (result === false) return failSpell()
+          if (result && typeof result.then === 'function') {
+            result.then(
+              value => { if (sameDraft()) value === false ? failSpell() : change('', EMPTY_FILES) },
+              error => { if (sameDraft()) failSpell(error?.message) },
+            )
+            return
+          }
+          if (sameDraft()) change('', EMPTY_FILES)
+          return
+        }
+      }
+    }
     if (blocked()) return
     if (speech.phase) return speech.stop(true, alternate)
     if (!rich.flush()) return
@@ -108,16 +155,20 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
     sendDraft(alternate)
   }
   function render(view) {
-    const next = JSON.stringify([view.project?.id, view.thread?.id, view.editing?.id])
-    const switched = next !== owner || view.disconnected
+    const pid = view.project?.id, tid = view.thread?.id, eid = view.editing?.id
+    const switched = !ownerInit || pid !== ownerProject || tid !== ownerThread || eid !== ownerEditing || view.disconnected
     if (switched) {
-      owner = next
+      ownerInit = true
+      ownerProject = pid
+      ownerThread = tid
+      ownerEditing = eid
       menu.close()
       intake.reset?.()
       notice('')
       if (speech.phase) speech.cancel()
     }
-    const decoded = decodeDraft(view.draft)
+    const rawDraft = view.draft
+    const decoded = rawDraft.includes('\x1e') ? decodeDraft(rawDraft) : { text: rawDraft, files: EMPTY_FILES }
     const api = apiId(view.thread?.provider)
     if (api !== textOnly) {
       textOnly = api
@@ -127,21 +178,34 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
     const unsupported = api && !supportsTextOnly(decoded)
     if (incompatible && !unsupported) notice('')
     incompatible = unsupported
-    const fingerprint = JSON.stringify([currentLocale(), decoded.files, decoded.replyTo, decoded.citations, decoded.issue])
-    if (key !== fingerprint) {
-      key = fingerprint
-      files = decoded.files
-      replyTo = decoded.replyTo
-      citations = decoded.citations
-      issue = decoded.issue
-      editor.maxLength = limit - encodeDraft('', files, replyTo, citations, issue).length
-      banner.hidden = !replyTo
-      banner.querySelector('strong').textContent = replyTo?.agents.length
-        ? t('composer.replyingToAgents', { agents: replyTo.agents.join(t('composer.listSeparator')) })
-        : t('composer.replyingTo')
-      get('replySource').textContent = replyTo ? responseLabel(replyTo) : ''
-      get('replySource').dataset.linkTooltip = replyTo?.text || ''
-      attachmentStrip(strip, files, remove)
+    if (!decoded.files.length && !decoded.replyTo && !decoded.citations && !decoded.issue) {
+      if (key !== 'plain') {
+        key = 'plain'
+        files = EMPTY_FILES
+        replyTo = citations = issue = undefined
+        editor.maxLength = limit
+        banner.hidden = true
+        get('replySource').textContent = ''
+        get('replySource').dataset.linkTooltip = ''
+        attachmentStrip(strip, EMPTY_FILES, remove)
+      }
+    } else {
+      const fingerprint = JSON.stringify([currentLocale(), decoded.files, decoded.replyTo, decoded.citations, decoded.issue])
+      if (key !== fingerprint) {
+        key = fingerprint
+        files = decoded.files
+        replyTo = decoded.replyTo
+        citations = decoded.citations
+        issue = decoded.issue
+        editor.maxLength = limit - encodeDraft('', files, replyTo, citations, issue).length
+        banner.hidden = !replyTo
+        banner.querySelector('strong').textContent = replyTo?.agents.length
+          ? t('composer.replyingToAgents', { agents: replyTo.agents.join(t('composer.listSeparator')) })
+          : t('composer.replyingTo')
+        get('replySource').textContent = replyTo ? responseLabel(replyTo) : ''
+        get('replySource').dataset.linkTooltip = replyTo?.text || ''
+        attachmentStrip(strip, files, remove)
+      }
     }
     reference.render(decoded, view, switched)
     rich.sync(decoded, switched)
@@ -156,7 +220,8 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
     button.disabled = Boolean(unavailable || (speech.phase && speech.phase !== 'recording'))
     if (incompatible) notice(t('models.incompatibleDraft'), true)
     else if (files.length && !attachments) notice(t('composer.attachmentsDisabled'), true)
-    if (blocked()) send.disabled = true
+    const isSpell = !view.editing && isSpellText(decoded.text)
+    if (isSpell ? (rich.invalid || intake.busy) : blocked()) send.disabled = true
     else if (speech.phase === 'recording') {
       send.hidden = false
       send.disabled = view.busy

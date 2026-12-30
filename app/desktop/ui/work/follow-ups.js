@@ -2,6 +2,7 @@ import { draftSummary } from '../../work/algorithms/composer.js'
 import { requiresNewTurn } from '../../work/algorithms/follow-up.js'
 import { currentLocale, t } from '../i18n.js'
 import { shortcutLabel } from './algorithms/shortcut.js'
+import { isSpellDraft } from './composer-menu.js'
 import { element } from './elements.js'
 
 const get = id => document.getElementById(id)
@@ -29,7 +30,9 @@ export function createFollowUpControls(workspace, composing, refresh, selection)
 
   function submit(alternate = false) {
     const view = workspace.view()
-    if (!view.canSend || composing()) return
+    if (composing()) return
+    if (!view.editing && isSpellDraft(view.editorDraft ?? view.draft)) return
+    if (!view.canSend) return
     if (view.editing) workspace.action('manageFollowUp', { id: view.editing.id, action: 'update' })
     else if (view.running) workspace.action('followUp', mode(view, alternate))
     else workspace.action('startTurn')
@@ -38,10 +41,11 @@ export function createFollowUpControls(workspace, composing, refresh, selection)
   function render(view) {
     const { thread, draft, ready, busy, state, running, canSend, editing } = view
     const active = running && !!state.followUpMode && thread.status !== 'cancelling'
+    const spell = !editing && ready && isSpellDraft(draft)
     const primary = mode(view, false), alternate = mode(view, true)
     const action = modifier ? alternate : primary
-    send.hidden = !editing && running && (!active || !draft.trim())
-    send.disabled = !canSend || composing()
+    send.hidden = !editing && !spell && running && (!active || !draft.trim())
+    send.disabled = !(canSend || (spell && !busy)) || composing()
     if (send.dataset.action !== action) {
       send.dataset.action = action
       send.querySelector('path').setAttribute('d', icons[action])

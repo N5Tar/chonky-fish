@@ -18,6 +18,7 @@ import { isValidSettledRetentionDays } from './algorithms/settled-retention.js'
 import { startSettledRetention } from './settled-retention.js'
 import { scratchFolders } from './scratch.js'
 import { now, openDatabase, readAgentConcurrency, reject, WorkError } from './database.js'
+import { decodeStepBody } from './algorithms/step-codec.js'
 import { timeline, titleOf } from './timeline.js'
 import { agentReader, createAgyAgentRecovery, legacyAgent } from './agent-threads.js'
 import { apiConnections } from '../providers/api.js'
@@ -30,6 +31,8 @@ import { driverOf, providerId } from './algorithms/provider-settings.js'
 import { providers } from './manifest.js'
 import { isEffort, isModelId } from './models.js'
 import { workIssues } from './issues.js'
+import { createSpellbook, validateSpellInput } from './spellbook.js'
+import { forgeSpell } from './spell-forge.js'
 import { createMemories } from './memories/index.js'
 import { scheduledWork } from './scheduled-tasks.js'
 import { applyThreadSettle, createCompanionHandoff, notifyThreadSettled } from './companion-handoff.js'
@@ -71,7 +74,8 @@ const RECENT_COLUMNS = `SELECT m.id,m.turnId,m.role,m.title,m.status,m.steeredAt
   coalesce(t.instanceId,t.provider) toProvider,t.selectedModel toModel,
   t.startedAt AS turnStart,CASE WHEN t.status='completed' THEN t.updatedAt END AS turnEnd,
   ${legacyAgent} AS agentHistory, a.revision agentRevision,a.instanceId agentInstanceId,a.model agentModel,a.roleId agentRole,a.avatar agentAvatar,
-  CASE WHEN s.kind='agent' THEN '' WHEN m.role='step' AND s.kind!='compaction' AND m.status!='running' AND length(m.text)>${limits.inlineStepChars}
+  CASE WHEN s.kind='agent' THEN '' WHEN m.role='step' AND s.kind!='compaction' AND m.status!='running'
+    AND (s.detailZstd IS NOT NULL OR length(m.text)>${limits.inlineStepChars})
     THEN NULL ELSE m.text END AS text, s.kind,s.summary,s.startedAt,s.exitCode,s.durationMs,s.viewedImagePath,s.appId
   FROM message m JOIN turn t ON t.id=m.turnId LEFT JOIN stepInfo s ON s.messageId=m.id
   LEFT JOIN turn src ON src.id=t.forkHandoffFrom AND m.role='user' AND m.steeredAt IS NULL
@@ -326,6 +330,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   const panel = details?.({ db, workspaces, enabled: detailsEnabled, runner, changed() { panelRevision++; push() } })
   workspaces.details = panel
   const issues = workIssues(db, issuesEnabled)
+  const spells = createSpellbook({ db, limits })
   const agentProviders = projectId => (settings?.handle({ action:'read' }) ?? []).flatMap(item => {
     const info = inspect(item.id, projectId)
     return info?.available && runner.agentEnabled(item.driver)
@@ -594,7 +599,8 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         title: row.title || titleOf(row.draft) || '新会话' }
     })
     const state = { ...meta, ...readResolvedLocale(localeFile), projects, threads, deviceName: deviceName(), providers: health,
-      supportsWorktrees: !detailsEnabled || !!detailsEnabled(), supportsSettlement: true, noticeEnabled: runner.notices() }
+      supportsWorktrees: !detailsEnabled || !!detailsEnabled(), supportsSettlement: true, noticeEnabled: runner.notices(),
+      spells: spells.menu(cachedDataVersion) }
     state.memoryStatus = memories.status()
     if (panel) Object.assign(state, { details: true, panelRevision })
     const issueIndex = issues.index()
@@ -682,6 +688,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     switch (type) {
       case 'agentRoles': return { data: agentRoles(request.input) }
       case 'issues': return issues.handle(request)
+      case 'spells': return { data: spells.handle(request.input) }
       case 'pinProject': {
         if (!db.prepare('UPDATE project SET pinned=? WHERE id=?').run(Number(request.pinned), projectId).changes) reject('项目已移除。')
         return { projectId }
@@ -858,6 +865,28 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       if (request.type === 'issues' && ['read', 'preview', 'visuals'].includes(request.input.action)) {
         return { requestId, ok: true, ...issues.handle(request) }
       }
+      if (request.type === 'spells') {
+        validateSpellInput(request.input, limits)
+        if (request.input.action === 'list') return { requestId, ok: true, data: spells.list() }
+        if (request.input.action === 'forge') {
+          return (async () => {
+            try {
+              const data = await forgeSpell({ db, generators, inspect, available }, request.input)
+              if (closing || broken) reject('请重新连接工作台，核实运行状态。')
+              if (!data || typeof data !== 'object' || Array.isArray(data) ||
+                  size(data) > limits.maxResponseBytes - limits.maxRequestBytes) {
+                reject('铸咒结果无效或过大，请重试。')
+              }
+              return { requestId, ok: true, data }
+            } catch (error) {
+              return {
+                requestId, ok: false,
+                error: error instanceof WorkError ? modelMessage(error, translate) : '铸咒失败，请稍后重试。',
+              }
+            }
+          })()
+        }
+      }
       if (request.type === 'storage') {
         if (!storage) reject('存储空间统计暂不可用。')
         const action = request.input?.action
@@ -976,11 +1005,12 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       }
       if (request.type === 'stepOutput') {
         const active = turns.background(request.threadId).background?.some(item => item.id === request.messageId)
-        const row = db.prepare(`SELECT m.text FROM visibleMessage m JOIN turn t ON t.id=m.turnId
+        const row = db.prepare(`SELECT m.text,m.status,s.kind,s.detailZstd FROM visibleMessage m JOIN turn t ON t.id=m.turnId
           LEFT JOIN stepInfo s ON s.messageId=m.id WHERE m.viewId=? AND m.id=? AND m.role='step'
           AND (m.status!='running' OR ?) AND NOT coalesce((${legacyAgent}),0)`).get(request.threadId, request.messageId, active ? 1 : 0)
         if (!row) reject('未找到对应的步骤记录。')
-        return { requestId, ok: true, text: row.text }
+        try { return { requestId, ok: true, text: decodeStepBody(row, limits) } }
+        catch { reject('步骤内容已损坏，无法读取。') }
       }
       if (request.type === 'historyIndex') {
         return { requestId, ok: true, ...historyIndex(request.threadId, request.before) }
@@ -1000,9 +1030,9 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         after = afterCommit
         const state = snapshot()
         // Reserve space for future live requests. A large saved draft cannot break an approval.
-        if (['saveDraft', 'saveSessionDraft', 'createThread', 'forkThread', 'correctMessage', 'renameThread', 'openProject', 'openScratch', 'followUp', 'manageFollowUp', 'issues'].includes(request.type)) {
+        if (['saveDraft', 'saveSessionDraft', 'createThread', 'forkThread', 'correctMessage', 'renameThread', 'openProject', 'openScratch', 'followUp', 'manageFollowUp', 'issues', 'spells'].includes(request.type)) {
           const base = state.threads.map(({ messages, approvals, ...thread }) => thread)
-          if (size([base, state.projects, state.issues]) > limits.maxResponseBytes - limits.maxApprovalBytes - limits.maxRequestBytes) {
+          if (size([base, state.projects, state.issues, state.spells]) > limits.maxResponseBytes - limits.maxApprovalBytes - limits.maxRequestBytes) {
             reject('工作记录空间不足，请清理不需要的草稿。')
           }
         }

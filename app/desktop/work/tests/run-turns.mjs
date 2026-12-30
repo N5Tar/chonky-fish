@@ -3163,7 +3163,8 @@ test('快照历史缓存生成式属性测试：预算耗尽、分叉、外部�
         coalesce(t.instanceId,t.provider) toProvider,t.selectedModel toModel,
         t.startedAt AS turnStart,CASE WHEN t.status='completed' THEN t.updatedAt END AS turnEnd,
         ${legacyAgent} AS agentHistory,a.revision agentRevision,a.instanceId agentInstanceId,a.model agentModel,a.roleId agentRole,a.avatar agentAvatar,
-        CASE WHEN s.kind='agent' THEN '' WHEN m.role='step' AND s.kind!='compaction' AND m.status!='running' AND length(m.text)>${limits.inlineStepChars}
+        CASE WHEN s.kind='agent' THEN '' WHEN m.role='step' AND s.kind!='compaction' AND m.status!='running'
+          AND (s.detailZstd IS NOT NULL OR length(m.text)>${limits.inlineStepChars})
           THEN NULL ELSE m.text END AS text,s.kind,s.summary,s.startedAt,s.exitCode,s.durationMs,s.viewedImagePath,s.appId
         FROM message m JOIN turn t ON t.id=m.turnId LEFT JOIN stepInfo s ON s.messageId=m.id
         LEFT JOIN turn src ON src.id=t.forkHandoffFrom AND m.role='user' AND m.steeredAt IS NULL

@@ -9,6 +9,8 @@ import { handleCodexApproval } from './codex-approval.js'
 import { handleCodexQuestion } from './questions.js'
 import { codexAgents } from './codex-agents.js'
 import { codexSteps } from './codex-steps.js'
+import { canShareCodexPolicy } from '../codex-environment.js'
+import { THREAD_UNLOAD_UNCONFIRMED_CODE } from './codex-multiplexer.js'
 
 function update(rpc, msg, streamed, steps) {
   const { method, params: p } = msg
@@ -65,7 +67,10 @@ export async function initializeCodex(rpc) {
 
 // Apply workbench permissions to both fresh and resumed threads. Keep local
 // provider, tools, MCP servers, hooks and agent settings untouched.
-export function threadParams({ sessionId, model, changeModel, cwd, browserTool }) {
+export function threadParams({ sessionId, model, changeModel, cwd, browserTool, codexThreadConfig }) {
+  if (codexThreadConfig != null && !isRecord(codexThreadConfig)) {
+    throw new ProtocolError('Codex 线程环境配置无效。')
+  }
   return {
     ...(browserTool && !sessionId && { dynamicTools: [browserTool.spec] }),
     cwd, sandbox: 'danger-full-access',
@@ -74,6 +79,7 @@ export function threadParams({ sessionId, model, changeModel, cwd, browserTool }
       rules: false, sandbox_approval: false, skill_approval: false } },
     approvalsReviewer: 'user',
     ...(model && (!sessionId || changeModel) && { model }), ...(sessionId && { threadId: sessionId, excludeTurns: true }),
+    ...(codexThreadConfig && Object.keys(codexThreadConfig).length > 0 && { config: { ...codexThreadConfig } }),
   }
 }
 
@@ -97,18 +103,48 @@ async function nativeFork(rpc, params) {
   }
 }
 
+async function canShareThreadEnv(rpc, cwd) {
+  let result
+  try {
+    result = await rpc.setup('config/read', { cwd, includeLayers: true })
+  } catch (error) {
+    if (rpc.signal.aborted || error?.constructor !== ProtocolError) throw error
+    return false
+  }
+  return Array.isArray(result.layers) && canShareCodexPolicy(result.config, result.layers)
+}
+
 async function openThread(rpc) {
   const { sessionId, model } = rpc.options
   if (rpc.options.transport?.session) {
     const previous = rpc.options.transport.session
     rpc.session(previous.sessionId, previous.model)
-    return
+    return false
   }
   await initializeCodex(rpc)
   const params = threadParams(rpc.options)
+  if (params.config && !(await canShareThreadEnv(rpc, params.cwd))) return null
   const fork = await nativeFork(rpc, params)
   if (!fork && rpc.options.handoffError) throw new ProtocolError(rpc.options.handoffError)
-  const result = fork ?? await rpc.setup(sessionId ? 'thread/resume' : 'thread/start', params)
+  let unloadUnconfirmed = false
+  let result
+  try {
+    result = fork ?? await rpc.setup(
+      sessionId ? 'thread/resume' : 'thread/start',
+      params,
+      sessionId && params.config
+        ? error => {
+          if (error?.code === THREAD_UNLOAD_UNCONFIRMED_CODE) {
+            unloadUnconfirmed = true
+            return 'Codex 会话环境尚未卸载。'
+          }
+        }
+        : undefined,
+    )
+  } catch (error) {
+    if (unloadUnconfirmed && !rpc.signal.aborted && !rpc.submitted) return null
+    throw error
+  }
   if (rpc.options.fork && result.thread?.id === rpc.options.fork.sessionId) throw new ProtocolError('Codex 未创建独立会话。')
   if ([result.cwd, result.thread?.cwd].some(path => path != null && !sameDirectory(path, params.cwd))) {
     throw new ProtocolError('Codex 返回的工作目录与所选项目不一致，未发送任务。')
@@ -176,6 +212,7 @@ export async function codex(rpc) {
   const { effort, text, handoff } = rpc.options
   if (effort != null && effort !== '' && !isEffort(effort)) throw new ProtocolError('Codex 思考强度无效。')
   const forked = await openThread(rpc)
+  if (forked === null) return { forceExclusive: true }
   if (forked) rpc.options.onNativeFork?.()
   const threadId = rpc.identity.sessionId
   const browser = rpc.options.browserTool && browserCalls(rpc, threadId, rpc.options.browserTool)

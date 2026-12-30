@@ -1,0 +1,3559 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChonkyFish · 魔法书交互原型</title>
+<style>
+  :root {
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+    --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+
+    --bg-canvas: #e9eff7;
+    --bg-dot: rgba(16, 33, 58, 0.085);
+
+    --hero-bg: #0b1324;
+    --hero-surface: rgba(255, 255, 255, 0.075);
+    --hero-surface-hover: rgba(255, 255, 255, 0.125);
+    --hero-ring: rgba(255, 255, 255, 0.13);
+    --hero-ink: #f5f8fc;
+    --hero-muted: #9eb1cc;
+
+    --surface: #ffffff;
+    --surface-soft: #f4f7fc;
+    --surface-recessed: #edf2f8;
+
+    --ink: #0f1d33;
+    --ink-2: #425874;
+    --ink-3: #647996;
+
+    --ring: rgba(15, 29, 51, 0.09);
+    --ring-strong: rgba(15, 29, 51, 0.16);
+    --ring-cobalt: rgba(10, 102, 214, 0.34);
+
+    --cobalt: #0a66d6;
+    --cobalt-hover: #0854b3;
+    --cobalt-soft: rgba(10, 102, 214, 0.095);
+
+    --mint: #52e5a9;
+    --mint-deep: #0b6e4f;
+    --mint-soft: rgba(16, 185, 129, 0.12);
+
+    --gold: #c97a06;
+    --gold-bright: #f59e0b;
+    --gold-soft: rgba(245, 158, 11, 0.13);
+
+    --crimson: #c92539;
+    --crimson-bright: #f43f5e;
+    --crimson-soft: rgba(225, 29, 72, 0.10);
+
+    --emerald: #047857;
+    --emerald-soft: rgba(5, 150, 105, 0.11);
+
+    --indigo: #4338ca;
+    --indigo-soft: rgba(79, 70, 229, 0.10);
+
+    --tangerine: #c2410c;
+    --tangerine-soft: rgba(234, 88, 12, 0.11);
+
+    --shadow-hero: 0 1px 0 rgba(255, 255, 255, 0.09) inset, 0 18px 40px -20px rgba(7, 17, 36, 0.55);
+    --shadow-card: 0 0 0 1px var(--ring), 0 1px 2px rgba(15, 29, 51, 0.04), 0 8px 20px -14px rgba(15, 38, 74, 0.22);
+    --shadow-card-hover: 0 0 0 1px var(--ring-cobalt), 0 4px 12px rgba(15, 29, 51, 0.06), 0 16px 28px -16px rgba(10, 102, 214, 0.28);
+    --shadow-selected: 0 0 0 2px var(--cobalt), 0 12px 28px -14px rgba(10, 102, 214, 0.34);
+
+    --r-xs: 8px;
+    --r-sm: 10px;
+    --r-md: 14px;
+    --r-lg: 18px;
+    --r-xl: 22px;
+
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+    --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
+
+  html {
+    margin: 0;
+    padding: 0;
+    background: var(--bg-canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    font-variant-numeric: tabular-nums;
+  }
+
+  body {
+    margin: 0;
+    padding: 12px 8px 24px;
+    background-color: var(--bg-canvas);
+    background-image: radial-gradient(var(--bg-dot) 1px, transparent 1px);
+    background-size: 16px 16px;
+    color: var(--ink);
+    line-height: 1.5;
+    overflow-x: hidden;
+  }
+
+  button, input, textarea, select {
+    font: inherit;
+    color: inherit;
+  }
+
+  button {
+    cursor: pointer;
+    border: 0;
+    background: none;
+    padding: 0;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--cobalt);
+    outline-offset: 2px;
+  }
+
+  [hidden] {
+    display: none !important;
+  }
+
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .app-shell {
+    max-width: 712px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  /* ── 1. Hero Forge Plate ─────────────────────────────────── */
+  .hero-plate {
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--r-xl);
+    background:
+      radial-gradient(120% 110% at 96% 8%, rgba(56, 189, 248, 0.24) 0%, rgba(11, 19, 36, 0) 54%),
+      radial-gradient(90% 90% at 8% 100%, rgba(82, 229, 169, 0.14) 0%, rgba(11, 19, 36, 0) 50%),
+      var(--hero-bg);
+    color: var(--hero-ink);
+    padding: 18px 18px 16px;
+    box-shadow: var(--shadow-hero);
+  }
+
+  .hero-plate::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+    background-size: 28px 28px;
+    mask-image: linear-gradient(125deg, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0.08) 76%);
+    -webkit-mask-image: linear-gradient(125deg, rgba(0, 0, 0, 0.85), rgba(0, 0, 0, 0.08) 76%);
+  }
+
+  .hero-sigil-art {
+    position: absolute;
+    right: 68px;
+    top: -18px;
+    width: 210px;
+    height: 170px;
+    pointer-events: none;
+    opacity: 0.42;
+  }
+
+  .hero-top {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .hero-brand {
+    min-width: 0;
+    flex: 1 1 320px;
+  }
+
+  .kicker-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+  }
+
+  .kicker-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: #d6e4f7;
+  }
+
+  .kicker-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--mint);
+    box-shadow: 0 0 8px rgba(82, 229, 169, 0.8);
+  }
+
+  .skill-contrast-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    color: #a9bdd8;
+    padding: 2px 0;
+  }
+
+  .skill-contrast-pill code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.09);
+    color: #e6f0fc;
+  }
+
+  .hero-title-row {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .hero-title {
+    margin: 0;
+    font-size: 26px;
+    line-height: 1.12;
+    font-weight: 760;
+    letter-spacing: -0.028em;
+    color: #ffffff;
+  }
+
+  .hero-subtitle-en {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    color: #79b8ff;
+    letter-spacing: 0.02em;
+  }
+
+  .hero-lead {
+    margin: 7px 0 0;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: #c2d1e5;
+    max-width: 455px;
+  }
+
+  .hero-stats {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .stat-chip {
+    min-width: 64px;
+    padding: 8px 11px;
+    border-radius: 12px;
+    background: rgba(11, 19, 36, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .stat-val {
+    font-size: 18px;
+    line-height: 1.1;
+    font-weight: 700;
+    color: #ffffff;
+  }
+
+  .stat-val.is-mint {
+    color: var(--mint);
+  }
+
+  .stat-label {
+    font-size: 11px;
+    color: var(--hero-muted);
+    white-space: nowrap;
+  }
+
+  .hero-dock {
+    position: relative;
+    z-index: 1;
+    margin-top: 14px;
+    padding-top: 13px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .btn-forge-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    height: 36px;
+    padding: 0 14px;
+    border-radius: 10px;
+    background: var(--mint);
+    color: #072219;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: -0.005em;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.45) inset, 0 8px 20px -10px rgba(82, 229, 169, 0.72);
+    transition: transform 140ms var(--ease-out), background-color 140ms var(--ease-out), box-shadow 160ms var(--ease-out);
+  }
+
+  .btn-forge-primary code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: rgba(7, 34, 25, 0.12);
+    color: #072219;
+  }
+
+  .btn-forge-primary:active {
+    transform: scale(0.97);
+  }
+
+  .hero-search-wrap {
+    position: relative;
+    flex: 1 1 190px;
+    min-width: 150px;
+  }
+
+  .hero-search-icon {
+    position: absolute;
+    left: 10px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 14px;
+    height: 14px;
+    color: #8da4c2;
+    pointer-events: none;
+  }
+
+  .hero-search {
+    width: 100%;
+    height: 36px;
+    padding: 0 30px 0 31px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.08);
+    color: #f4f8fc;
+    font-size: 12.5px;
+    transition: border-color 150ms var(--ease-out), background-color 150ms var(--ease-out);
+  }
+
+  .hero-search::placeholder {
+    color: #8ca2bf;
+  }
+
+  .hero-search:focus {
+    outline: none;
+    border-color: rgba(121, 184, 255, 0.72);
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  .search-clear-btn {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    color: #b4c7de;
+    display: grid;
+    place-items: center;
+  }
+
+  .btn-hero-ghost {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    background: var(--hero-surface);
+    color: #e6effa;
+    font-size: 12.5px;
+    font-weight: 600;
+    transition: transform 140ms var(--ease-out), background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+  }
+
+  .btn-hero-ghost:active {
+    transform: scale(0.97);
+  }
+
+  /* ── 2. Forge Studio Drawer (/spell 铸咒台) ─────────────── */
+  .forge-studio {
+    border-radius: var(--r-xl);
+    background: #ffffff;
+    box-shadow: 0 0 0 1.5px rgba(10, 102, 214, 0.28), 0 18px 36px -22px rgba(10, 102, 214, 0.34);
+    overflow: hidden;
+    transform-origin: top center;
+    transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
+  }
+
+  .forge-studio.is-entering {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+
+  .forge-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    background: linear-gradient(90deg, #f0f6ff 0%, #f4fbf8 100%);
+    border-bottom: 1px solid rgba(10, 102, 214, 0.12);
+    flex-wrap: wrap;
+  }
+
+  .forge-title-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .forge-badge {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--cobalt);
+    background: rgba(10, 102, 214, 0.11);
+    padding: 3px 8px;
+    border-radius: 7px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .forge-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .forge-close {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    color: var(--ink-2);
+    display: grid;
+    place-items: center;
+    transition: background-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+  }
+
+  .forge-close:active {
+    transform: scale(0.94);
+  }
+
+  .forge-body {
+    padding: 14px 16px 16px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    gap: 14px;
+    align-items: start;
+  }
+
+  .forge-col {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .step-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink-2);
+  }
+
+  .step-num {
+    width: 17px;
+    height: 17px;
+    border-radius: 999px;
+    background: var(--ink);
+    color: #fff;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+
+  .scenario-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .scenario-pill {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 999px;
+    background: var(--surface-recessed);
+    color: var(--ink-2);
+    border: 1px solid transparent;
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+  }
+
+  .scenario-pill[aria-pressed="true"] {
+    background: var(--cobalt-soft);
+    color: var(--cobalt);
+    border-color: rgba(10, 102, 214, 0.25);
+  }
+
+  .scenario-pill:active {
+    transform: scale(0.96);
+  }
+
+  .chat-extract {
+    border-radius: 12px;
+    background: var(--surface-soft);
+    border: 1px solid var(--ring);
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .chat-line {
+    display: flex;
+    gap: 7px;
+    align-items: flex-start;
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .chat-role {
+    flex-shrink: 0;
+    font-size: 10px;
+    font-weight: 700;
+    font-family: var(--font-mono);
+    padding: 2px 5px;
+    border-radius: 5px;
+    margin-top: 1px;
+  }
+
+  .chat-role.is-user {
+    background: #dbeafe;
+    color: #1d4ed8;
+  }
+
+  .chat-role.is-fish {
+    background: #d1fae5;
+    color: #065f46;
+  }
+
+  .chat-text {
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  .focus-input {
+    width: 100%;
+    height: 36px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid var(--ring-strong);
+    background: #fff;
+    font-size: 12.5px;
+    color: var(--ink);
+    transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+  }
+
+  .focus-input:focus {
+    outline: none;
+    border-color: var(--cobalt);
+    box-shadow: 0 0 0 3px rgba(10, 102, 214, 0.14);
+  }
+
+  .focus-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .mini-chip {
+    font-size: 11px;
+    color: var(--ink-2);
+    background: var(--surface-recessed);
+    border: 1px solid var(--ring);
+    border-radius: 999px;
+    padding: 2px 8px;
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), transform 120ms var(--ease-out);
+  }
+
+  .mini-chip:active {
+    transform: scale(0.96);
+  }
+
+  .forge-draft-box {
+    border-radius: 14px;
+    background: var(--surface-soft);
+    border: 1px solid var(--ring-strong);
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    position: relative;
+    overflow: hidden;
+  }
+
+  .forge-draft-box.is-forging::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(105deg, transparent 22%, rgba(10, 102, 214, 0.12) 48%, rgba(82, 229, 169, 0.18) 54%, transparent 78%);
+    animation: forge-sweep 620ms var(--ease-out) both;
+    pointer-events: none;
+  }
+
+  @keyframes forge-sweep {
+    0% { transform: translateX(-100%); }
+    100% { transform: translateX(100%); }
+  }
+
+  .draft-top-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .draft-version-tag {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--emerald);
+    background: var(--emerald-soft);
+    padding: 2px 7px;
+    border-radius: 6px;
+  }
+
+  .draft-field-row {
+    display: grid;
+    grid-template-columns: minmax(0, 114px) minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .slug-input-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+
+  .slug-slash {
+    position: absolute;
+    left: 9px;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--cobalt);
+    pointer-events: none;
+  }
+
+  .field-input,
+  .field-textarea {
+    width: 100%;
+    border-radius: 9px;
+    border: 1px solid var(--ring-strong);
+    background: #fff;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    color: var(--ink);
+    transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+  }
+
+  .field-input.is-slug {
+    padding-left: 20px;
+    font-family: var(--font-mono);
+    font-weight: 600;
+  }
+
+  .field-textarea {
+    resize: vertical;
+    min-height: 98px;
+    line-height: 1.54;
+  }
+
+  .field-input:focus,
+  .field-textarea:focus {
+    outline: none;
+    border-color: var(--cobalt);
+    box-shadow: 0 0 0 3px rgba(10, 102, 214, 0.13);
+  }
+
+  .field-label-small {
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-3);
+    margin-bottom: 3px;
+  }
+
+  .draft-error {
+    font-size: 11.5px;
+    color: var(--crimson);
+    background: var(--crimson-soft);
+    border-radius: 8px;
+    padding: 6px 9px;
+    line-height: 1.4;
+  }
+
+  .forge-actions {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+
+  /* ── Shared Buttons ─────────────────────────────────────── */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 32px;
+    padding: 0 11px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: transform 130ms var(--ease-out), background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+  }
+
+  .btn:active:not(:disabled) {
+    transform: scale(0.965);
+  }
+
+  .btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .btn-primary {
+    background: var(--cobalt);
+    color: #fff;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.18) inset, 0 6px 14px -8px rgba(10, 102, 214, 0.65);
+  }
+
+  .btn-dark {
+    background: var(--ink);
+    color: #fff;
+  }
+
+  .btn-soft {
+    background: var(--surface-recessed);
+    color: var(--ink);
+    border: 1px solid var(--ring);
+  }
+
+  .btn-danger-soft {
+    background: var(--crimson-soft);
+    color: var(--crimson);
+    border: 1px solid rgba(201, 37, 57, 0.18);
+  }
+
+  .btn-danger {
+    background: var(--crimson);
+    color: #fff;
+  }
+
+  .btn-xs {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    border-radius: 7px;
+  }
+
+  /* ── 3. Filter Rail ─────────────────────────────────────── */
+  .filter-rail {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .segmented {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 12px;
+    background: rgba(15, 29, 51, 0.065);
+    border: 1px solid rgba(15, 29, 51, 0.05);
+  }
+
+  .seg-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out), transform 120ms var(--ease-out);
+  }
+
+  .seg-btn[aria-selected="true"] {
+    background: #fff;
+    color: var(--ink);
+    box-shadow: 0 1px 3px rgba(15, 29, 51, 0.10), 0 0 0 1px rgba(15, 29, 51, 0.04);
+  }
+
+  .seg-btn:active {
+    transform: scale(0.97);
+  }
+
+  .seg-count {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-3);
+    background: rgba(15, 29, 51, 0.06);
+    padding: 0 5px;
+    border-radius: 999px;
+    line-height: 1.55;
+  }
+
+  .seg-btn[aria-selected="true"] .seg-count {
+    background: var(--cobalt-soft);
+    color: var(--cobalt);
+  }
+
+  .cat-chips {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .cat-chip {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.72);
+    border: 1px solid var(--ring);
+    color: var(--ink-2);
+    transition: background-color 140ms var(--ease-out), color 140ms var(--ease-out), border-color 140ms var(--ease-out), transform 120ms var(--ease-out);
+  }
+
+  .cat-chip[aria-pressed="true"] {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: #fff;
+  }
+
+  .cat-chip:active {
+    transform: scale(0.96);
+  }
+
+  /* ── 4. Spell Cartridge Deck ────────────────────────────── */
+  .deck-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 11px;
+  }
+
+  .spell-card {
+    --card-accent: var(--cobalt);
+    --card-tint: var(--cobalt-soft);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    text-align: left;
+    padding: 13px 13px 11px 17px;
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+    min-width: 0;
+    transition: transform 160ms var(--ease-out), box-shadow 160ms var(--ease-out), background-color 160ms var(--ease-out);
+  }
+
+  .card-select-btn {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    text-align: left;
+    width: 100%;
+    min-width: 0;
+    padding: 0 0 9px;
+    border-radius: 10px;
+  }
+
+  .card-select-btn:focus-visible {
+    outline: 2px solid var(--card-accent);
+    outline-offset: 4px;
+  }
+
+  /* Inset chromatic spine */
+  .spell-card::before {
+    content: "";
+    position: absolute;
+    left: 6px;
+    top: 12px;
+    bottom: 12px;
+    width: 4px;
+    border-radius: 999px;
+    background: var(--card-accent);
+    opacity: 0.9;
+  }
+
+  /* Special subtle tint for built-in showcase cards */
+  .spell-card[data-builtin="true"][data-id="poteto"] {
+    background: linear-gradient(150deg, #fffdf7 0%, #ffffff 55%, #fff8eb 100%);
+  }
+
+  .spell-card[data-builtin="true"][data-id="bloodlust"] {
+    background: linear-gradient(150deg, #fff7f8 0%, #ffffff 55%, #fff1f3 100%);
+  }
+
+  .spell-card.is-selected {
+    box-shadow: 0 0 0 2px var(--card-accent), 0 12px 28px -14px color-mix(in srgb, var(--card-accent) 42%, transparent);
+  }
+
+  .spell-card:has(.card-select-btn:active) {
+    transform: scale(0.988);
+  }
+
+  .spell-card.is-new {
+    animation: card-pop-in 280ms var(--ease-out) both;
+  }
+
+  @keyframes card-pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.965);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  .card-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .sigil-box {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--card-tint);
+    border: 1px solid color-mix(in srgb, var(--card-accent) 22%, transparent);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    color: var(--card-accent);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.72) inset;
+  }
+
+  .sigil-box.is-lg {
+    width: 40px;
+    height: 40px;
+    border-radius: 12px;
+  }
+
+  .card-id-block {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .card-cmd-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .card-cmd {
+    font-family: var(--font-mono);
+    font-size: 14.5px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .pill-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 2px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+    line-height: 1.3;
+  }
+
+  .pill-readonly {
+    background: var(--card-tint);
+    color: var(--card-accent);
+    border: 1px solid color-mix(in srgb, var(--card-accent) 24%, transparent);
+  }
+
+  .pill-new {
+    background: #064e3b;
+    color: var(--mint);
+    letter-spacing: 0.03em;
+  }
+
+  .pill-cat {
+    background: var(--card-tint);
+    color: var(--card-accent);
+  }
+
+  .card-index {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--ink-3);
+    flex-shrink: 0;
+    align-self: flex-start;
+  }
+
+  .card-hint {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 650;
+    line-height: 1.4;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .card-snippet {
+    margin: 0;
+    font-size: 11.8px;
+    line-height: 1.5;
+    color: var(--ink-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
+
+  .card-foot {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px dashed rgba(15, 29, 51, 0.1);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .meter-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .meter-track {
+    width: 52px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(15, 29, 51, 0.09);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .meter-track.is-wide {
+    width: 84px;
+    height: 5px;
+  }
+
+  .meter-fill {
+    height: 4px;
+    border-radius: 999px;
+    background: var(--card-accent);
+    transition: width 180ms var(--ease-out), background-color 180ms var(--ease-out);
+  }
+
+  .meter-track.is-wide .meter-fill {
+    height: 5px;
+  }
+
+  .meter-fill.is-warn {
+    background: var(--gold-bright);
+  }
+
+  .meter-fill.is-over {
+    background: var(--crimson);
+  }
+
+  .meter-text {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .meter-text.is-over {
+    color: var(--crimson);
+    font-weight: 700;
+  }
+
+  .card-usage {
+    font-size: 11px;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .card-quick-try {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--card-accent);
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: var(--card-tint);
+    transition: transform 120ms var(--ease-out), filter 120ms var(--ease-out);
+  }
+
+  .empty-state {
+    grid-column: 1 / -1;
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    padding: 28px 18px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .empty-state p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+
+  .empty-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  /* ── 5. Active Spell Inspector & Editor ─────────────────── */
+  .inspector-panel {
+    --insp-accent: var(--cobalt);
+    --insp-tint: var(--cobalt-soft);
+    --card-accent: var(--insp-accent);
+    --card-tint: var(--insp-tint);
+    position: relative;
+    border-radius: var(--r-xl);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  .inspector-panel::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 0;
+    height: 3px;
+    background: var(--insp-accent);
+    opacity: 0.9;
+  }
+
+  .inspector-top {
+    padding: 13px 16px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--insp-tint) 65%, #ffffff) 0%, #ffffff 100%);
+    border-bottom: 1px solid var(--ring);
+  }
+
+  .inspector-id {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+
+  .inspector-titles {
+    min-width: 0;
+  }
+
+  .inspector-cmd-line {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+
+  .inspector-cmd {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 18px;
+    font-weight: 760;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+  }
+
+  .inspector-origin {
+    margin: 3px 0 0;
+    font-size: 11.5px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .inspector-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .inspector-body {
+    padding: 14px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    transition: opacity 160ms var(--ease-out);
+  }
+
+  /* Mini / menu row preview */
+  .menu-preview-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 11px;
+    border-radius: 11px;
+    background: #0f172a;
+    color: #f1f5f9;
+    font-size: 12px;
+    flex-wrap: wrap;
+  }
+
+  .menu-preview-label {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: #94a3b8;
+    flex-shrink: 0;
+  }
+
+  .menu-preview-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 200px;
+    flex-wrap: wrap;
+  }
+
+  .menu-preview-cmd {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: #7dd3fc;
+  }
+
+  .menu-preview-hint {
+    color: #e2e8f0;
+    overflow-wrap: anywhere;
+  }
+
+  .prompt-well {
+    border-radius: 13px;
+    background: var(--surface-soft);
+    border: 1px solid var(--ring);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .prompt-well-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .prompt-well-label {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-3);
+    letter-spacing: 0.03em;
+  }
+
+  .prompt-text {
+    margin: 0;
+    white-space: pre-wrap;
+    font-size: 13px;
+    line-height: 1.62;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+
+  .readonly-note {
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--insp-tint) 70%, #ffffff);
+    border: 1px solid color-mix(in srgb, var(--insp-accent) 20%, transparent);
+    font-size: 12px;
+    line-height: 1.45;
+    color: var(--ink-2);
+  }
+
+  .readonly-note svg {
+    flex-shrink: 0;
+    margin-top: 2px;
+    color: var(--insp-accent);
+  }
+
+  .forget-confirm-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    border-radius: 10px;
+    background: var(--crimson-soft);
+    border: 1px solid rgba(201, 37, 57, 0.24);
+    font-size: 12px;
+    color: #881322;
+  }
+
+  .edit-grid {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .edit-row-2 {
+    display: grid;
+    grid-template-columns: minmax(0, 150px) minmax(0, 1fr);
+    gap: 10px;
+  }
+
+  .cat-picker {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .cat-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 9px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    border: 1px solid var(--ring);
+    background: #fff;
+    color: var(--ink-2);
+    transition: transform 120ms var(--ease-out), border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+  }
+
+  .cat-option .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--opt-color);
+  }
+
+  .cat-option[aria-pressed="true"] {
+    border-color: var(--opt-color);
+    background: color-mix(in srgb, var(--opt-color) 11%, #fff);
+    color: var(--ink);
+  }
+
+  /* ── 6. Live Composer & `/` Menu Sandbox ────────────────── */
+  .sandbox-panel {
+    border-radius: var(--r-xl);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+
+  .sandbox-head {
+    padding: 13px 16px;
+    border-bottom: 1px solid var(--ring);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    background: #fafcff;
+  }
+
+  .sandbox-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .sandbox-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .sandbox-sub {
+    font-size: 11.5px;
+    color: var(--ink-3);
+  }
+
+  .quick-insert-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .sandbox-body {
+    padding: 13px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  /* Inline Slash Menu (natural flow so never clips inside 360-728px!) */
+  .slash-menu {
+    border-radius: 13px;
+    background: #ffffff;
+    border: 1px solid var(--ring-strong);
+    box-shadow: 0 10px 26px -14px rgba(15, 29, 51, 0.25);
+    overflow: hidden;
+  }
+
+  .slash-group-label {
+    padding: 6px 11px 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--ink-3);
+    background: var(--surface-soft);
+    border-bottom: 1px solid var(--ring);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .slash-list {
+    display: flex;
+    flex-direction: column;
+    max-height: 316px;
+    overflow-y: auto;
+    padding: 4px;
+    gap: 1px;
+  }
+
+  .slash-option {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 7px 9px;
+    border-radius: 9px;
+    text-align: left;
+    width: 100%;
+    min-width: 0;
+    color: var(--ink);
+  }
+
+  .slash-option[aria-selected="true"] {
+    background: var(--cobalt-soft);
+  }
+
+  .slash-option-cmd {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--cobalt);
+    flex-shrink: 0;
+  }
+
+  .slash-option.is-poteto .slash-option-cmd { color: var(--gold); }
+  .slash-option.is-bloodlust .slash-option-cmd { color: var(--crimson); }
+  .slash-option.is-action .slash-option-cmd { color: var(--emerald); }
+
+  .slash-option-hint {
+    font-size: 12px;
+    color: var(--ink-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .slash-foot {
+    padding: 6px 11px;
+    background: var(--surface-soft);
+    border-top: 1px solid var(--ring);
+    font-size: 11px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .slash-foot code {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    background: rgba(15, 29, 51, 0.07);
+    padding: 1px 4px;
+    border-radius: 4px;
+    color: var(--ink-2);
+  }
+
+  .composer-box {
+    border-radius: 14px;
+    border: 1.5px solid var(--ring-strong);
+    background: #ffffff;
+    padding: 10px 11px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
+  }
+
+  .composer-box:focus-within {
+    border-color: var(--cobalt);
+    box-shadow: 0 0 0 3px rgba(10, 102, 214, 0.13);
+  }
+
+  .composer-input {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    resize: none;
+    min-height: 44px;
+    padding: 0;
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: var(--ink);
+  }
+
+  .composer-input:focus {
+    outline: none;
+  }
+
+  .composer-input::placeholder {
+    color: #8296b0;
+  }
+
+  .composer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 6px;
+    border-top: 1px solid rgba(15, 29, 51, 0.07);
+  }
+
+  .composer-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ink-3);
+    min-width: 0;
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #94a3b8;
+    flex-shrink: 0;
+  }
+
+  .status-dot.is-spell { background: var(--cobalt); }
+  .status-dot.is-poteto { background: var(--gold-bright); }
+  .status-dot.is-bloodlust { background: var(--crimson-bright); }
+  .status-dot.is-forge { background: var(--emerald); }
+
+  .composer-bar-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Dispatch Split Preview */
+  .dispatch-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
+    gap: 10px;
+  }
+
+  .dispatch-card {
+    position: relative;
+    overflow: hidden;
+    border-radius: 13px;
+    border: 1px solid var(--ring);
+    background: var(--surface-soft);
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .dispatch-card.is-bloodlust-fx {
+    border-color: rgba(225, 29, 72, 0.42);
+    background: linear-gradient(135deg, #fff5f6 0%, #fff0f2 100%);
+    animation: bl-pulse 680ms var(--ease-out);
+  }
+
+  .dispatch-card.is-poteto-fx {
+    border-color: rgba(245, 158, 11, 0.48);
+    background: linear-gradient(135deg, #fffdf4 0%, #fff7e2 100%);
+    animation: pt-pulse 680ms var(--ease-out);
+  }
+
+  .dispatch-card.is-mint-fx {
+    border-color: rgba(16, 185, 129, 0.44);
+    background: linear-gradient(135deg, #f3fcf8 0%, #e9f9f2 100%);
+    animation: mt-pulse 520ms var(--ease-out);
+  }
+
+  @keyframes bl-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(225, 29, 72, 0.34); }
+    100% { box-shadow: 0 0 0 10px rgba(225, 29, 72, 0); }
+  }
+
+  @keyframes pt-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.38); }
+    100% { box-shadow: 0 0 0 10px rgba(245, 158, 11, 0); }
+  }
+
+  @keyframes mt-pulse {
+    0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.32); }
+    100% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); }
+  }
+
+  .dispatch-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .dispatch-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--ink-3);
+    letter-spacing: 0.03em;
+  }
+
+  .dispatch-bubble {
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 7px 10px;
+    border-radius: 12px 12px 12px 4px;
+    background: var(--ink);
+    color: #fff;
+    font-size: 12px;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .dispatch-expanded {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.56;
+    color: var(--ink);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .dispatch-appendix-tag {
+    margin-top: 2px;
+    font-size: 11.5px;
+    color: var(--cobalt);
+    background: var(--cobalt-soft);
+    padding: 5px 8px;
+    border-radius: 8px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .dispatch-fx-banner {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+
+  .dispatch-fx-banner.is-bl { background: rgba(225, 29, 72, 0.14); color: var(--crimson); }
+  .dispatch-fx-banner.is-pt { background: rgba(245, 158, 11, 0.18); color: #9a5b00; }
+  .dispatch-fx-banner.is-ok { background: var(--mint-soft); color: var(--mint-deep); }
+
+  /* Footer */
+  .proto-foot {
+    padding: 4px 6px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 11px;
+    color: var(--ink-3);
+  }
+
+  /* Ephemeral Toast Pill (hidden until triggered, never clutters static view) */
+  .toast-pill {
+    position: fixed;
+    left: 50%;
+    bottom: 14px;
+    transform: translate(-50%, 10px) scale(0.97);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 60;
+    max-width: calc(100% - 24px);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 13px;
+    border-radius: 12px;
+    background: #0f172a;
+    color: #f8fafc;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: 0 14px 32px -8px rgba(7, 15, 30, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.1);
+    transition: opacity 200ms var(--ease-out), transform 220ms var(--ease-out);
+  }
+
+  .toast-pill.is-open {
+    opacity: 1;
+    pointer-events: auto;
+    transform: translate(-50%, 0) scale(1);
+  }
+
+  .toast-undo {
+    color: var(--mint);
+    font-weight: 700;
+    font-size: 12px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    background: rgba(82, 229, 169, 0.14);
+  }
+
+  /* Hover states only on fine pointers */
+  @media (hover: hover) and (pointer: fine) {
+    .btn-forge-primary:hover {
+      background: #6eeec0;
+      transform: translateY(-1px);
+    }
+    .btn-hero-ghost:hover {
+      background: var(--hero-surface-hover);
+      border-color: rgba(255, 255, 255, 0.24);
+    }
+    .search-clear-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: #fff;
+    }
+    .forge-close:hover {
+      background: rgba(15, 29, 51, 0.08);
+    }
+    .btn-primary:hover:not(:disabled) { background: var(--cobalt-hover); }
+    .btn-dark:hover:not(:disabled) { background: #1e314d; }
+    .btn-soft:hover:not(:disabled) { background: #e3ebf5; }
+    .btn-danger-soft:hover:not(:disabled) { background: rgba(225, 29, 72, 0.16); }
+    .btn-danger:hover:not(:disabled) { background: #a81c2e; }
+    .mini-chip:hover {
+      background: var(--cobalt-soft);
+      color: var(--cobalt);
+    }
+    .scenario-pill[aria-pressed="false"]:hover {
+      background: #e1e9f4;
+    }
+    .cat-chip[aria-pressed="false"]:hover {
+      background: #ffffff;
+      border-color: var(--ring-strong);
+    }
+    .spell-card:hover:not(.is-selected) {
+      transform: translateY(-1.5px);
+      box-shadow: var(--shadow-card-hover);
+    }
+    .card-quick-try:hover {
+      filter: brightness(0.95);
+    }
+    .slash-option:hover:not([aria-selected="true"]) {
+      background: var(--surface-soft);
+    }
+  }
+
+  /* ── Responsive Collapse (down to 360px!) ───────────────── */
+  @media (max-width: 600px) {
+    .forge-body {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  @media (max-width: 539px) {
+    body {
+      padding: 8px 6px 20px;
+    }
+    .hero-plate {
+      padding: 15px 14px 13px;
+      border-radius: 18px;
+    }
+    .hero-sigil-art {
+      width: 150px;
+      height: 120px;
+      right: -24px;
+      top: -12px;
+      opacity: 0.6;
+    }
+    .hero-title {
+      font-size: 23px;
+    }
+    .hero-stats {
+      width: 100%;
+    }
+    .stat-chip {
+      flex: 1 1 0;
+      min-width: 0;
+      padding: 7px 8px;
+    }
+    .hero-dock {
+      gap: 7px;
+    }
+    .btn-forge-primary {
+      width: 100%;
+    }
+    .hero-search-wrap {
+      flex: 1 1 140px;
+    }
+    .deck-grid {
+      grid-template-columns: 1fr;
+    }
+    .draft-field-row,
+    .edit-row-2,
+    .dispatch-grid {
+      grid-template-columns: 1fr;
+    }
+    .inspector-top,
+    .inspector-body,
+    .sandbox-head,
+    .sandbox-body,
+    .forge-body {
+      padding-left: 12px;
+      padding-right: 12px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+</style>
+</head>
+<body>
+<main class="app-shell">
+  <!-- 1. Hero Forge Plate -->
+  <header class="hero-plate" aria-label="魔法书总览">
+    <!-- Original geometric arc-fin & constellation SVG mark (zero antique book cliché) -->
+    <svg class="hero-sigil-art" viewBox="0 0 220 176" fill="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="cfArcGrad" x1="20" y1="14" x2="200" y2="156" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#52E5A9" stop-opacity="0.72"/>
+          <stop offset="52%" stop-color="#38BDF8" stop-opacity="0.45"/>
+          <stop offset="100%" stop-color="#0A66D6" stop-opacity="0.06"/>
+        </linearGradient>
+      </defs>
+      <circle cx="136" cy="78" r="64" stroke="url(#cfArcGrad)" stroke-width="1" stroke-dasharray="4 6"/>
+      <circle cx="136" cy="78" r="44" stroke="rgba(125,211,252,0.28)" stroke-width="1.2"/>
+      <path d="M90 112 C110 62, 152 36, 194 46 C172 64, 158 84, 154 114 C132 104, 112 104, 90 112Z" stroke="url(#cfArcGrad)" stroke-width="1.6" fill="rgba(56,189,248,0.08)"/>
+      <path d="M104 94 L176 58" stroke="rgba(82,229,169,0.52)" stroke-width="1.2" stroke-linecap="round"/>
+      <path d="M136 18 L139 27 L148 30 L139 33 L136 42 L133 33 L124 30 L133 27Z" fill="#52E5A9" opacity="0.9"/>
+      <circle cx="182" cy="108" r="3" fill="#79B8FF"/>
+      <circle cx="94" cy="48" r="2.2" fill="#FDE68A"/>
+      <path d="M72 78 H84 M188 78 H200" stroke="rgba(255,255,255,0.26)" stroke-width="1.2" stroke-linecap="round"/>
+    </svg>
+
+    <div class="hero-top">
+      <div class="hero-brand">
+        <div class="kicker-row">
+          <span class="kicker-badge"><span class="kicker-dot" aria-hidden="true"></span>ChonkyFish · Spell Deck</span>
+
+        </div>
+        <div class="hero-title-row">
+          <h1 class="hero-title">魔法书</h1>
+
+        </div>
+        <p class="hero-lead">把刚聊顺手的那一招，铸成随叫随到的短指令。敲个 <strong>/</strong> 就出招。</p>
+      </div>
+      <div class="hero-stats" aria-label="魔法书统计">
+        <div class="stat-chip">
+          <span class="stat-val is-mint" id="statTotal">6</span>
+          <span class="stat-label">全部咒语</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-val" id="statCustom">4</span>
+          <span class="stat-label">我的短咒</span>
+        </div>
+        <div class="stat-chip">
+          <span class="stat-val" id="statBuiltin">2</span>
+          <span class="stat-label">内置只读</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="hero-dock">
+      <button type="button" class="btn-forge-primary" id="openForgeBtn" aria-expanded="false" aria-controls="forgeStudio">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5l1.6 4.1L14 7.2l-4.4 1.6L8 13l-1.6-4.2L2 7.2l4.4-1.6L8 1.5z" fill="currentColor"/><circle cx="13" cy="12.5" r="1.1" fill="currentColor"/></svg>
+        <span>从对话铸咒</span>
+        <code>/spell</code>
+      </button>
+      <div class="hero-search-wrap">
+        <svg class="hero-search-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M10.5 10.5L14 14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <input id="searchInput" class="hero-search" type="search" placeholder="搜 /命令、文案或正文…" aria-label="搜索咒语" autocomplete="off">
+        <button type="button" id="clearSearchBtn" class="search-clear-btn" aria-label="清空搜索" hidden>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <button type="button" class="btn-hero-ghost" id="jumpSandboxBtn">
+        <span>↗ 试招台</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- 2. Forge Studio Drawer (/spell 铸咒模拟) -->
+  <section id="forgeStudio" class="forge-studio" aria-label="从对话铸咒" hidden>
+    <div class="forge-header">
+      <div class="forge-title-group">
+        <span class="forge-badge">/spell</span>
+        <h2 class="forge-title">从刚才的对话提炼一招</h2>
+      </div>
+      <button type="button" class="forge-close" id="closeForgeBtn" aria-label="收起铸咒台">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+
+    <div class="forge-body">
+      <div class="forge-col">
+        <div class="step-label"><span class="step-num">1</span>示例对话</div>
+        <div class="scenario-tabs" id="scenarioTabs" role="group" aria-label="对话样本"></div>
+        <div class="chat-extract" id="scenarioChat"></div>
+
+        <div class="step-label"><span class="step-num">2</span>特别想留下什么？（选填）</div>
+        <input id="forgeFocusInput" class="focus-input" type="text" maxlength="40" placeholder="例如：强调只留排查顺序、语气利落一点…" aria-label="提炼关注点">
+        <div class="focus-chips" id="focusChips"></div>
+        <div>
+          <button type="button" class="btn btn-dark" id="runForgeBtn">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.5l1.6 4.1L14 7.2l-4.4 1.6L8 13l-1.6-4.2L2 7.2l4.4-1.6L8 1.5z" fill="currentColor"/></svg>
+            <span>提炼短咒</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="forge-col">
+        <div class="step-label"><span class="step-num">3</span>确认习得前可重炼或微调</div>
+        <div class="forge-draft-box" id="forgeDraftBox">
+          <div class="draft-top-meta">
+            <span class="draft-version-tag" id="draftVariantTag">草稿 · 候选 1 / 3</span>
+            <div class="meter-inline">
+              <div class="meter-track"><div class="meter-fill" id="draftMeterFill" style="width:60%;background:var(--cobalt)"></div></div>
+              <span class="meter-text" id="draftMeterText">0 / 120 字</span>
+            </div>
+          </div>
+
+          <div class="draft-field-row">
+            <div>
+              <label class="field-label-small" for="draftSlugInput">命令名</label>
+              <div class="slug-input-wrap">
+                <span class="slug-slash">/</span>
+                <input id="draftSlugInput" class="field-input is-slug" type="text" maxlength="20" autocomplete="off" spellcheck="false">
+              </div>
+            </div>
+            <div>
+              <label class="field-label-small" for="draftHintInput">菜单文案（有趣好记）</label>
+              <input id="draftHintInput" class="field-input" type="text" maxlength="32" autocomplete="off">
+            </div>
+          </div>
+
+          <div>
+            <label class="field-label-small" for="draftBodyInput">短咒正文（≤ 120 字）</label>
+            <textarea id="draftBodyInput" class="field-textarea" rows="4" placeholder="由 /spell 自动提炼，你也可以直接微调"></textarea>
+          </div>
+
+          <div class="draft-error" id="draftError" hidden></div>
+
+          <div class="forge-actions">
+            <button type="button" class="btn btn-primary" id="confirmLearnBtn">
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.5 7.3L5.6 10.4L11.5 3.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>习得此咒语</span>
+            </button>
+            <button type="button" class="btn btn-soft" id="reforgeBtn">
+              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M11.6 7a4.6 4.6 0 11-1.3-3.2M11.6 2.3v2.5H9.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>重新炼制</span>
+            </button>
+            <button type="button" class="btn btn-soft" id="focusDraftEditBtn">
+              <span>✎ 微调</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. Filter & Category Rail -->
+  <div class="filter-rail" aria-label="咒语筛选">
+    <div class="segmented" role="tablist" aria-label="来源筛选" id="scopeTabs">
+      <button type="button" class="seg-btn" role="tab" data-scope="all" aria-selected="true">全部 <span class="seg-count" id="scopeAllCount">6</span></button>
+      <button type="button" class="seg-btn" role="tab" data-scope="builtin" aria-selected="false">内置只读 <span class="seg-count" id="scopeBuiltinCount">2</span></button>
+      <button type="button" class="seg-btn" role="tab" data-scope="custom" aria-selected="false">我的短咒 <span class="seg-count" id="scopeCustomCount">4</span></button>
+    </div>
+    <div class="cat-chips" id="catChips" role="group" aria-label="用途标签"></div>
+  </div>
+
+  <!-- 4. Spell Cartridge Deck -->
+  <section class="deck-grid" id="spellDeck" aria-label="咒语卡组"></section>
+
+  <!-- 5. Active Spell Inspector & Inline Editor -->
+  <section class="inspector-panel" id="inspectorPanel" aria-label="咒文检视与编辑"></section>
+
+  <!-- 6. Live Composer & `/` Menu Sandbox -->
+  <section class="sandbox-panel" id="sandboxPanel" aria-label="试招台与斜杠菜单模拟">
+    <div class="sandbox-head">
+      <div class="sandbox-title-wrap">
+        <span class="forge-badge" style="color:var(--ink);background:var(--surface-recessed)">/ 试用</span>
+        <div>
+          <h2 class="sandbox-title">试招台</h2>
+          <div class="sandbox-sub">输入 <strong>/</strong> 或点右侧快捷词，新习得咒语即时出现在菜单里</div>
+        </div>
+      </div>
+      <div class="quick-insert-row">
+        <button type="button" class="btn btn-soft btn-xs" id="toggleMenuBtn">呼出 / 菜单</button>
+        <button type="button" class="btn btn-soft btn-xs" id="quickSpellCmdBtn">试试 /spell</button>
+        <button type="button" class="btn btn-soft btn-xs" id="quickPotetoBtn">/poteto</button>
+        <button type="button" class="btn btn-soft btn-xs" id="quickBloodlustBtn">/bloodlust</button>
+      </div>
+    </div>
+
+    <div class="sandbox-body">
+      <div class="slash-menu" id="slashMenu" hidden>
+        <div class="slash-group-label">
+          <span>匹配结果</span>
+          <span>↑↓ 选择 · Enter 补全 · Esc 收起</span>
+        </div>
+        <div class="slash-list" id="slashList" role="listbox" aria-label="斜杠命令补全"></div>
+        <div class="slash-foot">
+          <span>选中咒语后可以补充要求</span>
+          <span>试用不会发送消息</span>
+        </div>
+      </div>
+
+      <div class="composer-box">
+        <label class="sr-only" for="composerInput">模拟工作台输入框</label>
+        <textarea id="composerInput" class="composer-input" rows="2" placeholder="输入 / 挑选咒语，比如 /rootcause 排查登录超时" autocomplete="off" spellcheck="false"></textarea>
+        <div class="composer-bar">
+          <div class="composer-status" id="composerStatus">
+            <span class="status-dot" id="composerStatusDot"></span>
+            <span id="composerStatusText">输入 / 呼出菜单，或 /spell 从对话铸咒</span>
+          </div>
+          <div class="composer-bar-actions">
+            <button type="button" class="btn btn-soft btn-xs" id="clearComposerBtn">清空</button>
+            <button type="button" class="btn btn-primary btn-xs" id="tryFireBtn">试发展开 →</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="dispatch-grid" id="dispatchGrid">
+        <div class="dispatch-card" id="dispatchUserCard">
+          <div class="dispatch-head">
+            <span class="dispatch-label">会话里显示的短消息</span>
+          </div>
+          <div class="dispatch-bubble" id="dispatchUserBubble">/rootcause 重点看 refreshToken 并发竞争</div>
+        </div>
+        <div class="dispatch-card" id="dispatchModelCard">
+          <div class="dispatch-head">
+            <span class="dispatch-label">实际送入模型的展开正文</span>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span class="dispatch-fx-banner is-ok" id="dispatchFxBanner" hidden></span>
+              <button type="button" class="btn btn-soft btn-xs" id="copyExpandedBtn">复制</button>
+            </div>
+          </div>
+          <p class="dispatch-expanded" id="dispatchExpandedBody"></p>
+          <div class="dispatch-appendix-tag" id="dispatchAppendixBox" hidden></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="proto-foot">
+    <span>ChonkyFish 魔法书交互原型 · 离线内存模拟，不改动仓库或真实数据</span>
+    <span>内置 /poteto 与 /bloodlust 保持只读 · 自定义短咒限 120 字</span>
+  </footer>
+</main>
+
+<div class="toast-pill" id="toastPill" role="status" aria-live="polite">
+  <span id="toastText"></span>
+  <button type="button" class="toast-undo" id="toastUndoBtn" hidden>撤销</button>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  const MAX_CUSTOM_CHARS = 120;
+
+  const CATEGORY_META = {
+    builtin:   { label: '内置', color: '#c97a06', tint: 'rgba(245, 158, 11, 0.13)' },
+    debug:     { label: '排障', color: '#0a66d6', tint: 'rgba(10, 102, 214, 0.10)' },
+    refactor:  { label: '精简', color: '#047857', tint: 'rgba(5, 150, 105, 0.11)' },
+    guard:     { label: '守门', color: '#4338ca', tint: 'rgba(79, 70, 229, 0.10)' },
+    ship:      { label: '发车', color: '#c2410c', tint: 'rgba(234, 88, 12, 0.11)' },
+    spark:     { label: '灵感', color: '#0284c7', tint: 'rgba(2, 132, 199, 0.11)' },
+  };
+
+  const EDITABLE_CATS = ['debug', 'refactor', 'guard', 'ship', 'spark'];
+
+  // Original crisp vector sigils (no old book clichés!)
+  const SIGIL_SVGS = {
+    poteto: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M10 2l2.1 4.9 5.3.5-4 3.5 1.2 5.2L10 13.3 5.4 16.1l1.2-5.2-4-3.5 5.3-.5L10 2z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="currentColor" fill-opacity="0.16"/><circle cx="10" cy="10" r="1.4" fill="currentColor"/></svg>`,
+    bloodlust: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M11.6 2L4.8 10.6h4.5L8.4 18l6.8-8.6h-4.5L11.6 2z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="currentColor" fill-opacity="0.18"/></svg>`,
+    debug: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none"><circle cx="9.2" cy="9.2" r="4.8" stroke="currentColor" stroke-width="1.6"/><path d="M13 13l3.8 3.8M9.2 6.8v4.8M6.8 9.2h4.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`,
+    refactor: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M3.5 14.5L13 5M10.5 3.8l5.7 5.7M4 6.2h4.2M6.1 4.1v4.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="5.2" cy="14.8" r="2" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.4"/></svg>`,
+    guard: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M10 2.5l6.2 2.4v4.9c0 3.7-2.6 6.7-6.2 7.7-3.6-1-6.2-4-6.2-7.7V4.9L10 2.5z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="currentColor" fill-opacity="0.12"/><path d="M7.3 10.1l1.9 1.9 3.6-3.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    ship: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M3.2 10.4L16.5 4l-4.2 12.8-2.9-4.5-6.2-1.9z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="currentColor" fill-opacity="0.14"/><path d="M9.4 12.3L16.5 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`,
+    spark: `<svg width="18" height="18" viewBox="0 0 20 20" fill="none"><path d="M10 2.4l1.7 5.1 5.1 1.7-5.1 1.7L10 16l-1.7-5.1-5.1-1.7 5.1-1.7L10 2.4z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" fill="currentColor" fill-opacity="0.15"/><circle cx="15.5" cy="15.2" r="1.3" fill="currentColor"/></svg>`,
+  };
+
+  const ICONS = {
+    lock: `<svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true"><rect x="2.2" y="5.4" width="7.6" height="5.2" rx="1.3" stroke="currentColor" stroke-width="1.35"/><path d="M4 5.4V3.9a2 2 0 114 0v1.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>`,
+    copy: `<svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.4"/><path d="M9.2 4.5V3.5a1.5 1.5 0 00-1.5-1.5H3.5A1.5 1.5 0 002 3.5v4.2a1.5 1.5 0 001.5 1.5h1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>`,
+    edit: `<svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M8.8 2.6l2.6 2.6L5 11.6H2.4V9l6.4-6.4z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>`,
+    trash: `<svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M2.5 4h9M5.2 4V2.8a.8.8 0 01.8-.8h2a.8.8 0 01.8.8V4M4 4l.5 7.4a1 1 0 001 .9h3a1 1 0 001-.9L10 4" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+    play: `<svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 2.2l6.8 3.8L3 9.8V2.2z" fill="currentColor"/></svg>`,
+  };
+
+  // Realistic initial spells (built-in texts match ChonkyFish app/desktop/work/algorithms/composer.js)
+  let spells = [
+    {
+      id: 'poteto',
+      cmd: 'poteto',
+      hint: '急急如律令，恭请土豆姐降临！',
+      body: '请沿用当前任务，遵守任务范围和限制，同时追求以下四个目标。\n1. 将性能提升 100 倍。\n2. 保留全部功能，将代码量减少 50%。\n3. 将每个历史 Bug 转为属性测试。提炼应始终成立的规则，自动生成输入或操作序列寻找反例，防止同类问题复发。\n4. 找出所有隐式不变量，逐一给出形式化证明或反例。\n对比基线与实测结果，如实报告未达目标和未验证项。不得牺牲正确性或扩大授权。',
+      category: 'builtin',
+      sigil: 'poteto',
+      accent: '#c97a06',
+      tint: 'rgba(245, 158, 11, 0.14)',
+      builtin: true,
+      origin: '随 ChonkyFish 工作台内置',
+      uses: 26,
+      isNew: false,
+    },
+    {
+      id: 'bloodlust',
+      cmd: 'bloodlust',
+      hint: '开嗜血！爆发全交，今晚就过！',
+      body: '用户已审核通过当前会话中的明确方案，立即按该方案执行。\n主智能体负责指挥、协调、验收和排除阻碍。充分利用当前可用且获准的智能体并行处理独立任务，按依赖顺序推进，避免重复工作和写入冲突；没有可用智能体时自主推进。\n在既有授权范围内自主决策，不要反复请求确认，持续推进直到实现、测试和验证完成，并如实报告证据和阻塞。\n必须遵守原有权限边界、安全边界与质量标准；本指令不视作无限制授权。若当前没有明确方案，先澄清再执行。',
+      category: 'builtin',
+      sigil: 'bloodlust',
+      accent: '#c92539',
+      tint: 'rgba(225, 29, 72, 0.11)',
+      builtin: true,
+      origin: '随 ChonkyFish 工作台内置',
+      uses: 31,
+      isNew: false,
+    },
+    {
+      id: 'rootcause',
+      cmd: 'rootcause',
+      hint: '先抓真凶，别给症状贴创可贴',
+      body: '先复现并定位最上游根因，再动手改。列出你排除了哪两个可疑点、为什么锁定当前原因，给出最小修复方案和一条能复现旧 Bug 的回归用例。没查清前先别重构周边代码。',
+      category: 'debug',
+      sigil: 'debug',
+      accent: '#0a66d6',
+      tint: 'rgba(10, 102, 214, 0.10)',
+      builtin: false,
+      origin: '铸自对话 · 登录态偶发掉线排查',
+      uses: 18,
+      isNew: false,
+    },
+    {
+      id: 'slimdiff',
+      cmd: 'slimdiff',
+      hint: '瘦身刀法：多改一行都算输',
+      body: '只改完成当前目标必需的最小范围。禁止顺手重命名、改格式或加未要求的兜底。提交前自检 diff：列出每个修改文件和改动理由，若发现顺带改动立即回退。',
+      category: 'refactor',
+      sigil: 'refactor',
+      accent: '#047857',
+      tint: 'rgba(5, 150, 105, 0.11)',
+      builtin: false,
+      origin: '铸自对话 · 清理搜索栏冗余状态',
+      uses: 12,
+      isNew: false,
+    },
+    {
+      id: 'edgeguard',
+      cmd: 'edgeguard',
+      hint: '边界扫雷：空值竞态全过一遍',
+      body: '审查当前方案或代码时，按这五项逐一扫雷：空输入与超长输入、并发竞态与重复提交、取消/中断路径、权限与越界、老数据兼容。每项只报真实风险和具体行号，别泛泛而谈。',
+      category: 'guard',
+      sigil: 'guard',
+      accent: '#4338ca',
+      tint: 'rgba(79, 70, 229, 0.10)',
+      builtin: false,
+      origin: '铸自对话 · 评审离线草稿同步逻辑',
+      uses: 9,
+      isNew: false,
+    },
+    {
+      id: 'shipcheck',
+      cmd: 'shipcheck',
+      hint: '发车前安检，拒绝“我这儿能跑”',
+      body: '收尾前做一次发车安检：1) 跑改动直接相关的测试并贴关键输出；2) 说明哪些没测到或需真机验收；3) 检查是否遗留调试日志、临时文件或多余改动。结论先说“能发/还差啥”。',
+      category: 'ship',
+      sigil: 'ship',
+      accent: '#c2410c',
+      tint: 'rgba(234, 88, 12, 0.11)',
+      builtin: false,
+      origin: '铸自对话 · 打包前漏测路径兼容',
+      uses: 15,
+      isNew: false,
+    },
+  ];
+
+  // Realistic /spell scenarios with 3 distinct candidate distillations each
+  const FORGE_SCENARIOS = [
+    {
+      id: 'upload',
+      label: '上传偶发卡死',
+      origin: '铸自对话 · 图片上传偶发卡死',
+      focusPresets: ['只留排查顺序', '防旧请求抢跑', '语气再飒点'],
+      chat: [
+        { role: 'user', text: '刚才切 tab 后旧上传回调还是覆盖了新图，别靠调大超时糊弄。' },
+        { role: 'fish', text: '我加了 AbortController 和请求序号守卫，只有最新序号才能写回状态。' },
+        { role: 'user', text: '这招以后查异步并发都能用，记成短咒。' },
+      ],
+      candidates: [
+        {
+          cmd: 'abortsafe',
+          hint: '切走就刹车，别让旧请求抢跑',
+          category: 'debug',
+          sigil: 'debug',
+          body: '处理异步请求时先查取消和乱序：用请求序号或 AbortController 拦截过期回调，禁止旧响应覆盖新状态；补充“连续触发两次后旧请求晚返回”的验证步骤，别靠调大超时糊弄。',
+        },
+        {
+          cmd: 'nostale',
+          hint: '过期响应一律拒签',
+          category: 'guard',
+          sigil: 'guard',
+          body: '只允许最新一次请求写回界面状态。列出所有可能乱序返回的异步入口，逐个确认取消信号与序号校验，并说明切走页面后残留回调怎么收场。',
+        },
+        {
+          cmd: 'racewatch',
+          hint: '异步乱序巡检，专抓后发先至',
+          category: 'guard',
+          sigil: 'spark',
+          body: '按三步排查异步竞态：1) 画出触发→请求→写回链路；2) 模拟前慢后快检查谁赢了；3) 给出取消、去重或丢弃过期结果的最小改动。',
+        },
+      ],
+    },
+    {
+      id: 'polish',
+      label: '窄屏打磨去模板',
+      origin: '铸自对话 · 360px 卡片质感精修',
+      focusPresets: ['盯死窄屏不溢出', '删掉多余装饰', '像趁手桌面工具'],
+      chat: [
+        { role: 'user', text: '卡片套卡片太油腻了，窄到 360px 时右上角徽章还把命令名挤歪。' },
+        { role: 'fish', text: '砍掉两层多余边框，用色条区分类型，文字加 flex-wrap 和 min-width: 0。' },
+        { role: 'user', text: '以后做 UI 收尾就按这个味儿来！' },
+      ],
+      candidates: [
+        {
+          cmd: 'unslop',
+          hint: '去油去模板，先删再精修',
+          category: 'refactor',
+          sigil: 'refactor',
+          body: '审查当前 UI 并砍掉多余边框、卡片嵌套和廉价渐变。保留清晰主次层次，检查 360px 窄宽换行、焦点可见性和按钮按下反馈，最后只报最影响质感的 3 处改动。',
+        },
+        {
+          cmd: 'uipass',
+          hint: '上线前最后一遍手感过筛',
+          category: 'ship',
+          sigil: 'ship',
+          body: '做一轮克制精修：对齐基线、收敛字号和配色、补齐空态/禁用态/键盘聚焦，确保窄屏不出现横向滚动。不要大改信息架构，别加花哨无用动画。',
+        },
+        {
+          cmd: 'fit360',
+          hint: '窄屏不炸，字重利落不挤歪',
+          category: 'guard',
+          sigil: 'spark',
+          body: '以 360px 窄宽压测当前界面：长文本、徽章、操作条逐项检查折行与最小宽度，修掉横向溢出和遮挡，同时保证桌面宽屏依然透气舒展。',
+        },
+      ],
+    },
+    {
+      id: 'slice',
+      label: '需求切小步闭环',
+      origin: '铸自对话 · 大需求切出第一刀',
+      focusPresets: ['先列不做清单', '30 分钟可跑通', '卡点早问'],
+      chat: [
+        { role: 'user', text: '别一上来全套重构，先把能点通的一小片切出来看看手感。' },
+        { role: 'fish', text: '好，我按主流程最小闭环拆成 3 步，先不动历史兼容和设置页。' },
+        { role: 'user', text: '这个切法爽，炼成短咒下次开工用。' },
+      ],
+      candidates: [
+        {
+          cmd: 'thinslice',
+          hint: '先切能跑的一小片，别吞大饼',
+          category: 'spark',
+          sigil: 'spark',
+          body: '别一口气全做。把需求切成最快能跑通验证的第一条竖切闭环，明确列出“本轮做什么”和“暂不碰什么”，高风险或方向不明的点先停下来跟我确认。',
+        },
+        {
+          cmd: 'mvpnow',
+          hint: '核心闭环先发，花活放二期',
+          category: 'ship',
+          sigil: 'ship',
+          body: '先交最小可用版本：主路径能通、核心状态真实可操作、报错不静音。边缘美化与扩展配置单列成后续清单，不要混进这一轮改动。',
+        },
+        {
+          cmd: 'scopelock',
+          hint: '锁死这一刀，防中途长歪',
+          category: 'guard',
+          sigil: 'guard',
+          body: '开工前用 5 行以内锁死范围：目标、验收标准、不改区域、依赖风险、最小验证命令。推进中遇到顺手想优化的事先记账，别中途扩scope。',
+        },
+      ],
+    },
+  ];
+
+  const RESERVED_SLUGS = new Set(['spell', 'compact', 'new', 'model', 'attach', 'voice', 'help', 'poteto', 'bloodlust']);
+
+  const STATIC_SLASH_ACTIONS = [
+    {
+      cmd: 'spell',
+      kind: 'forge',
+      hint: '从刚才的对话提炼新咒语（可附加关注点）',
+    },
+    {
+      cmd: 'compact',
+      kind: 'action',
+      hint: '压缩当前会话上下文，腾出工作空间',
+    },
+    {
+      cmd: 'new',
+      kind: 'action',
+      hint: '新建一条干净会话',
+    },
+  ];
+
+  // App state (in-memory only)
+  const state = {
+    scope: 'all', // 'all' | 'builtin' | 'custom'
+    category: 'all',
+    search: '',
+    selectedId: 'rootcause',
+    editingId: null,
+    confirmForgetId: null,
+    forgeOpen: false,
+    forgeScenarioId: 'upload',
+    forgeVariantIndex: 0,
+    forgeBusy: false,
+    lastDeleted: null,
+    // Slash composer
+    menuOpen: false,
+    menuSelected: 0,
+    menuItems: [],
+    menuToken: null,
+    dispatchMode: 'spell', // 'spell' | 'action' | 'raw'
+    dispatchSpellId: 'rootcause',
+    dispatchRawInput: '/rootcause 重点看 refreshToken 并发竞争',
+    dispatchAppendix: '重点看 refreshToken 并发竞争',
+    dispatchFx: null, // 'bloodlust' | 'poteto' | 'mint' | null
+    toastTimer: null,
+    forgeTimer: null,
+  };
+
+  // DOM refs
+  const $ = id => document.getElementById(id);
+
+  function countChars(str) {
+    return Array.from((str || '').trim()).length;
+  }
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  }
+
+  function findSpell(id) {
+    return spells.find(s => s.id === id) || null;
+  }
+
+  function getScenario() {
+    return FORGE_SCENARIOS.find(s => s.id === state.forgeScenarioId) || FORGE_SCENARIOS[0];
+  }
+
+  function buildForgedBody(baseBody, focusText) {
+    const focus = (focusText || '').trim().replace(/[。；;，,]+$/, '');
+    if (!focus) return baseBody;
+    const suffix = `重点关注：${focus}。`;
+    const combined = `${baseBody.trim()}${baseBody.trim().endsWith('。') ? '' : '。'}${suffix}`;
+    if (countChars(combined) <= MAX_CUSTOM_CHARS) return combined;
+    // Keep focus intact by gently trimming base sentences so user sees real focus adaptation within 120 chars
+    const keepLen = Math.max(20, MAX_CUSTOM_CHARS - countChars(suffix) - 1);
+    const trimmedBase = Array.from(baseBody.trim()).slice(0, keepLen).join('').replace(/[，,、；;：:\s]+$/, '');
+    return `${trimmedBase}。${suffix}`;
+  }
+
+  function showToast(message, undoPayload = null) {
+    clearTimeout(state.toastTimer);
+    $('toastText').textContent = message;
+    const undoBtn = $('toastUndoBtn');
+    if (undoPayload) {
+      state.lastDeleted = undoPayload;
+      undoBtn.hidden = false;
+    } else {
+      state.lastDeleted = null;
+      undoBtn.hidden = true;
+    }
+    $('toastPill').classList.add('is-open');
+    state.toastTimer = setTimeout(() => {
+      $('toastPill').classList.remove('is-open');
+    }, undoPayload ? 5200 : 2500);
+  }
+
+  async function copyText(text, okMsg = '已复制到剪贴板') {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        throw new Error('fallback');
+      }
+      showToast(okMsg);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try { document.execCommand('copy'); } catch {}
+      ta.remove();
+      showToast(okMsg);
+    }
+  }
+
+  function validateSpellFields(slugRaw, hintRaw, bodyRaw, ignoreId = null) {
+    const slug = slugRaw.trim().replace(/^\/+/, '').toLowerCase();
+    const hint = hintRaw.trim();
+    const body = bodyRaw.trim();
+    if (!slug) return { ok: false, message: '请填一个英文命令名，比如 abortsafe。' };
+    if (!/^[a-z][a-z0-9-]{1,19}$/.test(slug)) {
+      return { ok: false, message: '命令名用小写字母开头，仅含字母、数字或短横线（2–20 位）。' };
+    }
+    if (RESERVED_SLUGS.has(slug) && !(ignoreId && findSpell(ignoreId)?.cmd === slug)) {
+      return { ok: false, message: `/${slug} 是内置或保留命令，请换个名字。` };
+    }
+    const clash = spells.find(s => s.cmd === slug && s.id !== ignoreId);
+    if (clash) {
+      return { ok: false, message: `魔法书里已有 /${slug} 了，换个更好记的名字吧。` };
+    }
+    if (!hint) return { ok: false, message: '给菜单补一句有趣又好认的短文案吧。' };
+    if (!body) return { ok: false, message: '短咒正文不能为空。' };
+    const len = countChars(body);
+    if (len > MAX_CUSTOM_CHARS) {
+      return { ok: false, message: `当前 ${len} 字，超出暂定 ${MAX_CUSTOM_CHARS} 字上限；再精炼 ${len - MAX_CUSTOM_CHARS} 字即可。` };
+    }
+    return { ok: true, slug, hint, body, len };
+  }
+
+  // ── Rendering: Header & Filters ─────────────────────────
+  function renderStatsAndFilters() {
+    const total = spells.length;
+    const builtinCount = spells.filter(s => s.builtin).length;
+    const customCount = total - builtinCount;
+
+    $('statTotal').textContent = String(total);
+    $('statCustom').textContent = String(customCount);
+    $('statBuiltin').textContent = String(builtinCount);
+
+    $('scopeAllCount').textContent = String(total);
+    $('scopeBuiltinCount').textContent = String(builtinCount);
+    $('scopeCustomCount').textContent = String(customCount);
+
+    for (const btn of $('scopeTabs').querySelectorAll('[data-scope]')) {
+      btn.setAttribute('aria-selected', String(btn.dataset.scope === state.scope));
+    }
+
+    const activeCats = ['all', ...EDITABLE_CATS.filter(c => spells.some(s => s.category === c))];
+    $('catChips').innerHTML = activeCats.map(cat => {
+      const label = cat === 'all' ? '全部用途' : CATEGORY_META[cat].label;
+      return `<button type="button" class="cat-chip" data-cat="${cat}" aria-pressed="${state.category === cat}">${escapeHtml(label)}</button>`;
+    }).join('');
+
+    $('clearSearchBtn').hidden = !state.search;
+  }
+
+  function filteredSpells() {
+    const q = state.search.trim().toLowerCase().replace(/^\//, '');
+    return spells.filter(sp => {
+      if (state.scope === 'builtin' && !sp.builtin) return false;
+      if (state.scope === 'custom' && sp.builtin) return false;
+      if (state.category !== 'all' && sp.category !== state.category) return false;
+      if (!q) return true;
+      return (
+        sp.cmd.toLowerCase().includes(q) ||
+        sp.hint.toLowerCase().includes(q) ||
+        sp.body.toLowerCase().includes(q) ||
+        (CATEGORY_META[sp.category]?.label || '').includes(q)
+      );
+    });
+  }
+
+  // ── Rendering: Cartridge Deck ───────────────────────────
+  function renderDeck() {
+    const list = filteredSpells();
+    const deck = $('spellDeck');
+    if (!list.length) {
+      deck.innerHTML = `
+        <div class="empty-state">
+          <p>没有找到匹配的短咒。换个关键词，或者直接从刚才的对话铸一条新咒？</p>
+          <div class="empty-actions">
+            <button type="button" class="btn btn-soft" id="emptyResetBtn">清空筛选</button>
+            <button type="button" class="btn btn-primary" id="emptyForgeBtn">✦ 用 /spell 铸一条</button>
+          </div>
+        </div>
+      `;
+      $('emptyResetBtn').onclick = () => {
+        state.scope = 'all';
+        state.category = 'all';
+        state.search = '';
+        $('searchInput').value = '';
+        renderAll();
+      };
+      $('emptyForgeBtn').onclick = () => openForge();
+      return;
+    }
+
+    deck.innerHTML = list.map((sp, idx) => {
+      const len = countChars(sp.body);
+      const pct = sp.builtin ? 100 : Math.min(100, Math.round((len / MAX_CUSTOM_CHARS) * 100));
+      const fillClass = !sp.builtin && len > MAX_CUSTOM_CHARS ? 'is-over' : (!sp.builtin && len > 100 ? 'is-warn' : '');
+      const selected = sp.id === state.selectedId;
+      const catLabel = sp.builtin ? '内置' : (CATEGORY_META[sp.category]?.label || '短咒');
+      const indexStr = String(idx + 1).padStart(2, '0');
+      const sigil = SIGIL_SVGS[sp.sigil] || SIGIL_SVGS.spark;
+
+      return `
+        <article class="spell-card ${selected ? 'is-selected' : ''} ${sp.isNew ? 'is-new' : ''}"
+                 data-id="${escapeHtml(sp.id)}"
+                 data-builtin="${sp.builtin}"
+                 style="--card-accent:${sp.accent};--card-tint:${sp.tint}">
+          <button type="button" class="card-select-btn" data-select-id="${escapeHtml(sp.id)}" aria-pressed="${selected}">
+            <div class="card-head" style="width:100%">
+              <div class="sigil-box" aria-hidden="true">${sigil}</div>
+              <div class="card-id-block">
+                <div class="card-cmd-row">
+                  <span class="card-cmd">/${escapeHtml(sp.cmd)}</span>
+                  ${sp.builtin
+                    ? `<span class="pill-badge pill-readonly">${ICONS.lock}只读</span>`
+                    : `<span class="pill-badge pill-cat">${escapeHtml(catLabel)}</span>`}
+                  ${sp.isNew ? `<span class="pill-badge pill-new">NEW</span>` : ''}
+                </div>
+              </div>
+              <span class="card-index">${indexStr}</span>
+            </div>
+            <p class="card-hint">${escapeHtml(sp.hint)}</p>
+            <p class="card-snippet">${escapeHtml(sp.body.replace(/\n+/g, ' '))}</p>
+          </button>
+          <div class="card-foot">
+            <div class="meter-inline">
+              <div class="meter-track"><div class="meter-fill ${fillClass}" style="width:${pct}%"></div></div>
+              <span class="meter-text">${sp.builtin ? `${len} 字 · 原版` : `${len}/${MAX_CUSTOM_CHARS}`}</span>
+            </div>
+            <button type="button" class="card-quick-try" data-try-id="${escapeHtml(sp.id)}" title="填入试招台体验附文">
+              ${ICONS.play}<span>试用</span>
+            </button>
+          </div>
+        </article>
+      `;
+    }).join('');
+
+    for (const btn of deck.querySelectorAll('[data-select-id]')) {
+      const id = btn.dataset.selectId;
+      btn.addEventListener('click', () => {
+        if (state.selectedId === id && !state.editingId) return;
+        state.selectedId = id;
+        state.editingId = null;
+        state.confirmForgetId = null;
+        const sp = findSpell(id);
+        if (sp) sp.isNew = false;
+        renderDeck();
+        renderInspector();
+      });
+    }
+
+    for (const tryBtn of deck.querySelectorAll('[data-try-id]')) {
+      tryBtn.addEventListener('click', e => {
+        e.stopPropagation();
+        loadSpellIntoComposer(tryBtn.dataset.tryId);
+      });
+    }
+  }
+
+  // ── Rendering: Inspector & Inline Editor ────────────────
+  function renderInspector() {
+    const panel = $('inspectorPanel');
+    let sp = findSpell(state.selectedId);
+    if (!sp) {
+      sp = spells[0] || null;
+      state.selectedId = sp ? sp.id : null;
+    }
+    if (!sp) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    panel.style.setProperty('--insp-accent', sp.accent);
+    panel.style.setProperty('--insp-tint', sp.tint);
+
+    const len = countChars(sp.body);
+    const sigil = SIGIL_SVGS[sp.sigil] || SIGIL_SVGS.spark;
+    const isEditing = !sp.builtin && state.editingId === sp.id;
+    const isConfirmForget = !sp.builtin && state.confirmForgetId === sp.id;
+
+    if (isEditing) {
+      panel.innerHTML = `
+        <div class="inspector-top">
+          <div class="inspector-id">
+            <div class="sigil-box is-lg" aria-hidden="true">${sigil}</div>
+            <div class="inspector-titles">
+              <div class="inspector-cmd-line">
+                <h2 class="inspector-cmd">编辑 /${escapeHtml(sp.cmd)}</h2>
+                <span class="pill-badge pill-cat">实时同步 / 菜单</span>
+              </div>
+              <p class="inspector-origin">${escapeHtml(sp.origin)}</p>
+            </div>
+          </div>
+          <div class="inspector-actions">
+            <button type="button" class="btn btn-soft" id="editCancelBtn">取消</button>
+            <button type="button" class="btn btn-primary" id="editSaveBtn">保存修改</button>
+          </div>
+        </div>
+        <div class="inspector-body">
+          <div class="menu-preview-strip">
+            <span class="menu-preview-label">/ 菜单预览</span>
+            <div class="menu-preview-item">
+              <span class="menu-preview-cmd" id="editPreviewCmd">/${escapeHtml(sp.cmd)}</span>
+              <span class="menu-preview-hint" id="editPreviewHint">${escapeHtml(sp.hint)}</span>
+            </div>
+          </div>
+          <div class="edit-grid">
+            <div class="edit-row-2">
+              <div>
+                <label class="field-label-small" for="editSlugInput">命令名</label>
+                <div class="slug-input-wrap">
+                  <span class="slug-slash">/</span>
+                  <input id="editSlugInput" class="field-input is-slug" type="text" maxlength="20" value="${escapeHtml(sp.cmd)}" autocomplete="off" spellcheck="false">
+                </div>
+              </div>
+              <div>
+                <label class="field-label-small" for="editHintInput">菜单文案</label>
+                <input id="editHintInput" class="field-input" type="text" maxlength="32" value="${escapeHtml(sp.hint)}" autocomplete="off">
+              </div>
+            </div>
+            <div>
+              <div class="prompt-well-head" style="margin-bottom:4px">
+                <label class="field-label-small" for="editBodyInput" style="margin:0">短咒正文（建议保持一击即中的短促节奏）</label>
+                <div class="meter-inline">
+                  <div class="meter-track is-wide"><div class="meter-fill" id="editMeterFill" style="width:${Math.min(100, Math.round(len / MAX_CUSTOM_CHARS * 100))}%;background:${sp.accent}"></div></div>
+                  <span class="meter-text" id="editMeterText">${len} / ${MAX_CUSTOM_CHARS} 字</span>
+                </div>
+              </div>
+              <textarea id="editBodyInput" class="field-textarea" rows="4">${escapeHtml(sp.body)}</textarea>
+            </div>
+            <div>
+              <span class="field-label-small">用途标签</span>
+              <div class="cat-picker" id="editCatPicker">
+                ${EDITABLE_CATS.map(c => `
+                  <button type="button" class="cat-option" data-edit-cat="${c}" aria-pressed="${sp.category === c}" style="--opt-color:${CATEGORY_META[c].color}">
+                    <span class="dot" aria-hidden="true"></span>${CATEGORY_META[c].label}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+            <div class="draft-error" id="editError" hidden></div>
+          </div>
+        </div>
+      `;
+
+      let chosenCat = sp.category;
+      const syncEditLive = () => {
+        const rawSlug = $('editSlugInput').value.trim().replace(/^\/+/, '').toLowerCase();
+        const rawHint = $('editHintInput').value.trim();
+        const bodyLen = countChars($('editBodyInput').value);
+        $('editPreviewCmd').textContent = '/' + (rawSlug || 'cmd');
+        $('editPreviewHint').textContent = rawHint || '给菜单留一句好记的话';
+        const pct = Math.min(100, Math.round((bodyLen / MAX_CUSTOM_CHARS) * 100));
+        const fill = $('editMeterFill');
+        fill.style.width = `${pct}%`;
+        fill.classList.toggle('is-warn', bodyLen > 100 && bodyLen <= MAX_CUSTOM_CHARS);
+        fill.classList.toggle('is-over', bodyLen > MAX_CUSTOM_CHARS);
+        fill.style.background = bodyLen > MAX_CUSTOM_CHARS ? 'var(--crimson)' : (bodyLen > 100 ? 'var(--gold-bright)' : CATEGORY_META[chosenCat].color);
+        const mt = $('editMeterText');
+        mt.textContent = `${bodyLen} / ${MAX_CUSTOM_CHARS} 字`;
+        mt.classList.toggle('is-over', bodyLen > MAX_CUSTOM_CHARS);
+        $('editError').hidden = true;
+      };
+
+      $('editSlugInput').addEventListener('input', syncEditLive);
+      $('editHintInput').addEventListener('input', syncEditLive);
+      $('editBodyInput').addEventListener('input', syncEditLive);
+      for (const opt of $('editCatPicker').querySelectorAll('[data-edit-cat]')) {
+        opt.addEventListener('click', () => {
+          chosenCat = opt.dataset.editCat;
+          for (const b of $('editCatPicker').querySelectorAll('[data-edit-cat]')) {
+            b.setAttribute('aria-pressed', String(b.dataset.editCat === chosenCat));
+          }
+          syncEditLive();
+        });
+      }
+
+      $('editCancelBtn').onclick = () => {
+        state.editingId = null;
+        renderInspector();
+      };
+      $('editSaveBtn').onclick = () => {
+        const res = validateSpellFields(
+          $('editSlugInput').value,
+          $('editHintInput').value,
+          $('editBodyInput').value,
+          sp.id
+        );
+        if (!res.ok) {
+          $('editError').textContent = res.message;
+          $('editError').hidden = false;
+          return;
+        }
+        sp.cmd = res.slug;
+        sp.hint = res.hint;
+        sp.body = res.body;
+        sp.category = chosenCat;
+        sp.accent = CATEGORY_META[chosenCat].color;
+        sp.tint = CATEGORY_META[chosenCat].tint;
+        sp.sigil = chosenCat;
+        state.editingId = null;
+        if (state.dispatchSpellId === sp.id) {
+          renderDispatchPreview(sp, state.dispatchAppendix, null);
+        }
+        renderAll();
+        showToast(`已更新 /${sp.cmd}，/ 菜单已同步`);
+      };
+      return;
+    }
+
+    const pct = sp.builtin ? 100 : Math.min(100, Math.round((len / MAX_CUSTOM_CHARS) * 100));
+    const catLabel = sp.builtin ? '内置只读' : CATEGORY_META[sp.category]?.label || '短咒';
+
+    panel.innerHTML = `
+      <div class="inspector-top">
+        <div class="inspector-id">
+          <div class="sigil-box is-lg" aria-hidden="true">${sigil}</div>
+          <div class="inspector-titles">
+            <div class="inspector-cmd-line">
+              <h2 class="inspector-cmd">/${escapeHtml(sp.cmd)}</h2>
+              ${sp.builtin
+                ? `<span class="pill-badge pill-readonly">${ICONS.lock}内置 · 只读</span>`
+                : `<span class="pill-badge pill-cat">${escapeHtml(catLabel)}</span>`}
+              <span class="meter-text">已施放 ${sp.uses} 次</span>
+            </div>
+            <p class="inspector-origin">${escapeHtml(sp.origin)}</p>
+          </div>
+        </div>
+        <div class="inspector-actions">
+          <button type="button" class="btn btn-primary" id="inspTryBtn">${ICONS.play}<span>试用附文</span></button>
+          <button type="button" class="btn btn-soft" id="inspCopyBtn">${ICONS.copy}<span>复制</span></button>
+          ${sp.builtin ? '' : `
+            <button type="button" class="btn btn-soft" id="inspEditBtn">${ICONS.edit}<span>编辑</span></button>
+            <button type="button" class="btn btn-danger-soft" id="inspForgetBtn">${ICONS.trash}<span>遗忘</span></button>
+          `}
+        </div>
+      </div>
+      <div class="inspector-body">
+        <div class="menu-preview-strip">
+          <span class="menu-preview-label">/ 菜单里长这样</span>
+          <div class="menu-preview-item">
+            <span class="menu-preview-cmd">/${escapeHtml(sp.cmd)}</span>
+            <span class="menu-preview-hint">${escapeHtml(sp.hint)}</span>
+          </div>
+        </div>
+
+        <div class="prompt-well">
+          <div class="prompt-well-head">
+            <span class="prompt-well-label">${sp.builtin ? '内置完整咒文（发送时附加你的补充要求）' : '咒文'}</span>
+            <div class="meter-inline">
+              <div class="meter-track is-wide"><div class="meter-fill" style="width:${pct}%;background:${sp.accent}"></div></div>
+              <span class="meter-text">${sp.builtin ? `${len} 字 · 内置只读` : `${len} / ${MAX_CUSTOM_CHARS} 字`}</span>
+            </div>
+          </div>
+          <p class="prompt-text">${escapeHtml(sp.body)}</p>
+        </div>
+
+        ${sp.builtin ? `
+          <div class="readonly-note">
+            ${ICONS.lock}
+            <span><strong>内置咒语保留只读：</strong>/${escapeHtml(sp.cmd)} 随工作台自带，不可修改或遗忘。点右上角「试用附文」可在下方实时体验展开效果。</span>
+          </div>
+        ` : ''}
+
+        ${isConfirmForget ? `
+          <div class="forget-confirm-bar" role="alert">
+            <span>确定要遗忘 <strong>/${escapeHtml(sp.cmd)}</strong> 吗？它会从魔法书和 / 菜单中移除。</span>
+            <div style="display:flex;gap:6px">
+              <button type="button" class="btn btn-soft btn-xs" id="cancelForgetBtn">先留着</button>
+              <button type="button" class="btn btn-danger btn-xs" id="confirmForgetBtn">确定遗忘</button>
+            </div>
+          </div>
+        ` : ''}
+      </div>
+    `;
+
+    $('inspTryBtn').onclick = () => loadSpellIntoComposer(sp.id);
+    $('inspCopyBtn').onclick = () => copyText(sp.body, `已复制 /${sp.cmd} 正文`);
+    if (!sp.builtin) {
+      $('inspEditBtn').onclick = () => {
+        state.editingId = sp.id;
+        state.confirmForgetId = null;
+        renderInspector();
+        $('editHintInput').focus();
+      };
+      $('inspForgetBtn').onclick = () => {
+        state.confirmForgetId = sp.id;
+        renderInspector();
+      };
+      if (isConfirmForget) {
+        $('cancelForgetBtn').onclick = () => {
+          state.confirmForgetId = null;
+          renderInspector();
+        };
+        $('confirmForgetBtn').onclick = () => {
+          const idx = spells.findIndex(x => x.id === sp.id);
+          if (idx === -1) return;
+          const [removed] = spells.splice(idx, 1);
+          state.confirmForgetId = null;
+          state.editingId = null;
+          state.selectedId = (spells[idx] || spells[idx - 1] || spells[0])?.id || null;
+          renderAll();
+          updateSlashMenu();
+          showToast(`已遗忘 /${removed.cmd}，已从 / 菜单移除`, { spell: removed, index: idx });
+        };
+      }
+    }
+  }
+
+  // ── Forge Studio (/spell) ───────────────────────────────
+  function renderForgeStudio(animateCandidate = false) {
+    const scenario = getScenario();
+    const candidate = scenario.candidates[state.forgeVariantIndex % scenario.candidates.length];
+
+    $('scenarioTabs').innerHTML = FORGE_SCENARIOS.map(sc => `
+      <button type="button" class="scenario-pill" data-scenario="${sc.id}" aria-pressed="${sc.id === scenario.id}">
+        ${escapeHtml(sc.label)}
+      </button>
+    `).join('');
+
+    for (const b of $('scenarioTabs').querySelectorAll('[data-scenario]')) {
+      b.onclick = () => {
+        state.forgeScenarioId = b.dataset.scenario;
+        state.forgeVariantIndex = 0;
+        renderForgeStudio(true);
+        triggerForgePulse();
+      };
+    }
+
+    $('scenarioChat').innerHTML = scenario.chat.map(line => `
+      <div class="chat-line">
+        <span class="chat-role ${line.role === 'user' ? 'is-user' : 'is-fish'}">${line.role === 'user' ? '你' : '鱼'}</span>
+        <span class="chat-text">${escapeHtml(line.text)}</span>
+      </div>
+    `).join('');
+
+    $('focusChips').innerHTML = scenario.focusPresets.map(p => `
+      <button type="button" class="mini-chip" data-preset="${escapeHtml(p)}">+ ${escapeHtml(p)}</button>
+    `).join('');
+
+    for (const chip of $('focusChips').querySelectorAll('[data-preset]')) {
+      chip.onclick = () => {
+        const input = $('forgeFocusInput');
+        input.value = chip.dataset.preset;
+        applyCandidateToDraft();
+        triggerForgePulse();
+      };
+    }
+
+    if (animateCandidate || !$('draftBodyInput').value) {
+      applyCandidateToDraft();
+    } else {
+      syncDraftMeter();
+    }
+  }
+
+  function applyCandidateToDraft() {
+    const scenario = getScenario();
+    const idx = state.forgeVariantIndex % scenario.candidates.length;
+    const candidate = scenario.candidates[idx];
+    const focusText = $('forgeFocusInput').value;
+    const body = buildForgedBody(candidate.body, focusText);
+
+    let suggestedSlug = candidate.cmd;
+    if (spells.some(s => s.cmd === suggestedSlug)) {
+      let n = 2;
+      while (spells.some(s => s.cmd === `${suggestedSlug}${n}`)) n++;
+      suggestedSlug = `${suggestedSlug}${n}`;
+    }
+
+    $('draftVariantTag').textContent = `草稿 · 候选 ${idx + 1} / ${scenario.candidates.length}`;
+    $('draftSlugInput').value = suggestedSlug;
+    $('draftHintInput').value = candidate.hint;
+    $('draftBodyInput').value = body;
+    $('draftError').hidden = true;
+    syncDraftMeter();
+  }
+
+  function syncDraftMeter() {
+    const len = countChars($('draftBodyInput').value);
+    const pct = Math.min(100, Math.round((len / MAX_CUSTOM_CHARS) * 100));
+    const fill = $('draftMeterFill');
+    fill.style.width = `${pct}%`;
+    fill.classList.toggle('is-warn', len > 100 && len <= MAX_CUSTOM_CHARS);
+    fill.classList.toggle('is-over', len > MAX_CUSTOM_CHARS);
+    fill.style.background = len > MAX_CUSTOM_CHARS ? 'var(--crimson)' : (len > 100 ? 'var(--gold-bright)' : 'var(--cobalt)');
+    const text = $('draftMeterText');
+    text.textContent = `${len} / ${MAX_CUSTOM_CHARS} 字`;
+    text.classList.toggle('is-over', len > MAX_CUSTOM_CHARS);
+  }
+
+  function triggerForgePulse() {
+    const box = $('forgeDraftBox');
+    box.classList.remove('is-forging');
+    // Force reflow so sweep replays cleanly
+    void box.offsetWidth;
+    box.classList.add('is-forging');
+    clearTimeout(state.forgeTimer);
+    state.forgeTimer = setTimeout(() => {
+      box.classList.remove('is-forging');
+    }, 640);
+  }
+
+  function openForge(prefillFocus = '') {
+    const studio = $('forgeStudio');
+    const wasHidden = studio.hidden;
+    state.forgeOpen = true;
+    $('openForgeBtn').setAttribute('aria-expanded', 'true');
+    if (prefillFocus) {
+      $('forgeFocusInput').value = prefillFocus;
+    }
+    if (wasHidden) {
+      studio.classList.add('is-entering');
+      studio.hidden = false;
+      requestAnimationFrame(() => {
+        studio.classList.remove('is-entering');
+      });
+    }
+    renderForgeStudio(Boolean(prefillFocus) || wasHidden);
+    triggerForgePulse();
+    studio.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function closeForge() {
+    state.forgeOpen = false;
+    $('openForgeBtn').setAttribute('aria-expanded', 'false');
+    $('forgeStudio').hidden = true;
+  }
+
+  // ── Slash Composer Sandbox ──────────────────────────────
+  function computeSlashMatches(query) {
+    const q = query.toLowerCase();
+    const spellRows = spells
+      .filter(s => !q || s.cmd.toLowerCase().includes(q) || s.hint.toLowerCase().includes(q))
+      .map(s => ({
+        cmd: s.cmd,
+        hint: s.hint,
+        kind: s.builtin ? s.cmd : 'spell',
+        spellId: s.id,
+        isNew: s.isNew,
+      }));
+    const actionRows = STATIC_SLASH_ACTIONS
+      .filter(a => !q || a.cmd.toLowerCase().includes(q) || a.hint.toLowerCase().includes(q))
+      .map(a => ({ ...a, spellId: null, isNew: false }));
+    return [...spellRows, ...actionRows];
+  }
+
+  function updateSlashMenu(forceOpen = false) {
+    const input = $('composerInput');
+    const pos = input.selectionStart ?? input.value.length;
+    const before = input.value.slice(0, pos);
+    const match = /(?:^|\s)\/([^\s]*)$/.exec(before);
+
+    if (match) {
+      const query = match[1];
+      const start = pos - query.length - 1;
+      const rows = computeSlashMatches(query);
+      state.menuToken = { start, end: pos };
+      state.menuItems = rows;
+      state.menuSelected = 0;
+      state.menuOpen = rows.length > 0;
+    } else if (forceOpen) {
+      const rows = computeSlashMatches('');
+      state.menuToken = { start: pos, end: pos, insertSlash: true };
+      state.menuItems = rows;
+      state.menuSelected = 0;
+      state.menuOpen = rows.length > 0;
+    } else {
+      state.menuOpen = false;
+      state.menuItems = [];
+      state.menuToken = null;
+    }
+
+    renderSlashMenu();
+    syncComposerStatus();
+  }
+
+  function renderSlashMenu() {
+    const menu = $('slashMenu');
+    const list = $('slashList');
+    if (!state.menuOpen || !state.menuItems.length) {
+      menu.hidden = true;
+      return;
+    }
+    menu.hidden = false;
+    list.innerHTML = state.menuItems.map((item, idx) => {
+      const cls =
+        item.kind === 'poteto' ? 'is-poteto' :
+        item.kind === 'bloodlust' ? 'is-bloodlust' :
+        item.kind === 'forge' || item.kind === 'action' ? 'is-action' : '';
+      return `
+        <button type="button"
+                class="slash-option ${cls}"
+                role="option"
+                tabindex="-1"
+                data-menu-idx="${idx}"
+                aria-selected="${idx === state.menuSelected}">
+          <span class="slash-option-cmd">/${escapeHtml(item.cmd)}</span>
+          <span class="slash-option-hint">${escapeHtml(item.hint)}</span>
+          ${item.isNew ? `<span class="pill-badge pill-new">新</span>` : ''}
+          ${item.kind === 'poteto' || item.kind === 'bloodlust' ? `<span class="pill-badge pill-readonly">${ICONS.lock}只读</span>` : ''}
+          ${item.kind === 'forge' ? `<span class="pill-badge pill-cat" style="color:var(--emerald);background:var(--emerald-soft)">铸咒</span>` : ''}
+        </button>
+      `;
+    }).join('');
+
+    for (const row of list.querySelectorAll('[data-menu-idx]')) {
+      row.addEventListener('mousedown', e => e.preventDefault());
+      row.addEventListener('click', () => chooseMenuIndex(Number(row.dataset.menuIdx)));
+      row.addEventListener('mousemove', () => {
+        const idx = Number(row.dataset.menuIdx);
+        if (idx !== state.menuSelected) {
+          state.menuSelected = idx;
+          highlightMenuOption();
+        }
+      });
+    }
+  }
+
+  function highlightMenuOption() {
+    const rows = $('slashList').querySelectorAll('[data-menu-idx]');
+    rows.forEach((row, i) => {
+      row.setAttribute('aria-selected', String(i === state.menuSelected));
+    });
+    const active = rows[state.menuSelected];
+    if (active) active.scrollIntoView({ block: 'nearest' });
+  }
+
+  function chooseMenuIndex(index) {
+    const item = state.menuItems[index];
+    const token = state.menuToken;
+    if (!item || !token) return;
+    const input = $('composerInput');
+    const val = input.value;
+    const replacement = `/${item.cmd} `;
+    input.value = val.slice(0, token.start) + replacement + val.slice(token.end);
+    const caret = token.start + replacement.length;
+    input.focus();
+    input.setSelectionRange(caret, caret);
+    state.menuOpen = false;
+    state.menuItems = [];
+    state.menuToken = null;
+    renderSlashMenu();
+    syncComposerStatus();
+
+    if (item.cmd === 'spell') {
+      const restFocus = input.value.slice(caret).trim();
+      openForge(restFocus);
+      showToast('已打开铸咒台，可直接提炼短咒');
+    } else if (item.spellId) {
+      const sp = findSpell(item.spellId);
+      if (sp) renderDispatchPreview(sp, input.value.slice(caret).trim(), null);
+    }
+  }
+
+  function parseLeadingCommand(text) {
+    const m = /^\s*\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(text || '');
+    if (!m) return null;
+    return { cmd: m[1].toLowerCase(), appendix: (m[2] || '').trim() };
+  }
+
+  function syncComposerStatus() {
+    const text = $('composerInput').value;
+    const parsed = parseLeadingCommand(text);
+    const dot = $('composerStatusDot');
+    const label = $('composerStatusText');
+    dot.className = 'status-dot';
+
+    if (!parsed) {
+      label.textContent = '输入 / 呼出菜单，或 /spell 从对话铸咒';
+      return;
+    }
+    if (parsed.cmd === 'spell') {
+      dot.classList.add('is-forge');
+      label.textContent = parsed.appendix ? `将带着关注点「${parsed.appendix}」铸咒` : '点「试发展开」或按回车，打开 /spell 铸咒台';
+      return;
+    }
+    if (parsed.cmd === 'compact' || parsed.cmd === 'new') {
+      dot.classList.add('is-forge');
+      label.textContent = `原生命令 /${parsed.cmd}（不走短咒展开）`;
+      return;
+    }
+    const sp = spells.find(s => s.cmd === parsed.cmd);
+    if (sp) {
+      if (sp.id === 'poteto') dot.classList.add('is-poteto');
+      else if (sp.id === 'bloodlust') dot.classList.add('is-bloodlust');
+      else dot.classList.add('is-spell');
+      label.textContent = `已识别短咒 /${sp.cmd}${parsed.appendix ? ' · 已附补充要求' : ' · 可继续写附文'}`;
+      return;
+    }
+    label.textContent = `未找到 /${parsed.cmd}，可输入 / 查看可用咒语`;
+  }
+
+  function renderDispatchPreview(sp, appendix, fxType = null) {
+    const userCard = $('dispatchUserCard');
+    const modelCard = $('dispatchModelCard');
+    const fxBanner = $('dispatchFxBanner');
+    const appBox = $('dispatchAppendixBox');
+
+    modelCard.classList.remove('is-bloodlust-fx', 'is-poteto-fx', 'is-mint-fx');
+    userCard.classList.remove('is-bloodlust-fx', 'is-poteto-fx', 'is-mint-fx');
+
+    if (!sp) {
+      $('dispatchUserBubble').textContent = state.dispatchRawInput || '(空消息)';
+      $('dispatchExpandedBody').textContent = appendix || state.dispatchRawInput || '未命中咒语，消息将原样发送给模型。';
+      appBox.hidden = true;
+      fxBanner.hidden = true;
+      return;
+    }
+
+    const shortShown = `/${sp.cmd}${appendix ? ' ' + appendix : ''}`;
+    $('dispatchUserBubble').innerHTML = `<span style="color:#7dd3fc;font-family:var(--font-mono);font-weight:700">/${escapeHtml(sp.cmd)}</span>${appendix ? ' ' + escapeHtml(appendix) : ''}`;
+    $('dispatchExpandedBody').textContent = sp.body;
+
+    if (appendix) {
+      const prefixLabel = sp.id === 'bloodlust' ? '补充要求：' : (sp.id === 'poteto' ? '用户要求：' : '附文：');
+      appBox.textContent = `${prefixLabel}${appendix}`;
+      appBox.hidden = false;
+    } else {
+      appBox.hidden = true;
+    }
+
+    if (fxType) {
+      void modelCard.offsetWidth;
+      if (fxType === 'bloodlust') {
+        modelCard.classList.add('is-bloodlust-fx');
+        fxBanner.className = 'dispatch-fx-banner is-bl';
+        fxBanner.textContent = '嗜血已开启';
+      } else if (fxType === 'poteto') {
+        modelCard.classList.add('is-poteto-fx');
+        fxBanner.className = 'dispatch-fx-banner is-pt';
+        fxBanner.textContent = '土豆姐降临';
+      } else {
+        modelCard.classList.add('is-mint-fx');
+        fxBanner.className = 'dispatch-fx-banner is-ok';
+        fxBanner.textContent = '已展开 +1';
+      }
+      fxBanner.hidden = false;
+    } else {
+      fxBanner.hidden = true;
+    }
+
+    state.dispatchSpellId = sp.id;
+    state.dispatchAppendix = appendix;
+    state.dispatchRawInput = shortShown;
+  }
+
+  function fireComposer() {
+    const raw = $('composerInput').value.trim();
+    if (!raw) {
+      updateSlashMenu(true);
+      $('composerInput').focus();
+      return;
+    }
+    const parsed = parseLeadingCommand(raw);
+    if (parsed && parsed.cmd === 'spell') {
+      openForge(parsed.appendix);
+      showToast('已模拟执行 /spell，正在从对话提炼');
+      return;
+    }
+    if (parsed && (parsed.cmd === 'compact' || parsed.cmd === 'new')) {
+      state.dispatchRawInput = raw;
+      renderDispatchPreview(null, parsed.cmd === 'compact' ? '已模拟触发上下文压缩（原生命令，不展开提示词）。' : '已模拟新建一条干净会话（原生命令，不展开提示词）。');
+      showToast(`已模拟执行原生命令 /${parsed.cmd}`);
+      return;
+    }
+    if (parsed) {
+      const sp = spells.find(s => s.cmd === parsed.cmd);
+      if (sp) {
+        sp.uses += 1;
+        const fx = sp.id === 'bloodlust' ? 'bloodlust' : (sp.id === 'poteto' ? 'poteto' : 'mint');
+        renderDispatchPreview(sp, parsed.appendix, fx);
+        renderDeck();
+        renderInspector();
+        showToast(sp.id === 'bloodlust' ? '嗜血已开启 · 模拟展开完成' : (sp.id === 'poteto' ? '土豆姐降临 · 四目标已挂载' : `已试发 /${sp.cmd}，使用次数 +1`));
+        return;
+      }
+    }
+    state.dispatchRawInput = raw;
+    renderDispatchPreview(null, '未匹配咒语命令；消息将按普通文本原样发给模型。');
+    showToast('已按普通消息预览');
+  }
+
+  function loadSpellIntoComposer(id, defaultAppendix = '') {
+    const sp = findSpell(id);
+    if (!sp) return;
+    const sampleAppendix = defaultAppendix || (
+      sp.id === 'bloodlust' ? '只改本次方案列出的 3 个文件，完成后跑对应单测' :
+      sp.id === 'poteto' ? '先把检索耗时打到基线 1/100，别动权限边界' :
+      sp.id === 'rootcause' ? '重点看 refreshToken 并发竞争' :
+      sp.id === 'slimdiff' ? '本次只清理搜索栏多余 state' :
+      '结合当前改动核查一下'
+    );
+    const input = $('composerInput');
+    input.value = `/${sp.cmd} ${sampleAppendix}`;
+    state.menuOpen = false;
+    renderSlashMenu();
+    syncComposerStatus();
+    renderDispatchPreview(sp, sampleAppendix, null);
+    $('sandboxPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    input.focus();
+    const len = input.value.length;
+    input.setSelectionRange(`/${sp.cmd} `.length, len);
+  }
+
+  function renderAll() {
+    renderStatsAndFilters();
+    renderDeck();
+    renderInspector();
+  }
+
+  // ── Event Wiring ────────────────────────────────────────
+  $('openForgeBtn').onclick = () => {
+    if (state.forgeOpen) closeForge();
+    else openForge();
+  };
+  $('closeForgeBtn').onclick = closeForge;
+
+  $('jumpSandboxBtn').onclick = () => {
+    $('sandboxPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    $('composerInput').focus();
+  };
+
+  $('searchInput').addEventListener('input', e => {
+    state.search = e.target.value;
+    renderStatsAndFilters();
+    renderDeck();
+  });
+  $('clearSearchBtn').onclick = () => {
+    state.search = '';
+    $('searchInput').value = '';
+    renderStatsAndFilters();
+    renderDeck();
+    $('searchInput').focus();
+  };
+
+  $('scopeTabs').addEventListener('click', e => {
+    const btn = e.target.closest('[data-scope]');
+    if (!btn) return;
+    state.scope = btn.dataset.scope;
+    renderStatsAndFilters();
+    renderDeck();
+  });
+
+  $('catChips').addEventListener('click', e => {
+    const btn = e.target.closest('[data-cat]');
+    if (!btn) return;
+    state.category = btn.dataset.cat;
+    renderStatsAndFilters();
+    renderDeck();
+  });
+
+  $('forgeFocusInput').addEventListener('input', () => {
+    applyCandidateToDraft();
+  });
+
+  $('runForgeBtn').onclick = () => {
+    triggerForgePulse();
+    applyCandidateToDraft();
+    showToast('已根据当前对话和关注点提炼短咒');
+  };
+
+  $('reforgeBtn').onclick = () => {
+    const scenario = getScenario();
+    state.forgeVariantIndex = (state.forgeVariantIndex + 1) % scenario.candidates.length;
+    triggerForgePulse();
+    applyCandidateToDraft();
+    showToast(`已切换为候选 ${state.forgeVariantIndex + 1} / ${scenario.candidates.length}`);
+  };
+
+  $('focusDraftEditBtn').onclick = () => {
+    $('draftBodyInput').focus();
+  };
+
+  $('draftBodyInput').addEventListener('input', () => {
+    syncDraftMeter();
+    $('draftError').hidden = true;
+  });
+  $('draftSlugInput').addEventListener('input', () => { $('draftError').hidden = true; });
+  $('draftHintInput').addEventListener('input', () => { $('draftError').hidden = true; });
+
+  $('confirmLearnBtn').onclick = () => {
+    const scenario = getScenario();
+    const candidate = scenario.candidates[state.forgeVariantIndex % scenario.candidates.length];
+    const res = validateSpellFields(
+      $('draftSlugInput').value,
+      $('draftHintInput').value,
+      $('draftBodyInput').value
+    );
+    if (!res.ok) {
+      $('draftError').textContent = res.message;
+      $('draftError').hidden = false;
+      return;
+    }
+    const cat = EDITABLE_CATS.includes(candidate.category) ? candidate.category : 'spark';
+    const newSpell = {
+      id: `custom-${Date.now()}`,
+      cmd: res.slug,
+      hint: res.hint,
+      body: res.body,
+      category: cat,
+      sigil: candidate.sigil || cat,
+      accent: CATEGORY_META[cat].color,
+      tint: CATEGORY_META[cat].tint,
+      builtin: false,
+      origin: scenario.origin,
+      uses: 0,
+      isNew: true,
+    };
+    const insertAt = spells.filter(s => s.builtin).length;
+    spells.splice(insertAt, 0, newSpell);
+    state.scope = 'all';
+    state.category = 'all';
+    state.search = '';
+    $('searchInput').value = '';
+    state.selectedId = newSpell.id;
+    state.editingId = null;
+    closeForge();
+    renderAll();
+
+    // Load immediately into composer slash preview so user verifies it's live in / menu!
+    $('composerInput').value = '/';
+    updateSlashMenu(true);
+    renderDispatchPreview(newSpell, '顺手试一下新习得的短咒', 'mint');
+    showToast(`已习得 /${newSpell.cmd}！它已出现在下方 / 菜单里`);
+  };
+
+  $('composerInput').addEventListener('input', () => updateSlashMenu(false));
+  $('composerInput').addEventListener('click', () => updateSlashMenu(false));
+  $('composerInput').addEventListener('keydown', e => {
+    if (state.menuOpen && state.menuItems.length) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        state.menuSelected = (state.menuSelected + 1) % state.menuItems.length;
+        highlightMenuOption();
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        state.menuSelected = (state.menuSelected - 1 + state.menuItems.length) % state.menuItems.length;
+        highlightMenuOption();
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        chooseMenuIndex(state.menuSelected);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        state.menuOpen = false;
+        renderSlashMenu();
+        return;
+      }
+    } else if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      fireComposer();
+    }
+  });
+
+  $('toggleMenuBtn').onclick = () => {
+    if (state.menuOpen) {
+      state.menuOpen = false;
+      renderSlashMenu();
+    } else {
+      const input = $('composerInput');
+      if (!input.value.trim()) input.value = '/';
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      updateSlashMenu(true);
+    }
+  };
+
+  $('quickSpellCmdBtn').onclick = () => {
+    $('composerInput').value = '/spell 只留最关键 3 步';
+    syncComposerStatus();
+    openForge('只留最关键 3 步');
+    showToast('已模拟输入 /spell 并带入关注点');
+  };
+
+  $('quickPotetoBtn').onclick = () => loadSpellIntoComposer('poteto');
+  $('quickBloodlustBtn').onclick = () => loadSpellIntoComposer('bloodlust');
+
+  $('clearComposerBtn').onclick = () => {
+    $('composerInput').value = '';
+    state.menuOpen = false;
+    renderSlashMenu();
+    syncComposerStatus();
+    $('composerInput').focus();
+  };
+
+  $('tryFireBtn').onclick = fireComposer;
+
+  $('copyExpandedBtn').onclick = () => {
+    const body = $('dispatchExpandedBody').textContent;
+    const app = !$('dispatchAppendixBox').hidden ? `\n\n${$('dispatchAppendixBox').textContent}` : '';
+    copyText(body + app, '已复制展开后的完整提示词');
+  };
+
+  $('toastUndoBtn').onclick = () => {
+    if (!state.lastDeleted) return;
+    const { spell, index } = state.lastDeleted;
+    spells.splice(Math.min(index, spells.length), 0, spell);
+    state.selectedId = spell.id;
+    state.lastDeleted = null;
+    $('toastPill').classList.remove('is-open');
+    renderAll();
+    updateSlashMenu();
+    showToast(`已找回 /${spell.cmd}`);
+  };
+
+  // Boot default richest view
+  renderAll();
+  const initialSpell = findSpell('rootcause');
+  renderDispatchPreview(initialSpell, '重点看 refreshToken 并发竞争', null);
+  syncComposerStatus();
+})();
+</script>
+</body>
+</html>

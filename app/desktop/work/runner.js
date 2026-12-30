@@ -86,7 +86,10 @@ export function workRunner(directory, enabled, broker, mcpFile, cuaFile) {
     },
     reconfigure(id, restart) {
       usage?.invalidate(id)
-      if (restart) stopAgents(id)
+      if (restart) {
+        stopAgents(id)
+        turns.releaseInstance(id)
+      }
       catalog.reconfigure(id, restart)
     },
     agentEnabled: driver => !!providers[driver] && enabled(providers[driver]),

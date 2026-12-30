@@ -20,6 +20,7 @@ const iconSpecs = {
   agentRoles: [['circle', { cx: '9', cy: '8', r: '3' }], ['path', { d: 'M3.5 19a5.5 5.5 0 0 1 11 0' }], ['circle', { cx: '17', cy: '9.5', r: '2.2' }], ['path', { d: 'M15.5 14.5a4.5 4.5 0 0 1 5 4.5' }]],
   monitor: [['path', { d: 'M3 12h4l3-8 4 16 3-8h4' }]],
   memories: [['path', { d: 'M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5ZM4 5.5v12M8 7h8M8 11h8M8 15h5' }]],
+  spellbook: [['path', { d: 'M12 2.5l2.3 6.2 6.2 2.3-6.2 2.3L12 19.5l-2.3-6.2L3.5 11l6.2-2.3Z' }], ['circle', { cx: '19', cy: '18.5', r: '1.3' }]],
   mcp: [['path', { d: 'M9 6v7m6-7v7M6 10h12v4a6 6 0 0 1-12 0v-4ZM12 20v2M9 2v4M15 2v4' }]],
   cua: [['rect', { x: '3', y: '4', width: '18', height: '12', rx: '2.2' }], ['path', { d: 'M8 20h8M12 16v4' }], ['path', { d: 'm10.5 8 4.8 2.4-2.1.7-.7 2.1Z' }]],
   quickDecision: [['path', { d: 'M13.5 2 4 14h7l-.5 8L20 10h-7Z' }]],
@@ -60,6 +61,7 @@ const sections = [
   // 工作台配置
   ['chat', 'work', 'settings.section.chat', '聊天 chat 插话 steer 运行中 按键 Enter 发送 排队 queue 下一轮 工作台 收尾会话清理 归档 物理清理 保留天数 到期 自动清理 settled session cleanup archived session cleanup retention days automatic cleanup auto cleanup auto-cleanup purge'],
   ['agentRoles', 'work', 'settings.section.agentRoles', '子智能体 分工 头像 并发 并发数 最大并发 上限 批量 并行 agent roles avatar coding ui review provider model effort concurrency concurrent parallel limit batch 自动 跟随 记忆 固定'],
+  ['spellbook', 'work', 'settings.section.spellbook', '魔法书 spellbook 短咒 咒语 铸咒 咒文 试招 slash commands /spell /poteto /bloodlust prompt templates'],
   ['monitor', 'work', 'settings.section.monitor', '监控 工具 技能 调用 次数 耗时 tools skills duration calls'],
   ['memories', 'work', 'settings.section.memories', '记忆 memories 工作台 会话 偏好 memory 长期记忆 查看记忆 记忆列表 saved memories'],
   ['mcp', 'work', 'settings.section.mcp', 'MCP 服务 servers 工具 tools 工作台 work 接入 外部连接 HTTP stdio Google 导入 JSON'],
@@ -296,6 +298,7 @@ export function createSettingsShell({ dialog, entry, beforeOpen, afterClose, onS
       return
     }
     if (event.target.closest?.('.cf-dropdown-trigger') && ['Enter', ' ', 'ArrowDown', 'ArrowUp'].includes(event.key)) return
+    if (event.target.closest?.('[data-settings-keys]') && ['ArrowDown', 'ArrowUp', 'Tab', 'Enter'].includes(event.key)) return
     event.stopImmediatePropagation()
     if (event.isComposing) return
     if (event.key === 'Escape') {
@@ -303,7 +306,7 @@ export function createSettingsShell({ dialog, entry, beforeOpen, afterClose, onS
       const menu = layout.querySelector('details[data-prefs-menu][open]')
       if (menu) { menu.open = false; menu.querySelector('summary').focus() }
       else if (search.value) { search.value = ''; filter() }
-      else dismiss()
+      else if (dialog.dispatchEvent(new CustomEvent('settings-escape', { cancelable: true }))) dismiss()
     } else if (event.key === '/' && !event.composedPath().some(el => el.matches?.('input, textarea, [contenteditable]'))) {
       event.preventDefault()
       search.focus()

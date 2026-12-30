@@ -7,6 +7,7 @@ import { createThreadDetails } from './details/panel.jsx'
 import { createIssues } from './issues.jsx'
 import { bindComposerInteractions, fitTextarea, observeTextareaWidth } from '../conversation/composer.js'
 import { createComposer } from './composer.js'
+import { isSpellDraft } from './composer-menu.js'
 import { createNewThreadPicker } from './new-thread.js'
 import { workspacePath } from './workspace-path.js'
 import { createSidebar } from './sidebar.js'
@@ -63,6 +64,7 @@ const background = createBackgroundView(workspace, timeline)
 const followUps = createFollowUpControls(workspace, () => composing, renderControls, () => composer.selection())
 const composer = createComposer(workspace, {
   refresh: () => renderControls(workspace.view()), fit: fitDraft, submit: followUps.submit, newSession, reveal: timeline.reveal,
+  openSpell: focus => settings.openSpell?.(focus) ?? false,
 })
 const modelPicker = createModelPicker(workspace)
 const branchToolbar = createBranchToolbar(workspace, modelPicker)
@@ -454,7 +456,8 @@ bindComposerInteractions(get('draft'), {
   onSubmit: alternate => composer.submit(alternate),
   shouldPreventEnter() {
     const view = workspace.view()
-    return Boolean(view.sending || view.canSend || view.editing)
+    if (view.sending || view.canSend || view.editing) return true
+    return Boolean(view.ready && !view.busy && isSpellDraft(view.editorDraft))
   },
 })
 get('send').addEventListener('click', event => composer.submit(event.metaKey))

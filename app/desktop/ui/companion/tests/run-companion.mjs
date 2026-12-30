@@ -120,13 +120,6 @@ function pressEnter(page, extra = {}) {
   return evt
 }
 
-async function sendDraft(page, text) {
-  typeText(page, text)
-  const evt = pressEnter(page)
-  await tick()
-  return evt
-}
-
 async function chooseOption(node, value) {
   node.value = value
   node.dispatchEvent({ type: 'change' })
@@ -319,13 +312,13 @@ async function installPageHarness({ config, fetcher, EventSourceCtor, voiceBundl
   const mod = { exports: {} }
   vm.runInNewContext(await loadCompanionMountModule(), {
     module: mod, exports: mod.exports, require: () => { throw new Error('unexpected require') },
-    window: win, globalThis: win, document: doc, console, setTimeout, clearTimeout, URL,
+    window: win, globalThis: win, document: doc, console, setTimeout, clearTimeout, URL, crypto: globalThis.crypto,
     JSON, Math, Date, Number, String, Boolean, Array, Object, Set, Map, Error, Promise, RegExp, parseFloat, isFinite,
     getComputedStyle: () => ({ getPropertyValue: () => '51' }),
     fetch: fetcher, EventSource: EventSourceCtor,
   })
   const page = mod.exports.mountCompanionPage(config, { fetcher, EventSourceCtor, voiceBundle })
-  return { byId, win, page }
+  return { byId, win, chip, page }
 }
 
 test('buildCompanionBundle 返回缓存的合法 IIFE，内含公共会话与桌宠样式，无工作台桥或演示回复', () => {
@@ -735,7 +728,10 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
     if (selection) assert.deepEqual(lastSend(), { text: voiceText, sessionId: 'desktop', epoch: 'ep1', executor, selection })
     pressEnter(page)
     await tick()
-    assert.deepEqual(lastSend(), { text: draftText, sessionId: 'desktop', epoch: 'ep1', executor, selection: selection || glm })
+    const typedBody = lastSend()
+    assert.match(typedBody.clientMessageId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+    const { clientMessageId: _clientId, ...restTyped } = typedBody
+    assert.deepEqual(restTyped, { text: draftText, sessionId: 'desktop', epoch: 'ep1', executor, selection: selection || glm })
   }
   typeText(page, '待发送手写稿')
   assert.equal(page.composer.sendButton.disabled, false)
@@ -768,80 +764,341 @@ test('模型切换时同步发送按钮与草稿，键盘与语音均传递当�
   page.dispose()
 })
 
-test('HTTP 202 异步失败草稿恢复：覆盖 202 先到/后到、编辑又删除、语音与旧会话隔离、拒绝优先用 message', async () => {
-  const sse = createSseSpy()
-  let sendCount = 0, nextSendHandler = null
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const waitingRows = el => el.children.filter(r => r?.classList?.contains('cf-companion-waiting'))
+const stripState = ({ sendState: _s, ...rest }) => rest
+const PHASE_TEXT = { sending: t('composer.sending'), accepted: t('companion.chat.waitingReply'), running: t('companion.presence.thinking') }
+const deferred = () => {
+  let resolve, reject
+  return { promise: new Promise((res, rej) => { resolve = res; reject = rej }), resolve, reject }
+}
+const mulberry32 = seed => () => {
+  seed = (seed + 0x6d2b79f5) | 0
+  let x = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+  x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+  return ((x ^ (x >>> 14)) >>> 0) / 4294967296
+}
+
+async function setupPendingHarness({ messages = [], voiceEnabled = false } = {}) {
+  const sse = createSseSpy(), sends = [], target = { sessionId: 'desktop', epoch: 'ep1' }
+  let attachedChat = null
   const fetcher = routeFetcher({
-    [ROUTES_TEST.chat]: () => jsonRes(chatSnapshot()),
-    [ROUTES_TEST.chatSend]: body => nextSendHandler(body, ++sendCount),
+    [ROUTES_TEST.chat]: () => jsonRes(chatSnapshot({ ...target, messages })),
+    [ROUTES_TEST.chatSend]: body => {
+      const gate = deferred()
+      sends.push({ body, gate })
+      return gate.promise
+    },
+    [ROUTES_TEST.chatReset]: () => {
+      target.epoch = `ep${(Number(target.epoch.replace(/\D+/g, '')) || 1) + 1}`
+      return jsonRes(chatSnapshot({ ...target, messages: [] }))
+    },
   })
-  const { page, byId } = await installPageHarness({
-    config: pageConfig({ assets: { avatar: '' } }),
-    fetcher,
-    EventSourceCtor: sse.Ctor,
+  const h = await installPageHarness({
+    config: pageConfig({ voiceEnabled }), fetcher, EventSourceCtor: sse.Ctor,
+    ...(voiceEnabled ? { voiceBundle: fakeVoiceBundle({ onChat: chat => { attachedChat = chat } }) } : {}),
   })
   await tick()
-  const acceptNext = id => { nextSendHandler = async body => acceptedRes(body, id) }
-  const pushError = (message, messageId, epoch = 'ep1') =>
-    sse.push({ epoch, status: { phase: 'ready', error: { message, messageId } } })
-  const assertRestored = (text, pattern, countBefore) => {
-    assert.equal(page.composer.textarea.value, text)
-    assert.match(page.composer.notice.textContent, pattern)
-    assert.ok(!byId.get('toast').textContent)
-    assert.equal(page.composer.sendButton.disabled, false)
-    assert.equal(sendCount, countBefore + 1)
+  return {
+    ...h, sse, sends, target, messagesEl: h.byId.get('messages'), emptyEl: h.byId.get('cf-conv-empty'),
+    getAttachedChat: () => attachedChat,
+    pushSnap(overrides = {}) {
+      if (overrides.sessionId) target.sessionId = overrides.sessionId
+      if (overrides.epoch !== undefined) target.epoch = String(overrides.epoch)
+      sse.push({ ...target, ...overrides })
+    },
   }
+}
 
-  // 1. Synchronous POST rejection prefers message and keeps draft.
-  nextSendHandler = async () => jsonRes({ ok: false, error: 'RATE_LIMIT', code: 'RATE_LIMIT', message: '请求太快，请稍后重试' }, 429)
-  await sendDraft(page, '重试消息')
-  assert.equal(page.composer.textarea.value, '重试消息')
-  assert.match(page.composer.notice.textContent, /请求太快，请稍后重试/)
-  assert.ok(!byId.get('toast').textContent, '发送失败只在输入区提示，不重复弹出浮层')
-
-  // 2. 202 arrives first -> draft cleared; later SSE failure restores draft with no auto-resend.
-  acceptNext('m-1')
-  const countBefore2 = sendCount
-  await sendDraft(page, '先受理后失败')
-  assert.equal(page.composer.textarea.value, '')
-  pushError('模型超时', 'm-1')
-  assertRestored('先受理后失败', /模型超时/, countBefore2)
-
-  // 3. SSE failure arrives BEFORE 202 -> draft kept/restored with error notice, no auto-resend.
-  let resolveSlow202 = null
-  nextSendHandler = async body => {
-    await new Promise(resolve => { resolveSlow202 = resolve })
-    return acceptedRes(body, 'm-2')
+function assertPageState(h, { raw = [], running = false, sending = false, expectIds, waits = [], draft, notice, ctx = '' }) {
+  const rows = h.messagesEl.children
+  const msgRows = rows.filter(r => !r?.classList?.contains('cf-companion-waiting'))
+  const ids = msgRows.map(r => r?.dataset?.messageId)
+  assert.deepEqual(h.page.chat.getMessages(), raw, `${ctx}: raw`)
+  assert.equal(h.emptyEl.hidden, rows.length > 0, `${ctx}: empty`)
+  assert.equal(h.messagesEl.hidden, rows.length === 0, `${ctx}: msgs`)
+  assert.equal(h.byId.get('toast').textContent, '', `${ctx}: toast`)
+  assert.equal(new Set(ids).size, ids.length, `${ctx}: dup id ${ids}`)
+  if (expectIds) assert.deepEqual(ids, expectIds, `${ctx}: ids`)
+  for (const row of msgRows) {
+    if (!row?.classList?.contains('user')) continue
+    const pending = waits.some(w => w.localId === row.dataset.messageId && w.phase === 'sending')
+    assert.equal(row.classList.contains('is-pending'), pending, `${ctx}: pending`)
+    assert.equal(row.getAttribute('aria-busy'), pending ? 'true' : null, `${ctx}: busy`)
+    assert.equal(row.dataset.pending, pending ? 'true' : undefined, `${ctx}: data-pending`)
   }
-  const countBefore3 = sendCount
-  await sendDraft(page, '先失败后受理')
-  pushError('提前失败', 'm-2')
-  resolveSlow202()
-  await tick()
-  assertRestored('先失败后受理', /提前失败/, countBefore3)
+  assert.equal(waitingRows(h.messagesEl).length, waits.length, `${ctx}: wait count`)
+  for (const w of waits) {
+    const row = rows[rows.findIndex(r => r?.dataset?.messageId === w.afterId && !r?.classList?.contains('cf-companion-waiting')) + 1]
+    assert.ok(row?.classList?.contains('cf-companion-waiting'), `${ctx}: wait@${w.afterId}`)
+    assert.equal(row.getAttribute('role'), 'status', `${ctx}: role`)
+    assert.equal(row.dataset.phase, w.phase, `${ctx}: phase`)
+    assert.equal(row.querySelector?.('.cf-companion-waiting-text')?.textContent || '', PHASE_TEXT[w.phase], `${ctx}: label`)
+    if (w.node) assert.equal(row, w.node, `${ctx}: wait reused`)
+  }
+  if (draft !== undefined) assert.equal(h.page.composer.textarea.value, draft, `${ctx}: draft`)
+  if (notice !== undefined) assert.match(h.page.composer.notice.textContent, notice, `${ctx}: notice`)
+  assert.equal(h.page.composer.sendButton.hidden, running, `${ctx}: send hidden`)
+  assert.equal(h.page.composer.sendButton.disabled, running || sending || !h.page.composer.textarea.value.trim(), `${ctx}: send disabled`)
+  assert.equal(h.page.composer.stopButton.hidden, !running, `${ctx}: stop hidden`)
+}
 
-  // 4-5. Typing/deleting or replacing with a new draft must NOT be overwritten on late SSE error.
-  for (const [initial, edits, errorMsg, id, expected] of [
-    ['会被忽略的旧稿', ['x', ''], '不应恢复', 'm-3', ''],
-    ['消息四', ['新草稿'], '不应覆盖', 'm-4', '新草稿'],
+const assertDupSse = (h, snap) => {
+  const before = h.messagesEl.children.slice(), phases = waitingRows(h.messagesEl).map(r => r.dataset.phase)
+  h.pushSnap(snap)
+  assert.deepEqual(h.messagesEl.children, before, 'dup SSE keeps nodes')
+  assert.deepEqual(waitingRows(h.messagesEl).map(r => r.dataset.phase), phases, 'dup SSE keeps phases')
+}
+
+async function sendResolve(h, text, res) {
+  if (text !== null) typeText(h.page, text)
+  pressEnter(h.page)
+  const req = h.sends.at(-1)
+  if (res !== undefined) {
+    req.gate.resolve(typeof res === 'function' ? res(req.body) : res)
+    await tick()
+  }
+  return req
+}
+
+function hostFrame(ev, u, prev, replyId = 'f1') {
+  const i = prev.findIndex(m => m.id === u.id)
+  const put = row => (i >= 0 ? prev.with(i, row) : [...prev, row])
+  if (ev === 'queued') return [false, put({ ...u, sendState: 'queued' }), null]
+  if (ev === 'running' || ev === 'toolGap') return [true, put({ ...u, sendState: 'running' }), null]
+  if (ev === 'whitespace') return [true, put({ ...u, sendState: 'running' }), { id: 'streaming', role: 'fish', text: '  ', streaming: true }]
+  if (ev === 'chunk') return [true, put({ ...u, sendState: 'running' }), { id: 'streaming', role: 'fish', text: '首段', streaming: true }]
+  if (ev === 'reply') return [false, [...put(u), { id: replyId, role: 'fish', text: '回', turnMessageId: u.id }], null]
+  if (ev === 'stopped' || ev === 'error') return [false, put(u), null]
+  return [false, prev.slice(), null]
+}
+
+test('buildCompanionBundle 包含等待提示与 reduced-motion 规则', () => {
+  const bundle = buildCompanionBundle()
+  for (const re of [/\.cf-companion-waiting/, /\.message\.user\.is-pending/, /prefers-reduced-motion:\s*no-preference/, /prefers-reduced-motion:\s*reduce/, /cf-companion-spin/, /cf-companion-pulse/]) {
+    assert.match(bundle, re)
+  }
+})
+
+test('pending-turn 笛卡尔交错与随机组合：21 组全排列 + 120 组种子 + 边界回归（含转正正式 ID 唯一）', async () => {
+  const history = [
+    { id: 'h1', role: 'user', text: '早安' },
+    { id: 'h2', role: 'fish', text: '旧回', sourceRef: { sessionId: 'desktop', seq: 1 } },
+  ]
+  const seqByOutcome = {
+    reply: ['queued', 'running', 'whitespace', 'chunk', 'toolGap', 'reply'],
+    fast: ['reply'],
+    stop: ['queued', 'running', 'stopped'],
+    err: ['queued', 'running', 'error', 'clearError'],
+    errNoRow: ['errorNoRow', 'clearError'],
+    reject: ['queued'],
+    acceptedFalse: ['queued'],
+    mismatch: ['queued'],
+  }
+  const cases = []
+  for (const outcome of ['reply', 'fast', 'stop', 'err', 'errNoRow']) {
+    const events = seqByOutcome[outcome]
+    for (let pos = 0; pos <= events.length; pos++) {
+      cases.push({ label: `${outcome}@${pos}`, draft0: '  早安  ', outcome, pos, editMode: 'none', foreign: 'none', life: 'none', viaBtn: false, history, checkNodes: true })
+    }
+  }
+  const texts = ['早安', '  空格稿  ', '你好']
+  const outcomes = ['reply', 'stop', 'err', 'errNoRow', 'reject', 'acceptedFalse', 'mismatch']
+  const editModes = ['none', 'clear', 'replace', 'same', 'chip']
+  const foreigns = ['none', 'voice', 'sameTextStream', 'deliver', 'report', 'foreignErr']
+  const lifecycles = ['none', 'reset', 'switch']
+  for (let seed = 1; seed <= 120; seed++) {
+    const rand = mulberry32(seed)
+    const pick = list => list[Math.floor(rand() * list.length)]
+    const outcome = pick(outcomes)
+    const draft0 = pick(texts)
+    cases.push({
+      label: `seed=${seed}`,
+      draft0,
+      outcome,
+      pos: Math.floor(rand() * (seqByOutcome[outcome].length + 1)),
+      editMode: pick(editModes),
+      foreign: pick(foreigns),
+      life: pick(lifecycles),
+      viaBtn: rand() < 0.4,
+      voiceFail: rand() < 0.5,
+      history: rand() < 0.5 ? history : [],
+      checkNodes: false,
+    })
+  }
+  for (const c of cases) {
+    const baseEvents = seqByOutcome[c.outcome]
+    const seq = [...baseEvents.slice(0, c.pos), 'http', ...baseEvents.slice(c.pos)]
+    const h = await setupPendingHarness({ messages: c.history, voiceEnabled: true })
+    const initNodes = c.history.map((_, i) => h.messagesEl.children[i])
+    let req = null
+    let sending = true
+    try {
+      typeText(h.page, c.draft0)
+      if (c.viaBtn) h.page.composer.sendButton.click()
+      else pressEnter(h.page)
+      req = h.sends.at(-1)
+      assert.match(req.body.clientMessageId, UUID_RE)
+      const [userNode, waitNode] = h.messagesEl.children.slice(c.history.length)
+      const localId = userNode.dataset.messageId
+      assertPageState(h, {
+        raw: c.history, sending: true, draft: c.draft0, ctx: `${c.label}:submit`,
+        expectIds: [...c.history.map(m => m.id), localId],
+        waits: [{ afterId: localId, localId, phase: 'sending', node: waitNode }],
+      })
+      const u = { id: 'u1', role: 'user', text: c.draft0.trim(), clientMessageId: req.body.clientMessageId }
+      let raw = c.history.slice(), stream = null, running = false, calls = 1
+      let accepted = false, visible = false, exited = false, failed = false, msgId = '', edited = false, draft = c.draft0
+      if (c.foreign === 'voice') {
+        const vp = h.getAttachedChat().send('语音并发')
+        const vr = h.sends.at(-1)
+        assert.equal(vr.body.clientMessageId, undefined)
+        vr.gate.resolve(c.voiceFail ? jsonRes({ ok: false, message: '语音错' }, 503) : acceptedRes(vr.body, 'v1'))
+        await vp.catch(() => {})
+        calls += 1
+      } else if (c.foreign === 'sameTextStream') {
+        const fu = { id: 'fu1', role: 'user', text: u.text, clientMessageId: crypto.randomUUID(), sendState: 'running' }
+        h.pushSnap({ running: true, messages: [...raw, fu, { id: 'streaming', role: 'fish', text: '他流', streaming: true }] })
+        raw = [...raw, stripState(fu), { id: 'ff1', role: 'fish', text: '他回', turnMessageId: 'fu1' }]
+        h.pushSnap({ running: false, messages: raw })
+      } else if (c.foreign === 'report') {
+        raw = [...raw, { id: 'r1', role: 'fish', text: '汇报' }]
+        h.pushSnap({ running: false, messages: raw })
+      } else if (c.foreign === 'foreignErr') {
+        h.pushSnap({ running: false, status: { phase: 'ready', error: { message: '他错', messageId: 'other' } }, messages: raw })
+      } else if (c.foreign === 'deliver') {
+        h.pushSnap({ running: true, messages: [...raw, { id: 'streaming', role: 'fish', text: '旁白', streaming: true }] })
+        h.pushSnap({ running: false, messages: raw })
+      }
+      if (c.life === 'none') {
+        const rejectRes = {
+          reject: jsonRes({ ok: false, error: 'RATE_LIMIT', code: 'RATE_LIMIT', message: '请求太快' }, 429),
+          acceptedFalse: jsonRes({ ok: true, accepted: false, message: '未受理' }, 200),
+          mismatch: jsonRes({ ok: true, accepted: true, messageId: 'u1', sessionId: 'desktop', epoch: 'ep9' }, 202),
+        }
+        for (const ev of seq) {
+          if (ev === 'http') {
+            req.gate.resolve(rejectRes[c.outcome] ?? acceptedRes(req.body, 'u1'))
+            await tick()
+            sending = false
+            if (c.outcome in rejectRes) {
+              exited = true
+              failed = true
+            } else {
+              msgId = 'u1'
+              if (failed) exited = true
+              else if (!exited) accepted = true
+              if (!edited && !failed) draft = ''
+            }
+          } else {
+            if (c.outcome in rejectRes) continue
+            if (ev !== 'clearError') [running, raw, stream] = hostFrame(ev, u, raw)
+            if (ev !== 'clearError' && ev !== 'errorNoRow') visible = true
+            if (ev === 'error' || ev === 'errorNoRow') failed = true
+            if (['chunk', 'stopped', 'reply', 'error'].includes(ev) || (ev === 'errorNoRow' && (msgId || visible))) exited = true
+            const err = ev === 'error' || ev === 'errorNoRow' ? { message: ev === 'error' ? '超时' : '提前失败', messageId: 'u1' } : null
+            const live = stream ? [...raw, stream] : raw
+            h.pushSnap({ running, status: { phase: 'ready', error: err }, messages: live })
+            assertDupSse(h, { running, status: { phase: 'ready', error: err }, messages: live })
+            if ((ev === 'error' || ev === 'errorNoRow') && msgId && !edited) draft = c.draft0
+          }
+          if (ev === 'http' && c.editMode !== 'none' && !edited) {
+            edited = true
+            if (c.editMode === 'clear') draft = ''
+            else if (c.editMode === 'replace') draft = '改稿'
+            else if (c.editMode === 'chip') draft = '建议'
+            if (c.editMode === 'same') typeText(h.page, `${draft}x`)
+            if (c.editMode === 'chip') {
+              h.chip.dataset.suggest = '建议'
+              h.chip.click()
+            } else typeText(h.page, draft)
+          }
+          const live = stream ? [...raw, stream] : raw
+          const phase = exited ? null : visible ? (raw.find(m => m.id === 'u1')?.sendState === 'running' ? 'running' : 'accepted') : (accepted ? 'accepted' : 'sending')
+          const expectNotice = edited || sending ? undefined
+            : c.outcome === 'reject' ? /请求太快/
+              : c.outcome === 'acceptedFalse' ? /未受理/
+                : failed && msgId ? /超时|提前失败/ : undefined
+          assertPageState(h, {
+            raw: live, running, sending, draft, ctx: `${c.label}:${ev}`,
+            expectIds: [...live.map(m => m.id), ...(!exited && !visible ? [localId] : [])],
+            waits: exited ? [] : [{ afterId: visible ? 'u1' : localId, localId, phase, node: waitNode }],
+            notice: expectNotice,
+          })
+          if (c.checkNodes) {
+            assert.deepEqual(h.messagesEl.children.slice(0, initNodes.length), initNodes)
+            if (visible) assert.equal(h.messagesEl.children[initNodes.length], userNode, `${c.label}: user reused`)
+          }
+        }
+        // Counterexample regression: after streaming->final promotion (f1/ff1), a 2nd streaming row must have a unique formal dataset.messageId.
+        if (c.outcome === 'reply' || c.outcome === 'fast' || c.foreign === 'sameTextStream') {
+          const live = [...raw, { id: 'streaming', role: 'fish', text: '二段流', streaming: true }]
+          h.pushSnap({ running: true, messages: live })
+          assertPageState(h, { raw: live, running: true, sending, draft, ctx: `${c.label}:2nd-stream` })
+        }
+      } else {
+        if (c.life === 'reset') await h.page.chat.reset()
+        else h.pushSnap({ sessionId: 'other', epoch: 'ep2', running: false, messages: [] })
+        assert.equal(h.messagesEl.children.length, 0, c.label)
+        typeText(h.page, '新会话草稿')
+        req.gate.resolve(acceptedRes(req.body, 'u1'))
+        await tick()
+        sending = false
+        assertPageState(h, { raw: [], expectIds: [], waits: [], draft: '新会话草稿', ctx: `${c.label}:${c.life}` })
+      }
+      assert.equal(h.sends.length, calls, `${c.label}: no auto-resend`)
+    } catch (error) {
+      throw new Error(`case=${JSON.stringify({ label: c.label, outcome: c.outcome, pos: c.pos, editMode: c.editMode, foreign: c.foreign, life: c.life, viaBtn: c.viaBtn, seq })}\n${error.message}`, { cause: error })
+    } finally {
+      h.page.dispose()
+      if (sending && req) req.gate.resolve(acceptedRes(req.body, 'u1'))
+      await tick()
+      assert.equal(h.sse.current.closed, true)
+    }
+  }
+  assert.equal(cases.length, 141)
+
+  // Multi-turn & legacy edge cases: acceptNoId, edit-after-202 before error, foreign/ep2 error, double-send same text, nonRunningChunk.
+  const h = await setupPendingHarness({ messages: history, voiceEnabled: true })
+  const rNoId = await sendResolve(h, '重试', jsonRes({ ok: true, accepted: true, sessionId: 'desktop', epoch: 'ep1' }, 202))
+  const baseDone = [...history, { id: 'u-n', role: 'user', text: '重试', clientMessageId: rNoId.body.clientMessageId }, { id: 'f-n', role: 'fish', text: '回', turnMessageId: 'u-n' }]
+  h.pushSnap({ messages: baseDone })
+  assertPageState(h, { raw: baseDone, expectIds: ['h1', 'h2', 'u-n', 'f-n'], waits: [], draft: '' })
+  for (const [init, edit, expected, id] of [
+    ['旧稿', () => typeText(h.page, ''), '', 'e1'],
+    ['二', () => typeText(h.page, '新草稿'), '新草稿', 'e2'],
+    ['三', () => { typeText(h.page, '三x'); typeText(h.page, '三') }, '三', 'e3'],
+    ['四', () => { h.chip.dataset.suggest = '建议'; h.chip.click() }, '建议', 'e4'],
   ]) {
-    acceptNext(id)
-    await sendDraft(page, initial)
-    assert.equal(page.composer.textarea.value, '')
-    for (const draft of edits) typeText(page, draft)
-    pushError(errorMsg, id)
-    assert.equal(page.composer.textarea.value, expected)
+    await sendResolve(h, init, body => acceptedRes(body, id))
+    edit()
+    h.pushSnap({ status: { phase: 'ready', error: { message: '旧错', messageId: id } }, messages: baseDone })
+    assert.equal(h.page.composer.textarea.value, expected)
   }
-
-  // 6-7. Foreign messageId or different epoch error must NOT restore cleared handwritten draft.
-  acceptNext('m-5')
-  await sendDraft(page, '消息五')
-  assert.equal(page.composer.textarea.value, '')
-  pushError('语音出错', 'voice-99')
-  assert.equal(page.composer.textarea.value, '')
-  pushError('新会话错误', 'm-5', 'ep2')
-  assert.equal(page.composer.textarea.value, '')
-  pushError('再次旧错', 'm-5', 'ep2')
-  assert.equal(page.composer.textarea.value, '')
-  page.dispose()
+  await sendResolve(h, '五', body => acceptedRes(body, 'm5'))
+  for (const [epoch, messageId] of [['ep1', 'voice-99'], ['ep2', 'm5'], ['ep2', 'm5']]) {
+    h.pushSnap({ epoch, status: { phase: 'ready', error: { message: '隔离错', messageId } }, messages: baseDone })
+    assert.equal(h.page.composer.textarea.value, '')
+  }
+  const reqA = await sendResolve(h, '早安', body => acceptedRes(body, 'u-a'))
+  const uA = { id: 'u-a', role: 'user', text: '早安', clientMessageId: reqA.body.clientMessageId, sendState: 'queued' }
+  const report = { id: 'r1', role: 'fish', text: '汇报' }
+  h.pushSnap({ running: true, messages: [...baseDone, uA, { id: 'streaming', role: 'fish', text: '旁白', streaming: true }] })
+  assert.equal(waitingRows(h.messagesEl)[0].dataset.phase, 'accepted')
+  h.pushSnap({ running: false, messages: [...baseDone, uA, report] })
+  const reqB = await sendResolve(h, '早安')
+  assert.notEqual(reqB.body.clientMessageId, reqA.body.clientMessageId)
+  h.pushSnap({ running: false, messages: [...baseDone, { ...uA, sendState: 'running' }, report, { id: 'streaming', role: 'fish', text: '闲流', streaming: true }] })
+  assert.deepEqual(waitingRows(h.messagesEl).map(r => r.dataset.phase), ['running', 'sending'])
+  reqB.gate.resolve(acceptedRes(reqB.body, 'u-b'))
+  await tick()
+  const doneBoth = [...baseDone, stripState(uA), { id: 'f-a', role: 'fish', text: '回A', turnMessageId: 'u-a' }, report, { id: 'u-b', role: 'user', text: '早安', clientMessageId: reqB.body.clientMessageId }, { id: 'f-b', role: 'fish', text: '回B', turnMessageId: 'u-b' }]
+  h.pushSnap({ running: false, messages: doneBoth })
+  assertPageState(h, { raw: doneBoth, expectIds: ['h1', 'h2', 'u-n', 'f-n', 'u-a', 'f-a', 'r1', 'u-b', 'f-b'], waits: [], draft: '' })
+  const late = await sendResolve(h, '销毁前')
+  h.page.dispose()
+  late.gate.resolve(acceptedRes(late.body, 'late'))
+  await tick()
+  assert.equal(h.sse.current.closed, true)
+  assert.equal(h.page.composer.textarea.value, '销毁前')
 })

@@ -1,9 +1,10 @@
 import { syncLocale, t } from '../i18n.js'
 import { mountMessage } from '../conversation/markdown.jsx'
-import { createStandardMessageRow } from '../conversation/row.js'
+import { createStandardMessageRow, applyMessageAvatar } from '../conversation/row.js'
 import { resolveConversationSpeakers } from '../conversation/algorithms/avatar-layout.js'
-import { createScrollController, reconcileRows, syncContainerAvatarLayout, trackTimelineSelection } from '../conversation/timeline.js'
+import { createScrollController, defaultShouldUpdateRow, reconcileRows, syncContainerAvatarLayout, trackTimelineSelection } from '../conversation/timeline.js'
 import { bindComposerInteractions, createComposerElement, observeTextareaWidth, shouldClearDraftAfterSend } from '../conversation/composer.js'
+import { acceptPendingTurn, buildCompanionDisplayMessages, createPendingTurn, reconcilePendingTurns } from './algorithms/pending-turn.ts'
 import { createCompanionChat } from './chat-bridge.js'
 import { createModelSelector } from './model-selector.js'
 
@@ -124,7 +125,78 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
   let disposed = false
   let jumpHighlightTimer = null
   let jumpCheckHandled = false
+  let pendingSeq = 0
+  let pendingTurns = []
   const entries = new Map()
+
+  const renderAssistantAvatar = () => {
+    const img = document.createElement('img')
+    img.src = avatarSrc
+    img.alt = ''
+    img.setAttribute('aria-hidden', 'true')
+    img.draggable = false
+    return img
+  }
+
+  const waitingPhaseLabel = phase => (
+    phase === 'running'
+      ? t('companion.presence.thinking')
+      : phase === 'accepted'
+        ? t('companion.chat.waitingReply')
+        : t('composer.sending')
+  )
+
+  function removePendingTurn(localId) {
+    const next = pendingTurns.filter(turn => turn.localId !== localId)
+    if (next.length === pendingTurns.length) return false
+    pendingTurns = next
+    return true
+  }
+
+  function syncUserRowPending(row, item) {
+    const isPending = Boolean(item.pending)
+    row.classList?.toggle('is-pending', isPending)
+    if (row.dataset) {
+      row.dataset.messageId = item.id
+      if (isPending) row.dataset.pending = 'true'
+      else delete row.dataset.pending
+    }
+    if (isPending) row.setAttribute?.('aria-busy', 'true')
+    else row.removeAttribute?.('aria-busy')
+  }
+
+  function createWaitingRow(speaker) {
+    const row = document.createElement('div')
+    row.className = 'message cf-companion-waiting'
+    row.setAttribute('role', 'status')
+    const avatarSlot = document.createElement('span')
+    const main = document.createElement('div')
+    main.className = 'msg-main'
+    const line = document.createElement('div')
+    line.className = 'cf-companion-waiting-line'
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('class', 'cf-companion-waiting-icon')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    const path = document.createElementNS(svg.namespaceURI, 'path')
+    path.setAttribute('d', 'M21 12a9 9 0 1 1-9-9')
+    svg.append(path)
+    const label = document.createElement('span')
+    label.className = 'cf-companion-waiting-text'
+    line.append(svg, label)
+    main.append(line)
+    row.append(avatarSlot, main)
+    applyMessageAvatar(row, avatarSlot, speaker, { renderAssistantAvatar })
+    return {
+      row,
+      hasAvatar: true,
+      updateAvatar: next => applyMessageAvatar(row, avatarSlot, next, { renderAssistantAvatar }),
+      update(next) {
+        row.dataset.phase = next.status || 'sending'
+        label.textContent = next.text
+      },
+    }
+  }
 
   const currentSessionKey = () => `${chat.getSessionId()}\0${String(chat.getEpoch())}`
 
@@ -394,7 +466,11 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
     if (modelSelector && !modelSelector.isExecutorAvailable()) {
       return Promise.reject(Object.assign(new Error(t('models.choose')), { code: 'MODEL_UNAVAILABLE', outcome: 'not_applied' }))
     }
-    return baseSend(text, { executor, selection: modelSelector?.getSelection() })
+    return baseSend(text, {
+      executor,
+      selection: modelSelector?.getSelection(),
+      ...(options?.clientMessageId && { clientMessageId: options.clientMessageId }),
+    })
   }
 
   let voiceController = null
@@ -462,28 +538,57 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
       composer.setNotice(t('companion.model.codexUnavailable'), true)
       return
     }
+    if (modelSelector && !modelSelector.isExecutorAvailable()) {
+      composer.setNotice(t('models.choose'), true)
+      return
+    }
     const sendSessionId = chat.getSessionId()
     const sendEpoch = String(chat.getEpoch())
     const sendKey = currentSessionKey()
     const startRevision = inputRevision
+    const seq = ++pendingSeq
+    const clientMessageId = crypto.randomUUID()
+    const pending = createPendingTurn({
+      localId: `pending-${seq}`,
+      waitId: `pending-wait-${seq}`,
+      clientMessageId,
+      sessionId: sendSessionId,
+      epoch: sendEpoch,
+      text,
+    })
+    pendingTurns.push(pending)
+    scroll.state.bottom = true
+    scroll.state.anchor = null
     composer.setNotice('')
     sending = true
+    renderMessages()
     syncButtons()
     try {
-      const result = await chat.send(text, { executor })
+      const result = await chat.send(text, { executor, clientMessageId })
       const resSessionId = typeof result?.sessionId === 'string' && result.sessionId ? result.sessionId : sendSessionId
       const resEpoch = result?.epoch !== undefined && result?.epoch !== null && result.epoch !== '' ? String(result.epoch) : sendEpoch
       const messageId = typeof result?.messageId === 'string' && result.messageId ? result.messageId : ''
+      if (disposed || currentSessionKey() !== sendKey) return
+      if (resSessionId !== sendSessionId || resEpoch !== sendEpoch || !result?.ok || result.accepted === false) {
+        if (removePendingTurn(pending.localId)) renderMessages()
+        if (!result?.ok || result.accepted === false) {
+          composer.setNotice(result?.message || t('companion.chat.sendFailed'), true)
+        }
+        return
+      }
+      const errorKey = messageId ? `${resSessionId}\0${resEpoch}\0${messageId}` : ''
+      const alreadyFailed = Boolean(errorKey && recentErrors.has(errorKey))
+      const stillPending = pendingTurns.includes(pending)
+      if (alreadyFailed) {
+        if (stillPending) removePendingTurn(pending.localId)
+      } else if (stillPending) {
+        acceptPendingTurn(pending, { messageId })
+      }
       if (
-        !disposed &&
-        currentSessionKey() === sendKey &&
-        resSessionId === sendSessionId &&
-        resEpoch === sendEpoch &&
         inputRevision === startRevision &&
         shouldClearDraftAfterSend(composer.textarea.value, submitted)
       ) {
-        const errorKey = messageId ? `${resSessionId}\0${resEpoch}\0${messageId}` : ''
-        if (errorKey && recentErrors.has(errorKey)) {
+        if (alreadyFailed) {
           const message = recentErrors.get(errorKey)
           recentErrors.delete(errorKey)
           lastClearedSend = null
@@ -496,8 +601,10 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
             : null
         }
       }
+      if (stillPending) renderMessages()
     } catch (error) {
       if (!disposed && currentSessionKey() === sendKey) {
+        if (removePendingTurn(pending.localId)) renderMessages()
         composer.setNotice(error?.message || t('companion.chat.sendFailed'), true)
       }
     } finally {
@@ -588,6 +695,8 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
 
   function renderMessages() {
     const raw = chat.getMessages()
+    const running = chat.isRunning()
+    const status = chat.getStatus()
     const mapped = mapVisibleMessages(raw)
     const nextSessionKey = currentSessionKey()
     if (lastSessionKey && nextSessionKey !== lastSessionKey) {
@@ -595,10 +704,30 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
       entries.clear()
       messagesEl.replaceChildren()
       sending = false
+      pendingTurns = []
       clearPendingDraftRecovery()
       scroll.bind({ bottom: true, scrollTop: 0, anchor: null })
     }
     lastSessionKey = nextSessionKey
+
+    const reconciled = reconcilePendingTurns(pendingTurns, {
+      sessionId: chat.getSessionId(),
+      epoch: chat.getEpoch(),
+      running,
+      status,
+      messages: raw,
+    })
+    pendingTurns = reconciled.turns
+    const display = buildCompanionDisplayMessages(mapped, pendingTurns, waitingPhaseLabel)
+
+    // Promote local optimistic user rows to their confirmed host IDs in place.
+    for (const { localId, messageId } of reconciled.promotedPairs) {
+      if (localId && messageId && entries.has(localId) && !entries.has(messageId)) {
+        const existing = entries.get(localId)
+        entries.delete(localId)
+        entries.set(messageId, existing)
+      }
+    }
 
     // Promote an existing trailing streaming row to its final message ID in place.
     const trailing = mapped.at(-1)
@@ -606,38 +735,49 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
       if (!mapped.some(item => item.id === 'streaming')) {
         const existing = entries.get('streaming')
         entries.delete('streaming')
+        existing.row.dataset.messageId = trailing.id
         entries.set(trailing.id, existing)
       }
     }
 
-    scroll.capture(mapped)
-    const speakers = resolveConversationSpeakers(mapped, { assistantCharacter: 'fish' })
-    reconcileRows(messagesEl, entries, mapped, {
+    scroll.capture(display)
+    const speakers = resolveConversationSpeakers(display, { assistantCharacter: 'fish' })
+    for (let i = 0; pendingTurns.length && i < display.length; i++) {
+      if (display[i].role === 'waiting') {
+        speakers[i] = { kind: 'main', character: 'fish', persona: null, continued: false, showAvatar: true }
+      }
+    }
+    reconcileRows(messagesEl, entries, display, {
       speakers,
-      live: chat.isRunning(),
+      live: running,
+      shouldUpdate: (entry, item, info) => defaultShouldUpdateRow(entry, item, info) ||
+        Boolean(item.pending) !== Boolean(info.last?.pending),
       createRow: (item, speaker) => {
+        if (item.role === 'waiting') return createWaitingRow(speaker)
         const entry = createStandardMessageRow(item, {
           speaker,
           mount: mountMessage,
-          renderAssistantAvatar: () => {
-            const img = document.createElement('img')
-            img.src = avatarSrc
-            img.alt = ''
-            img.setAttribute('aria-hidden', 'true')
-            img.draggable = false
-            return img
-          },
+          renderAssistantAvatar,
           getUserLabel: () => t('timeline.me'),
           getAssistantLabel: () => petName,
           getSystemLabel: () => t('conversation.systemNotice'),
         })
-        if (entry?.row?.dataset) entry.row.dataset.messageId = item.id
+        if (item.role === 'user') {
+          syncUserRowPending(entry.row, item)
+          const baseUpdate = entry.update
+          entry.update = (next, streaming, context) => {
+            syncUserRowPending(entry.row, next)
+            baseUpdate(next, streaming, context)
+          }
+        } else if (entry?.row?.dataset) {
+          entry.row.dataset.messageId = item.id
+        }
         return entry
       },
     })
 
-    if (emptyEl) emptyEl.hidden = mapped.length > 0
-    if (messagesEl) messagesEl.hidden = mapped.length === 0
+    if (emptyEl) emptyEl.hidden = display.length > 0
+    if (messagesEl) messagesEl.hidden = display.length === 0
     syncContainerAvatarLayout(feed, messagesEl, { edgePadding: 8 })
     scroll.restore(entries)
     applyPendingJumpTarget(raw)
@@ -749,6 +889,7 @@ export function mountCompanionPage(config = globalThis.__CHONKYFISH_COMPANION__ 
       voiceController = null
     }
     chat.dispose()
+    pendingTurns = []
     for (const entry of entries.values()) entry.dispose?.()
     entries.clear()
     if (confirmResolve) confirmResolve(false)

@@ -64,9 +64,44 @@ function fixture(t) {
     return result.data
   }
   return {send,request,threadId,projectId,directory,generated,turns,generator,runner,
+    forge: focus => ws.handle({ requestId: randomUUID(), type: 'spells', input: { action: 'forge', threadId, focus } }),
     thread:()=>request('snapshot').state.threads.find(t=>t.id===threadId),
     restart:async()=>{ await ws.close(); open() }}
 }
+
+test('空参铸咒只生成候选，习得后重启并在另一项目调用，气泡与执行正文分离', async t => {
+  const f = fixture(t)
+  const task = '模拟两个请求反序返回，确认旧结果不会覆盖新状态。'
+  await f.send(task)
+  const spell = { cmd: 'nostale', hint: '过期响应一律拒签', category: 'guard',
+    body: '发起两次请求，让第一次最后返回，检查页面只保留第二次的结果。' }
+  const calls = []
+  f.runner.generateText = async options => { calls.push(options); return JSON.stringify(spell) }
+  const candidate = await f.forge('')
+  assert.ok(candidate.ok, candidate.error)
+  assert.deepEqual(candidate.data.candidate, spell)
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].prompt.includes(task))
+  assert.equal(calls[0].model, 'one')
+  assert.equal(f.turns.length, 1)
+  assert.deepEqual(f.request('snapshot').state.spells, [])
+  f.request('spells', { input: { action: 'save', spell: candidate.data.candidate } })
+  await f.restart()
+  const path = join(f.directory, '..', 'another')
+  mkdirSync(path)
+  const { projectId, state } = f.request('openProject', { path })
+  assert.deepEqual(state.spells, [{ cmd: spell.cmd, hint: spell.hint }])
+  const { threadId } = f.request('createThread', { projectId, provider: 'codex' })
+  const draft = '/nostale 检查切换会话'
+  f.request('saveDraft', { threadId, draft, model: 'one', effort: '' })
+  f.request('startTurn', { threadId, draft, inputId: randomUUID() })
+  await setImmediate()
+  await setImmediate()
+  assert.equal(f.turns[1].text, spell.body + '\n\n附文：检查切换会话')
+  const other = f.request('snapshot').state.threads.find(row => row.id === threadId)
+  assert.equal(other.messages.find(row => row.role === 'user').text, draft)
+  assert.equal(f.request('spells', { input: { action: 'list' } }).data.spells[0].uses, 1)
+})
 
 test('title runs once, compaction remains one item, window follows the thread and model, not quota or lifetime tokens',async t=>{
   const f = fixture(t)

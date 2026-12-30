@@ -168,6 +168,61 @@ static BOOL ValidStorageInput(NSDictionary *input) {
     return NO;
 }
 
+static BOOL ValidUtf8NoNul(id value) {
+    return [value isKindOfClass:NSString.class] &&
+        [(NSString *)value rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)]].location == NSNotFound &&
+        [(NSString *)value canBeConvertedToEncoding:NSUTF8StringEncoding];
+}
+
+static NSUInteger SpellCodePoints(NSString *value) {
+    NSUInteger count = 0;
+    for (NSUInteger i = 0; i < value.length; ) {
+        unichar c = [value characterAtIndex:i];
+        if (CFStringIsSurrogateHighCharacter(c) && i + 1 < value.length &&
+            CFStringIsSurrogateLowCharacter([value characterAtIndex:i + 1])) i += 2;
+        else i += 1;
+        count++;
+    }
+    return count;
+}
+
+static BOOL ValidSpellRevision(id value) {
+    if (![value isKindOfClass:NSNumber.class] || ValidWorkFlag(value) ||
+        CFGetTypeID((__bridge CFTypeRef)value) != CFNumberGetTypeID() ||
+        CFNumberIsFloatType((__bridge CFNumberRef)value)) return NO;
+    long long rev = [value longLongValue];
+    return rev >= 0 && rev <= 9007199254740991LL;
+}
+
+static BOOL ValidSpellsInput(NSDictionary *input) {
+    NSString *action = input[@"action"];
+    if (![action isKindOfClass:NSString.class]) return NO;
+    if ([action isEqual:@"list"]) return input.count == 1;
+    if ([action isEqual:@"forget"] || [action isEqual:@"restore"]) {
+        return input.count == 3 && ValidIdentifier(input[@"id"]) && ValidSpellRevision(input[@"revision"]);
+    }
+    if ([action isEqual:@"forge"]) {
+        if (input.count != 3 && input.count != 4) return NO;
+        if (!ValidWorkUUID(input[@"threadId"]) || !ValidUtf8NoNul(input[@"focus"]) ||
+            SpellCodePoints(input[@"focus"]) > CHONKYFISH_WORK_SPELL_MAX_FOCUS_CHARS) return NO;
+        if (input.count == 4) {
+            id previous = input[@"previous"];
+            if (!ValidUtf8NoNul(previous) || SpellCodePoints(previous) > CHONKYFISH_WORK_SPELL_MAX_CHARS) return NO;
+        }
+        return YES;
+    }
+    if (![action isEqual:@"save"] || (input.count != 2 && input.count != 4)) return NO;
+    if (input.count == 4 && (!ValidIdentifier(input[@"id"]) || !ValidSpellRevision(input[@"revision"]))) return NO;
+    NSDictionary *spell = input[@"spell"];
+    if (![spell isKindOfClass:NSDictionary.class] || spell.count != 4) return NO;
+    NSString *cmd = spell[@"cmd"], *hint = spell[@"hint"], *body = spell[@"body"], *category = spell[@"category"];
+    if (!ValidUtf8NoNul(cmd) || cmd.length > 2 * CHONKYFISH_WORK_SPELL_MAX_NAME_CHARS || [cmd containsString:@"/"]) return NO;
+    if (!ValidUtf8NoNul(hint) || SpellCodePoints(hint) > 2 * CHONKYFISH_WORK_SPELL_MAX_HINT_CHARS) return NO;
+    if (!ValidUtf8NoNul(body) || SpellCodePoints(body) > 2 * CHONKYFISH_WORK_SPELL_MAX_CHARS + 64) return NO;
+    return [category isKindOfClass:NSString.class] &&
+        [@[@"debug", @"refactor", @"guard", @"ship", @"spark"] containsObject:category];
+}
+
 static BOOL ValidWorkMessage(NSDictionary *body) {
     NSString *type = body[@"type"];
     if (([type isEqual:@"openCompanion"] || [type isEqual:@"openScheduledTasks"]) && body.count == 1) return YES;
@@ -179,6 +234,8 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
         ValidAgentRolesInput(body[@"input"]);
     if ([type isEqual:@"storage"]) return body.count == 3 && [body[@"input"] isKindOfClass:NSDictionary.class] &&
         ValidStorageInput(body[@"input"]);
+    if ([type isEqual:@"spells"]) return body.count == 3 && [body[@"input"] isKindOfClass:NSDictionary.class] &&
+        ValidSpellsInput(body[@"input"]);
     if (body.count == 2) return [@[@"snapshot", @"callMonitor", @"loadModels", @"refreshModels", @"chooseProject", @"openScratch", @"openCompanion", @"openScheduledTasks", @"listWorktrees"] containsObject:type];
     if ([type isEqual:@"pinProject"]) return body.count == 4 && ValidWorkUUID(body[@"projectId"]) && ValidWorkFlag(body[@"pinned"]);
     if ([type isEqual:@"cleanWorktrees"]) {
@@ -1483,11 +1540,13 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     BOOL starting = [type isEqual:@"startTurn"] || [type isEqual:@"retryTurn"];
     BOOL delivery = starting || [@[@"followUp", @"cancel", @"stopBackground"] containsObject:type];
     BOOL readAgentRoles = [type isEqual:@"agentRoles"] && [input[@"action"] isEqual:@"read"];
-    BOOL settingsAction = [@[@"setFollowUpMode", @"setLocale", @"setNotice", @"setSettledRetentionDays",
+    BOOL readSpells = [type isEqual:@"spells"] && [input[@"action"] isEqual:@"list"];
+    BOOL spellSettings = [type isEqual:@"spells"] && ![input[@"action"] isEqual:@"forge"];
+    BOOL settingsAction = spellSettings || [@[@"setFollowUpMode", @"setLocale", @"setNotice", @"setSettledRetentionDays",
         @"providerSettings", @"agentRoles", @"memories", @"storage", @"listWorktrees", @"cleanWorktrees",
         @"callMonitor", @"snapshot"] containsObject:type];
     BOOL activeSurface = self.isForeground || (self.isOverlayVisible && settingsAction);
-    BOOL passive = readProviders || readStorage || readDetails || scan || [type isEqual:@"callMonitor"] || memoryStatus || readAgentRoles || [type isEqual:@"snapshot"] || [type isEqual:@"loadRefs"] || [type isEqual:@"loadModels"] || [type isEqual:@"refreshModels"] || [type isEqual:@"saveSessionDraft"] ||
+    BOOL passive = readProviders || readStorage || readDetails || scan || [type isEqual:@"callMonitor"] || memoryStatus || readAgentRoles || readSpells || [type isEqual:@"snapshot"] || [type isEqual:@"loadRefs"] || [type isEqual:@"loadModels"] || [type isEqual:@"refreshModels"] || [type isEqual:@"saveSessionDraft"] ||
         [type isEqual:@"saveDraft"] || [type isEqual:@"history"] || [type isEqual:@"stepOutput"] || [type isEqual:@"agentThread"];
     // While the settings overlay floats over Companion, only settings actions and in-flight
     // draft flushes are allowed; turn delivery and unrelated workspace mutations are blocked.

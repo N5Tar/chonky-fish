@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { rmSync } from 'node:fs'
+import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { DESKTOP } from '../../../core/contracts/spec.js'
@@ -367,6 +367,101 @@ test('异步模型失败不自动回退另一执行器，snapshot.status.error.m
     await http.close()
     await runtime.close()
     await model.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('chatSend clientMessageId 仅作内存关联：queued/running/结束或停止准确同步，不落盘，非法值忽略', async () => {
+  const dir = makeTempDir('cf-client-msg-')
+  const sessionFile = join(dir, 's.json')
+  let releaseTurn = null
+  let step = 0
+  const runtime = createFishRuntime({
+    sessionFile,
+    sendTurn: async (text, { signal }) => {
+      step += 1
+      await new Promise((resolve, reject) => {
+        const timer = { done: false }
+        const onAbort = () => { if (!timer.done) { timer.done = true; reject(Object.assign(new Error('aborted'), { name: 'AbortError' })) } }
+        signal.addEventListener('abort', onAbort, { once: true })
+        releaseTurn = () => { if (!timer.done) { timer.done = true; signal.removeEventListener('abort', onAbort); resolve() } }
+        if (text === '旁白' && step === 1) return
+      })
+      return { text: `回复:${text}` }
+    },
+  })
+  const http = await startHttpHost(runtime)
+  try {
+    const snap0 = await http.getJson(DESKTOP.routes.chat)
+    const send = (text, clientMessageId) => http.post(DESKTOP.routes.chatSend, {
+      text, sessionId: snap0.sessionId, epoch: String(snap0.epoch), executor: 'pi',
+      ...(clientMessageId !== undefined ? { clientMessageId } : {}),
+    })
+
+    // 1. Start hidden deliver() first so the user send stays queued without mislabeling deliver() as running.
+    const deliverPromise = runtime.deliver(snap0.sessionId, '旁白', { source: { kind: 'schedule' }, wait: true })
+    await waitFor(() => runtime.isRunning() && Boolean(releaseTurn))
+    const rawUuid = '12345678-1234-4234-8234-1234567890AB'
+    const normalizedUuid = rawUuid.toLowerCase()
+    const accepted1 = await (await send('你好', rawUuid)).json()
+    assert.equal(accepted1.ok, true)
+    assert.notEqual(accepted1.messageId, normalizedUuid, 'server id stays authoritative')
+
+    const snapQueued = await http.getJson(DESKTOP.routes.chat)
+    const queuedRow = snapQueued.messages.find(m => m.id === accepted1.messageId)
+    assert.equal(queuedRow?.clientMessageId, normalizedUuid)
+    assert.equal(queuedRow?.sendState, 'queued')
+
+    // Finish deliver() -> queued user turn pumps to running.
+    const finishDeliver = releaseTurn
+    releaseTurn = null
+    finishDeliver()
+    await deliverPromise
+    await waitFor(() => runtime.isRunning() && Boolean(releaseTurn))
+    const snapRunning = await http.getJson(DESKTOP.routes.chat)
+    const runningRow = snapRunning.messages.find(m => m.id === accepted1.messageId)
+    assert.equal(runningRow?.clientMessageId, normalizedUuid)
+    assert.equal(runningRow?.sendState, 'running')
+
+    // Finish turn 1 -> sendState cleared, clientMessageId retained on visible row, turnMessageId matches server id.
+    const finishTurn1 = releaseTurn
+    releaseTurn = null
+    finishTurn1()
+    await waitFor(() => !runtime.isRunning())
+    const snapDone = await http.getJson(DESKTOP.routes.chat)
+    const doneRow = snapDone.messages.find(m => m.id === accepted1.messageId)
+    assert.equal(doneRow?.clientMessageId, normalizedUuid)
+    assert.equal(doneRow?.sendState, undefined)
+    assert.equal(snapDone.messages.find(m => m.text === '回复:你好')?.turnMessageId, accepted1.messageId)
+
+    // 2. Stopped turn also clears sendState while keeping clientMessageId correlation.
+    const uuid2 = 'abcdefab-1234-4567-89ab-abcdefabcdef'
+    const accepted2 = await (await send('打断我', uuid2)).json()
+    await waitFor(() => runtime.isRunning() && Boolean(releaseTurn))
+    assert.equal(runtime.getMessages().find(m => m.id === accepted2.messageId)?.sendState, 'running')
+    await http.post(DESKTOP.routes.chatStop, { sessionId: snap0.sessionId, epoch: String(snap0.epoch) })
+    await waitFor(() => !runtime.isRunning())
+    const stoppedRow = (await http.getJson(DESKTOP.routes.chat)).messages.find(m => m.id === accepted2.messageId)
+    assert.equal(stoppedRow?.clientMessageId, uuid2)
+    assert.equal(stoppedRow?.sendState, undefined)
+
+    // 3. Invalid clientMessageId is ignored cleanly; neither field is written to disk.
+    releaseTurn = null
+    const accepted3 = await (await send('非法标识', 'not-a-uuid')).json()
+    await waitFor(() => Boolean(releaseTurn))
+    const invalidRow = (await http.getJson(DESKTOP.routes.chat)).messages.find(m => m.id === accepted3.messageId)
+    assert.equal(invalidRow?.clientMessageId, undefined)
+    assert.equal(invalidRow?.sendState, 'running')
+    releaseTurn()
+    await waitFor(() => !runtime.isRunning())
+
+    const persisted = readFileSync(sessionFile, 'utf8')
+    assert.equal(persisted.includes(normalizedUuid), false, 'clientMessageId must not be persisted')
+    assert.equal(persisted.includes(uuid2), false)
+    assert.equal(persisted.includes('"sendState"'), false, 'sendState must not be persisted')
+  } finally {
+    await http.close()
+    await runtime.close()
     rmSync(dir, { recursive: true, force: true })
   }
 })

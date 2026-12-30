@@ -5,8 +5,11 @@ import { isDeepStrictEqual } from 'node:util'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { workAttachments, workCua, workDetails, workVisual, workAutomation, workIssues, workMcp, workMemories } from './manifest.js'
 import { launchCli, verifiedIdentity } from './cli.js'
+import { codexThreadConfig } from './codex-environment.js'
+import { childDisconnected, codexScope, createCodexPool } from './codex-pool.js'
 import { isNativeCommand } from './algorithms/composer.js'
 import { runTurn } from './protocol/index.js'
+import { createCodexMultiplexer } from './protocol/codex-multiplexer.js'
 import { SessionTransport } from './protocol/rpc.js'
 import { createAgentBridge } from './agent-bridge.js'
 import { workbenchInstructions } from './workbench-instructions.js'
@@ -14,13 +17,39 @@ import { panelInstructions } from './details/panel-tool.js'
 import { memoryBridge, memoryInstructions } from './memories/tool.js'
 import { shellInstructions } from './tool-socket.js'
 
+function isPlainRecord(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  return proto === Object.prototype || proto === null
+}
+
 // A CLI inherits the project's cwd and the thread's tool environment at spawn.
-// Keep at most one idle process per conversation, never lend it to a different
-// thread or checkout. Active turns are owned and cancelled by the timeline.
+// Keep at most one idle thread handle per conversation. Shared Codex processes
+// stay resident per compatible scope; exclusive paths remain per-thread.
 export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile, cuaFile, options = {}) {
   const executorOptions = options
+  const sharedCodex = executorOptions.sharedCodex ?? (launch === launchCli)
+  const maxIdle = executorOptions.maxIdleProcesses ?? DESKTOP.work.maxIdleProcesses
+  const maxEmpty = executorOptions.maxEmptyProcesses ?? DESKTOP.work.maxIdleProcesses
   const idle = new Map(), stopping = new Set()
-  let closed = false
+  let closed = false, pool
+
+  function ensurePool() {
+    return pool ??= createCodexPool({
+      launch,
+      createMultiplexer: createCodexMultiplexer,
+      maxIdleProcesses: maxIdle,
+      maxEmptyProcesses: maxEmpty,
+    })
+  }
+
+  function releaseForProcess(proc, reason) {
+    for (const [id, state] of [...idle]) {
+      if (state.process !== proc) continue
+      if (reason === 'stale' && state.transport.background.size) continue
+      release(id)
+    }
+  }
 
   function take(threadId) {
     const entry = idle.get(threadId)
@@ -51,14 +80,30 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     return stop
   }
 
-  function disconnected({ cli: { child }, transport }) {
-    return transport.disconnected || !child.stdin.writable || child.stdout.readableEnded ||
-      child.exitCode != null || child.signalCode != null
+  function disconnected(entry) {
+    return Boolean(entry.process?.dead || entry.process?.draining) ||
+      entry.transport.disconnected || childDisconnected(entry.cli.child) ||
+      (entry.process ? childDisconnected(entry.process.cli.child) : false)
+  }
+
+  function evictIdle(reserve = 0) {
+    if (closed) return
+    const limit = Math.max(0, maxIdle - reserve)
+    let evictable = 0
+    for (const state of idle.values()) if (!state.transport.background.size) evictable++
+    if (evictable <= limit) return
+    for (const [id, state] of [...idle]) {
+      if (evictable <= limit) break
+      if (state.transport.background.size) continue
+      evictable--
+      release(id)
+    }
   }
 
   function park(threadId, entry) {
-    const evictable = [...idle].filter(([, state]) => !state.transport.background.size)
-    if (evictable.length >= DESKTOP.work.maxIdleProcesses) release(evictable[0][0])
+    if (idle.has(threadId)) release(threadId)
+    entry.lease?.setState('parked', entry.transport.background.size > 0)
+    evictIdle(entry.transport.background.size ? 0 : 1)
     const retire = () => { if (idle.get(threadId) === entry) release(threadId) }
     idle.set(threadId, entry)
     entry.retire = retire
@@ -70,6 +115,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     entry.expire()
     entry.cli.child.stdin.once('error', retire)
     entry.transport.park(retire)
+    pool?.trim()
   }
 
   async function run(options) {
@@ -77,7 +123,11 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     const setupUntil = performance.now() + DESKTOP.work.cliStartTimeoutMs
     options = { ...options, setupUntil }
     for (let attempt = 0; ; attempt++) {
-      const result = await runOnce(options)
+      let result = await runOnce(options)
+      if (result.forceExclusive) {
+        options = { ...options, forceExclusive: true }
+        result = await runOnce(options)
+      }
       if (!result.retrySetup || options.wake || attempt === delays.length ||
           performance.now() + delays[attempt] >= setupUntil) return result
       if (result.resumeSetup) options = { ...options, sessionId: result.resumeSetup, changeModel: true }
@@ -92,12 +142,14 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
   }
 
   async function runOnce(options) {
-    const { readIssue, ...turn } = options
+    const { readIssue, forceExclusive, ...turn } = options
     const { provider, project, threadId, signal, onProcess, sessionId, changeModel } = options
     if (closed || signal.aborted) return { status: 'cancelled' }
     const cwd = project.path
-    const identity = [provider, verifiedIdentity(provider, options.runtime?.binaryPath), options.instanceId, options.runtime?.generation, cwd, project.device, project.inode]
+    const instanceId = options.instanceId ?? provider
+    const binaryIdentity = verifiedIdentity(provider, options.runtime?.binaryPath)
     let entry = take(threadId)
+    entry?.lease?.setState('active')
     let visual, browser, wait, issue, panelTool, memoryTool, agent, reusable = false
     try {
       let mcpServers = [], runtime = options.runtime
@@ -121,14 +173,20 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       if (options.subagent) runtime = { ...runtime, subagent:true }
       const agyPermission = options.agyPermission ?? 'full'
       if (provider === 'agy' && agyPermission === 'ask') runtime = { ...runtime, agyPermission }
-      identity.push(agyPermission)
-      identity.push(mcpServers)
+      const candidateScope = sharedCodex && provider === 'codex' && !options.subagent
+        ? codexScope({ instanceId, provider, cwd, project, binaryIdentity, agyPermission, mcpServers, runtime })
+        : null
+      const baseIdentity = [provider, binaryIdentity, options.instanceId, options.runtime?.generation, cwd, project.device, project.inode,
+        agyPermission, mcpServers, Boolean(options.subagent), candidateScope?.key ?? null]
+      const identityMatches = entry && isDeepStrictEqual(baseIdentity, entry.baseIdentity) &&
+        (entry.shared ? !forceExclusive : (entry.exclusiveFallback || !candidateScope))
       if (entry && (!sessionId || entry.transport.session.sessionId !== sessionId ||
-          changeModel ||
-          !isDeepStrictEqual(identity, entry.identity) || disconnected(entry))) {
+          changeModel || !identityMatches || disconnected(entry))) {
         await closeEntry(entry)
         entry = null
       }
+      const scope = forceExclusive ? null : candidateScope
+      let useShared = Boolean(scope) && !entry?.exclusiveFallback
       const previous = entry?.environment
       if (!options.subagent && enabled(workVisual)) {
         const { createVisualSession } = await import('./visuals.js')
@@ -197,16 +255,58 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         memoryTool = await memoryBridge(memoryPath)
         Object.assign(environment, memoryTool?.environment)
       } else if (keepMemory) memoryTool = entry.memory
+      let threadConfig = null
+      if (useShared) {
+        const fullEnvironment = { ...entry?.agent?.environment, ...entry?.memory?.environment, ...environment }
+        const candidate = codexThreadConfig(fullEnvironment, runtime)
+        if (candidate === null || !isPlainRecord(candidate)) {
+          useShared = false
+          if (entry?.shared) {
+            if (entry.lease?.isSolo()) entry.lease.invalidate()
+            if (wait === entry.wait) entry.wait = null
+            await closeEntry(entry)
+            entry = null
+            return { forceExclusive: true }
+          }
+        } else {
+          threadConfig = candidate
+        }
+      }
       const reused = Boolean(entry)
       if (!entry) {
-        const cli = launch(provider, cwd, signal, environment, runtime)
-        entry = { memoryFingerprint: null, agent, cli, identity, instanceId: options.instanceId ?? provider, environment, wait, issue, panel:panelTool, memory:memoryTool,
-          transport: new SessionTransport(cli.child, provider) }
+        if (useShared) {
+          const lease = ensurePool().acquire({
+            ...scope,
+            provider,
+            cwd,
+            runtime,
+            onDisconnect: releaseForProcess,
+          })
+          entry = {
+            memoryFingerprint: null, agent, cli: lease.cli, lease, process: lease.process, shared: true,
+            baseIdentity, instanceId, environment, wait, issue, panel:panelTool, memory:memoryTool,
+            transport: new SessionTransport(lease.cli.child, provider),
+          }
+        } else {
+          const cli = launch(provider, cwd, signal, environment, runtime)
+          entry = {
+            memoryFingerprint: null, agent, cli, exclusiveFallback: Boolean(candidateScope),
+            baseIdentity, instanceId, environment, wait, issue, panel:panelTool, memory:memoryTool,
+            transport: new SessionTransport(cli.child, provider),
+          }
+        }
       }
       const { cli, transport } = entry
-      if (!cli.child.pid) return { status: 'failed', error: '无法启动本机执行器。' }
-      onProcess(cli.child.pid)
-      channel('chonkyfish.work.cli').publish({ provider, pid: cli.child.pid, action: reused ? 'reuse' : 'launch' })
+      const pid = cli.child.pid || entry.process?.cli.child.pid
+      if (!pid) return { status: 'failed', error: '无法启动本机执行器。' }
+      const processReused = reused || Boolean(entry.lease?.reused)
+      onProcess(pid)
+      channel('chonkyfish.work.cli').publish({
+        provider,
+        pid,
+        action: processReused ? 'reuse' : 'launch',
+        ...(entry.shared && { shared: true, threadReused: reused }),
+      })
       const emit = visual?.onEvent ?? options.onEvent
       agent?.bind(options, options.background)
       const agentInstructions = agent?.instructions(provider, options.model || '')
@@ -242,6 +342,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         }
       }
       const result = await runTurn({ ...turn, mcpServers, child: cli.child, transport, cwd, issueTool: !!issue, waitInstructions: wait?.instructions,
+        ...(threadConfig && { codexThreadConfig: threadConfig }),
         attachments: !options.subagent && enabled(workAttachments), visualInstructions: visual?.instructions,
         ...(!options.subagent && { workbenchInstructions: workbenchInstructions({ cwd }) }),
         ...(agentInstructions && { agentInstructions }),
@@ -252,6 +353,9 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
           emit(event)
           if (event.type === 'session') wait?.bind(options, transport.background)
         } })
+      if ((result.retrySetup || result.forceExclusive) && entry.shared && (disconnected(entry) || entry.lease?.isSolo())) {
+        entry.lease?.invalidate()
+      }
       if (result.compacted) entry.memoryFingerprint = result.memoryFingerprint
       if (result.status === 'completed') {
         visual?.collect?.()
@@ -261,10 +365,29 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
           group.detach()
           transport.background.add(group)
           const prevDispose = group.dispose
+          let disposed = false
           group.dispose = () => {
+            if (disposed) return
+            disposed = true
             prevDispose?.()
             transport.background.delete(group)
+            const hasBg = transport.background.size > 0
+            if (idle.get(threadId) === entry) {
+              entry.lease?.setState('parked', hasBg)
+              if (!hasBg && entry.process?.draining) {
+                release(threadId)
+                return
+              }
+              if (!hasBg) {
+                idle.delete(threadId)
+                idle.set(threadId, entry)
+              }
+            } else {
+              entry.lease?.setBackground(hasBg)
+            }
             entry.expire?.()
+            evictIdle()
+            pool?.trim()
           }
         }
       } else if (options.monitorWake && result.status === 'failed' && result.protocolTurnEnded && !disconnected(entry)) {
@@ -287,20 +410,29 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       if (wait && entry?.wait !== wait) wait.close()
       browser?.close()
       visual?.close?.()
-      if (reusable && !closed && !signal.aborted) park(threadId, entry)
+      const canPark = reusable && !closed && !signal.aborted && !entry?.process?.dead &&
+        (!entry?.process?.draining || entry.transport.background.size > 0)
+      if (canPark) park(threadId, entry)
       else if (entry) await closeEntry(entry)
     }
   }
 
   function releaseInstance(instanceId) {
-    for (const [threadId, entry] of idle) {
+    for (const [threadId, entry] of [...idle]) {
       if (entry.instanceId === instanceId) release(threadId)
     }
+    if (!pool) return
+    const stop = pool.releaseInstance(instanceId)
+    stopping.add(stop)
+    const done = () => stopping.delete(stop)
+    stop.then(done, done)
+    return stop
   }
 
-  return { run, release, releaseInstance, async close() {
+  return { run, release, releaseInstance, codexStats: () => pool?.stats() ?? null, async close() {
     closed = true
-    for (const id of idle.keys()) release(id)
-    await Promise.allSettled(stopping)
+    for (const id of [...idle.keys()]) release(id)
+    const poolStop = pool?.close()
+    await Promise.allSettled([...stopping, poolStop])
   } }
 }

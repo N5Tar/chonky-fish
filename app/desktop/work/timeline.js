@@ -10,7 +10,9 @@ import { forkSource } from './forks.js'
 import { responseSource } from './response-source.js'
 import { defersHistory, finalReply, handoffBudget, handoffText, historyMessages } from './algorithms/handoff.js'
 import { stepContent } from './algorithms/step.js'
+import { encodeStepBody } from './algorithms/step-codec.js'
 import { followUps } from './follow-ups.js'
+import { spellDelivery } from './spell-delivery.js'
 import { backgroundGroup, backgroundQueue } from './background.js'
 import { recordAgents } from './agent-threads.js'
 import { deriveContinuationDisposition, normalizeTurnSource } from './algorithms/companion-report.js'
@@ -24,13 +26,29 @@ export const titleOf = draft => Array.from(draftSummary(draft).split(/\r?\n/, 1)
 export function timeline({ db, transaction, available, runner, resolveApi, translate, inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice, workspaces, issues, memories, onReportEvent = () => {}, clock, monitorLimits, onMonitorEvent }) {
   const live = new Map()
   const turnSource = turnId => db.prepare('SELECT source FROM turn WHERE id=?').get(turnId)?.source || 'unknown'
-  const follow = followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue, onQueueUnblocked: () => background.schedule() })
+  const spells = spellDelivery(db)
+  const follow = followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue, spells, onQueueUnblocked: () => background.schedule() })
   const message = db.prepare('INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,?,?,?,?)')
-  const saveStep = db.prepare(`INSERT INTO stepInfo(messageId,kind,summary,startedAt,exitCode,durationMs,viewedImagePath,appId)
-    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(messageId) DO UPDATE SET kind=excluded.kind,summary=excluded.summary,
-    exitCode=excluded.exitCode,durationMs=excluded.durationMs,viewedImagePath=excluded.viewedImagePath,appId=excluded.appId`)
+  const saveStep = db.prepare(`INSERT INTO stepInfo(messageId,kind,summary,startedAt,exitCode,durationMs,viewedImagePath,appId,detailZstd)
+    VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(messageId) DO UPDATE SET kind=excluded.kind,summary=excluded.summary,
+    exitCode=excluded.exitCode,durationMs=excluded.durationMs,viewedImagePath=excluded.viewedImagePath,appId=excluded.appId,detailZstd=excluded.detailZstd`)
+  const clearStepText = db.prepare("UPDATE message SET text='' WHERE id=?")
+  const setStepBlob = db.prepare('UPDATE stepInfo SET detailZstd=? WHERE messageId=?')
+  const runningSteps = db.prepare(`SELECT m.id,m.text,s.kind FROM message m JOIN stepInfo s ON s.messageId=m.id
+    WHERE m.turnId=? AND m.role='step' AND m.status='running' AND s.kind NOT IN ('compaction','agent')
+      AND s.detailZstd IS NULL AND length(m.text)>? AND m.id NOT IN (SELECT value FROM json_each(?))`)
+  function settleStepBodies(turnId, status, excludedIds = []) {
+    if (status === 'running') return
+    const excluded = excludedIds.length ? JSON.stringify(excludedIds) : '[]'
+    for (const row of runningSteps.all(turnId, limits.inlineStepChars, excluded)) {
+      const { detailZstd } = encodeStepBody(row.text, row.kind, status, limits)
+      if (!detailZstd) continue
+      clearStepText.run(row.id)
+      setStepBlob.run(detailZstd, row.id)
+    }
+  }
   const setStatus = db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?')
-  const background = backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus,
+  const background = backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, settleStepBodies,
     onReportEvent, turnSource, clock, monitorLimits, onMonitorEvent,
     onDiscard: turnId => memories?.discardTurn(turnId),
     onFinish(task) {
@@ -55,8 +73,8 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     issues.checkReference(id)
   }
 
-  function referencedIssue(draft) {
-    const { issue, invalidIssue } = decodeDraft(draft)
+  function referencedIssue(draft, decoded = decodeDraft(draft)) {
+    const { issue, invalidIssue } = decoded
     if (invalidIssue) reject('议题引用无效，请重新选择。')
     if (issue) checkIssue(issue.id)
     return issue?.id
@@ -68,14 +86,14 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     return budget
   }
 
-  function prepareFollowIssue(threadId, thread, draft) {
-    const id = referencedIssue(draft)
-    if (id) inputBudget(threadId, draft, id, occupancy.get(threadId, thread.provider, thread.model))
+  function prepareFollowIssue(threadId, thread, draft, spellBody = null, matched = null) {
+    const id = referencedIssue(draft, matched?.decoded)
+    if (id) inputBudget(threadId, spells.encodeForDelivery(draft, spellBody, matched), id, occupancy.get(threadId, thread.provider, thread.model))
   }
 
   // Only the original user message is retryable. A background wake has
   // no user input, and a later steering message is a separate action.
-  const retryInput = db.prepare(`SELECT m.seq FROM thread h JOIN turn t ON h.turnId=t.id
+  const retryInput = db.prepare(`SELECT m.seq,t.spellBody FROM thread h JOIN turn t ON h.turnId=t.id
     JOIN message m ON m.turnId=t.id WHERE h.id=? AND t.id=? AND t.threadId=h.id
       AND (t.status='failed' OR (t.status='completed' AND t.retrySuggested=1))
     AND m.role='user' AND m.steeredAt IS NULL ORDER BY m.seq LIMIT 1`)
@@ -83,10 +101,10 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
   function retry(request) {
     const input = retryInput.get(request.threadId, request.turnId)
     if (!input) reject('这一轮已结束或已重试。')
-    return start({ ...request, inputId: randomUUID(), draft: historyBody.get(input.seq).text }, true)
+    return start({ ...request, inputId: randomUUID(), draft: historyBody.get(input.seq).text }, true, undefined, 'workbench', { body: input.spellBody ?? null })
   }
 
-  function start({ threadId, inputId, draft, expectedDraft, expectedProvider, expectedProjectId, expectedModel, expectedEffort, expectedWorkspaceId }, preserveDraft = false, wake, source = 'workbench') {
+  function start({ threadId, inputId, draft, expectedDraft, expectedProvider, expectedProjectId, expectedModel, expectedEffort, expectedWorkspaceId }, preserveDraft = false, wake, source = 'workbench', frozenSpell) {
     const acceptedSource = normalizeTurnSource(source)
     // The draft may change between the native snapshot and acceptance.
     const thread = db.prepare('SELECT * FROM thread WHERE id=?').get(threadId)
@@ -126,7 +144,8 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
       validateApiDraft(draft, model, info)
       resolveApi(instanceId, model, info.generation)
     }
-    const issueId = wake ? null : referencedIssue(draft)
+    const draftDecoded = wake ? null : decodeDraft(draft)
+    const issueId = wake ? null : referencedIssue(draft, draftDecoded)
     const plan = workspaces.plan(thread, expectedWorkspaceId)
     if (provider === 'api' && (plan.row?.cleaned || (plan.row?.mode === 'worktree' && !plan.row.path))) {
       rejectModel('worktree')
@@ -145,6 +164,12 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     // true through failed first sends until a successful turn advances seenSeq.
     const newTree = plan.row?.mode === 'worktree' || plan.row?.cleaned
     const fork = !sessionId && forkSource(db, thread, newTree ? null : plan.target.path)
+    const isWorkbenchSpell = !wake && acceptedSource === 'workbench' && !inputId.startsWith(DESKTOP.scheduledTasks.workInputPrefix)
+    const matchedSpell = frozenSpell
+      ? (frozenSpell.body == null ? null : { id: null, body: frozenSpell.body })
+      : (isWorkbenchSpell ? spells.match(draft, draftDecoded) : null)
+    const spellBody = matchedSpell?.body ?? null
+    const deliveryText = spells.encodeForDelivery(draft, spellBody, matchedSpell)
     const deferred = defersHistory(draft)
     const history = deferred ? [] : historyMessages(missed.iterate(threadId, seenSeq, threadId, seenSeq ? instanceId : ''))
     let handoff = '', handoffError
@@ -152,7 +177,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
       const usage = sessionId ? occupancy.get(threadId, instanceId, model) :
         provider === 'api' && info.contextWindow ? { size: info.contextWindow, used: 0 } : null
       const nativeBytes = !usage && seenSeq ? estimate.get(threadId, seenSeq, instanceId).bytes : 0
-      const budget = inputBudget(threadId, draft, issueId, usage, nativeBytes)
+      const budget = inputBudget(threadId, deliveryText, issueId, usage, nativeBytes)
       handoff = handoffText(history, budget, row => historyBody.get(row.seq).text)
       if (history.length && !handoff) {
         handoffError = '剩余上下文不足，无法交接历史。本轮消息未截断，请缩短输入或使用更大上下文的模型。'
@@ -161,14 +186,15 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
       }
     }
     const turnId = randomUUID(), time = now()
-    db.prepare(`INSERT INTO turn(id,threadId,inputId,provider,instanceId,status,updatedAt,startedAt,selectedModel,selectedEffort,source)
-      VALUES(?,?,?,?,?,'starting',?,?,?,?,?)`)
-      .run(turnId, threadId, inputId, provider, instanceId === provider ? null : instanceId, time, time, model || null, effort || null, acceptedSource)
+    db.prepare(`INSERT INTO turn(id,threadId,inputId,provider,instanceId,status,updatedAt,startedAt,selectedModel,selectedEffort,source,spellBody)
+      VALUES(?,?,?,?,?,'starting',?,?,?,?,?,?)`)
+      .run(turnId, threadId, inputId, provider, instanceId === provider ? null : instanceId, time, time, model || null, effort || null, acceptedSource, spellBody)
+    if (matchedSpell?.id != null) spells.recordUse(matchedSpell.id)
     db.prepare("UPDATE thread SET draft=?,turnId=?,updatedAt=?,settledAt=NULL,unread=0,title=CASE WHEN title='' THEN ? ELSE title END WHERE id=?")
       .run(preserveDraft ? thread.draft : '', turnId, time, titleOf(draft), threadId)
     if (!wake) message.run(randomUUID(), threadId, turnId, 'user', '', draft, '')
     return { turnId, threadId, afterCommit() {
-      const task = { threadId, turnId, provider, instanceId, model, generation: info.generation, effort, agyPermission, sessionId, changeModel, plan, project: plan.target, handoff, fork: fork?.nativeId ? fork : null, text: draft,
+      const task = { threadId, turnId, provider, instanceId, model, generation: info.generation, effort, agyPermission, sessionId, changeModel, plan, project: plan.target, handoff, fork: fork?.nativeId ? fork : null, text: draft, deliveryText,
         deferHistory: deferred, handoffError, issueIds: new Map(issueId ? [[inputId, issueId]] : []),
         forkPoint: fork && handoff ? thread.turnId : null,
         nameThread: !thread.turnId && !thread.title && !isNativeCommand(draft), projectId: thread.projectId,
@@ -349,21 +375,23 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
               }
             }
           }
+          const kind = event.kind || 'tool'
           const { title, summary, detail, exitCode, durationMs, viewedImagePath, appId } = stepContent(event, limits)
+          const { text: storedText, detailZstd } = encodeStepBody(detail, kind, status, limits)
           const id = prior?.id ?? randomUUID()
           const size = title.length + summary.length + detail.length + (viewedImagePath?.length ?? 0) + (appId?.length ?? 0)
           account(size, prior?.size)
           if (prior) {
             db.prepare('UPDATE message SET title=?,text=?,status=? WHERE id=?')
-              .run(title, detail, status, id)
+              .run(title, storedText, status, id)
           } else {
             assistant = null
-            message.run(id, threadId, turnId, 'step', title, detail, status)
+            message.run(id, threadId, turnId, 'step', title, storedText, status)
           }
           const now = Date.now()
           const startedAt = prior ? prior.startedAt : status === 'running' ? now : null
           const elapsed = measuredDuration(durationMs, startedAt, now, status)
-          saveStep.run(id, event.kind || 'tool', summary, now, exitCode, elapsed, viewedImagePath ?? null, appId ?? null)
+          saveStep.run(id, kind, summary, now, exitCode, elapsed, viewedImagePath ?? null, appId ?? null, detailZstd)
           steps.set(event.id, { id, size, compaction, startedAt })
           task.background?.observe(event, id, { title, summary, detail, exitCode })
         } else if (type === 'diff') {
@@ -452,7 +480,8 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
             provider: task.instanceId, projectId: task.projectId, signal,
           }).catch(() => {})
         }
-        const native = isNativeCommand(text)
+        const deliveryText = task.deliveryText ?? text
+        const native = isNativeCommand(deliveryText)
         // 自动输入和回复不能作为主人发言参与共享记忆提取。
         if (!native && !task.scheduled && !task.monitorWake && provider !== 'api') memory = memories?.beginTurn({ threadId, turnId, signal })
         const run = provider === 'api'
@@ -467,7 +496,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
             backgroundGroups: () => [task.background, ...background.thread(threadId).map(item => item.background)].filter(Boolean),
             onAgentEvent: event => onEvent(event, true),
             projectId: task.projectId, threadId, cwd: project.path },
-          provider, instanceId: task.instanceId, project, threadId, turnId, model, effort, sessionId, changeModel: task.changeModel, handoff: task.handoff, text, signal, onEvent, approve, ask,
+          provider, instanceId: task.instanceId, project, threadId, turnId, model, effort, sessionId, changeModel: task.changeModel, handoff: task.handoff, text: deliveryText, signal, onEvent, approve, ask,
           memoryCommand: memory?.command, resident: memory?.resident,
           onContext({ residentChars, memoryToolChars, workbenchChars, otherChars }) {
             if (native || signal.aborted || live.get(turnId) !== task) return
@@ -563,9 +592,14 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
         if (!retained) db.prepare("UPDATE message SET status=? WHERE turnId=? AND role='agent' AND status='running'")
           .run(result.status === 'completed' ? 'unknown' : result.status, turnId)
         if (retained) {
-          const ids = JSON.stringify(task.background.snapshot().map(row => row.id))
+          const retainedIds = task.background.snapshot().map(row => row.id)
+          const ids = JSON.stringify(retainedIds)
+          settleStepBodies(turnId, 'failed', retainedIds)
           db.prepare("UPDATE message SET status='failed' WHERE turnId=? AND status='running' AND id NOT IN (SELECT value FROM json_each(?))").run(turnId, ids)
-        } else db.prepare("UPDATE message SET status='failed' WHERE turnId=? AND status='running'").run(turnId)
+        } else {
+          settleStepBodies(turnId, 'failed')
+          db.prepare("UPDATE message SET status='failed' WHERE turnId=? AND status='running'").run(turnId)
+        }
         if (result.retrySuggested) db.prepare('UPDATE turn SET retrySuggested=1 WHERE id=?').run(turnId)
         setStatus.run(retained ? 'background' : result.status, result.error || '', now(), turnId)
         // A failed handshake or prompt must not consume the pending context.

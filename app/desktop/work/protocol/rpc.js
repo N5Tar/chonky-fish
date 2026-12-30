@@ -35,21 +35,28 @@ export const isEffort = value => isReference(value) && /^[a-z][a-z0-9_-]*$/.test
 export const isToken = value => typeof value === 'string' && value.length <= limits.maxRequestIdChars &&
   /^[^\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+$/u.test(value)
 
-async function* frames(stdout, acp) {
+export const readFrames = Symbol('readFrames')
+export const writeFrame = Symbol('writeFrame')
+
+export function createFrameDecoder(acp) {
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let parts = [], size = 0
-  for await (const chunk of stdout) {
+  return chunk => {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    const out = []
     let from = 0
     while (from < bytes.length) {
       const end = bytes.indexOf(10, from)
       const part = bytes.subarray(from, end === -1 ? bytes.length : end)
       size += part.length
       if (size > limits.maxFrameBytes) throw new ProtocolError('执行器返回的单条消息过大。')
-      parts.push(part)
-      if (end === -1) break
+      if (end === -1) {
+        parts.push(part)
+        break
+      }
       from = end + 1
-      const line = decoder.decode(Buffer.concat(parts, size))
+      const raw = parts.length ? (parts.push(part), Buffer.concat(parts, size)) : part
+      const line = decoder.decode(raw)
       parts = []
       size = 0
       if (!line.trim()) continue
@@ -59,8 +66,16 @@ async function* frames(stdout, acp) {
           (msg.id != null && !Number.isSafeInteger(msg.id) && !isToken(msg.id))) {
         throw new ProtocolError('执行器返回的协议消息无效。')
       }
-      yield msg
+      out.push(msg)
     }
+    return out
+  }
+}
+
+export async function* frames(stdout, acp) {
+  const decode = createFrameDecoder(acp)
+  for await (const chunk of stdout) {
+    for (const msg of decode(chunk)) yield msg
   }
 }
 
@@ -98,7 +113,11 @@ export class SessionTransport {
       }
       const timer = setTimeout(finish, limits.background.stopTimeoutMs).unref()
       this.#requests.set(id, finish)
-      try { this.stdin.write(JSON.stringify({ id, method, params }) + '\n') }
+      const writer = this.stdin[writeFrame]
+      try {
+        if (writer) writer({ id, method, params }, false)
+        else this.stdin.write(JSON.stringify({ id, method, params }) + '\n')
+      }
       catch { finish() }
     })
   }
@@ -110,7 +129,7 @@ export class SessionTransport {
 
   constructor(child, provider) {
     this.stdin = child.stdin
-    this.input = frames(child.stdout, provider !== 'codex')
+    this.input = child.stdout[readFrames] ? child.stdout[readFrames]() : frames(child.stdout, provider !== 'codex')
   }
 
   async next(timeout, resume) {
@@ -249,6 +268,11 @@ export class Connection {
 
   #write(message) {
     if (this.#closed) throw new ProtocolError('执行器连接已关闭。')
+    const writer = this.options.child.stdin[writeFrame]
+    if (writer) {
+      writer(message, this.acp, error => { if (error) this.#fail() })
+      return
+    }
     const line = JSON.stringify(this.acp ? { jsonrpc: '2.0', ...message } : message)
     if (Buffer.byteLength(line) > limits.maxFrameBytes) throw new ProtocolError('单条执行器请求过大。')
     this.options.child.stdin.write(line + '\n', error => { if (error) this.#fail() })

@@ -297,6 +297,7 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
   display: block; font-size: 11.5px; line-height: 16px; margin-top: 3px;
   color: var(--cf-ink-secondary);
 }
+.message.user.is-pending:has(+ .message.activity.work-line[data-status="running"])::after { display: none; }
 @media (prefers-reduced-motion: no-preference) {
   .message.user.is-pending::after,
   .follow-up[data-pending] small { animation: pending-pulse 1.1s ease-in-out infinite alternate; }

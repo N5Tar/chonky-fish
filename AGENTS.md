@@ -8,6 +8,12 @@
 - **数据根**　macOS 默认 `~/.chonkyfish/`，Windows 默认 `%LOCALAPPDATA%\ChonkyFish`。显式 `homeRoot` 优先于 `CHONKYFISH_DESKTOP_HOME`，二者均指产品根。陪伴资料位于 `companion/`（直接包含 `state.json`），桌面偏好、聊天和工作台数据位于 `desktop/`。
 - **执行器**　保留 DeepSeek Harness CLI（`work.dsh`）及其独立数据、授权和目录保护。`DSH_HOME` 不参与桌面根解析。DeepSeek API 是独立模型连接。
 
+## 开发语言与 TypeScript 迁移
+
+- 新增业务模块、算法和共享接口默认使用 **TypeScript**（`.ts`），含 JSX 的新组件用 `.tsx`。现有 JS 可继续维护，优先按模块迁移跨层接口和状态复杂的逻辑，避免为小修批量改名。原生代码沿用平台语言。
+- 遵循根目录 `tsconfig.json` 的严格检查。类型放在所属模块，跨模块复用已有契约，纯类型依赖用 `import type`。保留外部输入的运行时校验，避免用 `any`、忽略报错或扩大排除范围绕过检查。
+- `tsc` 只做类型检查。桌面 UI 沿用 esbuild 打包。迁移 Node 直接执行的模块前，核对测试入口和双端发布包能否加载目标文件。迁移时同步更新引用和打包清单，移除旧实现。
+
 ## 怎么跑
 
 - macOS 构建用 `npm run build:macos`，Windows x64 构建和打包用 `npm run build:windows` / `npm run package:windows`。
@@ -20,6 +26,7 @@
 
 | 区域 | 命令 |
 | --- | --- |
+| TypeScript 源码、类型契约或 `tsconfig.json` | `npm run typecheck`，另跑受影响的行为测试 |
 | 主动消息 / 免打扰时段 | `npm run test:proactive` |
 | 内部日程 | `npm run test:schedule` |
 | 日记 | `npm run test:diary` |

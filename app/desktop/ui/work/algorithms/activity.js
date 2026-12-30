@@ -11,7 +11,7 @@ const oldLabels = new Map([
 
 // Group only adjacent operations from one turn. Plans, decisions, failures
 // and conversation text stand on their own, even in the middle of a run.
-export function activityRows(messages, thread) {
+export function activityRows(messages, thread, pendingText = '正在发送…') {
   const rows = []
   const edits = new Set()
   const legacyGroups = new Map()
@@ -86,8 +86,8 @@ export function activityRows(messages, thread) {
     current.steps.push(item)
     if (separate) current = null
   }
+  const tail = rows.at(-1)
   if (rows.length && thread?.turnId && ['starting', 'running', 'waiting', 'cancelling'].includes(thread.status)) {
-    const tail = rows.at(-1)
     const boundary = rows.findLastIndex(row => row.role === 'user' || (row.turnId && row.turnId !== thread.turnId))
     rows.splice(boundary + 1, 0, { role: 'working', id: 'working/' + thread.turnId,
       startedAt: thread.startedAt, text: thread.preparingWorktree ? '正在准备工作树…' : '' })
@@ -108,6 +108,8 @@ export function activityRows(messages, thread) {
         runningAgents ? '正在等待 ' + runningAgents + ' 个子智能体' : '正在思考'
       rows.push({ role: 'thinking', id: 'thinking/' + thread.turnId, text })
     }
+  } else if (tail?.role === 'user' && tail.pending) {
+    rows.push({ role: 'thinking', id: 'thinking/' + tail.id, text: pendingText })
   }
   return rows
 }

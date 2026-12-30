@@ -25,6 +25,7 @@ import { runPiCompletion, runPiDirectTurn } from './pi-direct.js'
 import { isSafeReportText } from './algorithms/work-report.js'
 
 const VERSION = 1
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function timeLabel(iso) {
   try {
@@ -394,6 +395,7 @@ export function createFishRuntime({
   let status = { phase: 'ready', error: null }
   let controller = null
   const queue = []
+  const sendMeta = new WeakMap()
   const changeListeners = new Set()
   const disposers = []
   const detach = registry.bindSession(() => ({ sessionId: session.sessionId, epoch: session.epoch }))
@@ -483,8 +485,9 @@ export function createFishRuntime({
     catch (error) { warn('[desktop/runtime] 会话写盘失败', error) }
   }
 
-  function append(entry) {
+  function append(entry, meta) {
     const full = { id: randomUUID(), at: new Date().toISOString(), ...entry }
+    if (meta) sendMeta.set(full, meta)
     // Queued sends are already visible. Keep each assistant/tool sequence contiguous on disk.
     const pending = entry.role !== 'user' && queue.length ? session.entries.indexOf(queue[0].entry) : -1
     if (pending < 0) session.entries.push(full)
@@ -769,6 +772,8 @@ export function createFishRuntime({
     running = true
     controller = new AbortController()
     status = { phase: 'ready', error: null }
+    const meta = sendMeta.get(job.entry)
+    if (meta) meta.sendState = 'running'
     const event = { source: job.source || null, messageId: job.entry.id, epoch: job.epoch, sessionId: session.sessionId }
     emit('turn/start', event, session)
     changed()
@@ -802,6 +807,7 @@ export function createFishRuntime({
       job.finishCompaction?.(!error && !closing && session.epoch === job.epoch)
       // A retained Pi callback cannot outlive its owner turn.
       controller.abort()
+      if (meta) delete meta.sendState
       running = false
       streaming = ''
       controller = null
@@ -819,7 +825,11 @@ export function createFishRuntime({
   }
 
   function rejectQueued(error) {
-    for (const job of queue.splice(0)) job.resolve({ ok: false, error })
+    for (const job of queue.splice(0)) {
+      const meta = sendMeta.get(job.entry)
+      if (meta) delete meta.sendState
+      job.resolve({ ok: false, error })
+    }
   }
 
   function enqueue(source, entry, lock = {}) {
@@ -905,7 +915,13 @@ export function createFishRuntime({
         }
       }
 
-      const entry = append({ role: 'user', content: value, visible: true })
+      const clientMessageId = typeof options.clientMessageId === 'string' && UUID_RE.test(options.clientMessageId)
+        ? options.clientMessageId.toLowerCase()
+        : undefined
+      const entry = append(
+        { role: 'user', content: value, visible: true },
+        { ...(clientMessageId ? { clientMessageId } : {}), sendState: 'queued' },
+      )
       emit('owner/message', { text: value, messageId: entry.id, epoch: session.epoch, sessionId: session.sessionId }, session)
       const done = enqueue(null, entry, lock)
       return { ok: true, messageId: entry.id, sessionId: session.sessionId, epoch: session.epoch, executor, done }
@@ -1101,7 +1117,11 @@ export function createFishRuntime({
         }
         if (!entry.visible) continue
         if (entry.role === 'user') {
-          list.push({ id: entry.id, role: 'user', text: textOf(entry.content), time: timeLabel(entry.at), at: entry.at })
+          const meta = sendMeta.get(entry)
+          const message = { id: entry.id, role: 'user', text: textOf(entry.content), time: timeLabel(entry.at), at: entry.at }
+          if (meta?.clientMessageId) message.clientMessageId = meta.clientMessageId
+          if (meta?.sendState) message.sendState = meta.sendState
+          list.push(message)
         } else if (entry.role === 'assistant') {
           const voiceClean = visibleAssistantText(entry)
           const clean = entry.error ? textOf(entry.content).trim() : voiceClean

@@ -154,7 +154,7 @@ export function backgroundGroup(changed, options = {}) {
 
 // Delivery is serialized with user prompts. A completion arriving while a
 // different turn is active stays here until that turn has settled.
-export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, onFinish, onDiscard, onReportEvent, turnSource, clock, monitorLimits, onMonitorEvent }) {
+export function backgroundQueue({ db, transaction, live, runner, start, push, notice, setStatus, settleStepBodies, onFinish, onDiscard, onReportEvent, turnSource, clock, monitorLimits, onMonitorEvent }) {
   const timerClock = resolveClock(clock)
   const nowMs = timerClock.now
   const monitorConfig = { ...limits.monitor, ...monitorLimits }
@@ -526,7 +526,9 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
     waiting.delete(turnId)
     background.close()
     transaction(() => {
-      mark.run(status === 'completed' ? 'unknown' : status, turnId)
+      const finalStatus = status === 'completed' ? 'unknown' : status
+      settleStepBodies?.(turnId, finalStatus)
+      mark.run(finalStatus, turnId)
       setStatus.run(status, error, now(), turnId)
       if (status !== 'completed') onDiscard?.(turnId)
       if (status === 'completed') db.prepare('UPDATE thread SET unread=1 WHERE id=? AND turnId=?').run(task.threadId, turnId)

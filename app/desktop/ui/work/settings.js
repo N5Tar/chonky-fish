@@ -11,6 +11,7 @@ import { mountStorageSettings } from './storage-settings.jsx'
 import { mountAgentRolesSettings } from './agent-roles-settings.js'
 import { mountQuickDecision } from './quick-decision.js'
 import { mountSettledRetentionSettings } from './settled-retention-settings.js'
+import { mountSpellbook } from './spellbook.js'
 import { element, get } from './timeline.js'
 
 const statusKey = status => 'settings.worktrees.status.' + (
@@ -30,6 +31,11 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   const providers = providerPanel(dialog.querySelector('[data-panel=providers]'), workspace)
   const agentRolesPane = dialog.querySelector('[data-panel=agentRoles]')
   const agentRoles = mountAgentRolesSettings(get('agentRolesSettings'), workspace)
+  const spellbookPane = dialog.querySelector('[data-panel=spellbook]')
+  const spellbook = spellbookPane ? mountSpellbook(spellbookPane, workspace, {
+    dialog,
+    isOpen: () => dialog.open && !spellbookPane.hidden,
+  }) : null
   const trees = dialog.querySelector('[data-panel=worktrees]')
   const monitorPane = dialog.querySelector('[data-panel=monitor]')
   const monitor = mountMonitor(monitorPane, workspace)
@@ -106,6 +112,7 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
     onSelect(id, requested) {
       providers.show(id === 'providers', requested)
       agentRoles.show(id === 'agentRoles')
+      spellbook?.show(id === 'spellbook')
       quick?.show(id === 'quickDecision')
       memorySettings.show(id === 'memories')
       monitor.show(id === 'monitor')
@@ -118,6 +125,7 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
       settledRetentionSettings.reset()
       companionSections?.stopPreview()
       providers.show(false)
+      spellbook?.show(false)
       memorySettings.show(false)
       quick?.show(false)
       monitor.show(false)
@@ -166,7 +174,8 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   notice.addEventListener('change', () => workspace.action('setNotice', notice.value))
   const mode = get('followUpMode')
   mode.addEventListener('change', () => workspace.action('setFollowUpMode', mode.value))
-  function sync({ ready, busy, state }) {
+  function sync(view) {
+    const { ready, busy, state } = view
     if (state.memoryStatus !== syncedMemoryStatus || state.revision !== syncedMemoryRevision) {
       syncedMemoryStatus = state.memoryStatus
       syncedMemoryRevision = state.revision
@@ -187,11 +196,13 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
     chat.dataset.available = String(!!chat.querySelector(':scope > .prefs-group:not([hidden])'))
     memoriesPane.dataset.available = String(!!ready)
     agentRolesPane.dataset.available = String(!!ready)
+    if (spellbookPane) spellbookPane.dataset.available = String(!!ready)
     trees.dataset.available = String(!!state.supportsWorktrees && ready)
     monitorPane.dataset.available = String(!!ready)
     if (storagePane) storagePane.dataset.available = String(!!ready)
     if (quick) quickPane.dataset.available = String(!!ready)
     providers.sync(ready, state)
+    spellbook?.sync(view)
     shell.sync()
   }
 
@@ -324,5 +335,16 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   })
   clean.addEventListener('click', () => remove(choices.filter(row => row.box.checked).map(row => row.tree)))
   refresh.addEventListener('click', () => scan())
-  return { sync }
+  function openSpell(focus = '') {
+    if (!spellbookPane || !spellbook) return false
+    const text = typeof focus === 'string' ? focus : ''
+    if (!workspace.view().ready) return false
+    spellbookPane.dataset.available = 'true'
+    shell.sync()
+    shell.open('spellbook')
+    if (!dialog.open) return false
+    return spellbook.openForgeFromComposer(text)
+  }
+
+  return { sync, openSpell }
 }

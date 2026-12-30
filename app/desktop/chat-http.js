@@ -10,6 +10,8 @@
 import { DESKTOP } from '../../core/contracts/spec.js'
 import { readJsonBody } from '../shared/http/json-body.js'
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
 function sendJson(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   response.end(JSON.stringify(body))
@@ -73,6 +75,9 @@ export function registerChatRoutes(runtime, { onOwnerText, routes: routeTable } 
     if (mismatch) return mismatch
     const text = String(body.text || '').trim()
     if (!text) return { ok: false, status: 400, code: 'EMPTY_TEXT', message: '消息不能为空。' }
+    if (typeof body.clientMessageId === 'string' && UUID_RE.test(body.clientMessageId)) {
+      options.clientMessageId = body.clientMessageId.toLowerCase()
+    }
     if (runtime.prepareSend) options = await runtime.prepareSend(options)
     else if (options.executor === 'codex' && typeof runtime.ensureExecutor === 'function') {
       await runtime.ensureExecutor('codex')

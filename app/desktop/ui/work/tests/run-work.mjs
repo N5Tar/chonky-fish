@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { buildSync } from 'esbuild'
+import { build, buildSync } from 'esbuild'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DESKTOP } from '../../../../../core/contracts/spec.js'
@@ -1048,6 +1048,30 @@ test('实时计时向下取整，插话后保留整轮起点，只有本轮最�
   assert.deepEqual(waitingAfterStep.at(-1), { role: 'thinking', id: 'thinking/t', text: '正在等待 2 个子智能体' })
   withAssistant[1].status = 'completed'
   assert.equal(activityRows(withAssistant, thread).some(row => row.role === 'thinking'), false)
+
+  // pending 用户气泡在空闲、草稿、完成、失败、取消或无 turnId 时同次产出 thinking 占位，不与宿主运行态重复。
+  const pending = { id: 'pending/u1', role: 'user', text: '你好', pending: true }
+  for (const idle of [
+    { status: 'idle', isDraft: true, messages: [] },
+    { status: 'completed', turnId: 'prev', messages: [{ id: 'm0', role: 'user', turnId: 'prev' }] },
+    { status: 'failed', turnId: 'prev' },
+    { status: 'cancelled', turnId: 'prev' },
+    { status: 'starting' },
+  ]) {
+    const out = activityRows([pending], idle)
+    assert.deepEqual(out.at(-1), { role: 'thinking', id: 'thinking/pending/u1', text: '正在发送…' })
+  }
+  assert.deepEqual(activityRows([pending], { status: 'idle' }, 'Sending…').at(-1),
+    { role: 'thinking', id: 'thinking/pending/u1', text: 'Sending…' })
+  assert.deepEqual(activityRows([pending], { status: 'starting', turnId: 't1' }).map(r => [r.role, r.id, r.text]), [
+    ['user', 'pending/u1', '你好'],
+    ['working', 'working/t1', ''],
+    ['thinking', 'thinking/t1', '正在连接执行器'],
+  ])
+  assert.equal(activityRows([pending], { status: 'running', turnId: 't1', backgroundHolding: true }).some(r => r.role === 'thinking'), false)
+  assert.equal(activityRows([pending], { status: 'waiting', turnId: 't1' }).some(r => r.role === 'thinking'), false)
+  assert.equal(activityRows([{ id: 'm1', inputId: 'u1', turnId: 't1', role: 'user', text: '你好' },
+    { id: 'a1', turnId: 't1', role: 'assistant', text: '首段' }], { status: 'running', turnId: 't1' }).some(r => r.role === 'thinking'), false)
 })
 
 test('索引按可见轮次高亮，长回答沿用提问位置，窄边栏不会挡住正文', () => {
@@ -3596,6 +3620,680 @@ test('首发与续聊 Enter 按 inputId 精确接替，覆盖多窗口同文、�
 
   const workCss = readFileSync(new URL('../work.css', import.meta.url), 'utf8')
   assert.match(workCss, /\.message\.user\.is-pending/)
+  assert.match(workCss, /\.message\.user\.is-pending:has\(\+ \.message\.activity\.work-line\[data-status="running"\]\)::after/)
   assert.match(workCss, /\.follow-up\[data-pending\]/)
   assert.match(workCss, /pending-pulse/)
+})
+
+test('workspace.spells 透传五种操作并应用写入快照，断线与错误不污染当前输入', async () => {
+  const row = { ...thread('a'), status: 'idle', draft: '' }
+  const ctx = fixture({ projects: [project], threads: [row], providers, spells: [], revision: 1 })
+  const { model, sent } = ctx
+  model.editDraft('保留中的正文')
+
+  const listPromise = model.spells({ action: 'list' })
+  const listCmd = take(sent, 'spells', { input: { action: 'list' } })
+  model.receive({ requestId: listCmd.requestId, ok: true, data: { spells: [] } })
+  assert.deepEqual(await listPromise, { spells: [] })
+  assert.equal(model.view().draft, '保留中的正文')
+
+  const saved = { id: 'sp-1', cmd: 'nostale', hint: '过期响应拒签', body: '连续发两次请求并验证后到覆盖。', category: 'guard', revision: 1, uses: 0 }
+  const savePromise = model.spells({ action: 'save', spell: { cmd: saved.cmd, hint: saved.hint, body: saved.body, category: saved.category } })
+  const saveCmd = take(sent, 'spells')
+  ctx.state.revision++
+  ctx.state.spells = [{ cmd: saved.cmd, hint: saved.hint }]
+  model.receive({ requestId: saveCmd.requestId, ok: true, data: { spells: [saved] }, state: structuredClone(ctx.state) })
+  assert.deepEqual(await savePromise, { spells: [saved] })
+  assert.deepEqual(model.view().state.spells, [{ cmd: 'nostale', hint: '过期响应拒签' }])
+  assert.equal(model.view().draft, '保留中的正文')
+
+  const forgetPromise = model.spells({ action: 'forget', id: 'sp-1', revision: 1 })
+  const forgetCmd = take(sent, 'spells')
+  ctx.state.revision++
+  ctx.state.spells = []
+  model.receive({ requestId: forgetCmd.requestId, ok: true, data: { spells: [], undo: { id: 'sp-1', revision: 2 } }, state: structuredClone(ctx.state) })
+  assert.deepEqual(await forgetPromise, { spells: [], undo: { id: 'sp-1', revision: 2 } })
+  assert.deepEqual(model.view().state.spells, [])
+
+  const restorePromise = model.spells({ action: 'restore', id: 'sp-1', revision: 2 })
+  const restoreCmd = take(sent, 'spells')
+  ctx.state.revision++
+  ctx.state.spells = [{ cmd: saved.cmd, hint: saved.hint }]
+  model.receive({ requestId: restoreCmd.requestId, ok: true, data: { spells: [{ ...saved, revision: 3 }] }, state: structuredClone(ctx.state) })
+  assert.deepEqual(await restorePromise, { spells: [{ ...saved, revision: 3 }] })
+  assert.deepEqual(model.view().state.spells, [{ cmd: 'nostale', hint: '过期响应拒签' }])
+
+  const forgePromise = model.spells({ action: 'forge', threadId: 'a', focus: '只留验证方法', previous: '旧正文' })
+  const forgeCmd = take(sent, 'spells')
+  assert.deepEqual(forgeCmd.input, { action: 'forge', threadId: 'a', focus: '只留验证方法', previous: '旧正文' })
+  model.receive({ requestId: forgeCmd.requestId, ok: true, data: { candidate: { cmd: 'verify-race', hint: '校验抢跑', body: '故意让第一次晚到。', category: 'guard' } } })
+  assert.deepEqual(await forgePromise, { candidate: { cmd: 'verify-race', hint: '校验抢跑', body: '故意让第一次晚到。', category: 'guard' } })
+
+  const failPromise = model.spells({ action: 'forget', id: 'sp-1', revision: 1 })
+  const failCmd = take(sent, 'spells')
+  model.receive({ requestId: failCmd.requestId, ok: false, error: '版本已过期' })
+  await assert.rejects(failPromise, /版本已过期/)
+  assert.equal(model.view().draft, '保留中的正文')
+
+  const offlinePromise = model.spells({ action: 'list' })
+  take(sent, 'spells')
+  model.receive({ type: 'disconnected' })
+  await assert.rejects(offlinePromise, /断开/)
+  await assert.rejects(model.spells({ action: 'list' }), /重新连接/)
+})
+
+test('斜杠菜单包含 /spell 与动态自定义咒语，过滤保留名与非法项且补全不自动发送', t => {
+  globalThis.__WORK_COMPOSER__ = DESKTOP.work.composer
+  const prevDoc = globalThis.document
+  function makeNode(tag) {
+    return Object.assign(new EventTarget(), {
+      tagName: tag.toUpperCase(), id: '', className: '', textContent: '', value: '',
+      hidden: false, readOnly: false, selectionStart: 0, selectionEnd: 0, children: [], attrs: {},
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      getAttribute(k) { return this.attrs[k] },
+      removeAttribute(k) { delete this.attrs[k] },
+      append(...nodes) { this.children.push(...nodes) },
+      replaceChildren(...nodes) { this.children = nodes },
+      scrollIntoView() {},
+      setRangeText(text, start, end) {
+        this.value = this.value.slice(0, start) + text + this.value.slice(end)
+        this.selectionStart = this.selectionEnd = start + text.length
+      },
+    })
+  }
+  const controls = { modelPicker: makeNode('button'), attach: makeNode('button'), dictate: makeNode('button') }
+  globalThis.document = { createElement: makeNode, getElementById: id => controls[id] }
+  t.after(() => {
+    delete globalThis.__WORK_COMPOSER__
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+  })
+
+  let spells = [
+    { cmd: 'nostale', hint: '过期响应一律拒签' },
+    { cmd: 'spell', hint: '冒充系统命令' },
+    { cmd: 'help', hint: '冒充帮助命令' },
+    { cmd: 'attach', hint: '冒充附件命令' },
+    { cmd: 'poteto', hint: '冒充土豆姐' },
+    { cmd: 'BadName', hint: '大写非法' },
+    { cmd: 'has/slash', hint: '含斜杠非法' },
+    { cmd: 'a'.repeat(DESKTOP.work.composer.spells.maxNameChars + 1), hint: '超长非法' },
+    { cmd: 'nostale', hint: '重复应去重' },
+  ]
+  const editor = makeNode('textarea'), menuEl = makeNode('div')
+  menuEl.hidden = true
+  const draftEditor = () => ({
+    selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }),
+    replace(text, start, end) {
+      editor.setRangeText(text, start, end, 'end')
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+      return true
+    },
+  })
+  const menu = createComposerMenu({
+    editor, menu: menuEl, attachments: null, voice: null,
+    workspace: { view: () => ({ project: { id: 'p' }, thread: { provider: 'api.00000000-0000-0000-0000-000000000001' }, state: { spells } }) },
+    add() {}, citeIssue() {}, notice() {}, newSession() {}, draftEditor,
+  })
+  editor.addEventListener('input', () => menu.update())
+  const set = (value, pos = value.length) => {
+    editor.value = value
+    editor.selectionStart = editor.selectionEnd = pos
+    menu.update()
+  }
+  const enter = () => {
+    const ev = new Event('keydown', { cancelable: true })
+    Object.assign(ev, { key: 'Enter', code: 'Enter', keyCode: 13 })
+    editor.dispatchEvent(ev)
+    return ev.defaultPrevented
+  }
+  const labels = () => menuEl.hidden ? [] : menuEl.children.map(row => row.children.map(c => c.textContent))
+
+  set('/')
+  assert.ok(labels().some(([name, hint]) => name === '/spell' && hint === '将此刻的智慧，封印于魔法书中！'))
+  assert.deepEqual(labels().filter(([name]) => name === '/nostale'), [['/nostale', '过期响应一律拒签']])
+  assert.equal(labels().some(([name]) => name === '/help' || name === '/attach' || name === '/BadName' || name === '/has/slash'), false)
+  assert.equal(labels().filter(([name]) => name === '/poteto').length, 1)
+
+  set('/sp')
+  assert.deepEqual(labels(), [['/spell', '将此刻的智慧，封印于魔法书中！']])
+  assert.equal(enter(), true)
+  assert.equal(editor.value, '/spell ')
+  assert.equal(menuEl.hidden, true)
+  assert.equal(enter(), false)
+
+  set('/no')
+  assert.deepEqual(labels(), [['/nostale', '过期响应一律拒签']])
+  assert.equal(enter(), true)
+  assert.equal(editor.value, '/nostale ')
+  assert.equal(menuEl.hidden, true)
+  assert.equal(enter(), false)
+
+  // 光标位于已有空白前补全不重复插空格
+  set('/nostale 检查', '/nostale'.length)
+  assert.equal(enter(), true)
+  assert.equal(editor.value, '/nostale 检查')
+  assert.equal(menuEl.hidden, true)
+
+  // 正文中、换行后、相似前缀、路径和参数后不弹菜单
+  for (const bad of ['/nostalex', '/nostale/path', '正文 /nostale', '第一行\n/nostale', '/nostale 附文', '/spellbook', '正文 /spell']) {
+    set(bad)
+    assert.deepEqual(labels(), [], bad)
+  }
+
+  // state.spells 更新后无需重建菜单即可生效
+  spells = [{ cmd: 'quickcheck', hint: '先跑快检' }]
+  set('/no')
+  assert.deepEqual(labels(), [])
+  set('/qu')
+  assert.deepEqual(labels(), [['/quickcheck', '先跑快检']])
+})
+
+test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长关注点、编辑排队、异步竞态与自定义咒语直发', async t => {
+  const prevDoc = globalThis.document, prevWin = globalThis.window
+  function makeNode(tag, id = '') {
+    const classes = new Set()
+    const node = Object.assign(new EventTarget(), {
+      tagName: tag.toUpperCase(), id, className: '', textContent: '', value: '', placeholder: '',
+      hidden: false, disabled: false, readOnly: false, maxLength: 32768,
+      selectionStart: 0, selectionEnd: 0, children: [], attrs: {}, dataset: {},
+      classList: {
+        add: (...names) => names.forEach(n => classes.add(n)),
+        remove: (...names) => names.forEach(n => classes.delete(n)),
+        toggle: (n, force) => force === undefined ? (classes.has(n) ? (classes.delete(n), false) : (classes.add(n), true)) : (force ? classes.add(n) : classes.delete(n), !!force),
+        contains: n => classes.has(n),
+      },
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      getAttribute(k) { return this.attrs[k] },
+      removeAttribute(k) { delete this.attrs[k] },
+      append(...nodes) { this.children.push(...nodes) },
+      before() {},
+      replaceChildren(...nodes) { this.children = nodes },
+      querySelector() { return makeNode('strong') },
+      focus() {},
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b },
+      scrollIntoView() {},
+      setRangeText(text, start, end) {
+        this.value = this.value.slice(0, start) + text + this.value.slice(end)
+        this.selectionStart = this.selectionEnd = start + text.length
+      },
+    })
+    return node
+  }
+  const nodes = Object.fromEntries([
+    'draft', 'attachedFiles', 'send', 'attach', 'dictate', 'composerNotice',
+    'replyBanner', 'cancelReply', 'replySource', 'draftBox', 'composerMenu',
+    'citationComment', 'followUps', 'modelPicker',
+  ].map(id => [id, makeNode(id === 'draft' ? 'textarea' : 'div', id)]))
+  nodes.send.querySelector = () => ({ setAttribute() {}, cloneNode: () => ({ querySelector: () => ({ setAttribute() {} }) }) })
+  nodes.draft.maxLength = DESKTOP.work.maxDraftChars
+  nodes.citationComment.hidden = true
+  nodes.composerMenu.hidden = true
+  const doc = Object.assign(new EventTarget(), {
+    documentElement: { style: {} },
+    createElement: tag => makeNode(tag),
+    getElementById: id => nodes[id] || null,
+    querySelector: () => null,
+  })
+  const win = new EventTarget()
+  globalThis.document = doc
+  globalThis.window = win
+  t.after(() => {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+  })
+
+  const bundle = (await build({
+    stdin: {
+      contents: "export { createComposer } from './composer.js'\nexport { createFollowUpControls } from './follow-ups.js'\n",
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+      sourcefile: 'spell-composer-test.js',
+    },
+    platform: 'node', format: 'cjs', bundle: true, write: false,
+    plugins: [{
+      name: 'stub-issue-content',
+      setup(build) {
+        build.onResolve({ filter: /issue-content\.jsx$/ }, () => ({ path: 'issue-content', namespace: 'stub' }))
+        build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const issueSources = () => ({}); export const mountIssueReference = () => () => {};', loader: 'js' }))
+        build.onResolve({ filter: /citation-editor\.js$/ }, () => ({ path: 'citation-editor', namespace: 'cite' }))
+        build.onLoad({ filter: /.*/, namespace: 'cite' }, () => ({ contents: `
+          export function citationEditor(editor) {
+            return {
+              invalid: false,
+              focus() {},
+              selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }),
+              flush: () => true,
+              sync() {},
+              insert: () => false,
+            }
+          }
+        `, loader: 'js' }))
+      },
+    }],
+    define: { __WORK_COMPOSER__: JSON.stringify(DESKTOP.work.composer) },
+  })).outputFiles[0].text
+  const mod = { exports: {} }
+  const req = createRequire(import.meta.url)
+  vm.runInNewContext(bundle, {
+    module: mod, exports: mod.exports, require: req,
+    document: doc, window: win, process: { env: { NODE_ENV: 'test' } },
+    globalThis: { ...globalThis, __WORK_COMPOSER__: DESKTOP.work.composer },
+    Event, EventTarget, TextEncoder, TextDecoder, URL, setTimeout, clearTimeout, queueMicrotask, crypto,
+  })
+  const { createComposer, createFollowUpControls } = mod.exports
+
+  let activeThread = { id: 't1', provider: 'codex', status: 'idle', messages: [], followUps: [] }
+  let draftValue = '', editorDraftOverride = null, running = false, followUpMode = null, editing = null, busy = false, composing = false
+  const actions = [], opened = []
+  let openImpl = focus => { opened.push(focus) }
+  const workspace = {
+    editDraft(next) {
+      draftValue = next
+      if (editorDraftOverride !== null) editorDraftOverride = next
+    },
+    action(type, value) { actions.push({ type, value, draft: draftValue }) },
+    view: () => ({
+      ready: true, busy, running, editing, disconnected: false, sending: editorDraftOverride !== null,
+      project: { id: 'p1' }, thread: activeThread,
+      state: { followUpMode, spells: [{ cmd: 'nostale', hint: '过期响应拒签' }] },
+      draft: draftValue,
+      editorDraft: editorDraftOverride ?? draftValue,
+      canSend: !busy && Boolean(editing || !running || followUpMode) && Boolean((editorDraftOverride ?? draftValue).trim()),
+    }),
+  }
+  const followUps = createFollowUpControls(workspace, () => composing, () => {}, () => ({ start: 0, end: 0 }))
+  const composer = createComposer(workspace, {
+    refresh() {}, fit() {}, submit: followUps.submit, newSession() {}, reveal() {},
+    openSpell: focus => openImpl(focus),
+  })
+  const syncView = (text = draftValue) => {
+    draftValue = text
+    nodes.draft.value = text.split('\x1efish-files:')[0]
+    const v = workspace.view()
+    const ctrl = v.editorDraft === v.draft ? v : { ...v, draft: v.editorDraft }
+    followUps.render(ctrl)
+    composer.render(ctrl)
+  }
+
+  // 1) 裸 /spell 与带关注点均拦截并清空输入，零 startTurn/followUp
+  for (const [input, expectedFocus] of [
+    ['/spell', ''],
+    ['  /spell  ', ''],
+    ['/spell 只留验证旧请求抢跑的方法  ', '只留验证旧请求抢跑的方法'],
+    ['/spell\n  保留缩进\n第二行  ', '  保留缩进\n第二行'],
+  ]) {
+    syncView(input)
+    composer.submit(false)
+    assert.equal(opened.at(-1), expectedFocus)
+    assert.equal(draftValue, '')
+    assert.equal(actions.length, 0)
+  }
+
+  // 2) 运行中且 followUpMode 关闭时，/spell 仍可见可点并正常打开铸咒台
+  running = true
+  followUpMode = null
+  syncView('/spell')
+  assert.equal(nodes.send.hidden, false)
+  assert.equal(nodes.send.disabled, false)
+  composer.submit(false)
+  assert.equal(opened.at(-1), '')
+  assert.equal(draftValue, '')
+  assert.equal(actions.length, 0)
+
+  // 3) 直接调用 followUps.submit('/spell') 也不发 turn
+  syncView('/spell 关注点')
+  followUps.submit(false)
+  assert.equal(actions.length, 0)
+  assert.equal(draftValue, '/spell 关注点')
+
+  // 4) 编辑已有排队消息时不拦截
+  editing = { id: 'q1', state: 'queued', text: '/spell 保留' }
+  followUpMode = 'queue'
+  syncView('/spell 保留')
+  composer.submit(false)
+  assert.deepEqual(JSON.parse(JSON.stringify(actions.pop())), { type: 'manageFollowUp', value: { id: 'q1', action: 'update' }, draft: '/spell 保留' })
+  assert.equal(opened.length, 5)
+  editing = null
+  running = false
+
+  // 5) 携带附件、引用、议题时明确提示并保留输入，#send 可点击触发提示
+  const withExtras = [
+    encodeDraft('/spell', [{ path: '/tmp/a.txt', kind: 'file' }]),
+    encodeDraft('/spell 重点', [], { messageId: 'm1', text: '旧回答', agents: [] }),
+    encodeDraft('/spell \uFFFC', [], null, [{
+      offset: 7,
+      citation: { version: 1, messageId: 'm1', threadId: 't1', text: 'x', prefix: '', suffix: '', start: 0, end: 1, comment: '' },
+    }]),
+    encodeDraft('/spell', [], null, null, { id: 1, title: '议题' }),
+  ]
+  for (const encoded of withExtras) {
+    syncView(encoded)
+    assert.equal(nodes.send.disabled, false)
+    composer.submit(false)
+    assert.match(nodes.composerNotice.textContent, /附件|引用|议题/)
+    assert.equal(draftValue, encoded)
+    assert.equal(actions.length, 0)
+    assert.equal(opened.length, 5)
+  }
+
+  // 6) 关注点按 Unicode 码点校验（256 个 emoji 允许，257 个拒绝并保留输入）
+  const emoji256 = '🐟'.repeat(DESKTOP.work.composer.spells.maxFocusChars)
+  syncView('/spell ' + emoji256)
+  composer.submit(false)
+  assert.equal(opened.at(-1), emoji256)
+  assert.equal(draftValue, '')
+
+  const emoji257 = '/spell ' + '🐟'.repeat(DESKTOP.work.composer.spells.maxFocusChars + 1)
+  syncView(emoji257)
+  composer.submit(false)
+  assert.match(nodes.composerNotice.textContent, /256/)
+  assert.equal(draftValue, emoji257)
+
+  // 7) openSpell 失败/返回 false/抛错时保留输入
+  openImpl = () => false
+  syncView('/spell 保留')
+  composer.submit(false)
+  assert.match(nodes.composerNotice.textContent, /暂不可用/)
+  assert.equal(draftValue, '/spell 保留')
+
+  openImpl = () => { throw new Error('铸咒台忙') }
+  syncView('/spell 保留2')
+  composer.submit(false)
+  assert.match(nodes.composerNotice.textContent, /铸咒台忙/)
+  assert.equal(draftValue, '/spell 保留2')
+
+  // 8) 异步 openSpell 返回期间修改输入或切会话，不得误清在途新输入或串台
+  let resolveOpen
+  openImpl = () => new Promise(resolve => { resolveOpen = resolve })
+  syncView('/spell 异步1')
+  composer.submit(false)
+  syncView('用户新输入')
+  resolveOpen(true)
+  await Promise.resolve()
+  assert.equal(draftValue, '用户新输入')
+
+  syncView('/spell 异步2')
+  composer.submit(false)
+  activeThread = { ...activeThread, id: 't2' }
+  resolveOpen(true)
+  await Promise.resolve()
+  assert.equal(draftValue, '/spell 异步2')
+
+  // 9) 在途 sending 不阻断对 editorDraft 的判断，且不误清未提交草稿
+  activeThread = { ...activeThread, id: 't1' }
+  openImpl = focus => { opened.push(focus) }
+  draftValue = '发送中的上一条'
+  editorDraftOverride = '/spell 新关注点'
+  nodes.draft.value = '/spell 新关注点'
+  composer.submit(false)
+  assert.equal(opened.at(-1), '新关注点')
+  assert.equal(editorDraftOverride, '')
+  editorDraftOverride = null
+
+  // 10) 自定义咒语与非开头/大写/相似前缀均保留原文普通发送
+  for (const raw of ['/nostale 检查切会话', '/SPELL', '/spellbook', '/spell/path', '正文 /spell', '第一行\n/spell']) {
+    syncView(raw)
+    composer.submit(false)
+    assert.deepEqual(JSON.parse(JSON.stringify(actions.pop())), { type: 'startTurn', draft: raw })
+  }
+
+  // 11) IME 组合期间不发送也不打开铸咒台
+  composing = true
+  syncView('/spell')
+  followUps.submit(false)
+  assert.equal(actions.length, 0)
+  composing = false
+})
+
+test('生成式属性回归：/spell 判定与 parseSpellCommand 严格等价，且随机操作序列不误发、不串台、无补全循环', async t => {
+  const { decodeDraft } = await import('../../../work/algorithms/composer.js')
+  const { parseSpellCommand } = await import('../../../work/algorithms/spells.js')
+  const prevDoc = globalThis.document, prevWin = globalThis.window
+  function makeNode(tag, id = '') {
+    const classes = new Set()
+    return Object.assign(new EventTarget(), {
+      tagName: tag.toUpperCase(), id, className: '', textContent: '', value: '', placeholder: '',
+      hidden: true, disabled: false, readOnly: false, maxLength: 32768,
+      selectionStart: 0, selectionEnd: 0, children: [], attrs: {}, dataset: {},
+      classList: {
+        add: (...xs) => xs.forEach(x => classes.add(x)),
+        remove: (...xs) => xs.forEach(x => classes.delete(x)),
+        toggle: (x, f) => f === undefined ? (classes.has(x) ? (classes.delete(x), false) : (classes.add(x), true)) : (f ? classes.add(x) : classes.delete(x), !!f),
+        contains: x => classes.has(x),
+      },
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      getAttribute(k) { return this.attrs[k] },
+      removeAttribute(k) { delete this.attrs[k] },
+      append(...xs) { this.children.push(...xs) },
+      before() {},
+      replaceChildren(...xs) { this.children = xs },
+      querySelector() { return makeNode('strong') },
+      focus() {},
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b },
+      scrollIntoView() {},
+      setRangeText(text, start, end) {
+        this.value = this.value.slice(0, start) + text + this.value.slice(end)
+        this.selectionStart = this.selectionEnd = start + text.length
+      },
+    })
+  }
+  const nodes = Object.fromEntries([
+    'draft', 'attachedFiles', 'send', 'attach', 'dictate', 'composerNotice',
+    'replyBanner', 'cancelReply', 'replySource', 'draftBox', 'composerMenu',
+    'citationComment', 'followUps', 'modelPicker',
+  ].map(id => [id, makeNode(id === 'draft' ? 'textarea' : 'div', id)]))
+  nodes.send.querySelector = () => ({ setAttribute() {}, cloneNode: () => ({ querySelector: () => ({ setAttribute() {} }) }) })
+  nodes.draft.maxLength = DESKTOP.work.maxDraftChars
+  nodes.citationComment.hidden = true
+  const doc = Object.assign(new EventTarget(), {
+    documentElement: { style: {} },
+    createElement: tag => makeNode(tag),
+    getElementById: id => nodes[id] || null,
+    querySelector: () => null,
+  })
+  const win = new EventTarget()
+  globalThis.document = doc
+  globalThis.window = win
+  t.after(() => {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+  })
+
+  const bundle = (await build({
+    stdin: {
+      contents: [
+        "export { createComposer } from './composer.js'",
+        "export { createComposerMenu, isSpellDraft, isSpellText } from './composer-menu.js'",
+        "export { createFollowUpControls } from './follow-ups.js'",
+      ].join('\n'),
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+      sourcefile: 'spell-prop-test.js',
+    },
+    platform: 'node', format: 'cjs', bundle: true, write: false,
+    plugins: [{
+      name: 'stubs',
+      setup(b) {
+        b.onResolve({ filter: /issue-content\.jsx$/ }, () => ({ path: 'ic', namespace: 's' }))
+        b.onLoad({ filter: /.*/, namespace: 's' }, () => ({ contents: 'export const issueSources = () => ({}); export const mountIssueReference = () => () => {};', loader: 'js' }))
+        b.onResolve({ filter: /citation-editor\.js$/ }, () => ({ path: 'ce', namespace: 'c' }))
+        b.onLoad({ filter: /.*/, namespace: 'c' }, () => ({
+          contents: 'export function citationEditor(editor) { return { invalid: false, focus() {}, selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }), flush: () => true, sync() {}, insert: () => false } }',
+          loader: 'js',
+        }))
+      },
+    }],
+    define: { __WORK_COMPOSER__: JSON.stringify(DESKTOP.work.composer) },
+  })).outputFiles[0].text
+  const mod = { exports: {} }
+  vm.runInNewContext(bundle, {
+    module: mod, exports: mod.exports, require: createRequire(import.meta.url),
+    document: doc, window: win, process: { env: { NODE_ENV: 'test' } },
+    globalThis: { ...globalThis, __WORK_COMPOSER__: DESKTOP.work.composer },
+    Event, EventTarget, TextEncoder, TextDecoder, URL, setTimeout, clearTimeout, queueMicrotask, crypto,
+  })
+  const { createComposer, createComposerMenu, createFollowUpControls, isSpellDraft, isSpellText } = mod.exports
+
+  // 确定性伪随机生成器（可复现）
+  let seed = 0x5eed1234
+  const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 0x100000000)
+  const pick = arr => arr[Math.floor(rand() * arr.length)]
+
+  // 1) 属性等价：isSpellDraft / isSpellText 与 parseSpellCommand(decodeDraft(s).text) 严格一致
+  const leads = ['', ' ', '\t\n', '\r\n', '\u00a0', '\u3000', '\u2028', '正文 ', '第一行\n']
+  const heads = ['/spell', '/SPELL', '/spellbook', '/spell/path', '/spellx', '/poteto', '/bloodlust', '/nostale', '/review', 'hello', 'a@b', '/compact']
+  const tails = ['', ' ', ' 关注点', '\n  缩进', '\x00', '\x1ebad', '\x1efish-files:invalid', '\x1e\x1efish-files:[{"path":"/tmp/a","kind":"file"}]']
+  for (let i = 0; i < 600; i++) {
+    let raw = pick(leads) + pick(heads) + pick(tails)
+    const kind = pick(['file', 'reply', 'issue', 'raw', 'raw'])
+    if (kind === 'file') raw = encodeDraft(raw.replaceAll('\x1e', ''), [{ path: '/tmp/f.txt', kind: 'file' }])
+    else if (kind === 'reply') raw = encodeDraft(raw.replaceAll('\x1e', ''), [], { messageId: 'm1', text: '旧答复', agents: [] })
+    else if (kind === 'issue') raw = encodeDraft(raw.replaceAll('\x1e', ''), [], null, null, { id: 3, title: '议题' })
+    const decoded = decodeDraft(raw)
+    const oracle = parseSpellCommand(decoded.text)?.cmd === 'spell'
+    assert.equal(isSpellDraft(raw), oracle, `isSpellDraft mismatch on ${JSON.stringify(raw)}`)
+    assert.equal(isSpellText(decoded.text), oracle, `isSpellText mismatch on ${JSON.stringify(decoded.text)}`)
+  }
+
+  // 2) 生成式操作序列：随机组合输入、切换会话、编辑排队、附件引用、同步/异步 openSpell 与 Tab/Enter 补全
+  let threadId = 't1', draft = '', running = false, editing = null, followUpMode = 'steer', composing = false
+  let spells = [{ cmd: 'nostale', hint: '过期拒签' }, { cmd: 'rootcause', hint: '查根因' }]
+  const actions = [], pendingOpen = [], opens = []
+  let openMode = 'syncTrue'
+  const workspace = {
+    editDraft(next) { draft = next },
+    action(type, value) { actions.push({ type, value, draft, threadId }) },
+    view: () => ({
+      ready: true, busy: false, running, editing, disconnected: false, sending: false,
+      project: { id: 'p1' }, thread: { id: threadId, provider: 'codex', status: running ? 'running' : 'idle', messages: [], followUps: [] },
+      state: { followUpMode, spells },
+      draft, editorDraft: draft,
+      canSend: Boolean(editing || !running || followUpMode) && Boolean(draft.trim()),
+    }),
+  }
+  const editor = nodes.draft, menuEl = nodes.composerMenu
+  const menu = createComposerMenu({
+    editor, menu: menuEl, attachments: null, voice: null, workspace,
+    add() {}, citeIssue() {}, notice() {}, newSession() {},
+    draftEditor: () => ({
+      selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }),
+      replace(text, start, end) {
+        editor.setRangeText(text, start, end, 'end')
+        editor.dispatchEvent(new Event('input', { bubbles: true }))
+        return true
+      },
+    }),
+  })
+  editor.addEventListener('input', () => menu.update())
+  const followUps = createFollowUpControls(workspace, () => composing, () => {}, () => ({ start: 0, end: 0 }))
+  const composer = createComposer(workspace, {
+    refresh() {}, fit() {}, submit: followUps.submit, newSession() {}, reveal() {},
+    openSpell(focus) {
+      opens.push({ focus, threadId })
+      if (openMode === 'syncFalse') return false
+      if (openMode === 'throw') throw new Error('boom')
+      if (openMode === 'async') {
+        let resolve
+        const p = new Promise(r => { resolve = r })
+        pendingOpen.push({ resolve, threadId, draft })
+        return p
+      }
+      return true
+    },
+  })
+  const sync = next => {
+    draft = next
+    editor.value = next.split('\x1efish-files:')[0]
+    editor.selectionStart = editor.selectionEnd = editor.value.length
+    const v = workspace.view()
+    followUps.render(v)
+    composer.render(v)
+  }
+
+  for (let step = 0; step < 300; step++) {
+    const r = rand()
+    if (r < 0.25) {
+      // 提交随机草稿
+      const hasExtra = rand() < 0.3
+      let base = pick(['/spell', '/spell 聚焦方法', '/nostale 附文', '/poteto 加速', '/bloodlust 立即执行', '普通消息', '/SPELL'])
+      if (hasExtra) base = encodeDraft(base, [{ path: '/tmp/a.txt', kind: 'file' }])
+      editing = rand() < 0.2 ? { id: 'q1', state: 'queued', text: base } : null
+      running = rand() < 0.5
+      followUpMode = pick([null, 'steer', 'queue'])
+      composing = rand() < 0.1
+      openMode = pick(['syncTrue', 'syncFalse', 'throw', 'async'])
+      sync(base)
+      const prevActions = actions.length, prevOpens = opens.length
+      composer.submit(false)
+      const isSpell = isSpellDraft(base)
+      if (!editing && isSpell) {
+        // I1: /spell 永不产生 startTurn / followUp
+        assert.equal(actions.length, prevActions, `step ${step}: /spell leaked into turn`)
+        if (hasExtra) {
+          // I5: 含附件/引用/议题时不调用 openSpell 且保留输入
+          assert.equal(opens.length, prevOpens, `step ${step}: /spell with extra opened dialog`)
+          assert.equal(draft, base, `step ${step}: /spell with extra cleared draft`)
+        } else if (openMode === 'syncFalse' || openMode === 'throw') {
+          assert.equal(draft, base, `step ${step}: failed openSpell cleared draft`)
+        }
+      } else if (editing && !composing && actions.length > prevActions) {
+        // I2: 编辑排队消息走 update 且不触发 openSpell
+        assert.equal(actions.at(-1).type, 'manageFollowUp')
+        assert.equal(opens.length, prevOpens)
+      } else if (!editing && !isSpell && !composing && actions.length > prevActions) {
+        // I6: 非 /spell 保留原文直发
+        assert.ok(['startTurn', 'followUp'].includes(actions.at(-1).type))
+        assert.equal(actions.at(-1).draft, base)
+      }
+      if (!editing && isSpell) {
+        // 兜底：直接调 followUps.submit 也不得发 turn
+        followUps.submit(false)
+        assert.equal(actions.length, prevActions)
+      }
+    } else if (r < 0.45 && pendingOpen.length) {
+      // I3: 异步 openSpell 返回前可能已切会话或改草稿，不得误清
+      const item = pendingOpen.shift()
+      const guard = (rand() < 0.5)
+      if (guard) {
+        if (rand() < 0.5) threadId = threadId === 't1' ? 't2' : 't1'
+        else sync('后续新输入-' + step)
+      }
+      const snapshotThread = threadId, snapshotDraft = draft
+      item.resolve(rand() < 0.7)
+      await Promise.resolve()
+      if (snapshotThread !== item.threadId || snapshotDraft !== item.draft) {
+        assert.equal(draft, snapshotDraft, `step ${step}: stale async openSpell wiped different draft/thread`)
+      }
+    } else if (r < 0.75) {
+      // I4: Tab/Enter 补全任何命令均关闭菜单且下一次 Enter 不死循环
+      const prefix = pick(['/com', '/po', '/bl', '/sp', '/no', '/ro', '/'])
+      sync(prefix)
+      menu.update()
+      if (!menuEl.hidden) {
+        const key = rand() < 0.5 ? 'Enter' : 'Tab'
+        const ev1 = new Event('keydown', { cancelable: true })
+        Object.assign(ev1, { key, code: key, keyCode: key === 'Enter' ? 13 : 9 })
+        editor.dispatchEvent(ev1)
+        assert.equal(ev1.defaultPrevented, true)
+        assert.equal(menuEl.hidden, true, `step ${step}: menu reopened after ${key} on ${prefix}`)
+        const ev2 = new Event('keydown', { cancelable: true })
+        Object.assign(ev2, { key: 'Enter', code: 'Enter', keyCode: 13 })
+        editor.dispatchEvent(ev2)
+        assert.equal(ev2.defaultPrevented, false, `step ${step}: Enter loop after ${prefix}`)
+      }
+    } else {
+      // 动态变更 state.spells，确保不崩溃且立即生效
+      spells = rand() < 0.3 ? [] : [
+        { cmd: 'nostale', hint: '更新提示-' + step },
+        { cmd: 'spell-' + (step % 5), hint: '自定义' },
+        { cmd: 'review', hint: '保留名应忽略' },
+      ]
+      sync('/review')
+      menu.update()
+      assert.equal(menuEl.hidden, true)
+    }
+  }
 })

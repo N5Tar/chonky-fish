@@ -597,6 +597,31 @@ export function openDatabase(directory, { configurationOnly = false } = {}) {
       }
       db.exec("CREATE INDEX IF NOT EXISTS message_agent_timeline ON message(threadId, seq) WHERE role='agent'")
     }
+    if (version < 55 && !db.prepare('PRAGMA table_info(stepInfo)').all().some(c => c.name === 'detailZstd')) {
+      db.exec('ALTER TABLE stepInfo ADD COLUMN detailZstd BLOB')
+    }
+    if (version < 56) {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS spell(
+          id TEXT PRIMARY KEY,
+          cmd TEXT NOT NULL,
+          hint TEXT NOT NULL,
+          body TEXT NOT NULL,
+          category TEXT NOT NULL CHECK(category IN ('debug','refactor','guard','ship','spark')),
+          revision INTEGER NOT NULL CHECK(revision > 0),
+          uses INTEGER NOT NULL DEFAULT 0 CHECK(uses >= 0),
+          deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1))
+        ) STRICT;
+        CREATE UNIQUE INDEX IF NOT EXISTS spell_active_cmd ON spell(cmd) WHERE deleted=0;
+        CREATE INDEX IF NOT EXISTS spell_active_order ON spell(deleted, revision DESC);
+      `)
+      if (!db.prepare('PRAGMA table_info(turn)').all().some(c => c.name === 'spellBody')) {
+        db.exec('ALTER TABLE turn ADD COLUMN spellBody TEXT')
+      }
+      if (!db.prepare('PRAGMA table_info(followUp)').all().some(c => c.name === 'spellBody')) {
+        db.exec('ALTER TABLE followUp ADD COLUMN spellBody TEXT')
+      }
+    }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // A companion configuration write shares SQLite transactions only. Never
     // acquire the scheduler lock, recover live turns or initialize a workspace.

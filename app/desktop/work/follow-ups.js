@@ -4,7 +4,7 @@ import { requiresNewTurn } from './algorithms/follow-up.js'
 
 // The database owns unsent input. Only the live turn can deliver it, and only
 // a receipt from that turn can move it into the conversation.
-export function followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue, onQueueUnblocked }) {
+export function followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue, spells, onQueueUnblocked }) {
   const get = db.prepare('SELECT * FROM followUp WHERE id=?')
   const listAll = db.prepare('SELECT threadId,id,text,state,savedDraft FROM followUp ORDER BY seq')
   const consume = db.prepare("DELETE FROM followUp WHERE id=? AND turnId=? AND state='steering' RETURNING id,text,source")
@@ -54,11 +54,11 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
     push()
   }
 
-  function submit(task, { id, text }) {
+  function submit(task, { id, text, spellBody = null, matched = null }) {
     // Start the clock at submission, including the handshake. Keep the draft
     // reference only until the writer is ready, in submission order.
     const entries = task.steerReceipts ??= new Map()
-    const entry = { pendingText: text }
+    const entry = { pendingText: text, spellBody: spellBody ?? null, matched }
     entries.set(id, entry)
     entry.timer = setTimeout(() => {
       entry.status = 'delayed'
@@ -70,7 +70,9 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
   function deliver(task, id, entry) {
     if (entry.pendingText === null || task.controller.signal.aborted || live.get(task.turnId) !== task) return
     const text = entry.pendingText
+    const { spellBody, matched } = entry
     entry.pendingText = null
+    entry.matched = null
     function stop(status) {
       if (entry.status === 'accepted' || !task.steerReceipts.delete(id)) return
       clearTimeout(entry.timer)
@@ -78,12 +80,15 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
       transaction(() => state.run(status, id))
       push()
     }
-    let issueId
-    try { issueId = referencedIssue(text) } catch { return stop('held') }
+    let issueId, wireText
+    try {
+      issueId = referencedIssue(text, matched?.decoded)
+      wireText = spells ? spells.encodeForDelivery(text, spellBody, matched) : text
+    } catch { return stop('held') }
     // Only fall back to Queue before a write and before a timeout warning.
     if (!task.steer) return stop(entry.status === 'delayed' ? 'held' : 'queued')
     if (issueId) task.issueIds.set(id, issueId)
-    try { task.steer(id, text) } catch { stop('unconfirmed') }
+    try { task.steer(id, wireText) } catch { stop('unconfirmed') }
   }
 
   function ready(task, steer) {
@@ -106,9 +111,11 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
         const text = action === 'update' ? thread.draft : prior.text
         if (!text.trim()) reject('待发消息不能为空。')
         if (action === 'update') {
-          prepareFollowIssue(threadId, thread, text)
+          const matchedSpell = spells ? spells.match(text) : null
+          const spellBody = matchedSpell?.body ?? null
+          prepareFollowIssue(threadId, thread, text, spellBody, matchedSpell)
           // Manual edit/rewrite in Workbench takes over this follow-up so it will never trigger companion reporting.
-          db.prepare("UPDATE followUp SET text=?,savedDraft=NULL,source='workbench' WHERE id=?").run(text, inputId)
+          db.prepare("UPDATE followUp SET text=?,savedDraft=NULL,source='workbench',spellBody=? WHERE id=?").run(text, spellBody, inputId)
         } else {
           db.prepare('UPDATE followUp SET text=?,savedDraft=NULL WHERE id=?').run(text, inputId)
         }
@@ -120,7 +127,7 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
       }
       if (action === 'promote') {
         if (!active || prior.turnId !== turnId || prior.state !== 'queued' || requiresNewTurn(prior.text) || !canSteer(thread)) stale()
-        prepareFollowIssue(threadId, thread, prior.text)
+        prepareFollowIssue(threadId, thread, prior.text, prior.spellBody ?? null)
         state.run('steering', inputId)
         return { threadId, turnId, afterCommit: () => submit(task, prior) }
       }
@@ -159,11 +166,15 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
       stale()
     }
     const steer = mode === 'steer' && canSteer(thread) && !requiresNewTurn(draft)
-    prepareFollowIssue(threadId, thread, draft)
-    db.prepare('INSERT INTO followUp(id,threadId,turnId,text,state,source) VALUES(?,?,?,?,?,?)')
-      .run(inputId, threadId, turnId, draft, steer ? 'steering' : 'queued', 'workbench')
+    const allowSpell = spells && !inputId.startsWith(DESKTOP.scheduledTasks.workInputPrefix)
+    const matchedSpell = allowSpell ? spells.match(draft) : null
+    const spellBody = matchedSpell?.body ?? null
+    prepareFollowIssue(threadId, thread, draft, spellBody, matchedSpell)
+    db.prepare('INSERT INTO followUp(id,threadId,turnId,text,state,source,spellBody) VALUES(?,?,?,?,?,?,?)')
+      .run(inputId, threadId, turnId, draft, steer ? 'steering' : 'queued', 'workbench', spellBody)
+    if (matchedSpell) spells.recordUse(matchedSpell.id)
     db.prepare("UPDATE thread SET draft='',updatedAt=? WHERE id=?").run(now(), threadId)
-    return { threadId, turnId, afterCommit: steer ? () => submit(task, { id: inputId, text: draft }) : undefined }
+    return { threadId, turnId, afterCommit: steer ? () => submit(task, { id: inputId, text: draft, spellBody, matched: matchedSpell }) : undefined }
   }
 
   function receipt(task, event) {
@@ -210,7 +221,7 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
     try {
       result = transaction(() => {
         remove.run(next.id)
-        const turn = start({ threadId: next.threadId, inputId: next.id, draft: next.text }, true, undefined, nextSource)
+        const turn = start({ threadId: next.threadId, inputId: next.id, draft: next.text }, true, undefined, nextSource, { body: next.spellBody ?? null })
         db.prepare("UPDATE followUp SET turnId=? WHERE turnId=? AND state='queued'").run(turn.turnId, turnId)
         return turn
       })

@@ -101,7 +101,7 @@ export function createCompanionChat({
     return ready
   }
 
-  async function send(text, { executor = 'pi', selection } = {}) {
+  async function send(text, { executor = 'pi', selection, clientMessageId } = {}) {
     if (!hasSnapshot || !sessionId || epoch === '') {
       throw Object.assign(new Error('会话尚未连接就绪，请稍后再试'), { code: 'CHAT_NOT_READY', outcome: 'not_applied' })
     }
@@ -114,7 +114,9 @@ export function createCompanionChat({
       text: clean,
       sessionId,
       epoch: String(epoch),
-      executor, ...(selection && { selection }),
+      executor,
+      ...(selection && { selection }),
+      ...(typeof clientMessageId === 'string' && clientMessageId && { clientMessageId }),
     }
     const result = await post(routes.chatSend, payload)
     if (!result || !result.ok) {

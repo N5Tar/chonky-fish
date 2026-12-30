@@ -6,6 +6,7 @@
   "type": "module",
   "description": "大肥鱼 ChonkyFish，支持 macOS 和 Windows 的桌面陪伴与工作台。",
   "scripts": {
+    "typecheck": "tsc --noEmit",
     "lint": "node scripts/quality/check.mjs lint",
     "lint:arch": "node scripts/quality/check.mjs arch",
     "hooks:install": "node scripts/quality/hooks.mjs install",
@@ -70,7 +71,8 @@
     "test:desktop": "npm run test:desktop:local && npm run test:desktop:plugins && npm run test:desktop:work",
     "test:desktop:plugins": "node app/desktop/ui/appearance/tests/run-theme.mjs && node app/desktop/ui/welcome/tests/run-welcome.mjs && node app/desktop/tests/run-plugins.mjs && node app/desktop/tests/run-hello-plugins.mjs && node app/desktop/ui/tests/run-plugins.mjs && node app/macos/tests/run-plugin-host.mjs",
     "test:cua": "node core/modules/cua/tests/run-cua.mjs && node app/shared/cua/tests/run-cua-shared.mjs && node app/desktop/work/tests/run-cua.mjs",
-    "test:desktop:work": "node app/desktop/work/tests/run-project.mjs && node app/desktop/work/tests/run-git-worktrees.mjs && node app/desktop/work/tests/run-checkouts.mjs && node app/desktop/work/tests/run-details.mjs && node app/desktop/work/tests/run-branch-name.mjs && node app/desktop/work/tests/run-models.mjs && node app/desktop/work/tests/run-providers.mjs && node app/desktop/work/tests/run-usage.mjs && node app/desktop/work/tests/run-text-generation.mjs && node app/desktop/work/tests/run-host.mjs && node app/desktop/work/tests/run-companion-handoff.mjs && node app/desktop/work/tests/run-companion-report.mjs && node app/desktop/work/tests/run-session-settle.mjs && node app/desktop/work/tests/run-database-busy.mjs && node app/desktop/work/tests/run-work-tasks-retirement.mjs && node app/desktop/work/tests/run-memories.mjs && node app/desktop/work/tests/run-memory-pipeline.mjs && node app/desktop/work/tests/run-agent-roles-cli.mjs && npm run test:agent-routing && npm run test:cross-agents && node app/desktop/storage/tests/run-storage.mjs && node app/desktop/work/tests/run-browser-page.mjs && node app/desktop/work/tests/run-browser-delegation.mjs && npm run test:work-ui && node app/desktop/work/protocol/tests/run-codex-approval.mjs && node app/desktop/work/protocol/tests/run-agy-steps.mjs && node app/desktop/work/tests/run-agy-subagents.mjs && node app/desktop/work/protocol/tests/run-codex-history.mjs && node app/desktop/work/protocol/tests/run-protocol.mjs && node app/desktop/work/tests/run-turns.mjs && node app/desktop/work/tests/run-reuse.mjs && node app/desktop/work/tests/run-mcp.mjs && node app/desktop/work/tests/run-cua.mjs && node app/desktop/work/tests/run-background.mjs && node app/desktop/work/tests/run-pipeline.mjs && npm run test:jev && npm run test:parity",
+    "maintain:work-storage": "node scripts/work-storage-maintenance.mjs",
+    "test:desktop:work": "node app/desktop/work/tests/run-project.mjs && node app/desktop/work/tests/run-git-worktrees.mjs && node app/desktop/work/tests/run-checkouts.mjs && node app/desktop/work/tests/run-details.mjs && node app/desktop/work/tests/run-branch-name.mjs && node app/desktop/work/tests/run-models.mjs && node app/desktop/work/tests/run-providers.mjs && node app/desktop/work/tests/run-usage.mjs && node app/desktop/work/tests/run-text-generation.mjs && node app/desktop/work/tests/run-host.mjs && node app/desktop/work/tests/run-companion-handoff.mjs && node app/desktop/work/tests/run-companion-report.mjs && node app/desktop/work/tests/run-session-settle.mjs && node app/desktop/work/tests/run-database-busy.mjs && node app/desktop/work/tests/run-storage-maintenance.mjs && node app/desktop/work/tests/run-step-compression.mjs && node app/desktop/work/tests/run-spellbook.mjs && node app/desktop/work/tests/run-spell-forge.mjs && node app/desktop/work/tests/run-spell-delivery.mjs && node app/desktop/work/tests/run-work-tasks-retirement.mjs && node app/desktop/work/tests/run-memories.mjs && node app/desktop/work/tests/run-memory-pipeline.mjs && node app/desktop/work/tests/run-agent-roles-cli.mjs && npm run test:agent-routing && npm run test:cross-agents && node app/desktop/storage/tests/run-storage.mjs && node app/desktop/work/tests/run-browser-page.mjs && node app/desktop/work/tests/run-browser-delegation.mjs && npm run test:work-ui && node app/desktop/work/protocol/tests/run-codex-approval.mjs && node app/desktop/work/protocol/tests/run-agy-steps.mjs && node app/desktop/work/tests/run-agy-subagents.mjs && node app/desktop/work/protocol/tests/run-codex-history.mjs && node app/desktop/work/protocol/tests/run-protocol.mjs && node app/desktop/work/tests/run-turns.mjs && node app/desktop/work/tests/run-reuse.mjs && node app/desktop/work/tests/run-codex-environment.mjs && node app/desktop/work/protocol/tests/run-codex-multiplexer.mjs && node app/desktop/work/tests/run-codex-pool.mjs && node app/desktop/work/tests/run-codex-shared.mjs && node app/desktop/work/tests/run-mcp.mjs && node app/desktop/work/tests/run-cua.mjs && node app/desktop/work/tests/run-background.mjs && node app/desktop/work/tests/run-pipeline.mjs && npm run test:jev && npm run test:parity",
     "test:macos:plugins": "node app/macos/tests/run-plugin-window.mjs && node app/macos/tests/run-work-window.mjs && node app/macos/work/tests/run-work-page.mjs && node app/macos/tests/run-work-files.mjs && node app/macos/tests/run-preview-files.mjs && node app/macos/tests/run-work-browser.mjs && node app/macos/tests/run-work-visual.mjs && node app/desktop/work/tests/run-cli.mjs",
     "test:macos:signing": "node app/macos/tests/run-sign.mjs",
     "test:macos:work-cli": "node app/desktop/work/protocol/tests/run-installed.mjs",
@@ -105,6 +107,8 @@
     "@pierre/highlights": "0.5.1",
     "@pierre/trees": "1.0.0",
     "@pierre/words": "file:app/desktop/ui/work/markdown/vendor/pierre-words-0.2.2-t3.4-7c04b7f1.tgz",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
     "dompurify": "3.5.1",
     "entities": "8.1.0",
     "esbuild": "0.25.12",
@@ -121,6 +125,7 @@
     "prosemirror-state": "^1.4.4",
     "prosemirror-view": "^1.44.4",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "typescript": "6.0.3"
   }
 }

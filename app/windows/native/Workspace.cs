@@ -114,7 +114,7 @@ internal sealed partial class Workspace : Grid, IDisposable
 
     private static bool IsOverlaySettingsCommand(string? type) => type is
         "companionSettings" or "mcp" or "cua" or "quickDecision" or "storage" or
-        "memories" or "agentRoles" or "listWorktrees" or "cleanWorktrees" or
+        "memories" or "agentRoles" or "spells" or "listWorktrees" or "cleanWorktrees" or
         "setFollowUpMode" or "setLocale" or "setNotice" or "setSettledRetentionDays" or
         "providerSettings" or "callMonitor" or "snapshot" or "saveDraft" or "saveSessionDraft";
 
@@ -647,6 +647,85 @@ internal sealed partial class Workspace : Grid, IDisposable
         return false;
     }
 
+    private bool ValidSpellId(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String &&
+        value.GetString() is string id &&
+        id.Length > 0 &&
+        id.Length <= limits.GetProperty("maxRequestIdChars").GetInt32() &&
+        id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or ':' or '-');
+
+    private static bool ValidSpellUuid(JsonElement value) =>
+        value.ValueKind == JsonValueKind.String &&
+        value.GetString() is string s &&
+        s.Length == 36 &&
+        Guid.TryParseExact(s, "D", out var g) &&
+        g.ToString("D") == s &&
+        s[14] == '4' &&
+        s[19] is '8' or '9' or 'a' or 'b';
+
+    private static bool ValidSpellRevision(JsonElement value) =>
+        value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long rev) && rev >= 0 && rev <= 9007199254740991L;
+
+    private static bool TrySpellCodePoints(JsonElement value, out int count)
+    {
+        count = 0;
+        if (value.ValueKind != JsonValueKind.String) return false;
+        string s = value.GetString()!;
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (c == '\0') return false;
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 >= s.Length || !char.IsLowSurrogate(s[++i])) return false;
+            }
+            else if (char.IsLowSurrogate(c)) return false;
+            count++;
+        }
+        return true;
+    }
+
+    private bool ValidSpellsRequest(JsonElement message)
+    {
+        if (message.ValueKind != JsonValueKind.Object || message.EnumerateObject().Count() != 3 ||
+            !message.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Object ||
+            !input.TryGetProperty("action", out var actionEl) || actionEl.ValueKind != JsonValueKind.String)
+            return false;
+        var spellLimits = limits.GetProperty("composer").GetProperty("spells");
+        int maxChars = spellLimits.GetProperty("maxChars").GetInt32();
+        int maxHintChars = spellLimits.GetProperty("maxHintChars").GetInt32();
+        int maxNameChars = spellLimits.GetProperty("maxNameChars").GetInt32();
+        int maxFocusChars = spellLimits.GetProperty("maxFocusChars").GetInt32();
+        string? action = actionEl.GetString();
+        int count = input.EnumerateObject().Count();
+        if (action == "list") return count == 1;
+        if (action is "forget" or "restore")
+        {
+            return count == 3 &&
+                input.TryGetProperty("id", out var idEl) && ValidSpellId(idEl) &&
+                input.TryGetProperty("revision", out var revEl) && ValidSpellRevision(revEl);
+        }
+        if (action == "forge")
+        {
+            if (count is not (3 or 4)) return false;
+            if (!input.TryGetProperty("threadId", out var threadEl) || !ValidSpellUuid(threadEl)) return false;
+            if (!input.TryGetProperty("focus", out var focusEl) || !TrySpellCodePoints(focusEl, out int focusLen) || focusLen > maxFocusChars) return false;
+            if (count == 4 && (!input.TryGetProperty("previous", out var prevEl) || !TrySpellCodePoints(prevEl, out int prevLen) || prevLen > maxChars)) return false;
+            return true;
+        }
+        if (action != "save" || count is not (2 or 4)) return false;
+        if (count == 4 && (!input.TryGetProperty("id", out var saveId) || !ValidSpellId(saveId) ||
+            !input.TryGetProperty("revision", out var saveRev) || !ValidSpellRevision(saveRev))) return false;
+        if (!input.TryGetProperty("spell", out var spell) || spell.ValueKind != JsonValueKind.Object || spell.EnumerateObject().Count() != 4)
+            return false;
+        if (!spell.TryGetProperty("cmd", out var cmdEl) || !TrySpellCodePoints(cmdEl, out _) ||
+            cmdEl.GetString()!.Length > 2 * maxNameChars || cmdEl.GetString()!.Contains('/')) return false;
+        if (!spell.TryGetProperty("hint", out var hintEl) || !TrySpellCodePoints(hintEl, out int hintLen) || hintLen > 2 * maxHintChars) return false;
+        if (!spell.TryGetProperty("body", out var bodyEl) || !TrySpellCodePoints(bodyEl, out int bodyLen) || bodyLen > 2 * maxChars + 64) return false;
+        return spell.TryGetProperty("category", out var catEl) && catEl.ValueKind == JsonValueKind.String &&
+            catEl.GetString() is "debug" or "refactor" or "guard" or "ship" or "spark";
+    }
+
     private string L(string zh, string en) => locale == "en" ? en : zh;
 
     private void ConfirmMemoryReset(string requestId, string json)
@@ -742,6 +821,19 @@ internal sealed partial class Workspace : Grid, IDisposable
                 Reply(new { requestId, ok = false, error = "存储空间请求无效。" });
                 return;
             }
+            if (type == "spells")
+            {
+                if (!ValidSpellsRequest(msg))
+                {
+                    Reply(new { requestId, ok = false, error = "咒语请求无效。" });
+                    return;
+                }
+                if (overlayMode && msg.GetProperty("input").GetProperty("action").GetString() == "forge")
+                {
+                    Reply(new { requestId, ok = false, error = "请在工作台前台操作。" });
+                    return;
+                }
+            }
             if (type == "dictation" && grants.Contains("work.dictation"))
             {
                 Dispatcher.InvokeAsync(() => Dictate(requestId, msg.GetProperty("input")));
@@ -810,6 +902,7 @@ internal sealed partial class Workspace : Grid, IDisposable
                 "stopBackground" => grants.Contains("work.background"),
                 "memories" => msg.GetProperty("input").GetProperty("action").GetString() == "status" || grants.Contains("work.memories"),
                 "agentRoles" => msg.GetProperty("input").GetProperty("action").GetString() == "read" || CanPromptSettings,
+                "spells" => shutdown == null && (msg.GetProperty("input").GetProperty("action").GetString() == "list" || CanPromptSettings),
                 "storage" => shutdown == null && (msg.GetProperty("input").GetProperty("action").GetString() != "clearCache" || CanPromptSettings),
                 "setNotice" => grants.Contains("work.notice"),
                 "issues" => grants.Contains("work.issues"),

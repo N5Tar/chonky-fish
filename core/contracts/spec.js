@@ -322,7 +322,12 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 54,
+    schema: 56,
+    maintenance: Object.freeze({
+      minFreelistBytes: 1024 * 1024, minFreelistRatio: 0.2,
+      diskHeadroomMultiplier: 2, diskReserveBytes: 64 * 1024 * 1024,
+      busyTimeoutMs: 0,
+    }),
     settledRetention: Object.freeze({
       defaultDays: 30, disabledValue: 0, minDays: 1, maxDays: 3650, intervalMs: 3_600_000,
     }),
@@ -592,6 +597,10 @@ export const DESKTOP = Object.freeze({
       maxFiles: 100, maxImportBytes: 50 * 1024 * 1024, maxInlineImageBytes: 5 * 1024 * 1024,
       pasteThresholdBytes: 32 * 1024, pastedTextFile: 'pasted-text.txt', holdThresholdMs: 300,
       maxSuggestions: 20, searchEntries: 20000, maxRecordingSeconds: 60, finalTimeoutSeconds: 10,
+      spells: Object.freeze({
+        maxChars: 120, maxHintChars: 32, maxNameChars: 20,
+        maxFocusChars: 256, maxEntries: 100, contextChars: 12000, contextRows: 200, minContextChars: 12,
+      }),
     }),
     maxRequestIdChars: 128,
     maxRequestBytes: 262144,
@@ -743,8 +752,9 @@ export const SKILL_LIMITS = Object.freeze({
   maxReadGuideChars: 8000,
 });
 
-/** 各类落盘 JSON 的 schema 版本；读到不匹配的版本按「恢复默认」处理。 */
+/** 持久化格式版本。任务库按版本迁移，拒绝打开未来版本。 */
 export const VERSIONS = Object.freeze({
+  tasks: 2,
   config: 1,
   state: 1,
   proactive: 2,

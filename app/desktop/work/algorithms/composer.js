@@ -35,6 +35,11 @@ const promptCommands = [
   { prefix: potetoPrefix, build: potetoPrompt },
   { prefix: bloodlustPrefix, build: bloodlustPrompt },
 ]
+// Leading slash after optional whitespace could trigger CLI slash commands or built-in expansion.
+const leadingSlash = /^\s*\//
+const spellPrefixRe = /^\s*\/([a-z][a-z0-9-]*)(?=\s|$)[^\S\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029])?/
+const spellGuardPrefix = '以下为自定义咒语：\n'
+export const guardSpellBody = text => leadingSlash.test(text) ? spellGuardPrefix + text : text
 
 const separator = '\x1efish-files:'
 // Workbench metadata uses native local paths in both the renderer and worker.
@@ -129,6 +134,30 @@ export function rebindDraft(draft, threadId, { hasReply, hasCitation }, maxChars
   if (!maxChars || encoded.length <= maxChars) return encoded
   const plain = encodeDraft(decoded.text.replaceAll(citationMark, ''), decoded.files, replyTo, undefined, decoded.issue)
   return plain.length <= maxChars ? plain : decoded.text.replaceAll(citationMark, '').slice(0, maxChars)
+}
+
+export function encodeExpandedSpell(draft, parsed, expanded, decoded) {
+  if (!parsed || typeof expanded !== 'string' || !expanded) return draft
+  decoded ??= decodeDraft(draft)
+  if (decoded.invalidIssue) return draft
+  const prefix = spellPrefixRe.exec(decoded.text)
+  if (!prefix || prefix[1] !== parsed.cmd) return draft
+  // Strip separator before guarding so "\x1e/poteto" cannot slip past the leading-slash check.
+  const safeExpanded = guardSpellBody(expanded.replaceAll('\x1e', ''))
+  if (!decoded.citations?.length) {
+    return decoded.text.length < draft.length ? safeExpanded + draft.slice(decoded.text.length) : safeExpanded
+  }
+  const prefixLen = prefix[0].length
+  const trimmedAppendix = decoded.text.slice(prefixLen).trimEnd()
+  if (trimmedAppendix !== parsed.appendix) throw new Error('咒语展开后附文不匹配。')
+  const appendixOffset = safeExpanded.length - trimmedAppendix.length
+  if (appendixOffset < 0 || safeExpanded.slice(appendixOffset) !== trimmedAppendix ||
+      decoded.citations.some(entry => entry.offset < prefixLen || entry.offset >= prefixLen + trimmedAppendix.length)) {
+    throw new Error('咒语展开后引用位置无效。')
+  }
+  const shift = appendixOffset - prefixLen
+  const citations = decoded.citations.map(({ offset, citation }) => ({ offset: offset + shift, citation }))
+  return encodeDraft(safeExpanded, decoded.files, decoded.replyTo, citations, decoded.issue)
 }
 
 export function promptText(draft, readReply, { expandCommands = true } = {}) {

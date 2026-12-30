@@ -298,6 +298,13 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     return syncContainerAvatarLayout(feed, messages, { edgePadding: 8 })
   }
 
+  function resetMessages() {
+    visible = []
+    for (const entry of rows.values()) entry.dispose?.()
+    rows.clear()
+    messages.replaceChildren()
+  }
+
   function show(thread, state, directory, forking, canRetry, layoutOnly = false, pendingMessage = null) {
     if (layoutOnly && position && thread?.id === current && narrow.matches === lastNarrow) {
       conversation = thread
@@ -322,14 +329,11 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
       citation?.abort()
       clearHighlight?.()
       if (position) position.previousTail = visible.at(-1)?.id
-      visible = []
       lastPendingId = null
       minimap.update([])
       current = next
-      for (const entry of rows.values()) entry.dispose?.()
-      rows.clear()
+      resetMessages()
       reviewRows.clear()
-      messages.replaceChildren()
       changes.replaceChildren()
       if (current && !positions.has(current)) {
         positions.set(current, { layout: 'inline', bottom: true, scrollTop: 0, reviewTop: 0, open: new Map(), toggleFold, readStep, toolbar, agentCard: agents.card, responses: { ...actions, reveal } })
@@ -375,9 +379,11 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     get('empty').hidden = !!items.length || !!thread?.historyTruncated
     messages.hidden = !items.length
     if (full || (thread?.isDraft && !items.length)) minimap.update([])
-    if (thread?.isDraft && !items.length) latest.hidden = true
-    else if (!full) {
-      const folded = foldTurns(responseRows(activityRows(items, thread), thread, forking, canRetry).filter(item => layout === 'inline' || item.role !== 'diff'),
+    if (thread?.isDraft && !items.length) {
+      latest.hidden = true
+      if (rows.size) resetMessages()
+    } else if (!full) {
+      const folded = foldTurns(responseRows(activityRows(items, thread, t('composer.sending')), thread, forking, canRetry).filter(item => layout === 'inline' || item.role !== 'diff'),
         thread?.completedTurns, position?.open)
       const issue = state.issues?.find(issue => issue.threadIds.includes(next))
       visible = forkRows(folded, thread, state).map(item => issue && item.role === 'assistant' &&
