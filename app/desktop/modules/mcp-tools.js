@@ -3,49 +3,24 @@
  * 清洗工具名并注册给鱼鱼（mcp__<server>__<tool>）。Google 服务自动带 OAuth 令牌并在过期时刷新。
  */
 import { createHash } from 'node:crypto'
-import { statSync } from 'node:fs'
 import { callMcpTool, listMcpTools } from '../../shared/mcp/client.js'
 import { resolveServerWithAuth } from '../../shared/mcp/auth.js'
 import { petIdentity } from '../../shared/mcp/algorithms/identity.js'
 import { listServers, serverEnabled, toolEnabled } from '../../shared/mcp/store.js'
+import { cleanToolSegment, createDynamicToolManager, uniqueToolName } from './tool-registry.js'
 
-const DEFAULT_CACHE_TTL_MS = 5 * 60 * 1000
 const DEFAULT_SERVER_TIMEOUT_MS = 10_000
-
-function cleanSegment(value) {
-  return String(value || '')
-    .replace(/[^a-zA-Z0-9_-]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_+|_+$/g, '')
-}
 
 export function sanitizeMcpToolName(server, toolName, usedNames = new Set()) {
   const rawSeed = `${server?.id || server?.name || 'server'}:${toolName || 'tool'}`
   const hash = createHash('sha256').update(rawSeed).digest('hex').slice(0, 6)
-  const serverPart = cleanSegment(server?.name) || cleanSegment(server?.id) || `s_${hash}`
-  const toolPart = cleanSegment(toolName) || `t_${hash}`
+  const serverPart = cleanToolSegment(server?.name) || cleanToolSegment(server?.id) || `s_${hash}`
+  const toolPart = cleanToolSegment(toolName) || `t_${hash}`
   let base = `mcp__${serverPart}__${toolPart}`.replace(/[^a-zA-Z0-9_-]/g, '_')
   if (base.length > 64) {
     base = `${base.slice(0, 57)}_${hash}`
   }
-  let candidate = base
-  let counter = 2
-  while (usedNames.has(candidate)) {
-    const suffix = `_${counter}`
-    candidate = `${base.slice(0, 64 - suffix.length)}${suffix}`
-    counter += 1
-  }
-  usedNames.add(candidate)
-  return candidate
-}
-
-function readMtimeMs(file) {
-  if (!file) return null
-  try {
-    return statSync(file).mtimeMs
-  } catch {
-    return null
-  }
+  return uniqueToolName(base, usedNames)
 }
 
 function formatMcpCallResult(result) {
@@ -94,9 +69,6 @@ export async function install(runtime, context = {}) {
   const fetchImpl = context.fetchImpl || fetch
   const spawnImpl = context.spawnImpl
   const now = context.now || Date.now
-  const cacheTtlMs = Number.isFinite(context.mcpCacheTtlMs) && context.mcpCacheTtlMs > 0
-    ? context.mcpCacheTtlMs
-    : DEFAULT_CACHE_TTL_MS
   const serverTimeoutMs = Number.isFinite(context.mcpServerTimeoutMs) && context.mcpServerTimeoutMs > 0
     ? context.mcpServerTimeoutMs
     : DEFAULT_SERVER_TIMEOUT_MS
@@ -104,44 +76,7 @@ export async function install(runtime, context = {}) {
     try { context.logger?.warn?.(...args) } catch { /* ignore */ }
   }
 
-  const registered = []
-  const listRegistered = () => registered.map(entry => entry.def.name)
-  let lastRefreshAt = 0
-  let lastMtimeMs = null
-  let lastIdentity
-  let refreshing = null
-  let closed = false
-  const lifetime = new AbortController()
-
-  function disposeCurrent() {
-    while (registered.length) {
-      const { dispose } = registered.pop()
-      try { dispose() } catch { /* ignore */ }
-    }
-  }
-
-  function registerBatch(defs) {
-    try {
-      for (const def of defs) registered.push({ def, dispose: runtime.tools.register(def) })
-    } catch (error) {
-      disposeCurrent()
-      throw error
-    }
-  }
-
-  function replaceTools(defs) {
-    // 同步交换，不在半批工具可见时让出事件循环。冲突只撤销本插件的登记。
-    const previous = registered.map(entry => entry.def)
-    disposeCurrent()
-    try {
-      registerBatch(defs)
-    } catch (error) {
-      registerBatch(previous)
-      throw error
-    }
-  }
-
-  function buildToolDefinition(serverMeta, mcpTool, registeredName) {
+  function buildToolDefinition(serverMeta, mcpTool, registeredName, lifeSignal) {
     const parameters = mcpTool.inputSchema && typeof mcpTool.inputSchema === 'object'
       ? mcpTool.inputSchema
       : { type: 'object', properties: {} }
@@ -159,7 +94,7 @@ export async function install(runtime, context = {}) {
         const currentServers = mcpFile ? listServers(mcpFile) : []
         const latest = currentServers.find(item => item.id === serverMeta.id)
         if (!serverEnabled(latest, 'pet') || !toolEnabled(latest, mcpTool.name)) return `MCP 服务 ${serverMeta.name} 已断开，无法调用`
-        const signal = exec?.signal ? AbortSignal.any([lifetime.signal, exec.signal]) : lifetime.signal
+        const signal = exec?.signal ? AbortSignal.any([lifeSignal, exec.signal]) : lifeSignal
         const timeout = withTimeoutSignal(signal, serverTimeoutMs)
         try {
           const auth = await resolveServerWithAuth(latest, { mcpFile, fetchImpl, now, signal: timeout.signal })
@@ -178,25 +113,21 @@ export async function install(runtime, context = {}) {
     }
   }
 
-  async function refresh() {
-    if (closed) return []
-    if (refreshing) return refreshing
-    refreshing = (async () => {
-      const startedAt = now()
-      const currentMtime = readMtimeMs(mcpFile)
+  const manager = createDynamicToolManager(runtime, {
+    file: mcpFile,
+    cacheTtlMs: context.mcpCacheTtlMs,
+    now,
+    warn,
+    logTag: '[desktop/mcp]',
+    readIdentity: () => (mcpFile ? petIdentity(listServers(mcpFile)) : undefined),
+    async load({ signal }) {
       const servers = mcpFile ? listServers(mcpFile) : []
-      const identity = petIdentity(servers)
-      if (!servers.length) {
-        disposeCurrent()
-        lastIdentity = identity
-        lastRefreshAt = startedAt
-        lastMtimeMs = currentMtime
-        return []
-      }
+      const identity = mcpFile ? petIdentity(servers) : undefined
+      if (!servers.length) return { identity, defs: null }
 
       const settled = await Promise.allSettled(servers.map(async server => {
         if (!serverEnabled(server, 'pet')) return { server, tools: [], skipped: true }
-        const timeout = withTimeoutSignal(lifetime.signal, serverTimeoutMs)
+        const timeout = withTimeoutSignal(signal, serverTimeoutMs)
         try {
           const auth = await resolveServerWithAuth(server, { mcpFile, fetchImpl, now, signal: timeout.signal })
           if (!auth.ok) return { server, tools: [], skipped: true }
@@ -212,68 +143,29 @@ export async function install(runtime, context = {}) {
         }
       }))
 
-      if (closed) return []
-
       const usedNames = new Set()
-      const nextDefs = []
+      const defs = []
       settled.forEach((entry, index) => {
         const server = servers[index]
         if (entry.status === 'rejected') {
           warn(`[desktop/mcp] 服务 ${server.name || server.id} 工具刷新失败`, entry.reason)
           return
         }
-        const { tools } = entry.value
-        for (const tool of tools) {
+        for (const tool of entry.value.tools) {
           if (!toolEnabled(server, tool.name)) continue
-          const registeredName = sanitizeMcpToolName(server, tool.name, usedNames)
-          nextDefs.push(buildToolDefinition(server, tool, registeredName))
+          defs.push(buildToolDefinition(server, tool, sanitizeMcpToolName(server, tool.name, usedNames), signal))
         }
       })
-
-      replaceTools(nextDefs)
-      lastIdentity = identity
-      lastRefreshAt = startedAt
-      lastMtimeMs = currentMtime
-      return listRegistered()
-    })().finally(() => {
-      refreshing = null
-    })
-    return refreshing
-  }
-
-  function isStale() {
-    if (!lastRefreshAt) return true
-    if (now() - lastRefreshAt >= cacheTtlMs) return true
-    return readMtimeMs(mcpFile) !== lastMtimeMs
-  }
-
-  const unsubscribeTurnStart = runtime.on('turn/start', () => {
-    if (closed) return
-    if (isStale()) void refresh().catch(error => warn('[desktop/mcp] 刷新失败', error))
+      return { identity, defs }
+    },
   })
 
-  await refresh().catch(error => warn('[desktop/mcp] 初始化刷新失败', error))
+  await manager.init()
 
   return {
-    refresh,
-    changed(scope) {
-      // Work-only toggles also touch the shared file. Keep the pet cache warm.
-      if (scope === 'work' && !refreshing && mcpFile && lastIdentity === petIdentity(listServers(mcpFile))) {
-        lastMtimeMs = readMtimeMs(mcpFile)
-        return Promise.resolve(listRegistered())
-      }
-      const pending = refreshing
-      lastRefreshAt = 0
-      // A save can arrive during discovery. Never leave the previous scope cached.
-      return Promise.resolve(pending).catch(() => {}).then(refresh).catch(error => warn('[desktop/mcp] 刷新失败', error))
-    },
-    listRegistered,
-    close() {
-      closed = true
-      lifetime.abort()
-      try { unsubscribeTurnStart?.() } catch { /* ignore */ }
-      disposeCurrent()
-      return refreshing
-    },
+    refresh: manager.refresh,
+    changed: manager.changed,
+    listRegistered: manager.listRegistered,
+    close: manager.close,
   }
 }

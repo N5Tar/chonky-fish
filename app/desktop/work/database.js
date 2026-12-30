@@ -3,7 +3,7 @@ import { closeSync, constants, fchmodSync, fstatSync, openSync, existsSync, lsta
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { DESKTOP } from '../../../core/contracts/spec.js'
-import { defaultAgentRoles } from './algorithms/agent-routing.js'
+import { defaultAgentRoles, isValidAgentConcurrency } from './algorithms/agent-routing.js'
 import { viewedImagePath } from './algorithms/step.js'
 import { issueVisuals } from './issue-visuals.js'
 import { acquireDesktopLock } from '../plugin-host.js'
@@ -17,6 +17,13 @@ export function reject(message, code) {
 }
 export const locked = "('starting','running','waiting','cancelling','background')"
 export const now = () => new Date().toISOString()
+
+export function readAgentConcurrency(db) {
+  // A damaged 64-bit integer can exceed node:sqlite's safe JS integer range.
+  const value = db.prepare('SELECT CAST(maxConcurrentAgents AS REAL) AS value FROM settings').get()?.value
+  const limits = DESKTOP.work.crossAgents
+  return isValidAgentConcurrency(value, limits) ? value : limits.maxConcurrent
+}
 
 export function openDatabase(directory, { configurationOnly = false } = {}) {
   if (!lstatSync(directory).isDirectory()) reject('工作目录不可用。')
@@ -575,6 +582,11 @@ export function openDatabase(directory, { configurationOnly = false } = {}) {
     // 收尾后即使手动恢复，也必须由主人重新选择定时任务目标。
     if (version < 52 && !db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'scheduleGeneration')) {
       db.exec('ALTER TABLE thread ADD COLUMN scheduleGeneration INTEGER NOT NULL DEFAULT 0')
+    }
+    if (version < 53 && !db.prepare('PRAGMA table_info(settings)').all().some(c => c.name === 'maxConcurrentAgents')) {
+      const { minConcurrent, maxConcurrent } = DESKTOP.work.crossAgents
+      db.exec(`ALTER TABLE settings ADD COLUMN maxConcurrentAgents INTEGER NOT NULL DEFAULT ${maxConcurrent}
+        CHECK(maxConcurrentAgents BETWEEN ${minConcurrent} AND ${maxConcurrent})`)
     }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // A companion configuration write shares SQLite transactions only. Never

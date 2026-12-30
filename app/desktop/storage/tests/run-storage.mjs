@@ -177,7 +177,7 @@ test('storage worker scans accurately without double-counting, ignores symlinks,
   }
 })
 
-test('companion HTTP /desktop/storage serves scan & clearCache with CSRF guard and renders storage section on settings page', async () => {
+test('companion HTTP /desktop/storage serves scan & clearCache with CSRF guard and is wired into unified settings bundle', async () => {
   const root = mkdtempSync(join(tmpdir(), 'cf-storage-http-'))
   const host = await startPageServer({ homeRoot: root })
   try {
@@ -186,9 +186,13 @@ test('companion HTTP /desktop/storage serves scan & clearCache with CSRF guard a
     mkdirSync(workDir, { recursive: true })
     writeSized(join(workDir, 'codex' + DESKTOP.files.workModelCacheSuffix), 8_192)
 
-    const settingsHtml = await (await fetch(`${base}${DESKTOP.routes.settingsPage}`)).text()
-    assert.match(settingsHtml, /desktop-storage-section/)
-    assert.ok(settingsHtml.includes(DESKTOP.routes.storage))
+    const settingsRes = await fetch(`${base}${DESKTOP.routes.settingsPage}`)
+    assert.equal(settingsRes.status, 200)
+    const settingsHtml = await settingsRes.text()
+    assert.ok(settingsHtml.includes(DESKTOP.routes.uiSettingsJs))
+    const settingsJs = await (await fetch(`${base}${DESKTOP.routes.uiSettingsJs}`)).text()
+    assert.ok(settingsJs.includes(DESKTOP.routes.storage))
+    assert.match(settingsJs, /storage-settings/)
 
     const scanRes = await fetch(`${base}${DESKTOP.routes.storage}?refresh=1`)
     assert.equal(scanRes.status, 200)

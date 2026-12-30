@@ -69,15 +69,14 @@ internal sealed partial class WorkbenchBrowser : IDisposable
         }
     }
 
-    public WorkbenchBrowser(Grid root, string home, string companionOrigin, Action<object> reply, bool automation)
+    public WorkbenchBrowser(Grid root, string home, ShellConfig config, string companionOrigin, Action<object> reply, bool automation)
     {
         this.root = root;
         this.reply = reply;
         privatePort = new Uri(companionOrigin).Port;
-        var config = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Join(AppContext.BaseDirectory, "shell.json")));
-        dataDir = Path.Join(home, config.GetProperty("browserWebDataDir").GetString()!);
-        timeout = config.GetProperty("startupTimeoutMs").GetInt32();
-        var limits = config.GetProperty("work");
+        dataDir = Path.Join(home, config.BrowserWebDataDir);
+        timeout = config.StartupTimeoutMs;
+        var limits = config.Work;
         Automation = automation;
         control = limits.GetProperty("browserControl");
         pageScript = limits.GetProperty("browserScript").GetString()!;

@@ -246,7 +246,7 @@ test('定时任务页 HTML、bundle 与 HTTP 写拒绝：未授权不泄漏 revi
   const bundle = buildScheduledTasksBundle({ refresh: true })
   assert.ok(bundle.length > 1000)
   assert.doesNotThrow(() => new vm.Script(bundle))
-  assert.doesNotMatch(bundle, /第 3 步|Step 3|versionBadge|版本 v\{version\}/)
+  assert.doesNotMatch(bundle, /第 3 步|Step 3|versionBadge|版本 v\{version\}|openLegacySchedule/)
 
   const basePlugins = [
     { id: 'desktop.plugins', title: '插件管理', views: ['plugins', 'scheduled-tasks'], permissions: ['routes', 'plugins.manage'], requires: [], enabled: true, status: 'active' },
@@ -257,6 +257,7 @@ test('定时任务页 HTML、bundle 与 HTTP 写拒绝：未授权不泄漏 revi
   const deniedCatalog = { revision: 'secret-rev-1', active: ['desktop.plugins', 'companion.schedule', 'work.workspace'], plugins: basePlugins }
   const deniedHtml = scheduledTasksPageHtml({ hostContext: { catalog: deniedCatalog } })
   assert.ok(!deniedHtml.includes('secret-rev-1'))
+  assert.ok(!deniedHtml.includes('"schedulePage"'))
   assert.match(deniedHtml, /"manageActive":false/)
   assert.match(deniedHtml, /"workActive":true/)
   assert.match(deniedHtml, /\/desktop\/ui\/scheduled-tasks\.js/)

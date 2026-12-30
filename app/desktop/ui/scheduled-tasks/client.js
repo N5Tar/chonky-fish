@@ -115,8 +115,8 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
   const limits = config.limits || {}
   const locale = config.locale || 'zh-CN'
 
-  const state = {
-    companionName: t('companion.defaultName'),
+  const createInitialState = (companionName = t('companion.defaultName')) => ({
+    companionName,
     revoked: false,
     loading: true,
     loadError: '',
@@ -153,7 +153,8 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     sessionsByProject: new Map(),
     jumpErrorBanner: '',
     jumpingWork: false,
-  }
+  })
+  const state = createInitialState()
 
   let disposed = false
   let pollTimer = null
@@ -272,7 +273,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
       let pagesFetched = 0
       while (pagesFetched < 5) {
         const res = await bridge.request({ action: 'projects', ...(currentOffset > 0 ? { offset: currentOffset } : {}) })
-        if (disposed) return
+        if (disposed || state.revoked) return
         if (!res?.ok) {
           if (res?.error?.code === 'DISABLED' && /未授权/.test(res.error.message || '')) return handleRevoked()
           state.projectsError = mapErrorMessage(res?.error, t)
@@ -304,7 +305,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     render()
     try {
       const res = await bridge.request({ action: 'sessions', projectId, ...(offset > 0 ? { offset } : {}) })
-      if (disposed) return
+      if (disposed || state.revoked) return
       const cur = state.sessionsByProject.get(projectId) || prev
       if (!res?.ok) {
         if (res?.error?.code === 'DISABLED' && /未授权/.test(res.error.message || '')) return handleRevoked()
@@ -386,24 +387,28 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
       render()
       return
     }
+    const seq = ++refreshSeq
     state.loading = true
     state.loadError = ''
     render()
     try {
       const response = await fetcher(config.routes.schedule, { cache: 'no-store' })
       const data = await response.json().catch(() => null)
-      if (disposed) return
+      if (disposed || seq !== refreshSeq) return
       if (!response.ok || data?.ok !== true) {
-        state.loadError = data?.error?.message || data?.error || `HTTP ${response.status}`
+        state.loadError = data?.error?.message || (typeof data?.error === 'string' ? data.error : data?.error?.code) || `HTTP ${response.status}`
         state.items = []
       } else {
         state.items = Array.isArray(data.items) ? data.items : []
         if (data.timezoneDefault) state.timezoneDefault = data.timezoneDefault
       }
     } catch {
-      if (!disposed) state.loadError = t('scheduledTasks.errorUnknown')
+      if (!disposed && seq === refreshSeq) {
+        state.loadError = t('scheduledTasks.errorUnknown')
+        state.items = []
+      }
     } finally {
-      if (!disposed) {
+      if (!disposed && seq === refreshSeq) {
         state.loading = false
         render()
       }
@@ -417,7 +422,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
       return
     }
     const res = await bridge.request({ action: 'runs', id: taskId })
-    if (disposed) return
+    if (disposed || state.revoked) return
     if (res?.ok && Array.isArray(res.runs)) {
       if (state.selectedTaskId === taskId) {
         state.taskRuns = res.runs
@@ -429,10 +434,17 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
   }
 
   function handleRevoked() {
-    state.revoked = true
+    if (state.revoked) return
+    refreshSeq += 1
+    jumpSeq += 1
     stopPolling()
-    state.notice = { tone: 'is-danger', text: t('scheduledTasks.readonlyRevoked') }
-    render()
+    clearTimer(toastTimer)
+    toastTimer = null
+    toastEl.textContent = ''
+    toastEl.hidden = true
+    closeDeleteDialog(false)
+    Object.assign(state, createInitialState(state.companionName), { revoked: true })
+    void loadReadonlySchedule()
   }
 
   async function refreshData({ silent = false } = {}) {
@@ -448,7 +460,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
         bridge.request({ action: 'list' }),
         bridge.request({ action: 'runs' }),
       ])
-      if (disposed || seq !== refreshSeq) return
+      if (disposed || seq !== refreshSeq || state.revoked) return
       if (!listRes?.ok) {
         if (listRes?.error?.code === 'DISABLED') return handleRevoked()
         if (!silent) state.loadError = mapErrorMessage(listRes?.error, t)
@@ -498,7 +510,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
         }
       }
     } finally {
-      if (!disposed && seq === refreshSeq) {
+      if (!disposed && seq === refreshSeq && !state.revoked) {
         state.loading = false
         render()
         schedulePoll()
@@ -543,12 +555,12 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     try {
       const response = await fetcher(config.routes.chat, { cache: 'no-store' })
       const snapshot = await response.json().catch(() => null)
-      if (disposed || seq !== jumpSeq) return
+      if (disposed || seq !== jumpSeq || state.revoked) return
       const result = resolveRunJumpTarget(run, snapshot, { chatActive: config.chatActive, workActive: config.workActive })
       state.jumpCheck = { runId: run.id, status: 'done', result }
       render()
     } catch {
-      if (disposed || seq !== jumpSeq) return
+      if (disposed || seq !== jumpSeq || state.revoked) return
       state.jumpCheck = { runId: run.id, status: 'done', result: { available: false, reason: 'chat_unavailable' } }
       render()
     }
@@ -703,11 +715,12 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     dialogCancelBtn.focus?.()
   }
 
-  function closeDeleteDialog() {
+  function closeDeleteDialog(restoreFocus = true) {
     state.dialogTask = null
+    dialogBodyEl.textContent = ''
     if (typeof dialogEl.close === 'function' && dialogEl.open) dialogEl.close()
     else dialogEl.removeAttribute('open')
-    lastFocusedBeforeDialog?.focus?.()
+    if (restoreFocus) lastFocusedBeforeDialog?.focus?.()
     lastFocusedBeforeDialog = null
   }
 
@@ -718,7 +731,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     dialogConfirmBtn.disabled = true
     try {
       const res = await bridge.request({ action: 'delete', id: task.id, version: task.version })
-      if (disposed) return
+      if (disposed || state.revoked) return
       if (!res?.ok) {
         if (res?.error?.code === 'DISABLED') {
           closeDeleteDialog()
@@ -750,7 +763,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     render()
     try {
       const res = await bridge.request({ action, id: task.id, version: task.version })
-      if (disposed) return
+      if (disposed || state.revoked) return
       if (!res?.ok) {
         if (res?.error?.code === 'DISABLED') return handleRevoked()
         state.notice = { tone: 'is-danger', text: mapErrorMessage(res?.error, t) }
@@ -792,7 +805,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
         version: task.version,
         target,
       })
-      if (disposed) return
+      if (disposed || state.revoked) return
       if (!res?.ok) {
         if (res?.error?.code === 'DISABLED' && /未授权/.test(res.error.message || '')) return handleRevoked()
         state.notice = { tone: 'is-danger', text: t('scheduledTasks.trialFailed', { reason: mapErrorMessage(res?.error, t) }) }
@@ -847,7 +860,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     render()
     try {
       const res = await bridge.request(built.payload)
-      if (disposed) return
+      if (disposed || state.revoked) return
       if (!res?.ok) {
         if (res?.error?.code === 'DISABLED' && /未授权/.test(res.error.message || '')) return handleRevoked()
         if (res?.error?.code === 'VERSION_CONFLICT') {
@@ -879,6 +892,9 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
 
   function renderReadonlyView() {
     root.dataset.readonlyOnly = 'true'
+    const tz = state.timezoneDefault || 'Asia/Shanghai'
+    const enabledCount = state.items.filter(item => item.enabled === true).length
+    const backoffCount = state.items.filter(item => Boolean(item.backoffUntil)).length
     const reasonText = state.revoked
       ? t('scheduledTasks.readonlyRevoked')
       : config.managePendingRestart
@@ -903,19 +919,26 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
         ))
       } else {
         for (const item of state.items) {
+          const itemTz = item.timezone || tz
           cards.push(el('article', { className: 'st-readonly-card' },
             el('div', { className: 'st-readonly-head' },
-              el('strong', { text: item.title }),
-              statusPill(item.enabled ? t('scheduledTasks.statusEnabled') : t('scheduledTasks.statusPaused'), item.enabled ? 'is-ok' : ''),
+              el('strong', { text: item.title || item.id }),
+              el('div', { className: 'st-run-row-meta' },
+                statusPill(item.enabled ? t('scheduledTasks.statusEnabled') : t('scheduledTasks.statusPaused'), item.enabled ? 'is-ok' : ''),
+                item.backoffUntil ? statusPill(t('scheduledTasks.statusBackoff'), 'is-warn') : null,
+              ),
             ),
             el('div', { className: 'st-run-row-meta' },
-              actorChip(actorOf(item), item.target?.projectId),
+              actorChip('yueyue'),
               el('span', { text: formatScheduleSummary(item, t) }),
-              item.source && item.source !== 'owner'
-                ? el('span', { text: describeSource(item.source, state.companionName, t, actorOf(item)) })
-                : null,
             ),
-            el('p', { className: 'st-prompt-box', text: item.prompt }),
+            el('div', { className: 'st-meta-grid' },
+              metaItem(t('scheduledTasks.metaTimezone'), itemTz),
+              metaItem(t('scheduledTasks.metaNextFire'), item.nextFireAt ? formatDateTimeInZone(item.nextFireAt, itemTz, locale) : t('scheduledTasks.metaNone')),
+              metaItem(t('scheduledTasks.metaLastFired'), item.lastFiredAt ? formatDateTimeInZone(item.lastFiredAt, itemTz, locale) : t('scheduledTasks.metaNone')),
+              metaItem(t('scheduledTasks.metaBackoff'), item.backoffUntil ? formatDateTimeInZone(item.backoffUntil, itemTz, locale) : t('scheduledTasks.metaNone')),
+            ),
+            item.prompt ? el('p', { className: 'st-prompt-box', text: item.prompt }) : null,
           ))
         }
       }
@@ -928,21 +951,26 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
           type: 'button',
           className: 'cf-btn is-ghost is-sm',
           text: t('scheduledTasks.refresh'),
+          disabled: state.loading,
           onClick: () => { void loadReadonlySchedule() },
         }) : null,
       ),
-      el('section', { className: 'st-banner is-warn', role: 'status' },
+      el('section', { className: `st-banner ${state.revoked ? 'is-danger' : 'is-warn'}`, role: state.revoked ? 'alert' : 'status' },
         el('div', { className: 'st-banner-title', text: t('scheduledTasks.readonlyTitle') }),
         el('div', { text: reasonText }),
         el('div', { className: 'st-banner-actions' },
           el('a', { className: 'cf-btn is-primary is-sm', href: config.routes.plugins, text: t('scheduledTasks.openPlugins') }),
-          config.scheduleActive ? el('a', { className: 'cf-btn is-ghost is-sm', href: config.routes.schedulePage, text: t('scheduledTasks.openLegacySchedule') }) : null,
         ),
       ),
       config.scheduleActive ? el('section', { className: 'st-section' },
         el('div', { className: 'st-section-head' },
           el('h2', { text: t('scheduledTasks.legacyReadonlyNote') }),
+          el('span', { className: 'st-pill', text: `${t('scheduledTasks.metaTimezone')} · ${tz}` }),
+        ),
+        el('div', { className: 'st-run-row-meta' },
           el('span', { className: 'st-counter', text: t('scheduledTasks.summaryTotal', { count: state.items.length }) }),
+          el('span', { className: 'st-counter', text: t('scheduledTasks.summaryEnabled', { count: enabledCount }) }),
+          el('span', { className: 'st-counter', text: `${t('scheduledTasks.statusBackoff')} · ${backoffCount}` }),
         ),
         ...cards,
       ) : null,

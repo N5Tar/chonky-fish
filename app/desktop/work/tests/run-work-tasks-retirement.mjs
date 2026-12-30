@@ -86,7 +86,7 @@ function createLegacyTaskHubTables(db, { includeV35 = true, includeV37 = true, i
 
 test('new database creates no Task Hub tables or indexes and stays clean across repeated opens', t => {
   const dir = makeTempDir(t, 'cf-retire-new-')
-  assert.equal(DESKTOP.work.schema, 52)
+  assert.equal(DESKTOP.work.schema, 53)
   for (let i = 0; i < 2; i++) {
     const opened = openDatabase(dir)
     try {

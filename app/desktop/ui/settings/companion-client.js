@@ -16,6 +16,7 @@ import {
   mountKeepAwakeCard,
 } from './companion-panels.js'
 import panelsCss from './companion-panels.css'
+import storageCss from '../work/storage-settings.css'
 import { createSettingsShell } from './shell.js'
 import { providerPanel } from '../work/provider-panel.jsx'
 import codexIcon from '../work/codex.svg'
@@ -29,6 +30,8 @@ import shellCss from './shell.css'
 //   without navigating away, reloading, or exposing any Workbench bridge.
 // - Otherwise (work.workspace disabled or browser preview), it opens the exact
 //   same createSettingsShell dialog locally with available Shared + Companion panes.
+
+const NAV_SETTINGS_SECTIONS = new Set(['general', 'companionMcp', 'companionCua'])
 
 function adoptCss(texts) {
   const sheets = texts.map(css => {
@@ -59,10 +62,24 @@ function createHttpApi() {
       const route = companionSettingsRoutes[op]
       if (!route) throw new Error('Invalid settings operation')
       const [method, path] = route
+      let url = path
+      if (op === 'migrationStatus' && input != null) {
+        const keys = Object.keys(input)
+        if (typeof input !== 'object' || Array.isArray(input) || keys.some(key => key !== 'id')) {
+          throw new Error('Invalid migration id')
+        }
+        if (keys.length) {
+          const { id } = input
+          if (typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id)) {
+            throw new Error('Invalid migration id')
+          }
+          url = `${path}?id=${id}`
+        }
+      }
       const headers = {}
       if (extra?.expectedRevision) headers['x-config-revision'] = extra.expectedRevision
       if (method !== 'GET' && method !== 'HEAD') headers['content-type'] = 'application/json'
-      const response = await fetch(path, {
+      const response = await fetch(url, {
         method,
         cache: 'no-store',
         headers,
@@ -233,6 +250,27 @@ function start() {
   const shortcut = document.querySelector('[data-open-settings]')
   const deepLink = shortcut?.dataset.openSettings
   const useOverlay = Boolean(meta.workActive && (macOpen || winOpen))
+  const bindOpeners = openSettings => {
+    if (shortcut && deepLink) {
+      shortcut.addEventListener('click', () => openSettings(shortcut.dataset.openSettings || deepLink))
+      openSettings(deepLink)
+    }
+    document.addEventListener('click', event => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) return
+      const link = event.target?.closest?.('a[data-settings-section]')
+      const section = link?.dataset?.settingsSection
+      if (!section || !NAV_SETTINGS_SECTIONS.has(section)) return
+      event.preventDefault()
+      openSettings(section)
+    })
+  }
 
   if (useOverlay) {
     entry.hidden = false
@@ -243,10 +281,7 @@ function start() {
       else if (winOpen) window.chrome.webview.postMessage({ type: 'settings.open', ...(section ? { section } : {}) })
     }
     entry.addEventListener('click', () => openOverlay())
-    if (deepLink) {
-      shortcut.addEventListener('click', () => openOverlay(deepLink))
-      openOverlay(deepLink)
-    }
+    bindOpeners(openOverlay)
     document.addEventListener('keydown', event => {
       const primaryMod = isWin ? (event.ctrlKey && !event.metaKey) : (event.metaKey && !event.ctrlKey)
       if (!event.repeat && primaryMod && (event.key === ',' || (event.altKey && event.code === 'KeyA'))) {
@@ -261,7 +296,7 @@ function start() {
     return
   }
 
-  adoptCss([shellCss, panelsCss, mcpCss, cuaCss, providerCss])
+  adoptCss([shellCss, panelsCss, storageCss, mcpCss, cuaCss, providerCss])
   const api = createHttpApi()
   const active = meta.active || {}
   const dialog = document.createElement('dialog')
@@ -313,7 +348,6 @@ function start() {
       },
     })
     models.sync(true, { projects: [], providers: {}, standalone: true, providerSettings: true, textGeneration: {} })
-    dialog.addEventListener('close', () => models.show(false))
   }
 
   let storageCtrl = null
@@ -386,18 +420,17 @@ function start() {
     },
     onSelect(id, requested) {
       models?.show(id === 'providers', requested)
+      if (id === 'storage') storageCtrl?.load()
+      else storageCtrl?.hide?.()
       if (id === 'general') { localeCard.load(); keepAwake?.load() }
-      else if (id === 'storage') storageCtrl?.load()
       else if (id === 'companionFeatures') featuresCtrl?.load()
       else if (id === 'companionVoice') voiceCtrl?.load()
       else if (id === 'companionTransfer') transferCtrl?.load()
     },
   })
+  dialog.addEventListener('close', () => { models?.show(false); storageCtrl?.hide?.() })
 
-  if (deepLink) {
-    shortcut.addEventListener('click', () => shell.open(deepLink))
-    shell.open(deepLink)
-  }
+  bindOpeners(section => shell.open(section))
   document.documentElement.dataset.cfSettingsHost = 'local'
   globalThis.__cfSettingsHost = {
     mode: 'local',

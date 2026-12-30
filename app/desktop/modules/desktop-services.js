@@ -90,29 +90,26 @@ export function installViewRouter({ registry, resources, hostContext, isActive, 
   })
 }
 
-export function connectionPlugin({ resources, hostContext, route, notice, kind, signal, onChange }) {
-  const back = hostContext.catalog.plugins.some(p => p.id === 'desktop.home' && p.status === 'active') ? DESKTOP.routes.page : DESKTOP.routes.plugins
+export function connectionPlugin({ resources, hostContext, route, notice, signal, onChange }) {
   const connections = createConnectionHandler({
     mcpFile: resources.paths.mcp,
     signal,
-    desktopMcp: kind === 'mcp' ? {
+    desktopMcp: {
       workActive: () => hostContext.catalog.active.includes('work.mcp'),
       changed: onChange,
       native: async () => (await import('../work/mcp.js')).nativeServices(),
-    } : undefined,
-    renderPage(pageKind) {
-      if (pageKind === 'mcp') {
-        return renderDesktopDocument({ activeId: pageKind, title: '外部 MCP', notice, hostContext,
-          headExtra: '<style>' + readFileSync(join(here, '../ui/mcp-panel.css'), 'utf8') + '</style>',
-          bodyHtml: '<main id="mcpPage"></main>',
-          tailHtml: `<script>(${mountMcpPanel})(document.getElementById('mcpPage'), (${petMcpRequest})(${JSON.stringify(mcpRoutes)}))()</script>`,
-        })
-      }
+    },
+    renderPage() {
+      return renderDesktopDocument({ activeId: 'mcp', title: '外部 MCP', notice, hostContext,
+        headExtra: '<style>' + readFileSync(join(here, '../ui/mcp-panel.css'), 'utf8') + '</style>',
+        bodyHtml: '<main id="mcpPage"></main>',
+        tailHtml: `<script>(${mountMcpPanel})(document.getElementById('mcpPage'), (${petMcpRequest})(${JSON.stringify(mcpRoutes)}))()</script>`,
+      })
     },
   })
-  route(ROUTES[kind], (request, response) => {
-    if (kind === 'mcp' && (loopbackRejection(request) || request.headers?.origin === 'null' ||
-      (request.headers?.origin && new URL(request.headers.origin).host !== request.headers.host))) {
+  route(ROUTES.mcp, (request, response) => {
+    if (loopbackRejection(request) || request.headers?.origin === 'null' ||
+      (request.headers?.origin && new URL(request.headers.origin).host !== request.headers.host)) {
       return sendJson(response, 403, { ok: false, error: '拒绝跨站访问' })
     }
     return connections(request, response)

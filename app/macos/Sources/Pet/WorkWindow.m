@@ -78,6 +78,11 @@ static BOOL ValidAgentRolesInput(NSDictionary *input) {
     NSString *action = input[@"action"];
     if (![action isKindOfClass:NSString.class]) return NO;
     if ([@[@"read", @"reset"] containsObject:action]) return input.count == 1;
+    if ([action isEqual:@"setMaxConcurrent"]) {
+        NSNumber *value = input[@"maxConcurrent"];
+        return input.count == 2 && [value isKindOfClass:NSNumber.class] && !ValidWorkFlag(value) &&
+            value.doubleValue == value.intValue;
+    }
     if ([action isEqual:@"delete"]) return input.count == 2 && ValidIdentifier(input[@"id"]);
     if (![action isEqual:@"save"] || input.count != 2 || ![input[@"role"] isKindOfClass:NSDictionary.class]) return NO;
     NSDictionary *role = input[@"role"];
@@ -969,22 +974,23 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 }
 
 // Use the existing settings owner. Never expose its port or a general HTTP client to work.html.
-- (void)mcpRequest:(NSDictionary *)body reply:(void (^)(id, NSString *))reply {
-    NSDictionary *routes = CHONKYFISH_WORK_MCP_ROUTES;
+- (void)settingsRequest:(NSDictionary *)body routes:(NSDictionary *)routes timeout:(NSTimeInterval)timeout
+               maxBytes:(NSUInteger)maxBytes invalid:(NSString *)invalid tooLarge:(NSString *)tooLarge
+            unavailable:(NSString *)unavailable reply:(void (^)(id, NSString *))reply {
     NSArray *route = routes[body[@"action"]];
     NSDictionary *input = body[@"input"];
     NSInteger port = PetHostProcess.shared.currentPort;
     if (!route || !port || ![input isKindOfClass:NSDictionary.class] || ![NSJSONSerialization isValidJSONObject:input]) {
-        reply(nil, @"无效的 MCP 设置请求");
+        reply(nil, invalid);
         return;
     }
     NSString *url = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@", (long)port, route[1]];
     NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
     request.HTTPMethod = route[0];
-    request.timeoutInterval = CHONKYFISH_MCP_SETTINGS_TIMEOUT;
+    request.timeoutInterval = timeout;
     if (![route[0] isEqual:@"GET"]) {
         NSData *data = [NSJSONSerialization dataWithJSONObject:input options:0 error:nil];
-        if (!data || data.length > CHONKYFISH_MCP_REQUEST_BYTES) { reply(nil, @"MCP 配置过大"); return; }
+        if (!data || data.length > maxBytes) { reply(nil, tooLarge); return; }
         request.HTTPBody = data;
         [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     }
@@ -992,35 +998,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         id result = !error && data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (port == PetHostProcess.shared.currentPort && [result isKindOfClass:NSDictionary.class]) reply(result, nil);
-            else reply(nil, @"MCP 服务管理暂不可用");
-        });
-    }] resume];
-}
-
-- (void)cuaRequest:(NSDictionary *)body reply:(void (^)(id, NSString *))reply {
-    NSDictionary *routes = CHONKYFISH_WORK_CUA_ROUTES;
-    NSArray *route = routes[body[@"action"]];
-    NSDictionary *input = body[@"input"];
-    NSInteger port = PetHostProcess.shared.currentPort;
-    if (!route || !port || ![input isKindOfClass:NSDictionary.class] || ![NSJSONSerialization isValidJSONObject:input]) {
-        reply(nil, @"无效的桌面操控设置请求");
-        return;
-    }
-    NSString *url = [NSString stringWithFormat:@"http://127.0.0.1:%ld%@", (long)port, route[1]];
-    NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
-    request.HTTPMethod = route[0];
-    request.timeoutInterval = CHONKYFISH_CUA_SETTINGS_TIMEOUT;
-    if (![route[0] isEqual:@"GET"]) {
-        NSData *data = [NSJSONSerialization dataWithJSONObject:input options:0 error:nil];
-        if (!data || data.length > CHONKYFISH_CUA_REQUEST_BYTES) { reply(nil, @"桌面操控配置过大"); return; }
-        request.HTTPBody = data;
-        [request setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
-    }
-    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-        id result = !error && data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            if (port == PetHostProcess.shared.currentPort && [result isKindOfClass:NSDictionary.class]) reply(result, nil);
-            else reply(nil, @"桌面操控服务管理暂不可用");
+            else reply(nil, unavailable);
         });
     }] resume];
 }
@@ -1149,6 +1127,14 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         NSDictionary *routes = CHONKYFISH_COMPANION_SETTINGS_ROUTES;
         NSArray *route = [op isKindOfClass:NSString.class] ? routes[op] : nil;
         if (!route) { reply(@{@"ok": @NO, @"status": @400, @"error": @"无效的陪伴设置请求"}, nil); return; }
+        if ([op isEqual:@"migrationStatus"] && body[@"input"] && body[@"input"] != NSNull.null) {
+            NSDictionary *input = [body[@"input"] isKindOfClass:NSDictionary.class] ? body[@"input"] : nil;
+            if (!input || (input.count && (![route[0] isEqual:@"GET"] || input.count != 1 || !ValidWorkUUID(input[@"id"])))) {
+                reply(@{@"ok": @NO, @"status": @400, @"error": @"无效的陪伴设置请求"}, nil);
+                return;
+            }
+            if (input.count) route = @[route[0], [route[1] stringByAppendingFormat:@"?id=%@", input[@"id"]]];
+        }
         NSString *rev = [body[@"expectedRevision"] isKindOfClass:NSString.class] ? body[@"expectedRevision"] : nil;
         [self companionHttpRequest:route input:body[@"input"] expectedRevision:rev reply:reply];
         return;
@@ -1363,10 +1349,14 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         [self companionSettingsRequest:body reply:reply];
     } else if ([message.name isEqual:@"workMcp"] && [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_MCP] &&
         settingsSurface) {
-        [self mcpRequest:body reply:reply];
+        [self settingsRequest:body routes:CHONKYFISH_WORK_MCP_ROUTES timeout:CHONKYFISH_MCP_SETTINGS_TIMEOUT
+                     maxBytes:CHONKYFISH_MCP_REQUEST_BYTES invalid:@"无效的 MCP 设置请求"
+                     tooLarge:@"MCP 配置过大" unavailable:@"MCP 服务管理暂不可用" reply:reply];
     } else if ([message.name isEqual:@"workCua"] && [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_CUA] &&
         settingsSurface) {
-        [self cuaRequest:body reply:reply];
+        [self settingsRequest:body routes:CHONKYFISH_WORK_CUA_ROUTES timeout:CHONKYFISH_CUA_SETTINGS_TIMEOUT
+                     maxBytes:CHONKYFISH_CUA_REQUEST_BYTES invalid:@"无效的桌面操控设置请求"
+                     tooLarge:@"桌面操控配置过大" unavailable:@"桌面操控服务管理暂不可用" reply:reply];
     } else if ([message.name isEqual:@"workCodexAppIcon"] && [body[@"action"] isEqual:@"icon"] &&
         ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_CODEX] ||
          [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_CUA])) {

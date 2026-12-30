@@ -1,5 +1,5 @@
 /**
- * OpenAI 兼容接口客户端：流式 Chat Completions + 远程模型目录 (/models)。
+ * OpenAI 兼容接口客户端：流式请求重试、错误格式化与 SSE 解析。
  * baseUrl 指向厂商的 API 根，例如 https://api.openai.com/v1 或 https://api.deepseek.com。
  */
 
@@ -73,55 +73,6 @@ export async function fetchWithRetry(url, init = {}, { fetchImpl = fetch, signal
   }
 }
 
-export async function streamChat({ baseUrl, apiKey, model, messages, fetchImpl = fetch, signal }) {
-  const root = String(baseUrl || '').replace(/\/$/, '')
-  const response = await fetchWithRetry(root + '/chat/completions', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      accept: 'text/event-stream',
-      ...(apiKey ? { authorization: 'Bearer ' + apiKey } : {}),
-    },
-    body: JSON.stringify({ model, messages, stream: true }),
-  }, { fetchImpl, signal })
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '')
-    throw new Error(formatHttpError(response.status, detail))
-  }
-  let text = ''
-  for await (const delta of readDeltas(response.body)) text += delta
-  return text
-}
-
-export async function listRemoteModels({ baseUrl, apiKey, fetchImpl = fetch, signal }) {
-  const root = String(baseUrl || '').replace(/\/$/, '')
-  if (!root) throw new Error('请先填写 API 根地址')
-  const headers = {
-    accept: 'application/json',
-    ...(apiKey ? { authorization: 'Bearer ' + apiKey } : {}),
-  }
-  let response = await fetchWithRetry(root + '/models', { method: 'GET', headers }, { fetchImpl, signal })
-  if (response.status === 404 && !root.endsWith('/v1')) {
-    response = await fetchWithRetry(root + '/v1/models', { method: 'GET', headers }, { fetchImpl, signal })
-  }
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '')
-    throw new Error(formatHttpError(response.status, detail))
-  }
-  const body = await response.json()
-  const rows = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : []
-  const ids = []
-  const seen = new Set()
-  for (const row of rows) {
-    const id = typeof row === 'string' ? row.trim() : typeof row?.id === 'string' ? row.id.trim() : ''
-    if (!id || seen.has(id)) continue
-    seen.add(id)
-    ids.push(id)
-  }
-  ids.sort()
-  return ids
-}
-
 /** 逐条产出 SSE `data:` 里的 JSON 记录；跳过 [DONE] 和坏行。 */
 export async function* readSseRecords(body) {
   const decoder = new TextDecoder()
@@ -145,13 +96,6 @@ export async function* readSseRecords(body) {
   if (buffer.trim()) {
     const record = recordFromLine(buffer.replace(/\r$/, ''))
     if (record) yield record
-  }
-}
-
-export async function* readDeltas(body) {
-  for await (const record of readSseRecords(body)) {
-    const content = record.choices?.[0]?.delta?.content
-    if (typeof content === 'string' && content) yield content
   }
 }
 

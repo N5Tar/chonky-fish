@@ -8,14 +8,9 @@ import {
   evaluateDecision,
   extractGoalInputs,
 } from '../algorithms/jev-goal.js'
-import { accessCheck, webAddress } from '../algorithms/jev-policy.js'
+import { actionTitles, createBrowserControl } from './control.js'
 
 const limits = DESKTOP.work.browserControl.jev
-const manual = () => Object.assign(Error('用户已接管或需要人工验证。'), { human: true })
-const actionTitles = {
-  click: '点击', type: '输入', select: '选择', press: '按键',
-  scroll: '滚动', wait: '等待', back: '返回', done: '达成目标',
-}
 
 // Goal-driven local Observe -> Decide -> Act -> Settle micro-loop.
 // Performs pure UI execution without business interpretation; hands back objective trace + settled page.
@@ -33,9 +28,15 @@ export async function executeGoal({
   const timeoutSignal = AbortSignal.timeout(goalSpec.timeoutMs)
   const signal = AbortSignal.any([outer, lease.signal, timeoutSignal])
   const { onEvent, canApprove, turnId } = options
+  const control = createBrowserControl({
+    tabId, dispatch, signal, canApprove,
+    changeBudgetMs: limits.goalSettleMs,
+    stableThreshold: 4,
+    waitWhileBusy: true,
+    keepPending: true,
+  })
   const extractedInputs = extractGoalInputs(goalSpec.goal, goalSpec.inputs)
 
-  let currentTab = tabId
   let frame = null
   let lastCompressed = null
   let lastCompressedFrame = null
@@ -52,24 +53,21 @@ export async function executeGoal({
   const filledPasswords = new Set()
   const stagnantCounts = new Map()
 
-  function check() {
-    signal.throwIfAborted()
-    if (!canApprove()) throw manual()
-  }
+  const compress = targetFrame => compressAccessibilityTree(targetFrame, {
+    goal: goalSpec.goal,
+    doneWhen: goalSpec.doneWhen,
+    constraints: goalSpec.constraints,
+    limits,
+  })
 
   async function captureFinalScreenshot(status) {
-    if (!goalSpec.returnScreenshot || !currentTab || signal.aborted || status === 'needs_user') return {}
+    if (!goalSpec.returnScreenshot || !control.tabId || signal.aborted || status === 'needs_user') return {}
     try {
-      const shot = await call({ operation: 'snapshot', localControls: true, includeImage: true })
+      const shot = await control.call({ operation: 'snapshot', localControls: true, includeImage: true })
       if (shot?.url && Array.isArray(shot.nodes)) {
         // Keep returned accessibilityTree / compressedTree synchronized with the live fishReferences prefix.
         frame = shot
-        lastCompressed = compressAccessibilityTree(frame, {
-          goal: goalSpec.goal,
-          doneWhen: goalSpec.doneWhen,
-          constraints: goalSpec.constraints,
-          limits,
-        })
+        lastCompressed = compress(frame)
         lastCompressedFrame = frame
       }
       const out = {}
@@ -82,12 +80,7 @@ export async function executeGoal({
   async function finish(status, stopReason) {
     const extraShot = await captureFinalScreenshot(status)
     if (frame && lastCompressedFrame !== frame) {
-      lastCompressed = compressAccessibilityTree(frame, {
-        goal: goalSpec.goal,
-        doneWhen: goalSpec.doneWhen,
-        constraints: goalSpec.constraints,
-        limits,
-      })
+      lastCompressed = compress(frame)
       lastCompressedFrame = frame
     }
     const totalElapsedMs = Math.round(performance.now() - started)
@@ -102,7 +95,7 @@ export async function executeGoal({
       ...(extraShot.screenshotPath ? { screenshotPath: extraShot.screenshotPath } : {}),
     }
     return {
-      tabId: currentTab,
+      tabId: control.tabId,
       status,
       stopReason,
       trace,
@@ -128,65 +121,6 @@ export async function executeGoal({
         batches: totalBatches,
       },
     }
-  }
-
-  async function call(command) {
-    check()
-    if (currentTab) command.tabId = currentTab
-    let r
-    try { r = await dispatch(command, signal) }
-    catch (e) {
-      if (/User has control|控制权|selected tab changed|tab closed/i.test(e.message)) throw manual()
-      throw e
-    }
-    check()
-    if (r.control?.owner === 'human' || (currentTab && r.tabId && currentTab !== r.tabId)) throw manual()
-    currentTab ??= r.tabId
-    if (!currentTab) throw Error('没有可用标签页。')
-    return r
-  }
-
-  async function observe(prior, expectChange = false) {
-    const priorSig = prior ? frameSignature(prior) : ''
-    const budget = expectChange ? limits.goalSettleMs : limits.settleMs
-    const end = performance.now() + budget
-    let last, stableSig = '', stableCount = 0
-    let firstPoll = true
-    do {
-      let r
-      try {
-        const snapCmd = {
-          operation: 'snapshot',
-          localControls: true,
-          ...(expectChange && firstPoll ? { settle: { quietMs: limits.settleQuietMs, maxMs: limits.goalSettleMs } } : {}),
-        }
-        firstPoll = false
-        r = await call(snapCmd)
-      } catch (e) {
-        if (e.human || signal.aborted || !/navigation|context|loading|snapshot|tab or control changed/i.test(e.message)) throw e
-      }
-      if (r?.url && (!r.pageUrl || r.pageUrl === r.url) && r.tabId === currentTab && Array.isArray(r.nodes)) {
-        if (accessCheck(r)) throw manual()
-        if (!webAddress(r.url)) throw Error('页面地址不受支持。')
-        last = r
-        if ((!r.readyState || r.readyState === 'complete') && !r.busy) {
-          const sig = frameSignature(r)
-          if (!prior) return frame = r
-          if (sig !== priorSig) {
-            if (!expectChange || stableSig === sig) return frame = r
-            stableSig = sig
-            stableCount = 1
-          } else {
-            stableCount = stableSig === sig ? stableCount + 1 : 1
-            stableSig = sig
-            if (!expectChange || stableCount >= 4) return frame = r
-          }
-        }
-      }
-      await delay(limits.pollMs, undefined, { signal })
-    } while (performance.now() < end)
-    if (last) return frame = last
-    throw Error('未能获取当前页面状态。')
   }
 
   function buildStateText(compressed, stepIndex) {
@@ -250,32 +184,16 @@ export async function executeGoal({
   }
 
   try {
-    if (firstOpen) {
-      const openCmd = {
-        operation: 'open',
-        url: firstOpen.url,
-        dock: true,
-        reuseExistingTab: firstOpen.reuseExistingTab ?? !!currentTab,
-        ...(firstOpen.keepTab ? { keepTab: true } : {}),
-      }
-      const opened = await call(openCmd)
-      if (!opened.tabId) throw Error('浏览器没有返回标签页。')
-      currentTab = opened.tabId
-    }
-    frame = await observe()
+    await control.open(firstOpen)
+    frame = await control.observe()
 
     for (let stepIndex = 0; stepIndex < goalSpec.maxSteps; stepIndex++) {
-      check()
+      control.check()
       const stepStart = performance.now()
       const priorFrame = frame
       const priorSig = frameSignature(priorFrame)
 
-      const compressed = compressAccessibilityTree(priorFrame, {
-        goal: goalSpec.goal,
-        doneWhen: goalSpec.doneWhen,
-        constraints: goalSpec.constraints,
-        limits,
-      })
+      const compressed = compress(priorFrame)
       lastCompressed = compressed
       lastCompressedFrame = priorFrame
       totalCompressedBefore += compressed.stats.before
@@ -304,7 +222,7 @@ export async function executeGoal({
         checkDoneWhen(priorFrame),
         chooseAction(lease.worker, { state: stateText, question, choices: candidates }, signal),
       ])
-      check()
+      control.check()
       totalInferenceMs += picked.ms || 0
       totalBatches += picked.batches || 0
       // Account for GPU parallel batching when wave 1 of chooseAction shares a decode batch with checkDoneWhen.
@@ -359,7 +277,7 @@ export async function executeGoal({
       if (chosen.action === 'wait') {
         await delay(Math.min(limits.goalWaitMs ?? 1200, limits.goalSettleMs), undefined, { signal })
       } else if (chosen.action === 'back') {
-        await call({ operation: 'act', action: 'back' })
+        await control.call({ operation: 'act', action: 'back' })
       } else if (chosen.action === 'scroll') {
         const scrollCmd = { operation: 'act', action: 'scroll', deltaY: chosen.deltaY || 500 }
         // If scrolling sidebar specifically, target first visible sidebar control so the sidebar container scrolls.
@@ -367,19 +285,19 @@ export async function executeGoal({
           const anchor = (compressed.nodes || []).find(n => n.region === 'sidebar' && n.ref)
           if (anchor) scrollCmd.locator = 'aria-ref=' + anchor.ref
         }
-        await call(scrollCmd)
+        await control.call(scrollCmd)
       } else if (chosen.action === 'press') {
-        await call({ operation: 'act', action: 'press', key: chosen.key })
+        await control.call({ operation: 'act', action: 'press', key: chosen.key })
       } else if (chosen.action === 'type') {
-        await call({ operation: 'act', action: 'type', locator: 'aria-ref=' + chosen.ref, text: chosen.text, clear: chosen.clear !== false })
+        await control.call({ operation: 'act', action: 'type', locator: 'aria-ref=' + chosen.ref, text: chosen.text, clear: chosen.clear !== false })
       } else if (chosen.action === 'select') {
-        await call({ operation: 'act', action: 'select', locator: 'aria-ref=' + chosen.ref, values: chosen.values })
+        await control.call({ operation: 'act', action: 'select', locator: 'aria-ref=' + chosen.ref, values: chosen.values })
       } else if (chosen.action === 'click') {
-        await call({ operation: 'act', action: 'click', locator: 'aria-ref=' + chosen.ref })
+        await control.call({ operation: 'act', action: 'click', locator: 'aria-ref=' + chosen.ref })
       }
 
       const expectChange = ['click', 'press', 'back', 'select', 'wait'].includes(chosen.action)
-      frame = await observe(priorFrame, expectChange)
+      frame = await control.observe(priorFrame, expectChange)
       const nextSig = frameSignature(frame)
       // Masked inputs (e.g. type=password) intentionally omit value in snapshots; a completed type did mutate form state.
       const maskedType = chosen.action === 'type' && Boolean(chosen.sensitive)
@@ -436,7 +354,7 @@ export async function executeGoal({
     // Re-verify completion on the settled page produced by the final step so goals completing on step maxSteps succeed.
     if (trace.length > 0 && !signal.aborted) {
       const doneAfterFinal = await checkDoneWhen(frame)
-      check()
+      control.check()
       if (doneAfterFinal.done) {
         onEvent?.({
           type: 'step', kind: 'tool', id: 'jev-goal-' + turnId + '-' + sequence + '-final',

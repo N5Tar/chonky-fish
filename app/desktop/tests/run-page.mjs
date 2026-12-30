@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { DESKTOP, FILES, HOME_DIR, ROUTES } from '../../../core/contracts/spec.js'
-import { createPiChat } from '../pi-chat.js'
+import { homePageHtml } from '../home-page.js'
+import { renderNavItems, renderSidebarGroups } from '../nav.js'
 import { startPageServer } from '../page-server.js'
 
 const results = []
@@ -21,39 +22,6 @@ function test(name, fn) {
     results.push({ name, ok: false, error })
   })
 }
-
-await test('假 Pi 的回复经 getMessages 和 onChange 出现', async () => {
-  const chat = createPiChat({
-    sendTurn: async () => ({ text: '游过来啦' }),
-    notice: '全权限：按用户权限执行，没有沙箱。',
-  })
-  const seen = []
-  chat.onChange(() => seen.push(chat.getMessages().map(message => message.text).join('|')))
-  await chat.ensure()
-  assert.equal(chat.getStatus().phase, 'ready')
-  assert.equal(chat.isRunning(), false)
-  await chat.send('你好')
-  assert.equal(chat.isRunning(), false)
-  const messages = chat.getMessages()
-  assert.deepEqual(messages.map(message => message.role), ['user', 'fish'])
-  assert.equal(messages[1].text, '游过来啦')
-  assert.equal(seen.at(-1).includes('游过来啦'), true)
-  await chat.reset()
-  assert.equal(chat.getMessages().length, 0)
-})
-
-await test('找不到 Pi 时页面得到 Pi 没找到，不抛出', async () => {
-  const chat = createPiChat({
-    sendTurn: async () => {
-      const error = new Error('spawn pi ENOENT')
-      error.code = 'ENOENT'
-      throw error
-    },
-  })
-  await chat.send('你好')
-  assert.equal(chat.getStatus().error.message, 'Pi 没找到')
-  assert.equal(chat.getMessages().at(-1).text, 'Pi 没找到')
-})
 
 await test('点鱼身恢复面板，页面入口由原生导航配置提供', () => {
   const menu = readFileSync(new URL('../../macos/Sources/Pet/PetMenu.m', import.meta.url), 'utf8')
@@ -108,10 +76,24 @@ await test('现有页面和原来的模块入口都由桌面宿主提供', async
     assert.equal(html.includes('class="home-card"'), true)
     assert.equal(html.includes(DESKTOP.routes.runtime), false)
     assert.equal(html.includes('全权限'), true)
-    for (const [href, title] of [['/page?view=chat', '悄悄话'], ['/page?view=wallet', '零花钱'], ['/page?view=settings', '人格设定'], ['/page?view=diary', '日记'], ['/page?view=social', '社交'], ['/desktop/schedule', '日程'], ['/desktop/skills', '技能'], ['/page?view=abs', 'ABS 实验台'], ['/desktop/settings', '设置'], ['/chonkyfish/mcp/page', '外部 MCP'], ['/desktop/ui-kit', '组件库']]) {
+    for (const [href, title] of [['/page?view=chat', '悄悄话'], ['/page?view=wallet', '零花钱'], ['/page?view=settings', '人格设定'], ['/page?view=diary', '日记'], ['/page?view=social', '社交'], [DESKTOP.routes.scheduledTasksPage, '定时任务'], ['/desktop/skills', '技能'], ['/desktop/settings', '设置'], ['/chonkyfish/mcp/page', '外部 MCP']]) {
       assert.equal(html.includes(`href="${href}"`), true, title)
       assert.equal(html.includes(title), true, title)
     }
+    const [sidebarHtml, topNavHtml, mainLinksHtml, devHtml] = [/<aside class="cf-sidebar"[\s\S]*?<\/aside>/, /<nav class="desktop-nav"[\s\S]*?<\/nav>/, /<section class="group-links">[\s\S]*?<\/section>/, /<details class="group-dev">[\s\S]*?<\/details>/].map(re => html.match(re)?.[0] || '')
+    assert.ok(devHtml && !html.includes('<details class="group-dev" open') && !html.includes('data-open-settings') && !html.includes('data-count-for="abs"') && !html.includes(JSON.stringify(ROUTES.abs)))
+    for (const [href, title] of [['/page?view=abs', 'ABS 实验台'], ['/desktop/ui-kit', '组件库']]) {
+      assert.equal(devHtml.includes(`href="${href}"`) && devHtml.includes(title), true, title)
+      assert.equal([sidebarHtml, topNavHtml, mainLinksHtml].some(part => part.includes(`href="${href}"`)), false, title)
+    }
+    for (const part of [sidebarHtml, topNavHtml, mainLinksHtml]) assert.match(part, /href="\/chonkyfish\/mcp\/page"[^>]*data-settings-section="companionMcp"/)
+    assert.match(mainLinksHtml, /href="\/desktop\/settings"[^>]*data-settings-section="general"/)
+    const cuaCtx = (...views) => ({ catalog: { active: ['p'], plugins: [{ id: 'p', active: true, views: ['home', 'preferences', 'mcp', 'cua', ...views] }] } })
+    const cuaHome = homePageHtml({ notice: '全权限', hostContext: cuaCtx() })
+    for (const part of [renderNavItems('home', cuaCtx()), renderSidebarGroups('home', cuaCtx()), cuaHome]) assert.match(part, /href="\/chonkyfish\/cua\/page"[^>]*data-settings-section="companionCua"/)
+    assert.equal(cuaHome.includes('class="group-dev"'), false)
+    const absOnly = homePageHtml({ notice: '全权限', hostContext: { ...cuaCtx('abs'), localeState: () => ({ resolvedLocale: 'en' }) } })
+    assert.equal(absOnly.includes('Development &amp; Experiments') && absOnly.includes('/page?view=abs') && !absOnly.includes('/desktop/ui-kit'), true)
     for (const assetPath of ['/desktop/ui/tokens.css', '/desktop/ui/components.css', '/desktop/ui/components.js']) {
       const asset = await fetch(`${base}${assetPath}`)
       assert.equal(asset.status, 200, assetPath)

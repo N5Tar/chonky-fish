@@ -150,7 +150,33 @@ internal sealed partial class Workspace
                 if (request.GetProperty("op").GetString() is not string op ||
                     !limits.GetProperty("companionSettingsRoutes").TryGetProperty(op, out var route))
                     throw new JsonException();
-                using var message = new HttpRequestMessage(new HttpMethod(route[0].GetString()!), route[1].GetString()!);
+                var method = new HttpMethod(route[0].GetString()!);
+                var path = route[1].GetString()!;
+                if (op == "migrationStatus" && request.TryGetProperty("input", out var statusInput) && statusInput.ValueKind != JsonValueKind.Null)
+                {
+                    string? id = null;
+                    var valid = statusInput.ValueKind == JsonValueKind.Object;
+                    if (valid)
+                    {
+                        var props = statusInput.EnumerateObject().Take(2).ToList();
+                        if (props.Count > 0)
+                        {
+                            id = props.Count == 1 && props[0].Name == "id" && props[0].Value.ValueKind == JsonValueKind.String
+                                ? props[0].Value.GetString() : null;
+                            valid = method == HttpMethod.Get && id != null &&
+                                Guid.TryParseExact(id, "D", out var uuid) &&
+                                string.Equals(uuid.ToString("D"), id, StringComparison.Ordinal) &&
+                                id[14] == '4' && id[19] is '8' or '9' or 'a' or 'b';
+                        }
+                    }
+                    if (!valid)
+                    {
+                        Reply(new { requestId, ok = true, data = new { ok = false, status = 400, error = "无效的陪伴设置请求。" } });
+                        return;
+                    }
+                    if (id != null) path += "?id=" + id;
+                }
+                using var message = new HttpRequestMessage(method, path);
                 if (request.TryGetProperty("expectedRevision", out var revEl) &&
                     revEl.GetString() is string rev && Regex.IsMatch(rev, @"\A[a-fA-F0-9]{64}\z"))
                 {

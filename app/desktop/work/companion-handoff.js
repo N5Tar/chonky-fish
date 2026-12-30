@@ -50,6 +50,19 @@ import {
 } from './algorithms/session-settle.js'
 
 const limits = DESKTOP.work.companion
+const scheduledPrefix = DESKTOP.scheduledTasks.workInputPrefix + '%'
+const NOT_SCHEDULED_SQL = 'AND NOT EXISTS(SELECT 1 FROM visibleTurn WHERE viewId=t.id AND inputId LIKE ?)'
+
+export function applyThreadSettle(db, threadId, settled, time = now()) {
+  return settled
+    ? db.prepare('UPDATE thread SET scheduleGeneration=scheduleGeneration+1,settledAt=?,updatedAt=?,unread=0 WHERE id=? AND settledAt IS NULL').run(time, time, threadId).changes === 1
+    : db.prepare('UPDATE thread SET settledAt=NULL,updatedAt=?,unread=0 WHERE id=? AND settledAt IS NOT NULL').run(time, threadId).changes === 1
+}
+
+export function notifyThreadSettled(threadId, runner, panel) {
+  runner?.release?.(threadId)
+  panel?.settled?.(threadId)
+}
 
 function fail(requestId, code, message, extra = {}) {
   return {
@@ -98,8 +111,7 @@ export function createCompanionHandoff({
   emitReport = () => {},
   isClosing = () => false,
   hasRunningJobs = () => false,
-  settleThread = (threadId, time) => db.prepare('UPDATE thread SET settledAt=?,updatedAt=?,unread=0 WHERE id=? AND settledAt IS NULL').run(time, time, threadId).changes === 1,
-  afterThreadSettled = threadId => { runner.release?.(threadId) },
+  panel = null,
 }) {
   // Opaque refs live only in memory, scoped to one owner message turn (session+epoch+messageId).
   let activeScope = ''
@@ -207,7 +219,7 @@ export function createCompanionHandoff({
   let privateThread
   function scheduled(id) {
     privateThread ??= db.prepare('SELECT 1 FROM visibleTurn WHERE viewId=? AND inputId LIKE ? LIMIT 1')
-    return privateThread.get(id, DESKTOP.scheduledTasks.workInputPrefix + '%')
+    return privateThread.get(id, scheduledPrefix)
   }
 
   function resolveSessionRef(ref) {
@@ -302,8 +314,8 @@ export function createCompanionHandoff({
     const offset = cur.cursor ? cur.cursor.offset : 0
     if (!Number.isInteger(offset) || offset < 0) rejectCode('INVALID_CURSOR', '分页游标无效。')
 
-    const countSessions = db.prepare(`SELECT count(*) count FROM thread t WHERE projectId=? AND turnId IS NOT NULL
-      AND NOT EXISTS(SELECT 1 FROM visibleTurn WHERE viewId=t.id AND inputId LIKE ?)`)
+    const countSessions = db.prepare(`SELECT count(*) count FROM thread t
+      WHERE projectId=? AND turnId IS NOT NULL ${NOT_SCHEDULED_SQL}`)
     const needle = q.query.toLowerCase()
     const matched = db.prepare('SELECT id,name,path,device,inode,scratch,pinned FROM project ORDER BY pinned DESC,rowid ASC')
       .all()
@@ -321,7 +333,7 @@ export function createCompanionHandoff({
         pinned: Boolean(row.pinned),
         available: state.isAvailable,
         providerStatus: state.selection.status,
-        sessionCount: countSessions.get(row.id, DESKTOP.scheduledTasks.workInputPrefix + '%').count,
+        sessionCount: countSessions.get(row.id, scheduledPrefix).count,
       }
     })
     return {
@@ -330,34 +342,37 @@ export function createCompanionHandoff({
     }
   }
 
-  function sessionRowStats(row) {
-    const pendingCount = row.turnId
-      ? db.prepare('SELECT count(*) count FROM pending WHERE turnId=?').get(row.turnId).count
-      : 0
-    const followCounts = db.prepare(`SELECT
-      sum(CASE WHEN state='queued' THEN 1 ELSE 0 END) queued,
-      sum(CASE WHEN state='held' THEN 1 ELSE 0 END) held,
-      sum(CASE WHEN state='unconfirmed' THEN 1 ELSE 0 END) unconfirmed
-      FROM followUp WHERE threadId=?`).get(row.id)
-    const bg = turns.background(row.id)
-    const backgroundCount = Array.isArray(bg.background) ? bg.background.length : 0
-    const backgroundWaiting = bg.backgroundWaiting === true
-    const derived = deriveSessionStatus({
-      turnStatus: row.turnStatus,
-      pendingCount,
-      backgroundWaiting,
-      backgroundCount,
-    })
-    return {
-      pendingCount,
-      backgroundCount,
-      backgroundWaiting,
-      backgroundStopping: bg.backgroundStopping === true,
-      queuedCount: Number(followCounts?.queued || 0),
-      heldCount: Number(followCounts?.held || 0),
-      unconfirmedCount: Number(followCounts?.unconfirmed || 0),
-      ...derived,
+  function sessionStatsBatch(rows) {
+    if (!rows.length) return []
+    const pendingCounts = new Map(), followCounts = new Map()
+    const queryChunks = (ids, sqlOf, onRow) => {
+      for (let i = 0; i < ids.length; i += 500) {
+        const chunk = ids.slice(i, i + 500)
+        for (const item of db.prepare(sqlOf(chunk.map(() => '?').join(','))).all(...chunk)) onRow(item)
+      }
     }
+    queryChunks([...new Set(rows.map(row => row.turnId).filter(Boolean))],
+      ph => `SELECT turnId,count(*) count FROM pending WHERE turnId IN (${ph}) GROUP BY turnId`,
+      item => pendingCounts.set(item.turnId, item.count))
+    queryChunks([...new Set(rows.map(row => row.id))],
+      ph => `SELECT threadId,
+        sum(CASE WHEN state='queued' THEN 1 ELSE 0 END) queued,
+        sum(CASE WHEN state='held' THEN 1 ELSE 0 END) held,
+        sum(CASE WHEN state='unconfirmed' THEN 1 ELSE 0 END) unconfirmed
+        FROM followUp WHERE threadId IN (${ph}) GROUP BY threadId`,
+      item => followCounts.set(item.threadId, item))
+    return rows.map(row => {
+      const pendingCount = row.turnId ? (pendingCounts.get(row.turnId) || 0) : 0
+      const follow = followCounts.get(row.id)
+      const bg = turns.background(row.id)
+      const backgroundCount = Array.isArray(bg.background) ? bg.background.length : 0
+      const backgroundWaiting = bg.backgroundWaiting === true
+      return {
+        pendingCount, backgroundCount, backgroundWaiting, backgroundStopping: bg.backgroundStopping === true,
+        queuedCount: Number(follow?.queued || 0), heldCount: Number(follow?.held || 0), unconfirmedCount: Number(follow?.unconfirmed || 0),
+        ...deriveSessionStatus({ turnStatus: row.turnStatus, pendingCount, backgroundWaiting, backgroundCount }),
+      }
+    })
   }
 
   // Dedicated full-thread admission stats used exclusively by session settle preview/execute,
@@ -414,8 +429,12 @@ export function createCompanionHandoff({
     }
     const includeSettled = args.includeSettled !== false
     const offset = cur.cursor ? cur.cursor.offset : 0
-    if (!Number.isInteger(offset) || offset < 0) rejectCode('INVALID_CURSOR', '分页游标无效。')
+    if (!Number.isSafeInteger(offset) || offset < 0) rejectCode('INVALID_CURSOR', '分页游标无效。')
 
+    const needle = q.query.toLowerCase()
+    const sqlPage = st.status === 'all' && !needle
+    const params = [projectId, projectId, includeSettled ? 1 : 0, scheduledPrefix]
+    if (sqlPage) params.push(lim.limit + 1, offset)
     const rows = db.prepare(`SELECT t.id,t.projectId,coalesce(t.instanceId,t.provider) provider,t.model,t.effort,
       t.agyPermission,t.title,t.updatedAt,t.settledAt,t.turnId,t.unread,coalesce(turn.status,'idle') turnStatus,
       p.name projectName,p.path projectPath,p.device projectDevice,p.inode projectInode,p.scratch projectScratch,
@@ -429,20 +448,29 @@ export function createCompanionHandoff({
       WHERE t.turnId IS NOT NULL
         AND (? IS NULL OR t.projectId=?)
         AND (? = 1 OR t.settledAt IS NULL)
-      ORDER BY t.updatedAt DESC, t.rowid DESC`).all(projectId, projectId, includeSettled ? 1 : 0)
+        ${NOT_SCHEDULED_SQL}
+      ORDER BY t.updatedAt DESC, t.rowid DESC${sqlPage ? ' LIMIT ? OFFSET ?' : ''}`).all(...params)
 
-    const needle = q.query.toLowerCase()
-    const filtered = []
+    const matched = []
     for (const row of rows) {
-      if (scheduled(row.id)) continue
       const projectName = projectNameOf({ name: row.projectName, scratch: row.projectScratch })
       const title = sessionTitleOf(row)
       if (needle && !title.toLowerCase().includes(needle) && !projectName.toLowerCase().includes(needle)) continue
-      const stats = sessionRowStats(row)
-      if (!matchesStatusFilter(stats.status, st.status)) continue
-      filtered.push({ row, projectName, title, stats })
+      matched.push({ row, projectName, title })
     }
-    const page = filtered.slice(offset, offset + lim.limit)
+    let filtered = matched
+    if (st.status !== 'all') {
+      const stats = sessionStatsBatch(matched.map(item => item.row))
+      filtered = matched.flatMap((item, i) =>
+        matchesStatusFilter(stats[i].status, st.status) ? [{ ...item, stats: stats[i] }] : [])
+    }
+    const start = sqlPage ? 0 : offset
+    let page = filtered.slice(start, start + lim.limit)
+    const hasMore = start + page.length < filtered.length
+    if (st.status === 'all') {
+      const stats = sessionStatsBatch(page.map(item => item.row))
+      page = page.map((item, i) => ({ ...item, stats: stats[i] }))
+    }
     const nextOffset = offset + page.length
     const projectStates = new Map()
     const getProjectFp = row => {
@@ -483,7 +511,7 @@ export function createCompanionHandoff({
     return {
       untrustedData: true,
       sessions,
-      nextCursor: nextOffset < filtered.length ? encodeCursor({ v: limits.version, k: 's', offset: nextOffset }) : null,
+      nextCursor: hasMore ? encodeCursor({ v: limits.version, k: 's', offset: nextOffset }) : null,
     }
   }
 
@@ -505,7 +533,7 @@ export function createCompanionHandoff({
     }
 
     const targetTurnId = args.turnRef !== undefined ? resolveTurnRef(args.turnRef, row.id, row.projectId) : null
-    const stats = sessionRowStats(row)
+    const [stats] = sessionStatsBatch([row])
     const pendingBodies = row.turnId
       ? db.prepare('SELECT body FROM pending WHERE turnId=? ORDER BY rowid').all(row.turnId).map(item => item.body)
       : []
@@ -1267,7 +1295,7 @@ export function createCompanionHandoff({
           continue
         }
 
-        if (!settleThread(row.id, settledAtIso)) {
+        if (!applyThreadSettle(db, row.id, true, settledAtIso)) {
           const fresh = db.prepare('SELECT settledAt FROM thread WHERE id=?').get(row.id)
           if (fresh?.settledAt) {
             alreadySettledCount += 1
@@ -1355,7 +1383,7 @@ export function createCompanionHandoff({
 
     if (!response.duplicate) settlePreviews.delete(args.previewId)
     for (const id of changedIds) {
-      try { afterThreadSettled(id) } catch { /* post-commit hook must not mask committed settle */ }
+      try { notifyThreadSettled(id, runner, panel) } catch { /* post-commit hook must not mask committed settle */ }
     }
     if (changedIds.length > 0) push()
     return response

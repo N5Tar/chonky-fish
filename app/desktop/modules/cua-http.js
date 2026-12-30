@@ -10,6 +10,7 @@ import { classifyCuaTool, cuaRegistry } from '../../../core/modules/cua/registry
 import { readCuaConfig, writeCuaConfig } from '../../shared/cua/store.js'
 import { resolveCuaBinary, runCuaDoctor, runCuaPermissionsGrant } from '../../shared/cua/driver.js'
 import { createCuaSession } from '../../shared/cua/session.js'
+import { readJsonBody } from '../../shared/http/json-body.js'
 import { loopbackRejection } from '../fish-runtime.js'
 import { renderDesktopDocument } from '../ui/shell.js'
 import { mountCuaPanel, petCuaRequest } from '../ui/cua-panel.js'
@@ -25,36 +26,6 @@ function sendJson(response, status, body) {
 function sendHtml(response, html) {
   response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
   response.end(html)
-}
-
-function readJsonBody(request, maxBytes) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    let total = 0
-    request.on('data', chunk => {
-      total += chunk.length
-      if (total > maxBytes) {
-        reject(Object.assign(new Error('请求体过大'), { status: 413 }))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      if (!chunks.length) { resolve({}); return }
-      try {
-        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          reject(Object.assign(new Error('请求体须为 JSON 对象'), { status: 400 }))
-          return
-        }
-        resolve(parsed)
-      } catch {
-        reject(Object.assign(new Error('JSON 格式无效'), { status: 400 }))
-      }
-    })
-    request.on('error', err => reject(err))
-  })
 }
 
 export function cuaPlugin({ resources, hostContext, route, notice, signal, onChange }) {
@@ -118,7 +89,13 @@ export function cuaPlugin({ resources, hostContext, route, notice, signal, onCha
     if (pathname === ROUTES.cua && request.method === 'PUT') {
       let body
       try {
-        body = await readJsonBody(request, DESKTOP.cua.requestBytes)
+        body = await readJsonBody(request, DESKTOP.cua.requestBytes, {
+          trimEmpty: false,
+          requireObject: true,
+          tooLargeMessage: '请求体过大',
+          invalidMessage: 'JSON 格式无效',
+          nonObjectMessage: '请求体须为 JSON 对象',
+        })
       } catch (error) {
         return sendJson(response, error.status || 400, { ok: false, error: error.message || '请求无效' })
       }

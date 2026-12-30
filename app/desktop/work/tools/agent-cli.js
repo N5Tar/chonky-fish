@@ -1,4 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs'
+import { formatGuideList, selectGuideSection } from '../algorithms/guide-sections.js'
 import { connectTool } from '../tool-socket.js'
 import { DESKTOP } from '../../../../core/contracts/spec.js'
 
@@ -79,18 +80,34 @@ function request(command, payload) {
   })
 }
 
-async function printGuide() {
+async function printGuide(args = []) {
   const { shellInstructions } = await import('../tool-socket.js')
-  process.stdout.write(shellInstructions(guide ?? (await import('node:fs')).readFileSync(new URL('../skills/orchestration/SKILL.md', import.meta.url), 'utf8')))
+  const source = guide ?? (await import('node:fs')).readFileSync(new URL('../skills/orchestration/SKILL.md', import.meta.url), 'utf8')
+  if (args.length === 0) {
+    process.stdout.write(shellInstructions(source))
+    return
+  }
+  if (args.length > 1) throw new Error('Expected guide, guide --list, or guide <section>. Run guide --list to inspect available sections.')
+  const target = args[0]
+  if (target === '--list') {
+    process.stdout.write(formatGuideList(source))
+    return
+  }
+  const section = selectGuideSection(source, target)
+  if (section === null) throw new Error(`Unknown guide section: ${target}. Run guide --list to inspect available sections.`)
+  process.stdout.write(shellInstructions(section))
 }
 
 async function main() {
   const [command, ...args] = process.argv.slice(2)
   const helpRequested = !command || command === 'help' || command === '--help' || command === '-h' ||
-    (command === 'guide' && args.length === 0) ||
     args.includes('--help') || args.includes('-h')
   if (helpRequested) {
     await printGuide()
+    return
+  }
+  if (command === 'guide') {
+    await printGuide(args)
     return
   }
   if (!['models', 'roles', 'spawn', 'send', 'read', 'stop'].includes(command)) throw new Error('Expected guide, models, spawn, send, read, or stop')

@@ -97,6 +97,43 @@ test('routing normalization enforces provider/model/effort rules', () => {
   assert.deepEqual(defaultAgentRoles.map(role => role.id), ['coding', 'ui', 'review', 'fast'])
 })
 
+test('agentRoles migrates v52 settings, persists valid concurrency and falls back on damaged values', async t => {
+  const directory = tempRoot(t, 'cf-agent-limit-', async () => { await workspace.close() })
+  const old = openDatabase(directory)
+  old.db.exec('ALTER TABLE settings DROP COLUMN maxConcurrentAgents; PRAGMA user_version=52')
+  old.close()
+
+  let workspace = openWorkspace({ directory, protectedRoots: [] })
+  const request = input => workspace.handle({ requestId: randomUUID(), type: 'agentRoles', input })
+  const read = () => request({ action: 'read' }).data
+  const set = maxConcurrent => request({ action: 'setMaxConcurrent', maxConcurrent })
+  const initial = read()
+  assert.equal(initial.minConcurrent, 1)
+  assert.equal(initial.maxConcurrentLimit, 8)
+  assert.equal(initial.maxConcurrent, 8)
+  assert.deepEqual(set(1).data, { ...initial, maxConcurrent: 1 })
+  for (const value of [0, -1, 9, 1.5, '2', true, null, undefined, NaN, Infinity, {}, [2]]) {
+    assert.equal(set(value).ok, false)
+  }
+  assert.equal(request({ action: 'setMaxConcurrent' }).ok, false)
+  assert.equal(request({ action: 'setMaxConcurrent', maxConcurrent: 3, extra: true }).ok, false)
+  assert.deepEqual(read(), { ...initial, maxConcurrent: 1 })
+  assert.deepEqual(set(8).data, initial)
+  assert.equal(set(3).ok, true)
+  await workspace.close()
+  workspace = openWorkspace({ directory, protectedRoots: [] })
+  assert.deepEqual(read(), { ...initial, maxConcurrent: 3 })
+  await workspace.close()
+
+  const damaged = openDatabase(directory)
+  damaged.db.exec('PRAGMA ignore_check_constraints=ON; UPDATE settings SET maxConcurrentAgents=9223372036854775807')
+  damaged.close()
+  workspace = openWorkspace({ directory, protectedRoots: [] })
+  assert.deepEqual(read(), initial)
+  assert.equal(Object.hasOwn(request({ action: 'read' }).state, 'maxConcurrentAgents'), false)
+  assert.equal(set(2).data.maxConcurrent, 2)
+})
+
 test('agentRoles RPC validates and resets roles, and provider deletion clears routing in SQLite', async t => {
   const root = tempRoot(t, 'cf-agent-rpc-', async () => { await workspace.close() })
   const directory = join(root, 'work')
@@ -122,10 +159,12 @@ test('agentRoles RPC validates and resets roles, and provider deletion clears ro
   assert.equal(initial.roles.length, 4)
   assert.equal(initial.maxRoles, DESKTOP.work.crossAgents.maxRoles)
   assert.deepEqual(initial.roles.map(role => role.id), ['coding', 'fast', 'review', 'ui'])
+  assert.deepEqual(roles('setMaxConcurrent', { maxConcurrent: 1 }), { ...initial, maxConcurrent: 1 })
 
   const added = roles('save', { role: { id: 'research', title: '资料整理', providerId: '', model: '', effort: 'high',
     whenToUse: '批量检索与归纳' } })
   assert.equal(added.roles.find(role => role.id === 'research').title, '资料整理')
+  assert.equal(added.maxConcurrent, 1)
   assert.equal(added.roles.find(role => role.id === 'research').effort, '', 'effort requires a Codex model')
   roles('save', { role: { id: 'research', title: '资料整理', providerId: '', model: '', effort: '',
     whenToUse: '批量检索与归纳', locked: false } }, false)
@@ -141,7 +180,7 @@ test('agentRoles RPC validates and resets roles, and provider deletion clears ro
   assert.deepEqual([afterProviderDelete.providerId, afterProviderDelete.model, afterProviderDelete.effort], ['', '', ''])
   assert.ok(released.includes(instanceId), 'deleting an instance releases its runner')
 
-  roles('delete', { id: 'research' })
+  assert.equal(roles('delete', { id: 'research' }).maxConcurrent, 1)
   assert.equal(roles('read').roles.some(role => role.id === 'research'), false)
   roles('delete', { id: 'coding' })
   roles('delete', { id: 'fast' })
@@ -150,6 +189,7 @@ test('agentRoles RPC validates and resets roles, and provider deletion clears ro
   assert.deepEqual(roles('read').roles, [], 'reads preserve an empty role list')
   roles('save', { role: { id: 'research', title: '资料整理', providerId: '', model: '', effort: '', whenToUse: '检索' } })
   const reset = roles('reset')
+  assert.equal(reset.maxConcurrent, 1)
   assert.deepEqual(reset.roles.map(role => role.id), ['coding', 'fast', 'review', 'ui'])
   assert.ok(reset.roles.every(role => role.providerId === ''))
 })

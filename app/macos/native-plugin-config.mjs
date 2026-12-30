@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { DESKTOP, EPISODES, LIMITS, ROUTES } from '../../core/contracts/spec.js'
 import { visualHead } from '../desktop/ui/work/visual-head.mjs'
 import { drivers } from '../desktop/work/drivers.js'
-import { workMcpRoutes } from '../desktop/modules/mcp-routes.js'
+import { mcpRoutes, workMcpRoutes } from '../desktop/modules/mcp-routes.js'
 import { cuaRoutes } from '../desktop/modules/cua-routes.js'
 import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.js'
 import { desktopPlugins } from '../desktop/modules/index.js'
@@ -191,8 +191,8 @@ export function petBuildConfig() {
   }
   const mcp = Object.entries(workMcpRoutes()).map(([action, [method, path]]) =>
     `@"${action}": @[@"${method}", @"${path}"]`)
-  const companionMcp = Object.entries(workMcpRoutes()).map(([action, [method, path]]) =>
-    `@"${action}": @[@"${method}", @"${path.replace(/\?scope=work$/, '')}"]`)
+  const companionMcp = Object.entries(mcpRoutes).map(([action, [method, path]]) =>
+    `@"${action}": @[@"${method}", @"${path}"]`)
   const cua = Object.entries(cuaRoutes).map(([action, [method, path]]) =>
     `@"${action}": @[@"${method}", @"${path}?scope=work"]`)
   const companionCua = Object.entries(cuaRoutes).map(([action, [method, path]]) =>

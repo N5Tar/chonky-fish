@@ -137,8 +137,6 @@ export const ROUTES = Object.freeze({
   voiceAssets: '/chonkyfish/voice/assets/',
   models: '/chonkyfish/models',
   desktopModelSettings: '/chonkyfish/models/settings',
-  modelsProbe: '/chonkyfish/models/probe',
-  modelsCatalog: '/chonkyfish/models/catalog',
   modelsPage: '/chonkyfish/models/page',
   mcp: '/chonkyfish/mcp',
   mcpTools: '/chonkyfish/mcp/tools',
@@ -324,13 +322,14 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 52,
+    schema: 53,
     settledRetention: Object.freeze({
       defaultDays: 30, disabledValue: 0, minDays: 1, maxDays: 3650, intervalMs: 3_600_000,
     }),
     crossAgents: Object.freeze({
       maxRoles: 8,
-      maxConcurrent: 4,
+      minConcurrent: 1,
+      maxConcurrent: 8,
       maxPromptChars: 32_000,
       maxReadChars: 16_000,
       maxFrameBytes: 512 * 1024,

@@ -11,12 +11,27 @@ export function memoryUpdateBlock(text) {
   return '<fish_memory_update>\n' + (text || '常驻记忆已清空，请忽略此前的常驻记忆。') + '\n</fish_memory_update>'
 }
 
+export function createPrivateToolFilter(owns) {
+  const privateIds = new Set()
+  return message => {
+    if (!message) return null
+    if (message.role === 'tool' && privateIds.delete(message.tool_call_id)) return null
+    if (!message.tool_calls?.length) return message
+    const kept = message.tool_calls.filter(call => {
+      if (!owns(call.function.name)) return true
+      privateIds.add(call.id)
+      return false
+    })
+    if (!kept.length) return null
+    return kept.length === message.tool_calls.length ? message : { ...message, content: null, tool_calls: kept }
+  }
+}
+
 // All memory tools are turn-local capabilities. Never persist their calls or raw results.
 export function turnMemory({ execute, workSearch, signal, residentSummary }) {
   const definitions = []
   if (execute) definitions.push(...episodeTools)
   if (workSearch) definitions.push(workSearchTool)
-  const privateIds = new Set()
   const owns = name => name === EPISODES.workTool || episodeTools.some(tool => tool.function.name === name)
   return {
     definitions, owns, residentSummary,
@@ -31,16 +46,6 @@ export function turnMemory({ execute, workSearch, signal, residentSummary }) {
       } catch { /* A revoked capability should not interrupt the rest of the conversation. */ }
       return { ok: false, error: 'EPISODE_UNAVAILABLE' }
     },
-    persistent(message) {
-      if (message.role === 'tool' && privateIds.delete(message.tool_call_id)) return null
-      if (!message.tool_calls?.length) return message
-      const kept = message.tool_calls.filter(call => {
-        if (!owns(call.function.name)) return true
-        privateIds.add(call.id)
-        return false
-      })
-      if (!kept.length) return null
-      return kept.length === message.tool_calls.length ? message : { ...message, content: null, tool_calls: kept }
-    },
+    persistent: createPrivateToolFilter(owns),
   }
 }

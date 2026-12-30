@@ -28,7 +28,7 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 | [数据根解析](../app/shared/platform/desktop-home.js) | Windows 使用本地应用数据目录下的 `ChonkyFish`，可显式指定独立根 | [隔离校验](../app/shared/platform/windows-desktop-home.js)和桌面实例锁分别负责目录保护和互斥 |
 | [桌面插件目录](../app/desktop/modules/index.js) 与 [插件宿主](../app/desktop/plugin-host.js) | 默认标记 `platforms: ['macos']`，宿主按传入定义计划和授权，未用该字段自动过滤 | Windows 要在加载、授权和注册路由前选出可用插件，隐藏按钮无法阻止后台执行 |
 | [项目绑定](../app/desktop/work/project.js) 与 [工作库](../app/desktop/work/database.js) | 祖先遍历只在 `/` 停止。Windows 盘根的父目录仍是自身。工作库依赖 POSIX UID 和权限位 | 打开工作台前先解决路径终止、文件身份与权限检查 |
-| [执行器](../app/desktop/work/cli.js)、[Git](../app/desktop/work/git-worktrees.js)、[文件助手](../app/desktop/work/files.js) | 存在 Darwin 限制、Apple 签名、绝对工具路径及对 Mac 应用包的依赖 | 先验证离线工作台，再接入经过 Windows 身份校验的单个执行器 |
+| [执行器](../app/desktop/work/cli.js)、[Git](../app/desktop/work/git-worktrees.js)、[文件助手（现为测试封装）](../app/desktop/work/tests/files.js) | 存在 Darwin 限制、Apple 签名、绝对工具路径及对 Mac 应用包的依赖 | 先验证离线工作台，再接入经过 Windows 身份校验的单个执行器 |
 
 本轮在 Windows x64、Node v24.10.0 上，`npm run test:platform` 通过 9 项。单独在限时子进程调用 `bindProject`，普通目录在 1.6 秒后仍未返回。临时目录调用 `openDatabase` 报 `process.getuid is not a function`。这两项作为后续回归用例的起点。尚未构建或验收任何桌面窗口。
 

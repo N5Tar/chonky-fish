@@ -114,6 +114,10 @@ test('FishAgent roles save updates the persisted Settings roster without launchi
 test('FishAgent roles rejects invalid and restricted writes without changing Settings', async t => {
   const f = fixture(t)
   const before = f.workspace.handle({ requestId: 'before', type: 'agentRoles', input: { action: 'read' } })
+  const denied = await run(f.agent, f.bridge, 'roles', { action: 'setMaxConcurrent', maxConcurrent: 2 })
+  assert.equal(denied.code, 1)
+  assert.match(JSON.parse(denied.stderr).error, /仅支持 read、save 或 remember/)
+  assert.equal(JSON.parse((await run(f.agent, f.bridge, 'roles')).stdout).maxConcurrent, 8)
   const invalid = await run(f.agent, f.bridge, 'roles', { action: 'save', role: {
     id: 'bad role', title: 'Invalid role', providerId: '', model: '', effort: '', whenToUse: '',
   } })

@@ -16,7 +16,7 @@ import { checkouts } from './checkouts.js'
 import { isValidSettledRetentionDays } from './algorithms/settled-retention.js'
 import { startSettledRetention } from './settled-retention.js'
 import { scratchFolders } from './scratch.js'
-import { now, openDatabase, reject, WorkError } from './database.js'
+import { now, openDatabase, readAgentConcurrency, reject, WorkError } from './database.js'
 import { timeline, titleOf } from './timeline.js'
 import { agentReader, createAgyAgentRecovery, legacyAgent } from './agent-threads.js'
 import { apiConnections } from '../providers/api.js'
@@ -31,8 +31,8 @@ import { isEffort, isModelId } from './models.js'
 import { workIssues } from './issues.js'
 import { createMemories } from './memories/index.js'
 import { scheduledWork } from './scheduled-tasks.js'
-import { createCompanionHandoff } from './companion-handoff.js'
-import { defaultAgentRoles, normalizeAgentRole } from './algorithms/agent-routing.js'
+import { applyThreadSettle, createCompanionHandoff, notifyThreadSettled } from './companion-handoff.js'
+import { defaultAgentRoles, isValidAgentConcurrency, normalizeAgentRole } from './algorithms/agent-routing.js'
 import { monitorCalls, monitorContext } from './algorithms/call-monitor.js'
 
 const limits = DESKTOP.work
@@ -196,9 +196,14 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   }
   function agentRoles(input) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) reject('分工配置无效。')
+    const { maxRoles, minConcurrent, maxConcurrent: maxConcurrentLimit } = limits.crossAgents
     const action = input.action
     if (action === 'read') {
       if (Object.keys(input).length !== 1) reject('分工配置无效。')
+    } else if (action === 'setMaxConcurrent') {
+      if (Object.keys(input).length !== 2 || !Object.hasOwn(input, 'maxConcurrent') ||
+          !isValidAgentConcurrency(input.maxConcurrent, limits.crossAgents)) reject('分工配置无效。')
+      db.prepare('UPDATE settings SET maxConcurrentAgents=?').run(input.maxConcurrent)
     } else if (action === 'save') {
       if (Object.keys(input).length !== 2 || !input.role || typeof input.role !== 'object' || Array.isArray(input.role) ||
           Object.keys(input.role).length !== 6 ||
@@ -207,7 +212,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       if (!normalized) reject('分工配置无效。')
       if (normalized.providerId && !settings?.has(normalized.providerId)) reject('请选择已登记的提供方实例。')
       const exists = db.prepare('SELECT id FROM agentRole WHERE id=?').get(normalized.id)
-      if (!exists && db.prepare('SELECT count(*) count FROM agentRole').get().count >= DESKTOP.work.crossAgents.maxRoles) reject('分工角色数量已达到上限。')
+      if (!exists && db.prepare('SELECT count(*) count FROM agentRole').get().count >= maxRoles) reject('分工角色数量已达到上限。')
       db.prepare(`INSERT INTO agentRole(id,title,providerId,model,effort,whenToUse,updatedAt) VALUES(?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET title=excluded.title,providerId=excluded.providerId,model=excluded.model,
         effort=excluded.effort,whenToUse=excluded.whenToUse,updatedAt=excluded.updatedAt`)
@@ -227,7 +232,8 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       for (const role of defaultAgentRoles) insert.run(role.id,role.title,role.whenToUse,now())
     } else reject('未知的分工配置操作。')
     const catalog = settings?.handle({ action: 'read' }) ?? []
-    return { roles: db.prepare('SELECT * FROM agentRole ORDER BY id').all(), maxRoles: DESKTOP.work.crossAgents.maxRoles,
+    return { roles: db.prepare('SELECT * FROM agentRole ORDER BY id').all(), maxRoles,
+      maxConcurrent: readAgentConcurrency(db), minConcurrent, maxConcurrentLimit,
       providers: catalog.map(item => ({ id:item.id,driver:item.driver,name:item.name,enabled:item.enabled,available:item.available,
         models:(item.models ?? roleModels(item.id)).map(model => ({ id:model.id,name:model.name,efforts:model.efforts,defaultEffort:model.defaultEffort })) })) }
   }
@@ -253,29 +259,15 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     if (closing || !publish || !handoffEnabled() || !reportEnabled()) return
     try { publish(frame) } catch { /* Losing a report event must never affect execution. */ }
   }
-  function applySettle(threadId, settled, time = now(), { onlyIfUnsettled = false } = {}) {
-    if (onlyIfUnsettled) {
-      return db.prepare('UPDATE thread SET scheduleGeneration=scheduleGeneration+1,settledAt=?,updatedAt=?,unread=0 WHERE id=? AND settledAt IS NULL')
-        .run(time, time, threadId).changes === 1
-    }
-    return db.prepare('UPDATE thread SET scheduleGeneration=scheduleGeneration+?,settledAt=?,updatedAt=?,unread=0 WHERE id=?')
-      .run(settled ? 1 : 0, settled ? time : null, time, threadId).changes === 1
-  }
-  function afterThreadSettled(threadId) {
-    runner.release?.(threadId)
-    panel?.settled(threadId)
-  }
   turns = timeline({ ...database, available, runner, inspect, resolveApi, translate, agentProviders, agentRoles: agentRolesFromTurn, push, notice, workspaces, issues, memories,
     onReportEvent: event => companion?.recordReportEvent(event), clock, monitorLimits, onMonitorEvent })
   companion = createCompanionHandoff({
-    db, transaction, available, settings, inspect, runner, turns, push,
+    db, transaction, available, settings, inspect, runner, turns, push, panel,
     enabled: handoffEnabled,
     reportEnabled: () => handoffEnabled() && reportEnabled(),
     emitReport,
     isClosing: () => closing || broken,
     hasRunningJobs: threadId => Boolean(panel?.hasRunningJobs?.(threadId)),
-    settleThread: (threadId, time) => applySettle(threadId, true, time, { onlyIfUnsettled: true }),
-    afterThreadSettled,
   })
   runner.onHealthChange?.(() => push())
   // Stream live output. Once settled, fetch longer logs only on expansion.
@@ -350,7 +342,8 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   let sidebar = new Map()
   const deviceName = localDeviceName(() => { if (sidebar.size) push() })
   function snapshot() {
-    const meta = db.prepare('SELECT * FROM settings').get()
+    const meta = db.prepare(`SELECT revision,noticeLevel,followUpMode,providerRefreshSeconds,useMemories,settledRetentionDays
+      FROM settings`).get()
     const health = settings?.health() ?? Object.fromEntries(Object.keys(providers).map(name => [name, runner.inspect(name)]))
     if (canManage()) Object.assign(health, api.health())
     for (const row of connectionNames(Object.keys(health).map(id => ({ id, name: health[id]?.name })))) {
@@ -576,12 +569,11 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         return { threadId }
       }
       case 'setSettled': {
-        const row = db.prepare('SELECT turnId,settledAt FROM thread WHERE id=?').get(threadId)
+        const row = db.prepare('SELECT turnId FROM thread WHERE id=?').get(threadId)
         if (!row?.turnId) reject('请先发送新会话的首条消息。')
         turns.assertIdle([threadId])
-        if (request.settled !== (row.settledAt !== null)) {
-          applySettle(threadId, request.settled, now())
-          if (request.settled) return { threadId, afterCommit: () => afterThreadSettled(threadId) }
+        if (applyThreadSettle(db, threadId, request.settled, now()) && request.settled) {
+          return { threadId, afterCommit: () => notifyThreadSettled(threadId, runner, panel) }
         }
         return { threadId }
       }

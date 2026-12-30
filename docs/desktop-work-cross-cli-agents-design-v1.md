@@ -113,7 +113,7 @@ flowchart LR
 ### 4.2 `<fish_agents>` 团队介绍与缓存稳定性
 
 - 从「子智能体分工」读取 `id`、`title`、`whenToUse`。列出已绑定且按当前项目设置获授权的角色，按 `id` 固定排序。首次未配置时用固定短句提示可按需查询执行器。
-- 团队介绍只随成员、职责或项目授权发生实质变化而更新。模型、思考强度、实时额度、短暂不可用状态、任务进度和手册内容通过调用或任务上下文获取。同一项目中，只要可授权的角色集合及简介相同，轮次、绑定调整和记忆提炼前后生成的 `<fish_agents>` 内容逐字节一致，以减少缓存前缀变化。
+- 每轮注入当前会话的并发上限。只要并发上限、授权角色集合及简介相同，`<fish_agents>` 的内容保持逐字节一致。模型、思考强度、实时额度、短暂不可用状态、任务进度和手册内容通过调用或任务上下文获取。
 - 编排技能说明如何按职责匹配角色、何时并行及如何继续。用户明确要审查当前代码变更时，主会话按职责选择已配置的 `review`，同一个 CLI 和模型也可由独立子会话审查。主会话负责组织与验收，小问题和顺手自查可以直接处理。尊重用户对本轮分工的明确指示。
 - 桥接仍随 `entry.agent` 跨轮复用，保持父 CLI 环境恒定。继续复用 `shellInstructions()`、Codex `context.fish_agents`（含 compact 后重注）及 ACP 现有提示块入口。工具的实际权限由宿主检查。
 
@@ -185,20 +185,20 @@ flowchart LR
    ```
    - 只允许未取消的普通主轮次执行；wake、子智能体轮次、斜杠命令和已取消轮次均拒绝。命令只在用户要求查看或修改「设置 → 子智能体分工」时使用。
    - 保存必须提供 `id`、`title`、`providerId`、`model`、`effort`、`whenToUse` 六个字段。它直接调用与设置 UI 相同的 `store.js` `agentRoles(input)` 校验、归一化和 SQLite 写入实现；写入置于现有 store transaction 中，提交后复用状态 push。响应返回持久化后的实际角色列表，归一化后的模型与 effort 以响应为准。
-   - 该设置供后续 `spawn` 读取。工作台打开设置时现有读取流程会显示最新值。角色工作手册沿用 §4.4 的记忆服务。
+   - 读取和保存角色均返回当前并发上限 `maxConcurrent` 和范围 `minConcurrent` 至 `maxConcurrentLimit`。只有设置页可修改并发上限。角色工作手册沿用 §4.4 的记忆服务。
    - `remember` 仅允许未取消的普通主轮次。参数为 `{ "action":"remember", "roleId":"...", "topic":"...", "preference":"...", "scope":"role|project" }`，严格拒绝额外字段；`topic` 是作用域内最长 48 字符的稳定 ASCII slug，同一主题更正时复用，不同主题分别累积。偏好长度由记忆服务校验。`scope=role` 写入通用手册，`scope=project` 使用当前宿主 `projectId`，不接受客户端指定项目 ID。wake、斜杠命令和子智能体轮次均拒绝。仅用户明确要求“记住这个角色偏好”时调用，不要求主会话先读取私有手册。
 
 4. **`spawn`**：启动单个或批量并行启动多个跨 CLI 子智能体（立即返回，不阻塞）
    ```bash
    # 单个启动
    "$CHONKYFISH_AGENT" spawn '{"role":"review","title":"AGY 独立审查","prompt":"只读审查当前 git diff，不要修改文件，输出分级问题清单。"}'
-   # 批量并行（单次命令同时拉起最多 4 个独立子任务，免去 shell 后台并发脚本模板）
+   # 在当前会话的剩余并发名额内批量派发独立任务
    "$CHONKYFISH_AGENT" spawn --file /tmp/agents.json
    ```
-   批量 JSON 格式：`{ "tasks": [ { "role": "ui", "title": "...", "prompt": "..." }, { "role": "review", "title": "...", "prompt": "..." } ] }`（要求 `1 <= tasks.length <= crossAgents.maxConcurrent`）。
+   批量 JSON 格式：`{ "tasks": [ { "role": "ui", "title": "...", "prompt": "..." }, { "role": "review", "title": "...", "prompt": "..." } ] }`。空批次或超过当前 `maxConcurrent` 的批次整批拒绝。
    - 每条任务中 `role` 与 `provider` 至少提供一个；显式 `provider / model / effort` 优先覆盖角色绑定，并对非 Codex/无模型时强制将 `effort` 归一化为 `''`。
    - 提供有效 `role` 时记录该角色 ID，并加载工作手册。显式执行器覆盖用于本次执行，角色身份继续沿用。无角色调用直接使用任务简报。
-   - 批量模式按序逐条校验并扣减名额（单条参数错误不影响同批其他有效任务）：① 目标实例通过 `inspect(instanceId, projectId)` 与 `enabled(providers[driver])`；② 整条会话跨 `[group, ...retained]` 活跃的跨 CLI 子智能体数 `< crossAgents.maxConcurrent`（4）且当前轮 `group.items.size < background.maxTasks`。
+   - 每次派发读取最新上限。批量模式按序逐项检查目标实例的可用性和授权，并在启动时占用名额。当前会话跨 `[group, ...retained]` 的活跃子智能体数须小于 `maxConcurrent`，当前轮仍须满足 `group.items.size < background.maxTasks`。参数错误或名额不足按项返回，已启动的任务继续运行。
    - 校验失败时返回 `{ "error": "...", "roles": [...], "providers": [...] }`，附带当前可用清单便于主协调者直接修正。
    - 统一继承父会话当前工作目录 `cwd`。
    - 返回：单条 `{ "agentId": "agt_...", "provider": "agy", "model": "gemini-2.5-pro", "status": "running" }`；批量 `{ "results": [ ... ] }`。
@@ -210,8 +210,8 @@ flowchart LR
    - 从 SQLite `visibleMessage m JOIN agentThread a ON m.id=a.messageId WHERE m.viewId=? AND a.childId=? AND a.instanceId<>'' ORDER BY m.seq DESC` 恢复最新 `instanceId`、最新非空 `model / title` 与最新非空 `nativeSessionId`（避免单次失败 `send` 的 `NULL` 遮蔽前序有效会话，也不依赖父进程内存，且兼容分叉会话）。
    - **分叉会话保护**：若命中的历史记录 `m.threadId !== 当前 threadId`（继承自父分叉），强制走受控 `handoff` 开启新子会话，严禁复用原分叉的 `nativeSessionId` 串改对方子会话。
    - 从原子会话记录恢复角色 ID，读取手册的最新适用内容。主会话发来的追问与原会话上下文仍由原生续接或 `handoff` 提供。
-   - 校验该 `agentId` 未在运行中（遍历 `[group, ...retained]` 检查当前轮及先前轮次残留后台组，与 [wait-bridge.js](../app/desktop/work/wait-bridge.js#L46) 对齐，同时拒绝已分离或已中止轮次的新 socket 请求）且 `inspect(instanceId, projectId)` 仍可用。
-   - 每次 `spawn` / `send` 分配独立 `invocationId`（并对写入的 `agentItem.itemKey` 加 `invocationId` 前缀），防止同轮多次 `send` 覆写前序 `agentItem`。
+   - 校验提供方仍可用，并遍历 `[group, ...retained]` 查找运行任务。调低上限不会停止已有任务，向运行中任务实时追加指令（`steer`）无需新名额。向已结束任务追问时和 `spawn` 共用最新并发上限。
+   - 每次启动新子轮次分配独立 `invocationId`（并对写入的 `agentItem.itemKey` 加 `invocationId` 前缀），防止同轮多次追问覆写前序 `agentItem`。
    - 若目标 ACP CLI 不支持 `session/resume` 或 `session/load`（[agy.js](../app/desktop/work/protocol/agy.js#L93-L97)），自动从 `agentItem` 组装受控长度的 `handoff` 摘要在新会话中续跑。
 
 6. **`read`**：补读指定跨 CLI 子智能体的完整历史输出（解决唤醒摘要 4096 截断）
@@ -251,7 +251,7 @@ flowchart LR
 2. **`orchestration/SKILL.md` 核心章节设计**：
    - **按职责分工**。当前会话处理简单问答和普通自查。用户请求独立工作或按团队职责适合分工时，按通讯录选角色。现有代码变更的「review」请求交给已配置的 `review`。有依赖的工作按编码、独立审查、修复、复审推进，独立工作可并行。
    - **自包含任务简报**。写清本次目标、文件或目录范围、本轮用户要求和验收证据。并行编码时文件归属互斥，审查和调研任务按只读范围派发。宿主加载角色手册，主协调者只需转述本次任务特有的要求和必要背景。
-   - **并行派发与零轮询唤醒**：使用单次 `"$CHONKYFISH_AGENT" spawn` 传 `{ "tasks": [...] }` 并发拉起最多 4 个独立任务，随后**立即结束本轮**等待大肥鱼自动唤醒（哪怕用户说「做好告诉我」也应结束本轮，严禁 sleep/轮询）。
+   - **并行派发与零轮询唤醒**：按当前并发名额使用 `"$CHONKYFISH_AGENT" spawn` 传 `{ "tasks": [...] }` 批量启动独立任务，随后**立即结束本轮**等待大肥鱼自动唤醒（哪怕用户说「做好告诉我」也应结束本轮，严禁 sleep/轮询）。
    - **唤醒后处理与失败纪律**：
      - 核对每条回执的 `agentId / provider / model / status / output`；若 `summary` 带 `"truncated": true`，立即用 `"$CHONKYFISH_AGENT" read '{"agentId":"..."}'` 补读完整内容。
      - 同一任务优先用 `send` 联系合适的原子智能体。修复交给原编码角色，复审交给原审查角色。
@@ -270,12 +270,13 @@ flowchart LR
   - `agentTempPrefix: 'fish-agent-'`
   - `agentSocket: 'a.sock'`
   - `workBuiltinSkills: 'skills'`
-- `DESKTOP.work.schema`：`31 -> 32 -> 33`
+- 工作库 v53 在全局 `settings` 中增加 `maxConcurrentAgents`，缺省或值异常时使用 `crossAgents.maxConcurrent`。
 - `DESKTOP.work.crossAgents`（复用 `background.tailChars` 与 `background.maxTasks`）：
   ```js
   crossAgents: Object.freeze({
     maxRoles: 8,
-    maxConcurrent: 4,
+    minConcurrent: 1,
+    maxConcurrent: 8, // 默认值和硬上限
     maxPromptChars: 32_000,
     maxReadChars: 16_000,
     maxFrameBytes: 512 * 1024,
@@ -306,7 +307,7 @@ ALTER TABLE turn ADD COLUMN selectedEffort TEXT;
 阶段 3 在 `agentThread` 增加可空的 `roleId TEXT`，保存派发时的稳定角色 ID。旧记录和仅指定执行器的调用保留 `NULL`，按原生会话标识续接。手册正文保存在记忆工作区，数据库列只记录角色归属。
 
 ### 6.3 RPC 命令与双端原生白名单接线清单
-新增统一配置命令 `agentRoles`（动作：`read` / `save` / `delete` / `reset`）：
+统一配置命令 `agentRoles` 支持 `read`、`save`、`delete`、`reset`，以及仅设置页可用的 `{ action: 'setMaxConcurrent', maxConcurrent: n }`。写入值须为范围内的整数。所有成功操作均返回完整分工快照，恢复预置角色保留并发设置。
 - [app/desktop/work/commands.js](../app/desktop/work/commands.js)：注册 `['agentRoles', ['input']]`。
 - [app/desktop/work/store.js](../app/desktop/work/store.js)：实现 `agentRoles` 分发、输入长度/格式校验与 `effort` 强约束。
 - **macOS**：

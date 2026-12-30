@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DESKTOP, LIMITS } from '../../../core/contracts/spec.js'
+import { readJsonBody } from '../../shared/http/json-body.js'
 import { loopbackRejection } from '../fish-runtime.js'
 import { createStorageService } from '../storage/service.js'
 
@@ -15,35 +16,6 @@ function replyJson(response, status, body, head = false, extraHeaders = {}) {
     ...extraHeaders,
   })
   response.end(head ? undefined : JSON.stringify(body))
-}
-
-function readJsonBody(request, limit) {
-  return new Promise((resolve, reject) => {
-    let size = 0
-    const chunks = []
-    request.on('data', chunk => {
-      size += chunk.length
-      if (size > limit) {
-        reject(Object.assign(new Error('too large'), { status: 413 }))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8').trim()
-      if (!text) {
-        resolve({})
-        return
-      }
-      try {
-        resolve(JSON.parse(text))
-      } catch {
-        reject(Object.assign(new Error('invalid json'), { status: 400, code: 'INVALID_JSON' }))
-      }
-    })
-    request.on('error', reject)
-  })
 }
 
 export function readDesktopPreferences(file) {

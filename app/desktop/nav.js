@@ -32,7 +32,7 @@ export const MENUS = [
   ['settings', '人格设定', '名字、补充人格与个人档案目录', 'settings'],
   ['diary', '日记', '鱼鱼自己写下的每日记录', 'diary'],
   ['social', '社交', '钉钉、Discord 与访客会话', 'social'],
-  // 仅保留两端原生壳使用的旧地址映射，不加入主页、侧栏或顶栏。
+  // 旧只读日程地址（/desktop/schedule）通过 MENUS 进入两端原生映射，仅作旧链接兼容，不加入主页、侧栏或顶栏。
   ['schedule', '日程', '', '', DESKTOP.routes.schedulePage],
   ['skills', '技能', '鱼鱼学会的技能与经验', 'skills', DESKTOP.routes.skillsPage],
   ['abs', 'ABS 实验台', '内部驱动、行动倾向与时间节律', 'abs', `${DESKTOP.routes.page}?view=abs`],
@@ -44,12 +44,22 @@ export const MENUS = [
   ['ui-kit', '组件库', 'Apple 桌面设计规范与交互组件预览', 'uikit', DESKTOP.routes.uiKitPage],
 ]
 export const VIEWS = ['chat', 'wallet', 'settings', 'diary', 'social', 'abs']
+export const DEV_VIEWS = ['abs', 'ui-kit']
+const SETTINGS_SECTIONS = {
+  preferences: 'general',
+  mcp: 'companionMcp',
+  cua: 'companionCua',
+}
+
+export function settingsSectionAttr(id) {
+  return SETTINGS_SECTIONS[id] ? ` data-settings-section="${SETTINGS_SECTIONS[id]}"` : ''
+}
 
 export const SIDEBAR_GROUPS = [
   { label: '概览', ids: ['home'] },
   { label: '日常陪伴', ids: ['chat', 'wallet', 'settings', 'diary', 'social'] },
-  { label: '驱动与技能', ids: ['skills', 'abs'] },
-  { label: '系统与接入', ids: ['mcp', 'cua', 'plugins', 'ui-kit'] },
+  { label: '驱动与技能', ids: ['skills'] },
+  { label: '系统与接入', ids: ['mcp', 'cua', 'plugins'] },
 ]
 
 export const MENU_ICONS = {
@@ -92,10 +102,10 @@ export function activeMenus(hostContext) {
 }
 
 export function renderNavItems(activeView, hostContext) {
-  return activeMenus(hostContext).filter(([id]) => id !== 'preferences').map(([id, title, _detail, _icon, href]) => {
+  return activeMenus(hostContext).filter(([id]) => id !== 'preferences' && !DEV_VIEWS.includes(id)).map(([id, title, _detail, _icon, href]) => {
     const target = href || `${DESKTOP.routes.page}?view=${id}`
     const current = id === activeView ? ' aria-current="page"' : ''
-    return `<a class="desktop-nav-pill${id === activeView ? ' is-active' : ''}" href="${target}"${current}>${title}</a>`
+    return `<a class="desktop-nav-pill${id === activeView ? ' is-active' : ''}" href="${target}"${current}${settingsSectionAttr(id)}>${title}</a>`
   }).join('')
 }
 
@@ -113,7 +123,7 @@ export function renderSidebarGroups(activeView, hostContext) {
       const [, title, , iconKey, href] = row
       const target = href || `${DESKTOP.routes.page}?view=${id}`
       const active = id === activeView
-      return `<a class="cf-sidebar-item${active ? ' is-active' : ''}" href="${target}"${active ? ' aria-current="page"' : ''}>${MENU_ICONS[iconKey] || ''}<span>${title}</span></a>`
+      return `<a class="cf-sidebar-item${active ? ' is-active' : ''}" href="${target}"${active ? ' aria-current="page"' : ''}${settingsSectionAttr(id)}>${MENU_ICONS[iconKey] || ''}<span>${title}</span></a>`
     }).join('')
     if (!items) return ''
     const label = GROUP_I18N_KEY[group.label] ? t(GROUP_I18N_KEY[group.label]) : group.label

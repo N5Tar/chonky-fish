@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.js'
+import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.js'
 import { shellConfig, stageHostResources } from '../build.mjs'
 import { buildWindowsWorkPage } from '../build-work.mjs'
 
@@ -34,6 +34,7 @@ assert.ok(cfg.work.companionCuaRoutes?.read, 'companionCuaRoutes.read missing')
 assert.equal(cfg.work.companionMcpRoutes.read[1].includes('scope=work'), false, 'companionMcpRoutes must not carry work scope')
 assert.equal(cfg.work.companionCuaRoutes.read[1].includes('scope=work'), false, 'companionCuaRoutes must not carry work scope')
 assert.ok(cfg.work.commands.includes('setSettledRetentionDays'), 'setSettledRetentionDays command missing')
+assert.equal(cfg.work.browserScript, readText('app/desktop/work/algorithms/browser-page.js'))
 assert.equal(cfg.pages[DESKTOP.scheduledTasks.view], DESKTOP.routes.scheduledTasksPage)
 assert.equal(cfg.scheduledTasks.pluginId, DESKTOP.scheduledTasks.pluginId)
 assert.equal(cfg.scheduledTasks.command, DESKTOP.scheduledTasks.command)
@@ -49,9 +50,13 @@ const stage = mkdtempSync(join(tmpdir(), 'cf-win-settings-stage-'))
 try {
   const res = join(stage, 'resources')
   stageHostResources(res)
-  for (const path of ['app/desktop/modules/events.js', 'app/shared/storage/event-engine', 'app/shared/adapters/event-engine', 'core/modules/event-engine']) {
+  for (const path of ['app/desktop/modules/events.js', 'app/shared/storage/event-engine', 'app/shared/adapters/event-engine', 'core/modules/event-engine',
+    'app/shared/platform/perception/build-native.mjs', 'app/desktop/companion/build-pi.mjs', 'app/desktop/companion/pi-sdk-entry.js', 'app/desktop/work/algorithms/browser-page.js']) {
     assert.equal(existsSync(join(res, path)), false, path)
   }
+  const sourceAssets = JSON.parse(readText(ASSETS.file))
+  const stagedAssets = JSON.parse(readFileSync(join(res, ASSETS.file), 'utf8'))
+  assert.deepEqual(stagedAssets, { ...sourceAssets, poses: { idle: sourceAssets.poses.idle } })
   const settingsJs = readFileSync(join(res, 'app/windows/settings.js'), 'utf8')
   const scheduledTasksJs = readFileSync(join(res, 'app/windows/scheduled-tasks.js'), 'utf8')
   assert.ok(scheduledTasksJs.length > 1000)
@@ -74,9 +79,9 @@ try {
     import { companionModels } from './app/desktop/providers/companion.js'
     import { resolve } from 'node:path'
     import { installUiAssets } from './app/desktop/modules/pages.js'
-    import { DESKTOP } from './core/contracts/spec.js'
+    import { ASSETS, DESKTOP } from './core/contracts/spec.js'
     import { windowsPlugins } from './app/windows/host/plugins.js'
-    import { installViewRouter } from './app/desktop/modules/desktop-services.js'
+    import { homePlugin, installViewRouter } from './app/desktop/modules/desktop-services.js'
 
     // Confirm windowsHostOptions module graph loads cleanly without esbuild or app/desktop/ui/settings.
     assert.equal(typeof windowsHostOptions, 'function')
@@ -155,7 +160,13 @@ try {
       registry: { routes: runtime.routes, track() {} },
       resources: { clientState: () => ({ paths: {} }) },
       hostContext: { catalog, shell }, isActive: id => catalog.active.includes(id),
+      home: homePlugin({ notice: '', hostContext: { catalog, shell } }),
     })
+    const home = await call(routes.get(DESKTOP.routes.page), 'GET', DESKTOP.routes.page)
+    assert.equal(home.status, 200, 'home')
+    const assets = JSON.parse(readFileSync(ASSETS.file, 'utf8'))
+    assert.ok(home.body.includes(assets.poses.idle), 'home must include idle pose')
+    assert.ok(home.body.includes(assets.avatar), 'home must include avatar')
     const script = await call(routes.get(DESKTOP.routes.runtime), 'GET')
     assert.equal(script.status, 200)
     assert.match(script.body, /function mountDesktopSection/)

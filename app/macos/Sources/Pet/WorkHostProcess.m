@@ -341,6 +341,18 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
     return YES;
 }
 
+- (void)writeFrame:(NSMutableData *)frame terminateOnFailure:(BOOL)terminateOnFailure {
+    [frame appendBytes:"\n" length:1];
+    NSTask *task = _task;
+    dispatch_async(_writer, ^{
+        NSPipe *input = task.standardInput;
+        if (![input.fileHandleForWriting writeData:frame error:NULL]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [self disconnected:task]; });
+            if (terminateOnFailure && task.running) [task terminate];
+        }
+    });
+}
+
 - (void)sendScheduledWork:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply {
     NSString *key = request[@"requestId"];
     NSMutableData *frame = [[NSJSONSerialization dataWithJSONObject:request options:0 error:NULL] mutableCopy];
@@ -351,14 +363,7 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
         return;
     }
     _scheduledPending[key] = [reply copy];
-    [frame appendBytes:"\n" length:1];
-    NSTask *task = _task;
-    dispatch_async(_writer, ^{
-        NSPipe *input = task.standardInput;
-        if (![input.fileHandleForWriting writeData:frame error:NULL]) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self disconnected:task]; });
-        }
-    });
+    [self writeFrame:frame terminateOnFailure:NO];
 }
 
 - (void)sendCompanionHandoff:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply {
@@ -396,15 +401,7 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
         return;
     }
     _handoffPending[identifier] = @{ @"op": op, @"reply": [reply copy] };
-    [frame appendBytes:"\n" length:1];
-    NSTask *task = _task;
-    dispatch_async(_writer, ^{
-        NSPipe *input = task.standardInput;
-        if (![input.fileHandleForWriting writeData:frame error:NULL]) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self disconnected:task]; });
-            if (task.running) [task terminate];
-        }
-    });
+    [self writeFrame:frame terminateOnFailure:YES];
 }
 
 - (void)sendCompanionReportRead:(NSDictionary *)request reply:(void (^)(NSDictionary *))reply {
@@ -439,15 +436,7 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
         return;
     }
     _reportPending[identifier] = [reply copy];
-    [frame appendBytes:"\n" length:1];
-    NSTask *task = _task;
-    dispatch_async(_writer, ^{
-        NSPipe *input = task.standardInput;
-        if (![input.fileHandleForWriting writeData:frame error:NULL]) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self disconnected:task]; });
-            if (task.running) [task terminate];
-        }
-    });
+    [self writeFrame:frame terminateOnFailure:YES];
 }
 
 - (void)send:(NSDictionary *)command {
@@ -463,15 +452,7 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
         return;
     }
     [_pending addObject:identifier];
-    [frame appendBytes:"\n" length:1];
-    NSTask *task = _task;
-    dispatch_async(_writer, ^{
-        NSPipe *input = task.standardInput;
-        if (![input.fileHandleForWriting writeData:frame error:NULL]) {
-            dispatch_async(dispatch_get_main_queue(), ^{ [self disconnected:task]; });
-            if (task.running) [task terminate];
-        }
-    });
+    [self writeFrame:frame terminateOnFailure:YES];
 }
 
 - (void)stop {

@@ -56,6 +56,7 @@ try {
   execFileSync(binary, [page, local('visual-page.js')], { timeout: 25000, stdio: 'inherit' })
   execFileSync(binary, [page, local('preview-content.js')], { timeout: 25000, stdio: 'inherit' })
   execFileSync(binary, [page, local('providers.js')], { timeout: 25000, stdio: 'inherit' })
+  execFileSync(binary, [page, local('agent-roles.js')], { timeout: 25000, stdio: 'inherit' })
   execFileSync(binary, [page, local('inspector.js')], { timeout: 25000, stdio: 'inherit' })
   execFileSync(binary, [page, local('i18n.js')], { timeout: 25000, stdio: 'inherit' })
   }

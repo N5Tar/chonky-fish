@@ -19,7 +19,8 @@ internal record WelcomeConfig(string Directory, string State, string Resources, 
     int Schema, int MaxStateBytes, int MinLoadingMs, int MaxLoadingMs, int FadeOutMs, string[] Surfaces);
 internal record ScheduledTasksConfig(string PluginId, string View, string Command, string Reply, string[] Actions,
     int RequestBytes, int RequestIdChars, string[] WorkOps);
-internal record ShellConfig(string DataDir, string WebDataDir, Dictionary<string, string> Pages, Dictionary<string, Factory> Factories,
+internal record ShellConfig(string DataDir, string WebDataDir, string WorkWebDataDir, string BrowserWebDataDir,
+    Dictionary<string, string> Pages, Dictionary<string, Factory> Factories,
     string Turn, ChatConfig Chat, Avatar Avatar, AppearanceConfig Appearance, WelcomeConfig Welcome, ScheduledTasksConfig ScheduledTasks,
     JsonElement Work, int StartupTimeoutMs, int ShutdownTimeoutMs, int MaxControlBytes,
     int NoticeCooldownMs, int AvailabilityTimeoutMs)

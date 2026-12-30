@@ -61,7 +61,7 @@ internal sealed partial class Workspace : Grid, IDisposable
         outgoing?.Writer.TryWrite(JsonSerializer.Serialize(new { type = "snapshot", requestId = "locale-" + Guid.NewGuid().ToString("N") }));
     }
 
-    public Workspace(string home, string[] activated, string companionOrigin, Action companion, bool smoke, Appearance? appearance, Welcome? welcome = null, Func<object>? companionMeta = null, Action? closeSettingsOverlay = null, Action? scheduledTasks = null)
+    public Workspace(string home, ShellConfig config, string[] activated, string companionOrigin, Action companion, bool smoke, Appearance? appearance, Welcome? welcome = null, Func<object>? companionMeta = null, Action? closeSettingsOverlay = null, Action? scheduledTasks = null)
     {
         this.home = home;
         this.companion = companion;
@@ -76,14 +76,13 @@ internal sealed partial class Workspace : Grid, IDisposable
         grants = activated.Distinct().ToArray();
         if (!new[] { "work.workspace", "work.visual", "work.inspector" }.All(grants.Contains))
             throw new InvalidOperationException("工作台尚未启用。");
-        var config = JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(Path.Join(AppContext.BaseDirectory, "shell.json")));
-        limits = config.GetProperty("work");
-        webData = Path.Join(home, config.GetProperty("workWebDataDir").GetString()!);
-        timeout = config.GetProperty("shutdownTimeoutMs").GetInt32();
+        limits = config.Work;
+        webData = Path.Join(home, config.WorkWebDataDir);
+        timeout = config.ShutdownTimeoutMs;
         if (companionOrigin.Length > 0) connections = CreateSettingsClient(companionOrigin);
         Children.Add(view);
         if (grants.Contains("work.browser"))
-            browser = new WorkbenchBrowser(this, home, companionOrigin, Reply, grants.Contains("work.browser.automation"));
+            browser = new WorkbenchBrowser(this, home, config, companionOrigin, Reply, grants.Contains("work.browser.automation"));
         Loaded += OnLoaded;
     }
 
@@ -607,6 +606,8 @@ internal sealed partial class Workspace : Grid, IDisposable
         string? action = actionValue.GetString();
         int count = input.EnumerateObject().Count();
         if (action is "read" or "reset") return count == 1;
+        if (action == "setMaxConcurrent") return count == 2 && input.TryGetProperty("maxConcurrent", out var concurrency) &&
+            concurrency.ValueKind == JsonValueKind.Number && concurrency.TryGetInt32(out _);
         if (action == "delete") return count == 2 && input.TryGetProperty("id", out var id) && ValidRoleId(id);
         if (action != "save" || count != 2 || !input.TryGetProperty("role", out var role) || role.ValueKind != JsonValueKind.Object) return false;
         var allowed = new HashSet<string>(StringComparer.Ordinal) { "id", "title", "providerId", "model", "effort", "whenToUse" };

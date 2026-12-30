@@ -10,6 +10,7 @@ import { createVoiceRepository, createVoiceWavHeader } from '../../storage/voice
 import { createVoiceCredentials } from '../../storage/voice/credentials.js'
 import { createVoiceOperationManager } from '../../voice/operations.js'
 import { createVoiceProviders } from '../../voice/providers/index.js'
+import { readJsonBody } from '../../http/json-body.js'
 
 const publicError = error => ({ code: error?.code || 'VOICE_FAILED',
   ...(typeof error?.requestId === 'string' && /^[\w-]{1,128}$/.test(error.requestId) ? { requestId: error.requestId } : {}),
@@ -24,14 +25,13 @@ async function readJson(req, maxBytes) {
   if (!/^application\/json(?:\s*;\s*charset\s*=\s*utf-8)?$/i.test(req.headers?.['content-type'] || '')) throw Object.assign(new Error(), { code: 'UNSUPPORTED_MEDIA_TYPE' })
   const declared = req.headers?.['content-length']
   if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) > maxBytes)) throw Object.assign(new Error(), { code: 'LIMIT_EXCEEDED' })
-  let size = 0; const chunks = []
-  for await (const part of req.iterator({ destroyOnReturn: false })) {
-    const chunk = Buffer.isBuffer(part) ? part : Buffer.from(part); size += chunk.length
-    if (size > maxBytes) throw Object.assign(new Error(), { code: 'LIMIT_EXCEEDED' })
-    chunks.push(chunk)
-  }
-  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks, size))) }
-  catch (error) { if (error.code) throw error; throw Object.assign(new Error(), { code: 'INVALID_ARGUMENT' }) }
+  return readJsonBody(req, maxBytes, {
+    empty: 'error',
+    fatalUtf8: true,
+    onLimit: 'stop',
+    invalidCode: 'INVALID_ARGUMENT',
+    tooLargeCode: 'LIMIT_EXCEEDED',
+  })
 }
 
 function validRef(ref) {

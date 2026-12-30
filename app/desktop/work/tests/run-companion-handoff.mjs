@@ -507,6 +507,16 @@ test('目标快照复核与幂等冲突：执行器/模型/权限/收尾/工作�
   f.calls[3].finish('completed')
   f.calls[4].finish('completed')
   await flushImmediate()
+
+  const pageOrigin = makeOrigin({ messageId: 'list-page-1' })
+  const p1 = f.handoff('session_list', { limit: 2 }, pageOrigin)
+  const p2 = f.handoff('session_list', { limit: 2, cursor: p1.data.nextCursor }, pageOrigin)
+  assert.equal(p1.data.sessions.length, 2)
+  assert.equal(p2.data.sessions.length, 2)
+  assert.equal(p2.data.nextCursor, null)
+  assert.equal(new Set([...p1.data.sessions, ...p2.data.sessions].map(s => s.sessionRef)).size, 4)
+  assert.equal(f.handoff('session_list', { query: '独立任务', status: 'completed', limit: 1 }, pageOrigin).data.sessions.length, 1)
+  assert.equal(f.handoff('session_list', { status: 'waiting' }, pageOrigin).data.sessions.length, 0)
 })
 
 test('session_read 真实最新轮次元数据与总字数截断游标不丢记录', async t => {

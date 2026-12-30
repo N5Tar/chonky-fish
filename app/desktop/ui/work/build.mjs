@@ -52,6 +52,11 @@ export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
         minDays: DESKTOP.work.settledRetention.minDays,
         maxDays: DESKTOP.work.settledRetention.maxDays,
       }),
+      'globalThis.__AGENT_ROLES_LIMITS__': JSON.stringify({
+        maxRoles: DESKTOP.work.crossAgents.maxRoles,
+        minConcurrent: DESKTOP.work.crossAgents.minConcurrent,
+        maxConcurrent: DESKTOP.work.crossAgents.maxConcurrent,
+      }),
       __MEMORY_IDLE_MINUTES__: String(DESKTOP.work.memories.idleDelayMs / 60_000),
       __MEMORY_PAGE_SIZE__: String(DESKTOP.work.memories.listPageSize),
       __PROVIDER_ID_LENGTH__: String(DESKTOP.work.providerSettings.name),

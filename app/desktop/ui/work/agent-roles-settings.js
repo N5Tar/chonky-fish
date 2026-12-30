@@ -4,6 +4,7 @@ import { element } from './timeline.js'
 const BUILTIN = new Set(['coding', 'ui', 'review', 'fast'])
 const PROVIDERS = { codex: 'Codex', agy: 'Antigravity', cursor: 'Cursor', grok: 'Grok', dsh: 'DeepSeek' }
 const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh']
+const agentRoleLimits = globalThis.__AGENT_ROLES_LIMITS__
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -57,15 +58,88 @@ function providerLogo(driver) {
 }
 
 export function mountAgentRolesSettings(root, workspace) {
-  let snapshot = { roles: [], providers: [], maxRoles: 8 }
+  let snapshot = {
+    roles: [],
+    providers: [],
+    maxRoles: agentRoleLimits.maxRoles,
+    maxConcurrent: agentRoleLimits.maxConcurrent,
+    minConcurrent: agentRoleLimits.minConcurrent,
+    maxConcurrentLimit: agentRoleLimits.maxConcurrent,
+  }
   let selectedId = ''
   let pending = false
+  let concurrencyPending = false
+  let pendingMaxConcurrent = null
   let error = ''
+  let concurrencyError = null
   let confirmReset = false
   let focusTitleNext = false
   let dropdowns = []
+  let liveControls = null
+  let disposed = false
 
   const providerName = provider => provider?.name || PROVIDERS[provider?.driver] || provider?.driver || provider?.id || ''
+
+  function concurrencyBounds(data) {
+    const minConcurrent = Number.isSafeInteger(data?.minConcurrent) && data.minConcurrent >= 1
+      ? data.minConcurrent
+      : agentRoleLimits.minConcurrent
+    const maxConcurrentLimit = Number.isSafeInteger(data?.maxConcurrentLimit) && data.maxConcurrentLimit >= minConcurrent
+      ? data.maxConcurrentLimit
+      : Math.max(minConcurrent, agentRoleLimits.maxConcurrent)
+    const maxConcurrent = Number.isSafeInteger(data?.maxConcurrent)
+      ? Math.min(maxConcurrentLimit, Math.max(minConcurrent, data.maxConcurrent))
+      : maxConcurrentLimit
+    return { minConcurrent, maxConcurrentLimit, maxConcurrent }
+  }
+
+  function applySnapshot(result) {
+    snapshot = { ...result, ...concurrencyBounds(result) }
+  }
+
+  function syncConcurrencyOptions(select) {
+    const min = snapshot.minConcurrent
+    const max = snapshot.maxConcurrentLimit
+    const count = max - min + 1
+    if (select.options.length === count &&
+        Array.from(select.options, (item, index) => item.value === String(min + index)).every(Boolean)) {
+      return
+    }
+    const items = []
+    for (let value = min; value <= max; value += 1) {
+      items.push(option(String(value), t('agentRoles.maxConcurrentOption', { count: value })))
+    }
+    select.replaceChildren(...items)
+  }
+
+  function syncConcurrencyControl() {
+    if (!liveControls) return
+    const { concurrencyCard, concurrencySelect, concurrencyDropdown, concurrencyErrorEl } = liveControls
+    syncConcurrencyOptions(concurrencySelect)
+    const displayValue = pendingMaxConcurrent ?? snapshot.maxConcurrent
+    concurrencySelect.value = String(displayValue)
+    concurrencySelect.disabled = pending
+    concurrencyCard.setAttribute('aria-busy', String(concurrencyPending))
+    if (concurrencyError) {
+      concurrencyErrorEl.hidden = false
+      concurrencyErrorEl.textContent = concurrencyError.message || t('agentRoles.maxConcurrentFailed')
+    } else {
+      concurrencyErrorEl.hidden = true
+      concurrencyErrorEl.textContent = ''
+    }
+    concurrencyDropdown?.sync?.()
+  }
+
+  function syncControls() {
+    if (disposed || !liveControls) return
+    syncConcurrencyControl()
+    liveControls.reset.disabled = pending
+    liveControls.add.disabled = pending || snapshot.roles.length >= snapshot.maxRoles
+    if (liveControls.asideAdd) liveControls.asideAdd.disabled = pending
+    if (liveControls.proceed) liveControls.proceed.disabled = pending
+    if (liveControls.remove) liveControls.remove.disabled = pending
+    liveControls.syncDirty?.()
+  }
 
   function destroyDropdowns() {
     for (const handle of dropdowns) handle?.destroy?.()
@@ -161,22 +235,88 @@ export function mountAgentRolesSettings(root, workspace) {
     return snapshot.roles[0]
   }
 
+  async function saveMaxConcurrent(rawValue) {
+    if (disposed || pending || concurrencyPending) {
+      syncConcurrencyControl()
+      return
+    }
+    const next = /^\d+$/.test(rawValue) ? Number(rawValue) : NaN
+    if (!Number.isSafeInteger(next) || next < snapshot.minConcurrent || next > snapshot.maxConcurrentLimit) {
+      syncConcurrencyControl()
+      return
+    }
+    if (next === snapshot.maxConcurrent) {
+      concurrencyError = null
+      syncConcurrencyControl()
+      return
+    }
+    pending = true
+    concurrencyPending = true
+    pendingMaxConcurrent = next
+    concurrencyError = null
+    syncControls()
+    try {
+      const result = await workspace.agentRoles({ action: 'setMaxConcurrent', maxConcurrent: next })
+      if (!result || !Array.isArray(result.roles) || !Number.isSafeInteger(result.maxConcurrent)) {
+        throw new Error(t('agentRoles.maxConcurrentFailed'))
+      }
+      applySnapshot(result)
+    } catch (cause) {
+      const message = typeof cause?.message === 'string' ? cause.message.trim() : ''
+      concurrencyError = { message }
+    } finally {
+      pending = false
+      concurrencyPending = false
+      pendingMaxConcurrent = null
+      syncControls()
+    }
+  }
+
   async function request(input, { silent = false, selectId = '' } = {}) {
-    if (pending) return
+    if (disposed || pending) return
     pending = true
     error = ''
     if (!silent) render()
+    else syncControls()
     try {
       const result = await workspace.agentRoles(input)
       if (result && Array.isArray(result.roles)) {
-        snapshot = result
+        applySnapshot(result)
+        if (input?.action === 'read' || input?.action === 'reset') concurrencyError = null
         if (selectId && result.roles.some(item => item.id === selectId)) selectedId = selectId
       }
     } catch (cause) {
       error = cause?.message || t('agentRoles.failed')
     }
     pending = false
-    render()
+    if (!disposed) render()
+  }
+
+  function buildConcurrencyCard() {
+    const card = element('section', '', 'ar-card ar-concurrency')
+    card.setAttribute('aria-label', t('agentRoles.maxConcurrentLabel'))
+    const row = element('div', '', 'ar-concurrency-row')
+    const copy = element('div', '', 'ar-concurrency-copy')
+    const label = element('label', t('agentRoles.maxConcurrentLabel'), 'ar-row-label')
+    label.htmlFor = 'agentRoleMaxConcurrent'
+    const help = element('p', t('agentRoles.maxConcurrentHelp'), 'ar-concurrency-help')
+    help.id = 'agentRoleMaxConcurrentHelp'
+    copy.append(label, help)
+    const control = element('div', '', 'ar-control ar-concurrency-control')
+    const select = document.createElement('select')
+    select.id = 'agentRoleMaxConcurrent'
+    select.setAttribute('aria-label', t('agentRoles.maxConcurrentLabel'))
+    select.setAttribute('aria-describedby', 'agentRoleMaxConcurrentHelp')
+    syncConcurrencyOptions(select)
+    select.value = String(pendingMaxConcurrent ?? snapshot.maxConcurrent)
+    select.disabled = pending
+    control.append(select)
+    row.append(copy, control)
+    const errorEl = element('div', '', 'ar-concurrency-error')
+    errorEl.setAttribute('role', 'alert')
+    card.append(row, errorEl)
+    select.addEventListener('change', () => saveMaxConcurrent(select.value))
+    return { card, select, errorEl }
   }
 
   function roleBadgeIcon(id) {
@@ -187,7 +327,9 @@ export function mountAgentRolesSettings(root, workspace) {
   }
 
   function render() {
+    if (disposed) return
     destroyDropdowns()
+    liveControls = null
     const current = ensureSelection()
     const pane = element('div', '', 'agent-roles')
 
@@ -195,7 +337,7 @@ export function mountAgentRolesSettings(root, workspace) {
     const heading = element('div', '', 'ar-head-copy')
     const titleRow = element('div', '', 'ar-head-title')
     titleRow.append(element('h2', t('agentRoles.title')),
-      element('span', `${snapshot.roles.length} / ${snapshot.maxRoles}`, 'ar-count'))
+      element('span', t('agentRoles.roleCount', { count: snapshot.roles.length, max: snapshot.maxRoles }), 'ar-count'))
     heading.append(titleRow, element('p', t('agentRoles.help')))
 
     const actions = element('div', '', 'agent-role-actions')
@@ -219,6 +361,7 @@ export function mountAgentRolesSettings(root, workspace) {
     header.append(heading, actions)
     pane.append(header)
 
+    let proceed = null
     if (confirmReset) {
       const confirm = element('div', '', 'agent-role-confirm')
       confirm.setAttribute('role', 'alert')
@@ -228,7 +371,7 @@ export function mountAgentRolesSettings(root, workspace) {
       const cancel = element('button', t('agentRoles.cancel'), 'cf-btn is-ghost is-sm')
       cancel.type = 'button'
       cancel.addEventListener('click', () => { confirmReset = false; render() })
-      const proceed = element('button', t('agentRoles.reset'), 'cf-btn is-primary is-sm')
+      proceed = element('button', t('agentRoles.reset'), 'cf-btn is-primary is-sm')
       proceed.type = 'button'
       proceed.disabled = pending
       proceed.addEventListener('click', () => { confirmReset = false; request({ action: 'reset' }) })
@@ -243,11 +386,27 @@ export function mountAgentRolesSettings(root, workspace) {
       pane.append(err)
     }
 
+    const concurrency = buildConcurrencyCard()
+    pane.append(concurrency.card)
+
     if (!snapshot.roles.length) {
       const empty = element('div', '', 'agent-role-empty')
       empty.append(svgIcon(ROLE_ICONS.custom), element('p', t('agentRoles.empty')))
       pane.append(empty)
       root.replaceChildren(pane)
+      liveControls = {
+        concurrencyCard: concurrency.card,
+        concurrencySelect: concurrency.select,
+        concurrencyDropdown: enhance(concurrency.select),
+        concurrencyErrorEl: concurrency.errorEl,
+        reset,
+        add,
+        asideAdd: null,
+        proceed,
+        remove: null,
+        syncDirty: null,
+      }
+      syncConcurrencyControl()
       return
     }
 
@@ -283,8 +442,9 @@ export function mountAgentRolesSettings(root, workspace) {
 
     aside.append(navList)
 
+    let asideAdd = null
     if (snapshot.roles.length < snapshot.maxRoles) {
-      const asideAdd = element('button', '', 'ar-aside-add')
+      asideAdd = element('button', '', 'ar-aside-add')
       asideAdd.type = 'button'
       asideAdd.disabled = pending
       asideAdd.append(svgIcon(GLYPH_ICONS.plus), element('span', t('agentRoles.add')))
@@ -425,9 +585,23 @@ export function mountAgentRolesSettings(root, workspace) {
     root.replaceChildren(pane)
 
     // Enhance selects after mounting into DOM so measurements & menus work cleanly.
+    const concurrencyDropdown = enhance(concurrency.select)
     const providerDropdown = enhance(providerSelect)
     data.modelDropdown = enhance(modelSelect)
     data.effortDropdown = enhance(effortSelect)
+    liveControls = {
+      concurrencyCard: concurrency.card,
+      concurrencySelect: concurrency.select,
+      concurrencyDropdown,
+      concurrencyErrorEl: concurrency.errorEl,
+      reset,
+      add,
+      asideAdd,
+      proceed,
+      remove,
+      syncDirty,
+    }
+    syncConcurrencyControl()
     updateProvider(data, data.providerId, true)
     providerDropdown?.sync?.()
     syncDirty()
@@ -477,6 +651,8 @@ export function mountAgentRolesSettings(root, workspace) {
     },
     refresh() { return request({ action: 'read' }) },
     dispose() {
+      disposed = true
+      liveControls = null
       destroyDropdowns()
       unlisten()
     },

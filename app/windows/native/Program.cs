@@ -221,7 +221,7 @@ internal sealed partial class Program : Application
     {
         var active = host!.Activated.Where(id => id == "connections.models" || id.StartsWith("work.", StringComparison.Ordinal) ||
             id == host.Config.ScheduledTasks.PluginId || id == "companion.schedule").ToArray();
-        var window = new Workspace(home, active, host.Origin, () => panel!.ShowCompanion(), smoke, appearance, welcome, () => new
+        var window = new Workspace(home, host.Config, active, host.Origin, () => panel!.ShowCompanion(), smoke, appearance, welcome, () => new
         {
             ok = true,
             petName = "",

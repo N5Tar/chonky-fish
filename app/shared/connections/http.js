@@ -1,52 +1,28 @@
 /**
- * 模型厂商和外部 MCP 的本地接口。
+ * 外部 MCP 的本地接口。
  */
 import { ROUTES, DESKTOP } from '../../../core/contracts/spec.js'
-import { listProviders, maskApiKey, publicProvider, readModelsState, saveModelsState } from '../models/store.js'
-import { listRemoteModels, streamChat } from '../models/openai-stream.js'
 import { deleteSession, listServers, publicServer, serverEnabled, readGoogleClient, readSession, saveGoogleClient, saveServers, saveSession, signedInIds } from '../mcp/store.js'
 import { scopedServer, changeServers } from '../mcp/management.js'
 import { resolveServerWithAuth } from '../mcp/auth.js'
 import { listMcpTools } from '../mcp/client.js'
 import { beginGoogleLogin, revokeToken } from '../mcp/google-oauth.js'
 import { GOOGLE_MCP } from './presets.js'
+import { readJsonBody } from '../http/json-body.js'
 
 function send(response, status, body, type = 'application/json; charset=utf-8') {
   response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' })
   response.end(typeof body === 'string' ? body : JSON.stringify(body))
 }
 
-function readJson(request, limit, signal) {
-  let onAbort
-  return new Promise((resolve, reject) => {
-    onAbort = () => reject(signal.reason)
-    signal?.addEventListener('abort', onAbort, { once: true })
-    const chunks = []
-    let size = 0
-    request.on('data', chunk => {
-      if (signal?.aborted) return
-      size += chunk.length
-      if (size > limit) {
-        reject(Object.assign(new Error('请求太大'), { status: 413 }))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      if (signal?.aborted) return
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')) }
-      catch { reject(Object.assign(new Error('请求不是 JSON'), { status: 400 })) }
-    })
-    request.on('error', reject)
-  }).finally(() => signal?.removeEventListener('abort', onAbort))
-}
+const readJson = (request, limit, signal) => readJsonBody(request, limit, {
+  signal,
+  trimEmpty: false,
+  tooLargeMessage: '请求太大',
+  invalidMessage: '请求不是 JSON',
+})
 
-function sentWith(baseUrl, apiKey) {
-  return `\n本次发送：${baseUrl}，密钥 ${apiKey ? maskApiKey(apiKey) + '（' + apiKey.length + ' 位）' : '（空）'}`
-}
-
-export function createConnectionHandler({ modelsFile, mcpFile, readOnly = false, signal, fetchImpl, spawnImpl, openImpl, renderPage = null, desktopMcp }) {
+export function createConnectionHandler({ mcpFile, readOnly = false, signal, fetchImpl, spawnImpl, openImpl, renderPage = null, desktopMcp }) {
   // 宿主可在等待请求体、远端响应或 OAuth 回调时停用插件。每次写盘前再次检查。
   function assertWritable() {
     if (readOnly) throw Object.assign(new Error('READ_ONLY'), { status: 409 })
@@ -59,82 +35,9 @@ export function createConnectionHandler({ modelsFile, mcpFile, readOnly = false,
       if (scope === 'work' && !desktopMcp.workActive()) return send(response, 403, { ok: false, error: '工作台 MCP 插件未开启' })
       signal?.throwIfAborted()
       if (!['GET', 'HEAD'].includes(request.method)) assertWritable()
-      if (url.pathname === ROUTES.modelsPage && request.method === 'GET') {
-        if (typeof renderPage !== 'function') return send(response, 404, { ok: false, error: '页面未启用' })
-        send(response, 200, renderPage('models'), 'text/html; charset=utf-8')
-        return
-      }
       if (url.pathname === ROUTES.mcpPage && request.method === 'GET') {
         if (typeof renderPage !== 'function') return send(response, 404, { ok: false, error: '页面未启用' })
         send(response, 200, renderPage('mcp'), 'text/html; charset=utf-8')
-        return
-      }
-      if (url.pathname === ROUTES.models && request.method === 'GET') {
-        const state = readModelsState(modelsFile)
-        send(response, 200, {
-          ok: true,
-          activeId: state.activeId,
-          providers: state.providers.map(publicProvider),
-        })
-        return
-      }
-      if (url.pathname === ROUTES.models && request.method === 'PUT') {
-        const body = await readJson(request, 64 * 1024, signal)
-        assertWritable()
-        const state = saveModelsState(modelsFile, {
-          providers: body.providers,
-          activeId: body.activeId,
-        })
-        send(response, 200, {
-          ok: true,
-          activeId: state.activeId,
-          providers: state.providers.map(publicProvider),
-        })
-        return
-      }
-      if (url.pathname === ROUTES.modelsCatalog && request.method === 'POST') {
-        const body = await readJson(request, 8192, signal)
-        signal?.throwIfAborted()
-        const saved = body.id ? listProviders(modelsFile).find(item => item.id === body.id) : null
-        const baseUrl = (typeof body.baseUrl === 'string' && body.baseUrl.trim()) || saved?.baseUrl || ''
-        const apiKey = (typeof body.apiKey === 'string' && body.apiKey.trim()) || saved?.apiKey || ''
-        if (!baseUrl) {
-          send(response, 400, { ok: false, error: '请先填写 API 根地址' })
-          return
-        }
-        const models = await listRemoteModels({ baseUrl, apiKey, fetchImpl, signal }).catch(error => {
-          throw new Error(error.message + sentWith(baseUrl, apiKey))
-        })
-        assertWritable()
-        if (saved && models.length) {
-          const all = listProviders(modelsFile).map(item => item.id === saved.id ? { ...item, models } : item)
-          saveModelsState(modelsFile, { providers: all })
-        }
-        send(response, 200, { ok: true, models })
-        return
-      }
-      if (url.pathname === ROUTES.modelsProbe && request.method === 'POST') {
-        const body = await readJson(request, 4096, signal)
-        signal?.throwIfAborted()
-        const provider = listProviders(modelsFile).find(item => item.id === body.id)
-        if (!provider) {
-          send(response, 404, { ok: false, error: '没有这个模型厂商' })
-          return
-        }
-        const baseUrl = (typeof body.baseUrl === 'string' && body.baseUrl.trim()) || provider.baseUrl
-        const model = (typeof body.model === 'string' && body.model.trim()) || provider.model
-        const apiKey = (typeof body.apiKey === 'string' && body.apiKey.trim()) || provider.apiKey
-        const text = await streamChat({
-          baseUrl,
-          apiKey,
-          model,
-          messages: [{ role: 'user', content: '只回复一个字：好' }],
-          fetchImpl, signal,
-        }).catch(error => {
-          throw new Error(error.message + sentWith(baseUrl, apiKey))
-        })
-        signal?.throwIfAborted()
-        send(response, 200, { ok: true, text, model })
         return
       }
       if (url.pathname === ROUTES.mcp && request.method === 'GET') {

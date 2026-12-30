@@ -9,6 +9,7 @@ import { clampToActiveWindow } from '../../core/modules/proactive/proactive.js'
 import { isLocalePreference } from '../shared/i18n/index.js'
 import { readResolvedLocale, writeLocalePreference } from '../shared/i18n/storage.js'
 import { createResources } from '../shared/resources/index.js'
+import { readJsonBody } from '../shared/http/json-body.js'
 import { createMigrationRepository } from '../shared/storage/migration/repository.js'
 import { desktopHomeRoot, desktopDataDirectory } from './host-lock.js'
 import { FULL_ACCESS_NOTICE } from './pi-host.js'
@@ -43,29 +44,6 @@ function withDesktopPaths(resources, desktopDir) {
       const value = Reflect.get(target, key)
       return typeof value === 'function' ? value.bind(target) : value
     },
-  })
-}
-
-function readJsonBody(request, limit) {
-  return new Promise((resolveBody, reject) => {
-    let size = 0
-    const chunks = []
-    request.on('data', chunk => {
-      size += chunk.length
-      if (size > limit) {
-        reject(Object.assign(new Error('too large'), { status: 413 }))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8').trim()
-      if (!text) return resolveBody({})
-      try { resolveBody(JSON.parse(text)) }
-      catch { reject(Object.assign(new Error('invalid json'), { status: 400 })) }
-    })
-    request.on('error', reject)
   })
 }
 

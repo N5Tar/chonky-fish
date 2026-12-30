@@ -1,33 +1,14 @@
+import { readJsonBody } from '../../shared/http/json-body.js'
+
 function replyJson(response, status, body, head = false) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   response.end(head ? undefined : JSON.stringify(body))
 }
 
-function readJsonBody(request, limit) {
-  return new Promise((resolve, reject) => {
-    let size = 0
-    const chunks = []
-    request.on('data', chunk => {
-      size += chunk.length
-      if (size > limit) {
-        reject(Object.assign(new Error('too large'), { status: 413 }))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      if (chunks.length === 0) {
-        resolve(null)
-        return
-      }
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      } catch {
-        resolve(null)
-      }
-    })
-    request.on('error', () => resolve(null))
+function readConfigBody(request, limit) {
+  return readJsonBody(request, limit, { empty: 'null', trimEmpty: false }).catch(error => {
+    if (error?.status === 413) throw error
+    return null
   })
 }
 
@@ -58,7 +39,7 @@ export function install(runtime, context) {
         replyJson(response, 405, { ok: false, error: 'method-not-allowed' })
         return
       }
-      return readJsonBody(request, limits.jsonBodyBytes).then(patch => {
+      return readConfigBody(request, limits.jsonBodyBytes).then(patch => {
         if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
           replyJson(response, 400, { ok: false, error: 'invalid-config' })
           return null

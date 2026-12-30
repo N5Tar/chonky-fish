@@ -349,7 +349,7 @@ try {
       memoryGranted = true
       // An authorized but unbound memory bridge must not disrupt the CLI or its other tools.
       const agentContext = {
-        db: { prepare: () => ({ all: () => [] }) }, runner: { background: () => true },
+        db: { prepare: () => ({ all: () => [], get: () => undefined }) }, runner: { background: () => true },
         roleSettingsAllowed: true, agentRoles: () => ({ roles: ['review'] }),
       }
       const agentTurn = id => turn(id, { agentContext, background: backgroundGroup(() => {}) })

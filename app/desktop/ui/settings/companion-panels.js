@@ -1,4 +1,5 @@
 import { onLocaleChange, t } from '../i18n.js'
+import { mountStorageSettings } from '../work/storage-settings.jsx'
 
 // Shared companion settings panels mounted both inside Workbench's unified #workSettings
 // (via the allowlisted workCompanionSettings native bridge) and inside Companion's
@@ -34,19 +35,6 @@ function errorText(result, fallback) {
   if (typeof payload?.error?.code === 'string') return `${fallback} (${payload.error.code})`
   if (typeof result?.error === 'string' && result.error) return result.error
   return fallback
-}
-
-function formatBytes(bytes = 0) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let value = bytes
-  let unit = 0
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024
-    unit += 1
-  }
-  const digits = unit === 0 ? 0 : value >= 100 ? 0 : value >= 10 ? 1 : 2
-  return `${Number(value.toFixed(digits))} ${units[unit]}`
 }
 
 export function mountCompanionLocaleCard(container, api, { initialLocale = 'system', onChanged } = {}) {
@@ -336,6 +324,7 @@ export function mountCompanionVoice(pane, api) {
   pane.replaceChildren(group)
 
   let settings = null, capabilities = null, draft = null, voices = [], busy = false
+  let voiceSearch = '', catalogToken = 0, catalogBox = null, dirtyNote = null
   let previewText = '', previewStatus = '', previewBusy = false, previewAbort = null, previewAudio = null, previewToken = 0
 
   function stopPreview(status = '试听已停止。', { rerender = true } = {}) {
@@ -365,22 +354,65 @@ export function mountCompanionVoice(pane, api) {
       credentialRef: tts.providerId === 'aliyun-qwen-tts' ? 'DASHSCOPE_API_KEY' : null,
     }
   }
+  function isDirty() {
+    if (!draft || !settings?.tts) return false
+    return ['providerId', 'modelId', 'region', 'workspaceId', 'voiceId', 'rate']
+      .some(key => (draft[key] ?? null) !== (settings.tts[key] ?? null))
+  }
+  function syncDirtyNote() {
+    if (dirtyNote) dirtyNote.textContent = t(isDirty() ? 'companion.settings.voice.dirty' : 'companion.settings.voice.saved')
+  }
+  function renderCatalog() {
+    if (!catalogBox || !draft) return
+    const query = voiceSearch.trim().toLowerCase()
+    const filtered = voices.filter(v => {
+      if (!query) return true
+      return [v.name, v.label, v.voiceId, v.id, v.language, v.description]
+        .filter(Boolean).join(' ').toLowerCase().includes(query)
+    })
+    if (!filtered.length) {
+      catalogBox.replaceChildren(el('div', 'cp-empty', '暂无可选音色（可直接输入音色 ID）。'))
+      return
+    }
+    const rows = filtered.map(v => {
+      const id = v.voiceId || v.id || ''
+      const chosen = Boolean(id && id === draft.voiceId)
+      const row = el('div', 'cp-voice-row' + (chosen ? ' is-chosen' : ''))
+      const info = el('div', 'cp-copy')
+      const titleLine = el('strong', '', v.name || v.label || id)
+      if (v.language) {
+        titleLine.append(document.createTextNode(' '), el('span', 'cf-pill', v.language))
+      }
+      info.append(titleLine, el('span', '', v.description || id))
+      const pickBtn = el('button', 'cf-btn is-ghost is-sm', chosen ? '已选用' : '选用')
+      pickBtn.type = 'button'
+      pickBtn.disabled = chosen || busy
+      pickBtn.addEventListener('click', () => { draft.voiceId = id; render() })
+      row.append(info, pickBtn)
+      return row
+    })
+    catalogBox.replaceChildren(...rows)
+  }
   async function loadCatalog() {
     if (!draft) return
-    if (draft.providerId === 'aliyun-qwen-tts') {
+    const token = ++catalogToken
+    const target = draft
+    if (target.providerId === 'aliyun-qwen-tts') {
       try {
-        const binding = voiceBinding(draft)
-        if (!validWorkspace(draft.workspaceId)) binding.workspaceId = ''
+        const binding = voiceBinding(target)
+        if (!validWorkspace(target.workspaceId)) binding.workspaceId = ''
         const res = await api.http('voicePreview', { action: 'catalog', binding })
+        if (token !== catalogToken) return
         if (res?.ok && res.data?.ok && Array.isArray(res.data.data?.voices)) {
           voices = res.data.data.voices
-          render()
+          renderCatalog()
           return
         }
       } catch { /* fallback to capabilities */ }
     }
+    if (token !== catalogToken) return
     voices = Array.isArray(capabilities?.synthesis?.voices) ? capabilities.synthesis.voices : []
-    render()
+    renderCatalog()
   }
   function render() {
     if (!draft) {
@@ -388,15 +420,19 @@ export function mountCompanionVoice(pane, api) {
       return
     }
     const aliyun = draft.providerId === 'aliyun-qwen-tts'
+    const savedAliyun = settings?.tts?.providerId === 'aliyun-qwen-tts'
+    const modeText = t(settings?.capabilities?.audioOutput === 'stream' ? 'companion.settings.voice.modeStream'
+      : settings?.capabilities?.audioOutput === 'complete' ? 'companion.settings.voice.modeComplete'
+        : 'companion.settings.voice.modeUnknown')
     const banner = el('div', 'cp-voice-banner')
     const bCopy = el('div')
     bCopy.append(
-      el('strong', '', '当前语音服务：' + (settings?.tts?.providerId === 'aliyun-qwen-tts' ? '阿里云百炼' : '本机系统语音')),
-      el('small', '', settings?.tts?.providerId === 'aliyun-qwen-tts' ? `${settings.tts.modelId || ''} · ${settings.tts.region || ''}` : '本机系统合成'),
+      el('strong', '', '当前语音服务：' + (savedAliyun ? '阿里云百炼' : '本机系统语音')),
+      el('small', '', (savedAliyun ? `${settings.tts.modelId || ''} · ${settings.tts.region || ''}` : '本机系统合成') + ' · ' + modeText),
     )
     const credReady = Boolean(settings?.credentialConfigured || capabilities?.synthesis?.credentialConfigured)
     const pill = el('span', 'cf-pill ' + (credReady ? 'is-ok' : 'is-warn'),
-      settings?.tts?.providerId === 'aliyun-qwen-tts' ? (credReady ? '语音服务已连接' : '凭证未配置') : '本地备选')
+      savedAliyun ? (credReady ? '语音服务已连接' : '凭证未配置') : '本地备选')
     banner.append(bCopy, pill)
 
     const cols = el('div', 'cp-voice-cols')
@@ -415,7 +451,13 @@ export function mountCompanionVoice(pane, api) {
         if (draft.providerId === id) return
         draft.providerId = id
         draft.voiceId = null
-        draft.credentialRef = id === 'aliyun-qwen-tts' ? 'DASHSCOPE_API_KEY' : null
+        if (id === 'aliyun-qwen-tts') {
+          draft.credentialRef = 'DASHSCOPE_API_KEY'
+          draft.modelId = draft.modelId || 'qwen-audio-3.1-tts-flash'
+          draft.region = draft.region || 'cn-beijing'
+        } else {
+          draft.credentialRef = null
+        }
         render()
         loadCatalog()
       })
@@ -439,7 +481,7 @@ export function mountCompanionVoice(pane, api) {
         modelSel.append(o)
       }
       modelSel.value = draft.modelId || 'qwen-audio-3.1-tts-flash'
-      modelSel.addEventListener('change', () => { draft.modelId = modelSel.value; draft.voiceId = null; loadCatalog() })
+      modelSel.addEventListener('change', () => { draft.modelId = modelSel.value; draft.voiceId = null; render(); loadCatalog() })
       modelWrap.append(modelSel)
 
       const regionWrap = el('label', 'cp-field')
@@ -454,7 +496,7 @@ export function mountCompanionVoice(pane, api) {
         regionSel.append(o)
       }
       regionSel.value = draft.region || 'cn-beijing'
-      regionSel.addEventListener('change', () => { draft.region = regionSel.value; draft.voiceId = null; loadCatalog() })
+      regionSel.addEventListener('change', () => { draft.region = regionSel.value; draft.voiceId = null; render(); loadCatalog() })
       regionWrap.append(regionSel)
 
       const wsWrap = el('label', 'cp-field')
@@ -465,7 +507,7 @@ export function mountCompanionVoice(pane, api) {
       wsInput.value = draft.workspaceId || ''
       wsInput.placeholder = '例如：llm-xxxxxx'
       wsInput.disabled = busy
-      wsInput.addEventListener('input', () => { draft.workspaceId = wsInput.value.trim() })
+      wsInput.addEventListener('input', () => { draft.workspaceId = wsInput.value.trim(); syncDirtyNote() })
       wsWrap.append(wsInput, el('small', '', '凭证由 Host 环境提供（DASHSCOPE_API_KEY），请勿在此输入密钥。'))
       left.append(modelWrap, regionWrap, wsWrap)
     }
@@ -484,12 +526,21 @@ export function mountCompanionVoice(pane, api) {
     rateInput.addEventListener('input', () => {
       draft.rate = Number(rateInput.value)
       rateLabel.textContent = `语速（${draft.rate}）`
+      syncDirtyNote()
     })
     rateWrap.append(rateLabel, rateInput)
     left.append(rateWrap)
 
     const right = el('div', 'cp-stack')
-    right.append(el('h3', '', '音色'))
+    const catalogHead = el('div', 'cp-head')
+    catalogHead.append(el('h3', '', t('companion.settings.voice.catalogTitle')))
+    const catalogRefresh = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.voice.catalogRefresh'))
+    catalogRefresh.type = 'button'
+    catalogRefresh.disabled = busy
+    catalogRefresh.addEventListener('click', loadCatalog)
+    catalogHead.append(catalogRefresh)
+    right.append(catalogHead)
+
     const voiceWrap = el('label', 'cp-field')
     voiceWrap.append(el('span', '', '音色 ID'))
     const voiceInput = document.createElement('input')
@@ -497,28 +548,23 @@ export function mountCompanionVoice(pane, api) {
     voiceInput.maxLength = 200
     voiceInput.value = draft.voiceId || ''
     voiceInput.disabled = busy
-    voiceInput.addEventListener('input', () => { draft.voiceId = voiceInput.value.trim() || null })
+    voiceInput.addEventListener('input', () => { draft.voiceId = voiceInput.value.trim() || null; renderCatalog(); syncDirtyNote() })
     voiceWrap.append(voiceInput)
-    right.append(voiceWrap)
 
-    const catalogBox = el('div', 'cp-catalog')
-    if (!voices.length) {
-      catalogBox.append(el('div', 'cp-empty', '暂无可选音色（可直接输入音色 ID）。'))
-    } else {
-      for (const v of voices) {
-        const id = v.voiceId || v.id || ''
-        const chosen = Boolean(id && id === draft.voiceId)
-        const row = el('div', 'cp-voice-row' + (chosen ? ' is-chosen' : ''))
-        const info = el('div', 'cp-copy')
-        info.append(el('strong', '', v.name || v.label || id), el('span', '', v.description || id))
-        const pickBtn = el('button', 'cf-btn is-ghost is-sm', chosen ? '已选用' : '选用')
-        pickBtn.type = 'button'
-        pickBtn.disabled = chosen || busy
-        pickBtn.addEventListener('click', () => { draft.voiceId = id; render() })
-        row.append(info, pickBtn)
-        catalogBox.append(row)
-      }
-    }
+    const searchWrap = el('label', 'cp-field')
+    searchWrap.append(el('span', '', t('companion.settings.voice.searchLabel')))
+    const searchInput = document.createElement('input')
+    searchInput.type = 'search'
+    searchInput.className = 'cf-input'
+    searchInput.placeholder = t('companion.settings.voice.searchPlaceholder')
+    searchInput.value = voiceSearch
+    searchInput.disabled = busy
+    searchInput.addEventListener('input', () => { voiceSearch = searchInput.value; renderCatalog() })
+    searchWrap.append(searchInput)
+    right.append(voiceWrap, searchWrap)
+
+    catalogBox = el('div', 'cp-catalog')
+    renderCatalog()
     right.append(catalogBox)
 
     const previewBox = el('label', 'cp-field')
@@ -628,6 +674,23 @@ export function mountCompanionVoice(pane, api) {
     right.append(previewBox)
 
     const actions = el('div', 'cp-actions')
+    dirtyNote = el('small', 'cp-save-note')
+    syncDirtyNote()
+    const checkBtn = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.voice.checkLocal'))
+    checkBtn.type = 'button'
+    checkBtn.disabled = busy
+    checkBtn.addEventListener('click', () => {
+      if (!draft || busy) return
+      errBox.hidden = true
+      noteBox.hidden = true
+      if (draft.providerId === 'aliyun-qwen-tts' && !validWorkspace(draft.workspaceId)) {
+        errBox.textContent = t('companion.settings.voice.invalidWorkspace')
+        errBox.hidden = false
+        return
+      }
+      noteBox.textContent = t('companion.settings.voice.checkOk')
+      noteBox.hidden = false
+    })
     const saveBtn = el('button', 'cf-btn is-primary is-sm', '保存语音设置')
     saveBtn.type = 'button'
     saveBtn.disabled = busy
@@ -636,7 +699,7 @@ export function mountCompanionVoice(pane, api) {
       errBox.hidden = true
       noteBox.hidden = true
       if (draft.providerId === 'aliyun-qwen-tts' && !validWorkspace(draft.workspaceId)) {
-        errBox.textContent = '请输入有效的业务空间 ID（3–128 位字母、数字、下划线或连字符）。'
+        errBox.textContent = t('companion.settings.voice.invalidWorkspace')
         errBox.hidden = false
         return
       }
@@ -662,7 +725,7 @@ export function mountCompanionVoice(pane, api) {
         render()
       }
     })
-    actions.append(saveBtn)
+    actions.append(dirtyNote, checkBtn, saveBtn)
     cols.append(left, right)
     content.replaceChildren(banner, cols, actions)
   }
@@ -702,6 +765,7 @@ export function mountCompanionVoice(pane, api) {
   onLocaleChange(() => {
     heading.textContent = t('companion.settings.tabVoice')
     refresh.textContent = t('companion.settings.refresh')
+    if (draft) render()
   })
   return { load, stopPreview: () => stopPreview('', { rerender: false }) }
 }
@@ -711,13 +775,41 @@ const WARNING_TEXT = {
   'browser-profile-excluded': '浏览器运行资料未包含',
   'autonomous-actions-disabled-on-import': '导入后不会自动启用主动行为',
 }
+const MIGRATION_ERROR_KEY = {
+  UNSAFE_PATH: 'companion.settings.transfer.err.unsafePath',
+  INVALID_DATA: 'companion.settings.transfer.err.invalid',
+  INVALID_ARCHIVE: 'companion.settings.transfer.err.invalid',
+  LIMIT_EXCEEDED: 'companion.settings.transfer.err.limitExceeded',
+  MIGRATION_BUSY: 'companion.settings.transfer.err.busy',
+  STALE_TARGET: 'companion.settings.transfer.err.busy',
+  RECOVERY_REQUIRED: 'companion.settings.transfer.err.recoveryRequired',
+}
+function migrationFailText(result, fallback) {
+  const err = result?.data?.error
+  const code = typeof err === 'string' ? err : err?.code
+  return code && MIGRATION_ERROR_KEY[code] ? t(MIGRATION_ERROR_KEY[code]) : errorText(result, fallback)
+}
 
 export function mountCompanionTransfer(pane, api) {
   const group = el('div', 'prefs-group')
   const head = el('div', 'cp-head')
+  const titleWrap = el('div')
   const heading = el('h2', '', t('companion.settings.tabTransfer'))
-  const statusNote = el('span', 'cf-pill', '未查询')
-  head.append(heading, statusNote)
+  const lead = el('small', '', t('companion.settings.transfer.lead'))
+  titleWrap.append(heading, lead)
+  const statusNote = el('span', 'cf-pill', t('companion.settings.transfer.statusUnchecked'))
+  head.append(titleWrap, statusNote)
+  const scopeNote = el('p', 'cp-note')
+  scopeNote.setAttribute('role', 'note')
+  function renderScopeNote() {
+    scopeNote.replaceChildren(
+      document.createTextNode(t('companion.settings.transfer.scopeInclude')),
+      document.createElement('br'),
+      document.createTextNode(t('companion.settings.transfer.scopeExclude')),
+    )
+  }
+  renderScopeNote()
+  const statusDetail = el('p', 'cp-status')
   const errBox = el('p', 'cp-error')
   errBox.hidden = true
   errBox.setAttribute('role', 'alert')
@@ -725,16 +817,34 @@ export function mountCompanionTransfer(pane, api) {
   okBox.hidden = true
   okBox.setAttribute('role', 'status')
   const actions = el('div', 'cp-actions')
-  const statusBtn = el('button', 'cf-btn is-ghost is-sm', '查看状态')
-  const exportBtn = el('button', 'cf-btn is-ghost is-sm', '导出资料包')
-  const importBtn = el('button', 'cf-btn is-primary is-sm', '导入资料包')
+  const exportBtn = el('button', 'cf-btn is-primary is-sm', t('companion.settings.transfer.exportBtn'))
+  const importBtn = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.transfer.importBtn'))
+  const statusBtn = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.transfer.checkStatus'))
   statusBtn.type = exportBtn.type = importBtn.type = 'button'
-  actions.append(statusBtn, exportBtn, importBtn)
+  actions.append(exportBtn, importBtn, statusBtn)
   const previewWrap = el('div')
-  group.append(head, errBox, okBox, actions, previewWrap)
+  group.append(head, scopeNote, statusDetail, errBox, okBox, actions, previewWrap)
   pane.replaceChildren(group)
 
-  let busy = false, exportId = null, importId = null, preview = null
+  let busy = false, exportId = null, importId = null, preview = null, statusToken = 0
+  let statusView = { kind: 'unchecked', customDetail: '' }
+
+  function renderStatus() {
+    const map = {
+      unchecked: ['cf-pill', 'companion.settings.transfer.statusUnchecked', ''],
+      idle: ['cf-pill is-ok', 'companion.settings.transfer.statusIdleBadge', 'companion.settings.transfer.statusIdle'],
+      busy: ['cf-pill is-ok', 'companion.settings.transfer.statusBusyBadge', 'companion.settings.transfer.statusBusy'],
+      ready: ['cf-pill is-ok', 'companion.settings.transfer.statusReadyBadge', 'companion.settings.transfer.statusReady'],
+      committed: ['cf-pill is-ok', 'companion.settings.transfer.statusCommittedBadge', 'companion.settings.transfer.statusCommitted'],
+      missing: ['cf-pill is-warn', 'companion.settings.transfer.statusMissingBadge', 'companion.settings.transfer.statusMissing'],
+      unavailable: ['cf-pill is-warn', 'companion.settings.transfer.statusUnavailableBadge', 'companion.settings.transfer.statusUnavailable'],
+      offline: ['cf-pill is-warn', 'companion.settings.transfer.statusOfflineBadge', 'companion.settings.transfer.statusOffline'],
+    }
+    const [cls, badgeKey, detailKey] = map[statusView.kind] || map.unchecked
+    statusNote.className = cls
+    statusNote.textContent = t(badgeKey)
+    statusDetail.textContent = statusView.customDetail || (detailKey ? t(detailKey) : '')
+  }
 
   function setMsg(text, isErr = false) {
     errBox.hidden = !isErr || !text
@@ -746,7 +856,7 @@ export function mountCompanionTransfer(pane, api) {
   function render() {
     statusBtn.disabled = busy
     exportBtn.disabled = busy
-    importBtn.disabled = busy
+    importBtn.disabled = busy || !api.migrationInspectPick
     if (!preview) {
       previewWrap.replaceChildren()
       return
@@ -764,6 +874,11 @@ export function mountCompanionTransfer(pane, api) {
     const warnings = Array.isArray(preview.warnings) ? preview.warnings : []
     if (warnings.length) {
       card.append(el('small', '', warnings.map(w => WARNING_TEXT[w] || w).join(' · ')))
+    }
+    if (!exportId) {
+      const warn = el('p', 'cp-warn', t('companion.settings.transfer.replaceWarning'))
+      warn.setAttribute('role', 'note')
+      card.append(warn)
     }
     const row = el('div', 'cp-actions')
     if (exportId && api.migrationDownload) {
@@ -789,10 +904,13 @@ export function mountCompanionTransfer(pane, api) {
         try {
           const res = await api.http('migrationCommit', { id: importId })
           if (!res?.ok || res.data?.ok !== true) {
-            setMsg(errorText(res, '确认替换失败。'), true)
+            setMsg(migrationFailText(res, '确认替换失败。'), true)
           } else {
+            statusToken += 1
             importId = null
             preview = null
+            statusView = { kind: 'committed', customDetail: '' }
+            renderStatus()
             setMsg('资料已恢复。' + (res.data.data?.restartRequired ? ' 部分偏好需要重启后生效。' : ''))
           }
         } catch { setMsg('确认替换失败。', true) }
@@ -802,6 +920,7 @@ export function mountCompanionTransfer(pane, api) {
       cancel.type = 'button'
       cancel.addEventListener('click', async () => {
         const id = importId
+        statusToken += 1
         importId = null
         preview = null
         render()
@@ -815,20 +934,29 @@ export function mountCompanionTransfer(pane, api) {
   }
 
   async function load() {
+    const token = ++statusToken
+    const targetId = importId
     try {
-      const res = await api.http('migrationStatus')
+      const res = await api.http('migrationStatus', targetId ? { id: targetId } : undefined)
+      if (token !== statusToken) return
       if (!res?.ok || res.data?.ok !== true) {
-        statusNote.textContent = '暂不可用'
-        statusNote.className = 'cf-pill is-warn'
+        statusView = {
+          kind: 'unavailable',
+          customDetail: errorText(res, t('companion.settings.transfer.statusUnavailable')),
+        }
       } else {
-        const d = res.data.data || {}
-        statusNote.textContent = d.busy ? '执行中…' : (d.state || '就绪')
-        statusNote.className = 'cf-pill is-ok'
+        const d = res.data.data
+        if (targetId && !d) statusView = { kind: 'missing', customDetail: '' }
+        else if (d?.busy) statusView = { kind: 'busy', customDetail: '' }
+        else if (d?.state === 'ready') statusView = { kind: 'ready', customDetail: '' }
+        else if (d?.state === 'committed') statusView = { kind: 'committed', customDetail: '' }
+        else statusView = { kind: 'idle', customDetail: '' }
       }
     } catch {
-      statusNote.textContent = '无法连接'
-      statusNote.className = 'cf-pill is-warn'
+      if (token !== statusToken) return
+      statusView = { kind: 'offline', customDetail: '' }
     }
+    renderStatus()
     render()
   }
 
@@ -836,13 +964,15 @@ export function mountCompanionTransfer(pane, api) {
   exportBtn.addEventListener('click', async () => {
     if (busy) return
     busy = true
+    statusToken += 1
+    if (importId) { statusView = { kind: 'unchecked', customDetail: '' }; renderStatus() }
     exportId = importId = preview = null
     render()
     setMsg('正在准备导出资料…')
     try {
       const res = await api.http('migrationExport', {})
       if (!res?.ok || res.data?.ok !== true || !res.data.data) {
-        setMsg(errorText(res, '导出失败。'), true)
+        setMsg(migrationFailText(res, '导出失败。'), true)
       } else {
         exportId = res.data.data.exportId
         preview = res.data.data
@@ -859,123 +989,72 @@ export function mountCompanionTransfer(pane, api) {
       const res = await api.migrationInspectPick()
       if (!res || res.cancelled) return
       if (!res.ok || res.data?.ok !== true || !res.data.data) {
-        setMsg(errorText(res, '导入检查失败。'), true)
+        setMsg(migrationFailText(res, '导入检查失败。'), true)
       } else {
+        statusToken += 1
         exportId = null
         importId = res.data.data.importId
         preview = res.data.data
         setMsg('检查完成，请确认要替换当前资料。')
+        await load()
       }
     } catch { setMsg('导入检查失败。', true) }
     finally { busy = false; render() }
   })
 
-  onLocaleChange(() => { heading.textContent = t('companion.settings.tabTransfer') })
+  onLocaleChange(() => {
+    heading.textContent = t('companion.settings.tabTransfer')
+    lead.textContent = t('companion.settings.transfer.lead')
+    renderScopeNote()
+    exportBtn.textContent = t('companion.settings.transfer.exportBtn')
+    importBtn.textContent = t('companion.settings.transfer.importBtn')
+    statusBtn.textContent = t('companion.settings.transfer.checkStatus')
+    renderStatus()
+    render()
+  })
   render()
   return { load }
 }
 
+const SECTION_ID = /^[A-Za-z][A-Za-z0-9]*$/
+
 export function mountCompanionStorage(pane, api) {
-  const group = el('div', 'prefs-group')
-  const head = el('div', 'cp-head')
-  const copy = el('div')
-  const heading = el('h2', '', t('settings.storage.title'))
-  const desc = el('small', '', t('settings.storage.description'))
-  copy.append(heading, desc)
-  const actions = el('div', 'cp-actions')
-  actions.style.marginTop = '0'
-  const refresh = el('button', 'cf-btn is-ghost is-sm', t('settings.storage.recalculate'))
-  const clean = el('button', 'cf-btn is-primary is-sm', t('settings.storage.cleanCache'))
-  refresh.type = clean.type = 'button'
-  clean.disabled = true
-  actions.append(refresh, clean)
-  head.append(copy, actions)
-  const errBox = el('p', 'cp-error')
-  errBox.hidden = true
-  const noteBox = el('p', 'cp-note')
-  noteBox.hidden = true
-  const total = el('div', 'cp-storage-total', '—')
-  const bar = el('div', 'cp-storage-bar')
-  const list = el('div', 'cp-storage-list')
-  group.append(head, errBox, noteBox, total, bar, list)
-  pane.replaceChildren(group)
-
-  function render(report) {
-    if (!report) return
-    total.textContent = formatBytes(report.totalBytes || 0)
-    const reclaimable = report.reclaimableBytes || 0
-    clean.disabled = reclaimable <= 0
-    clean.textContent = reclaimable > 0
-      ? t('settings.storage.cleanCacheWithSize', { size: formatBytes(reclaimable) })
-      : t('settings.storage.cleanCache')
-    const segs = (report.segments || []).map(seg => {
-      const div = el('div', 'cp-storage-seg')
-      div.style.width = `${Math.max(2, seg.percent || 0)}%`
-      div.style.background = seg.color || 'var(--cf-accent)'
-      return div
-    })
-    bar.replaceChildren(...segs)
-    const rows = (report.categories || []).map(cat => {
-      const row = el('div', 'cp-storage-row')
-      const left = el('div', 'cp-storage-left')
-      const dot = el('span', 'cp-storage-dot')
-      dot.style.background = cat.color || 'var(--cf-accent)'
-      const meta = el('div', 'cp-copy')
-      meta.append(
-        el('strong', '', t(`settings.storage.cat.${cat.id}.title`)),
-        el('span', '', t(`settings.storage.cat.${cat.id}.desc`)),
-      )
-      left.append(dot, meta)
-      row.append(left, el('span', 'cp-storage-size', formatBytes(cat.bytes || 0)))
-      return row
-    })
-    list.replaceChildren(...rows)
+  function findNavButton(section) {
+    if (!SECTION_ID.test(String(section || ''))) return null
+    const dialog = pane.closest?.('dialog')
+    if (dialog?.querySelector(`[data-panel="${section}"]`)?.dataset.available !== 'true') return null
+    return dialog.querySelector(`nav button[data-setting="${section}"]`)
   }
-
-  async function scan(force = false) {
-    errBox.hidden = true
-    noteBox.hidden = true
-    try {
-      const res = await api.http(force ? 'storageRefresh' : 'storageRead')
-      if (!res?.ok || res.data?.ok !== true) {
-        errBox.textContent = errorText(res, t('settings.storage.scanFailed'))
-        errBox.hidden = false
-        return
-      }
-      render(res.data.report)
-    } catch {
-      errBox.textContent = t('settings.storage.scanFailed')
-      errBox.hidden = false
-    }
+  const storage = mountStorageSettings(
+    pane,
+    {
+      async storage(input = {}) {
+        if (input.action === 'scan') {
+          const res = await api.http(input.force ? 'storageRefresh' : 'storageRead')
+          if (!res?.ok || res.data?.ok !== true) {
+            throw new Error(errorText(res, t('settings.storage.scanFailed')))
+          }
+          return res.data
+        }
+        if (input.action === 'cancel') {
+          const res = await api.http('storageAction', { action: 'cancel' })
+          return res?.ok && res.data?.ok === true ? res.data : null
+        }
+        if (input.action === 'clearCache') {
+          const res = await api.http('storageAction', { action: 'clearCache' })
+          if (!res?.ok || res.data?.ok !== true) {
+            throw new Error(errorText(res, t('settings.storage.cleanFailed')))
+          }
+          return res.data
+        }
+        throw new Error(t('settings.storage.scanFailed'))
+      },
+    },
+    section => findNavButton(section)?.click(),
+    section => Boolean(findNavButton(section)),
+  )
+  return {
+    load: () => storage.show(true),
+    hide: () => storage.show(false),
   }
-
-  refresh.addEventListener('click', () => scan(true))
-  clean.addEventListener('click', async () => {
-    clean.disabled = true
-    errBox.hidden = true
-    noteBox.hidden = true
-    try {
-      const res = await api.http('storageAction', { action: 'clearCache' })
-      if (!res?.ok || res.data?.ok !== true) {
-        errBox.textContent = errorText(res, t('settings.storage.cleanFailed'))
-        errBox.hidden = false
-        return
-      }
-      if (res.data.report) render(res.data.report)
-      noteBox.textContent = res.data.removedCount > 0
-        ? t('settings.storage.cleaned', { size: formatBytes(res.data.freedBytes), count: res.data.removedCount })
-        : t('settings.storage.nothingToClean')
-      noteBox.hidden = false
-    } catch {
-      errBox.textContent = t('settings.storage.cleanFailed')
-      errBox.hidden = false
-    }
-  })
-
-  onLocaleChange(() => {
-    heading.textContent = t('settings.storage.title')
-    desc.textContent = t('settings.storage.description')
-    refresh.textContent = t('settings.storage.recalculate')
-  })
-  return { load: () => scan(false) }
 }

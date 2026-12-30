@@ -22,14 +22,15 @@ function catalog(...plugins) {
 const management = entry('desktop.plugins', '插件管理', ['plugins'], { group: '桌面', required: true })
 const chat = entry('companion.chat', '悄悄话', ['chat'], { permissions: ['会话读写'] })
 
-function runScripts(html, { window = {}, buttons = [] } = {}) {
+function runScripts(html, { window = {}, buttons = [], location = { search: '', hash: '' } } = {}) {
   const requests = []
   const nodes = new Map()
   const document = {
     getElementById(id) {
       if (!html.includes(`id="${id}"`)) return null
       if (!nodes.has(id)) nodes.set(id, {
-        value: '', addEventListener(event, handler) { this[event] = handler }, setAttribute() {},
+        value: '', addEventListener(event, handler) { this[event] = handler },
+        setAttribute(k, v) { this[k] = String(v) }, getAttribute(k) { return this[k] ?? null },
       })
       return nodes.get(id)
     },
@@ -37,12 +38,14 @@ function runScripts(html, { window = {}, buttons = [] } = {}) {
     addEventListener() {},
   }
   const context = vm.createContext({
-    document, window,
+    document, window, location, URLSearchParams,
     fetch(url) { requests.push(url); return new Promise(() => {}) },
   })
   for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) vm.runInContext(code, context)
   return { requests, nodes }
 }
+
+const settingsMeta = html => JSON.parse(html.match(/data-cf-settings-meta="([^"]+)"/)[1].replaceAll('&quot;', '"').replaceAll('&amp;', '&'))
 
 test('管理页显示权限、传递依赖、待重启和故障原因，只有原生桥可发起变更', () => {
   const data = catalog(management, chat,
@@ -102,26 +105,33 @@ test('依赖未启用时给出原因，授权变更和启动失败分别展示',
   assert.match(html, /依赖不可用/)
   const settings = settingsPageHtml({ hostContext })
   assert.doesNotMatch(settings, /id="migration-status-btn"/)
-  assert.deepEqual(runScripts(settings).requests, [ROUTES.config])
+  const blockedRun = runScripts(settings, { location: { search: '?section=transfer', hash: '' } })
+  assert.deepEqual(blockedRun.requests, [])
+  assert.equal(blockedRun.nodes.get('open-settings-compat').getAttribute('data-open-settings'), 'general')
+  assert.equal(settingsMeta(settings).active.migration, false)
 })
 
-test('设置页按授权加载语音、资料迁移与防休眠，日程启停均不产生旧页签或请求', () => {
+test('设置页按授权暴露语音、资料迁移与防休眠元数据并限制旧锚点跳转，日程启停均不产生旧页签或请求', () => {
   const ids = ['companion.voice', 'desktop.migration', 'desktop.preferences', 'companion.schedule']
-  const controls = ['tab-btn-voice', 'tab-btn-transfer', 'desktop-sleep-switch']
-  const routes = [ROUTES.voiceSettings, ROUTES.migrationStatus, DESKTOP.routes.preferences]
+  const targets = [
+    ['#panel-voice', 'voice', 'companionVoice'],
+    ['#panel-transfer', 'migration', 'companionTransfer'],
+    ['#desktop-storage-section', 'preferences', 'storage'],
+  ]
   for (let mask = 0; mask < 16; mask++) {
     const active = ids.filter((_, index) => mask & (1 << index))
     const hostContext = { catalog: catalog(...active.map(id => entry(id, id)), entry('companion.memory', '记忆')) }
     const html = settingsPageHtml({ hostContext })
-    const { requests, nodes } = runScripts(html)
-    assert.match(html, /"key":"memory"/)
-    assert.doesNotMatch(html, /"key":"eventEngine"/)
-    for (const id of controls.slice(0, 2)) nodes.get(id)?.click()
+    const meta = settingsMeta(html)
     assert.doesNotMatch(html, /tab-btn-schedule|settings-schedule|loadSettingsSchedule/)
-    assert.ok(!requests.includes(ROUTES.schedule))
-    for (const [index, id] of ids.slice(0, controls.length).entries()) {
-      assert.equal(html.includes(`id="${controls[index]}"`), active.includes(id), id)
-      assert.equal(requests.includes(routes[index]), active.includes(id), id)
+    assert.ok(!html.includes(ROUTES.schedule))
+    assert.equal(meta.active.memory, true)
+    assert.equal(runScripts(html, { location: { search: '', hash: '#config-switches' } }).nodes.get('open-settings-compat').getAttribute('data-open-settings'), 'companionFeatures')
+    for (const [index, [hash, key, section]] of targets.entries()) {
+      const { requests, nodes } = runScripts(html, { location: { search: '', hash } })
+      assert.deepEqual(requests, [])
+      assert.equal(meta.active[key], active.includes(ids[index]), key)
+      assert.equal(nodes.get('open-settings-compat').getAttribute('data-open-settings'), meta.active[key] ? section : 'general', hash)
     }
   }
 })
@@ -311,7 +321,7 @@ test('统一设置路由清单与面板脚本满足安全约束，且无重复�
   }
   const serializedRoutes = JSON.stringify(companionSettingsRoutes)
   assert.doesNotMatch(serializedRoutes, /\/chonkyfish\/state/, '不得向工作台暴露完整陪伴 state 路由')
-  for (const file of ['../settings/shell.js', '../settings/companion-panels.js']) {
+  for (const file of ['../settings/shell.js', '../settings/companion-panels.js', '../../pages/settings-page.js']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8')
     assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|localStorage|\bfetch\(/, file)
   }
@@ -319,9 +329,23 @@ test('统一设置路由清单与面板脚本满足安全约束，且无重复�
   assert.ok(bundle.length > 1000)
   new vm.Script(bundle)
   assert.doesNotMatch(bundle, /companionSchedule|cp-schedule-|scheduleRead/)
+  const clientSrc = readFileSync(new URL('../settings/companion-client.js', import.meta.url), 'utf8')
+  const fetched = []
+  const api = vm.runInNewContext(
+    `${clientSrc.slice(clientSrc.indexOf('function createHttpApi()'), clientSrc.indexOf('function readMeta('))}\ncreateHttpApi()`,
+    { companionSettingsRoutes, ROUTES, fetch: async url => { fetched.push(url); return { ok: true, status: 200, json: async () => ({ ok: true }) } } },
+  )
+  const id = 'cc661e24-d91c-469f-aecc-03475b704806'
+  await api.http('migrationStatus')
+  await api.http('migrationStatus', { id })
+  await api.http('storageRead', { id })
+  assert.deepEqual(fetched, [ROUTES.migrationStatus, `${ROUTES.migrationStatus}?id=${id}`, DESKTOP.routes.storage])
+  for (const input of [{ id: 123 }, { id: '../x' }, { id, extra: true }]) await assert.rejects(() => api.http('migrationStatus', input))
+
   const navHtml = renderNavItems('home', { catalog: catalog(management, chat, entry('desktop.config', '设置', ['preferences']), entry('companion.schedule', '日程', ['schedule'])) })
   assert.doesNotMatch(navHtml, /\/desktop\/settings/, '窄窗顶栏不应出现重复的设置标签')
   assert.doesNotMatch(navHtml, /\/desktop\/schedule/, '窄窗顶栏不应出现重复的日程标签')
   const compatHtml = settingsPageHtml({ hostContext: { catalog: catalog(management, entry('desktop.config', '设置', ['preferences'])) } })
-  assert.match(compatHtml, /id="config-switches"/, '旧设置页兼容路由应仍可用')
+  assert.match(compatHtml, /id="open-settings-compat"[^>]*data-open-settings="general"/, '旧设置页兼容入口应仍可用')
+  assert.match(compatHtml, /config-switches/, '旧设置页兼容入口应保留旧锚点映射')
 })

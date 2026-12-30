@@ -217,7 +217,7 @@ export const desktopPlugins = [
   plugin(modelPlugin.id, '模型', modelPlugin.permissions, installModelConnections,
     { views: ['models'], optional: ['companion.codex'] }),
   plugin('connections.mcp', 'MCP 服务', ['routes', 'mcp.manage', 'network', 'process'], ports =>
-    connectionPlugin({ ...ports, kind: 'mcp', onChange: scope => ports.peer('companion.mcp-tools')?.changed?.(scope) }),
+    connectionPlugin({ ...ports, onChange: scope => ports.peer('companion.mcp-tools')?.changed?.(scope) }),
     { views: ['mcp'], notify: ['companion.mcp-tools'] }),
   plugin('connections.cua', '桌面操控驱动（Cua）', ['routes', 'cua.manage', 'process'], ports =>
     cuaPlugin({ ...ports, onChange: scope => ports.peer('companion.cua-tools')?.changed?.(scope) }),

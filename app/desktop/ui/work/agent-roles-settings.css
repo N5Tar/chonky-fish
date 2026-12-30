@@ -120,6 +120,55 @@
   overflow-wrap: anywhere;
 }
 
+.ar-concurrency {
+  border-color: var(--cf-ring-strong);
+  box-shadow: 0 1px 3px rgba(20, 38, 63, 0.04);
+}
+.ar-concurrency-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 14px;
+}
+.ar-concurrency-copy {
+  flex: 1 1 240px;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+.ar-concurrency-copy .ar-row-label {
+  cursor: pointer;
+}
+.ar-concurrency-help {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--prefs-muted);
+}
+.ar-concurrency-control {
+  flex: none;
+  width: 98px;
+}
+.ar-concurrency-control select {
+  width: 100%;
+  height: 30px;
+  font-variant-numeric: tabular-nums;
+}
+.ar-concurrency-control .cf-dropdown .cf-dropdown-trigger {
+  font-variant-numeric: tabular-nums;
+}
+.ar-concurrency-error {
+  padding: 8px 14px;
+  border-top: 1px solid color-mix(in srgb, var(--cf-danger) 24%, transparent);
+  background: var(--cf-danger-bg);
+  color: var(--cf-danger);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
 .agent-role-empty {
   display: grid;
   place-items: center;
@@ -443,6 +492,9 @@
   .agent-roles { padding: 14px 0 20px; }
   .agent-roles-head { flex-direction: column; align-items: stretch; gap: 10px; }
   .agent-role-actions { justify-content: flex-end; }
+  .ar-concurrency-row { flex-direction: column; align-items: stretch; }
+  .ar-concurrency-copy { flex: none; }
+  .ar-concurrency-control { width: 112px; }
   .ar-grid { grid-template-columns: 1fr; }
   .ar-list { border-right: 0; border-bottom: 1px solid var(--cf-ring); border-radius: 13px 13px 0 0; }
   .ar-list-items { flex-direction: row; overflow-x: auto; padding: 8px; }

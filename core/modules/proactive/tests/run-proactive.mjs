@@ -18,7 +18,6 @@ import { defaultNarration, NUDGE_SOURCE, timeBucket } from '../narration.js'
 import { createProactiveService, createProactiveStore } from '../../../../app/shared/storage/proactive.js'
 import { platform } from '../../../../app/shared/platform/index.js'
 import { dateKey } from '../store.js'
-import { formatProactiveNavLabel } from '../unread-label.js'
 
 const results = []
 function test(name, fn) {
@@ -247,14 +246,6 @@ await test('store: 坏文件/旧版本回落到空状态，不抛错', () => {
   } finally {
     workspace.cleanup()
   }
-})
-
-await test('unread-label: 0 / N / 99+', () => {
-  assert.equal(formatProactiveNavLabel('大肥鱼', 0), '大肥鱼')
-  assert.equal(formatProactiveNavLabel('大肥鱼', 3), '大肥鱼 3')
-  assert.equal(formatProactiveNavLabel('大肥鱼', 99), '大肥鱼 99')
-  assert.equal(formatProactiveNavLabel('大肥鱼', 100), '大肥鱼 99+')
-  assert.equal(formatProactiveNavLabel('ChonkyFish', 2), 'ChonkyFish 2')
 })
 
 await test('store: unreadCount 落盘；panelFocused 仅内存；缺字段默认 0/false', () => {

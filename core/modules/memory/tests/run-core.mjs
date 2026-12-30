@@ -2,91 +2,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createModulePrompt } from '../../persona/modules.js'
-import { applySessionActivity, isActivityEvent, isValidSessionId, parseSessionIndex, parseSkillDocument, renderSessionIndex, shanghaiStamp } from '../core.js'
+import { parseSkillDocument } from '../core.js'
 import { SKILL_LIMITS } from '../../../contracts/spec.js'
 import { memoryPrompt } from '../persona.js'
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])
-const at = iso => Date.parse(iso)
-
-test('两类追加消息算活动，来源和正文不参与判断', () => {
-  assert.equal(isActivityEvent({ type: 'user/message', surfaceOp: 'append', data: { source: { kind: 'schedule' }, content: [] } }), true)
-  assert.equal(isActivityEvent({ type: 'user/message', data: { content: [{ type: 'image' }] } }), true)
-  assert.equal(isActivityEvent({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'reply' }, { type: 'reasoning', text: 'hidden' }] } } }), true)
-  assert.equal(isActivityEvent({ type: 'assistant/message', surfaceOp: 'append' }), true)
-  for (const event of [
-    { type: 'tool/call' },
-    { type: 'tool/result' },
-    { type: 'assistant/attempt' },
-    { type: 'turn/start' },
-    { type: 'step/delta' },
-    { type: 'reasoning' },
-    { type: 'user/message', surfaceOp: 'replace' },
-    { type: 'assistant/message', surfaceOp: { op: 'replace' } },
-    null,
-    { type: 'user/message', surfaceOp: 'append' },
-  ]) {
-    if (event && event.type === 'user/message' && event.surfaceOp === 'append') continue
-    assert.equal(isActivityEvent(event), false, JSON.stringify(event))
-  }
-})
-
-test('Asia/Shanghai 跨午夜，非法时间不猜测', () => {
-  assert.deepEqual(shanghaiStamp(at('2026-11-21T00:00:00+08:00')), { date: '2026-11-21', clock: '00:00' })
-  assert.deepEqual(shanghaiStamp(at('2026-11-21T00:00:00+08:00') - 60 * 1000), { date: '2026-11-20', clock: '23:59' })
-  assert.deepEqual(shanghaiStamp(at('2026-11-20T09:12:00+08:00')), { date: '2026-11-20', clock: '09:12' })
-  for (const value of [Number.NaN, Number.POSITIVE_INFINITY, '2026-11-20T09:12:00+08:00', null, undefined, Number.NEGATIVE_INFINITY]) {
-    assert.equal(shanghaiStamp(value), null)
-  }
-})
-
-test('同日合并首末、迟到不倒退、稳定排序，内容不变就不算改动', () => {
-  const first = applySessionActivity(null, '2026-11-20', 'session-b', '14:03')
-  const second = applySessionActivity(first.text, '2026-11-20', 'session-a', '09:12')
-  const late = applySessionActivity(second.text, '2026-11-20', 'session-a', '15:40')
-  const backwards = applySessionActivity(late.text, '2026-11-20', 'session-a', '08:01')
-  const same = applySessionActivity(backwards.text, '2026-11-20', 'session-a', '10:00')
-  assert.equal(same.changed, false)
-  assert.equal(same.text, [
-    '# 2026-11-20 活跃会话（Asia/Shanghai）',
-    '- session-a | 首次 08:01 | 最近 15:40',
-    '- session-b | 首次 14:03 | 最近 14:03',
-    '',
-  ].join('\n'))
-  assert.equal(same.text.includes('seq'), false)
-  const crlf = same.text.replace(/\n/g, '\r\n')
-  const kept = applySessionActivity(crlf, '2026-11-20', 'session-a', '10:00')
-  assert.equal(kept.changed, false)
-  assert.equal(kept.text, same.text)
-})
-
-test('缺失当空；空文件、坏行、重复和日期不符都不给出可覆盖正文', () => {
-  assert.equal(applySessionActivity(null, '2026-11-20', 'session-a', '09:12').ok, true)
-  for (const broken of [
-    '',
-    '# 2026-11-21 活跃会话（Asia/Shanghai）\n',
-    '# 2026-11-20 活跃会话（Asia/Shanghai）\n- session-a | 首次 15:40 | 最近 09:12\n',
-    '# 2026-11-20 活跃会话（Asia/Shanghai）\n- session-a | 首次 09:12 | 最近 09:12\n- session-a | 首次 10:00 | 最近 10:00\n',
-    '# 2026-11-20 活跃会话（Asia/Shanghai）\nnot a row\n',
-    '# 2026-11-20 活跃会话（Asia/Shanghai）\n-  | 首次 09:12 | 最近 09:12\n',
-  ]) {
-    const applied = applySessionActivity(broken, '2026-11-20', 'session-b', '10:00')
-    assert.equal(applied.ok, false)
-    assert.equal(applied.text, undefined)
-  }
-  const parsed = parseSessionIndex('# 2026-11-20 活跃会话（Asia/Shanghai）\n- session-a | 首次 09:12 | 最近 09:12\n', '2026-11-20')
-  assert.equal(parsed.ok, true)
-  assert.equal(renderSessionIndex('2026-11-20', parsed.entries).includes('session-a'), true)
-})
-
-test('sessionId 不能含分隔符或换行', () => {
-  assert.equal(isValidSessionId('session a'), true)
-  assert.equal(isValidSessionId(''), false)
-  assert.equal(isValidSessionId(' a'), false)
-  assert.equal(isValidSessionId('a|b'), false)
-  assert.equal(isValidSessionId('a\nb'), false)
-})
 
 test('skill 要求成品自包含，并原样说明官方工具', () => {
   const text = readFileSync(new URL('../SKILL.md', import.meta.url), 'utf8')

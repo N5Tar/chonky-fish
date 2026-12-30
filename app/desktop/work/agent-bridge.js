@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DESKTOP } from '../../../core/contracts/spec.js'
+import { readAgentConcurrency } from './database.js'
 import { shellInstructions, toolChannel } from './tool-socket.js'
 import { driverOf } from './algorithms/provider-settings.js'
 import { requiresNewTurn } from './algorithms/follow-up.js'
@@ -203,11 +204,12 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       ...roles.map(r => `- ${r.id} · ${r.title} · ${r.whenToUse}`),
       '每轮动手或方案确认后按完整任务匹配职责：实现、多文件改动、独立 UI、批量检索默认按匹配的 role 派发，无需用户明说委派（不用宿主内置子智能体）；问答、讨论、自查、单文件几行的小改及无匹配任务由主会话处理；代码审查交给已配置的 review 角色独立只读审查；遵循用户指定的执行方式或不委派要求。',
       `单任务直接派发： "$CHONKYFISH_AGENT" spawn '{"role":"${roles[0].id}","title":"...","prompt":"..."}'`,
-      `同角色或多角色并行（最多 ${limits.maxConcurrent} 项，写入互斥）： "$CHONKYFISH_AGENT" spawn '{"tasks":[{"role":"${roles[0].id}","title":"...","prompt":"..."}]}'`,
+      `同角色或多角色并行（写入互斥）： "$CHONKYFISH_AGENT" spawn '{"tasks":[{"role":"${roles[0].id}","title":"...","prompt":"..."}]}'`,
     ] : [
       '尚未配置已授权角色，普通任务由主会话处理。仅当用户指定执行器或独立并行有明确收益时，查询 models 并用可用的 provider 派发。',
     ]
     return shellInstructions(['<fish_agents>', '主会话负责分工和验收。"$CHONKYFISH_AGENT" (guide, models, roles, spawn, send, read, stop)',
+      `当前会话同时运行和单批派发各最多 ${readAgentConcurrency(db)} 项，分批派发和结束后追问共用并发名额。普通主轮次可用 roles 查看最新 maxConcurrent。`,
       ...routing,
       '继续同一任务时用 send 联系原子智能体（运行中可纠偏，steered 已送达，pending 用 read 核对勿重发；结束后 send 为追问）。派发成功后结束本轮，唤醒后核对证据再交付。',
       '</fish_agents>'].join('\n'))
@@ -245,7 +247,8 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     }
     const p = available(providerId)
     const across = new Set(liveAgents().map(item => item.nativeId))
-    if (across.size >= limits.maxConcurrent || turn.background.items.size >= DESKTOP.work.background.maxTasks) throw new Error('当前会话子任务数量已达到上限。')
+    const maxConcurrent = batch?.maxConcurrent ?? readAgentConcurrency(db)
+    if (across.size >= maxConcurrent || turn.background.items.size >= DESKTOP.work.background.maxTasks) throw new Error('当前会话子任务数量已达到上限。')
     const agentId = existingId || 'agt_' + randomUUID().replaceAll('-', '')
     const invocationId = randomUUID()
     const roleId = role?.id || continuation?.roleId || null
@@ -556,8 +559,9 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     if (name === 'spawn') {
       if (Array.isArray(payload.tasks)) {
         if (Object.keys(payload).some(key => key !== 'tasks')) throw new Error('批量 spawn 仅支持 tasks 字段。')
-        if (!payload.tasks.length || payload.tasks.length > limits.maxConcurrent) throw new Error(`批量任务数量无效（需为 1–${limits.maxConcurrent} 项）。`)
-        const batch = { roles: roster(), handbooks: new Map() }
+        const maxConcurrent = readAgentConcurrency(db)
+        if (!payload.tasks.length || payload.tasks.length > maxConcurrent) throw new Error(`批量任务数量无效（需为 ${limits.minConcurrent}–${maxConcurrent} 项）。`)
+        const batch = { maxConcurrent, roles: roster(), handbooks: new Map() }
         const results = payload.tasks.map(task => { try { return spawnOne(task, undefined, undefined, batch) }
           catch (error) { return { error:clean(error.message), roles:batch.roles.map(x=>x.id), providers:availableProviderIds() } } })
         return { results }

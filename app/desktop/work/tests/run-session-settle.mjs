@@ -264,7 +264,7 @@ test('DB schema 49→50 迁移：纯增表、无数据修改、审计在 settled
   })
   const migrated = openDatabase(f.directory)
   try {
-    assert.equal(DESKTOP.work.schema, 52)
+    assert.equal(DESKTOP.work.schema, 53)
     assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
     const tables = new Set(migrated.db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r => r.name))
     assert.ok(tables.has('sessionSettleExecution'))
@@ -443,9 +443,10 @@ test('拒绝矩阵、老会话准入、只读预览不写库、批量部分成�
     assert.deepEqual(audits.map(a => a.threadId).sort(), [endedOk, endedFailed, endedCancelled].sort())
     assert.ok(audits.every(a => a.rule === 'inactive_days' && a.thresholdDays === 30 && a.actorKind === 'companion' && a.actorMessageId === 'matrix-1'))
     // Draft preserved verbatim and unread cleared.
-    const row = db.prepare('SELECT draft,unread,settledAt FROM thread WHERE id=?').get(endedOk)
+    const row = db.prepare('SELECT draft,unread,settledAt,scheduleGeneration FROM thread WHERE id=?').get(endedOk)
     assert.equal(row.draft, '未发送草稿')
     assert.equal(row.unread, 0)
+    assert.equal(row.scheduleGeneration, 1)
     assert.ok(row.settledAt)
   })
 
@@ -539,6 +540,7 @@ test('防陈旧绑定、事务内逐条重查、恢复后重复调用防误伤�
   assert.equal(retry.data.duplicate, true)
   assert.equal(retry.data.results[0].outcome, 'settled')
   assert.equal(f.withDb(db => db.prepare('SELECT settledAt FROM thread WHERE id=?').get(t1).settledAt), null, '重复调用不得重新收尾主人已恢复的会话')
+  assert.equal(f.withDb(db => db.prepare('SELECT scheduleGeneration FROM thread WHERE id=?').get(t1).scheduleGeneration), 1)
   assert.equal(f.withDb(db => db.prepare('SELECT count(*) c FROM sessionSettleAudit').get().c), 1)
   assert.equal(f.released.length, 0)
   assert.equal(f.settledHooks.length, 0)
@@ -769,6 +771,8 @@ test('turnWorkHandoff 经真实 bridge 端到端收尾、非主人来源拒调�
   let inspectCallsInTx = 0
   let hasRunningJobsCalls = 0
   let expireOnTx = false
+  const releasedDirect = []
+  const panelSettledDirect = []
   const direct = createCompanionHandoff({
     db: rawDb,
     transaction(fn) {
@@ -788,7 +792,8 @@ test('turnWorkHandoff 经真实 bridge 端到端收尾、非主人来源拒调�
     },
     available() { if (inTx) availableCallsInTx += 1; return true },
     inspect() { if (inTx) inspectCallsInTx += 1; return { available: true, name: 'Codex' } },
-    runner: { agentEnabled: () => true },
+    runner: { agentEnabled: () => true, release: id => releasedDirect.push({ id, inTx }) },
+    panel: { settled: id => panelSettledDirect.push({ id, inTx }) },
     turns: { background: () => ({}) },
     push: () => {},
     enabled: () => true,
@@ -810,6 +815,9 @@ test('turnWorkHandoff 经真实 bridge 端到端收尾、非主人来源拒调�
   assert.equal(execOk.data.results[0].outcome, 'settled')
   assert.equal(availableCallsInTx, 0, '写入事务内不得调用 available()')
   assert.equal(inspectCallsInTx, 0, '写入事务内不得调用 inspect()')
+  assert.equal(rawDb.prepare('SELECT scheduleGeneration FROM thread WHERE id=?').get(tid2).scheduleGeneration, 1)
+  assert.deepEqual(releasedDirect, [{ id: tid2, inTx: false }])
+  assert.deepEqual(panelSettledDirect, [{ id: tid2, inTx: false }])
 
   // Restore tid2, preview again, simulate lock wait expiring the preview right as transaction opens.
   rawDb.prepare('UPDATE thread SET settledAt=NULL WHERE id=?').run(tid2)
@@ -825,4 +833,6 @@ test('turnWorkHandoff 经真实 bridge 端到端收尾、非主人来源拒调�
   assert.equal(rawDb.prepare('SELECT settledAt FROM thread WHERE id=?').get(tid2).settledAt, null)
   assert.equal(rawDb.prepare('SELECT count(*) c FROM sessionSettleExecution WHERE previewId=?').get(expPrev.data.previewId).c, 0)
   assert.equal(rawDb.prepare('SELECT count(*) c FROM sessionSettleAudit WHERE threadId=?').get(tid2).c, 1)
+  assert.equal(rawDb.prepare('SELECT scheduleGeneration FROM thread WHERE id=?').get(tid2).scheduleGeneration, 1)
+  assert.equal(panelSettledDirect.length, 1)
 })

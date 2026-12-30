@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createResources } from '../../../../app/shared/resources/index.js'
 import { createConfigStore, createSocialService, createPeerBindings } from '../../../../app/shared/storage/social/index.js'
-import { createFakeDriver } from '../drivers/fake.js'
+import { createFakeDriver } from './fake-driver.js'
 import { DEFAULT_INBOX_LIMITS } from '../inbox-store.js'
 
 const directory = await mkdtemp(join(tmpdir(), 'social-service-'))

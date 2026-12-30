@@ -1553,27 +1553,34 @@ test('workspace.close 清理全部监控定时器，关闭后推进 20m 不触�
   assert.equal(events.filter(e => e.type === 'wake').length, 0)
 })
 
-test('回归：FishAgent 3 个同角色 coding 子进程在 5m/9m 阈值前 20ms 收到待合并 delta/step 时不误判卡住，不重复输出', async t => {
-  const clock = createFakeClock()
-  const events = []
+function codingAgents(t, options = {}) {
   const childPeers = []
   const f = fixture(t, 'codex', true, false, env => {
     const idx = childPeers.length
-    const sessionId = `coding-session-${idx}`
+    let sessionId = `coding-session-${idx}`
     const turnId = `coding-turn-${idx}`
     const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), pid: process.pid })
     const send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
     const ev = (method, params = {}) => send({ method, params: { threadId: sessionId, turnId, ...params } })
-    childPeers.push({ child, send, ev, sessionId, turnId })
+    const peer = { child, send, ev, sessionId, turnId }
+    childPeers.push(peer)
     createInterface({ input: child.stdin }).on('line', line => {
       const req = JSON.parse(line)
       const reply = result => send({ id: req.id, result })
       if (req.method === 'initialize') reply({ userAgent: 'test' })
-      if (req.method === 'thread/start') reply({ thread: { id: sessionId }, model: 'm' })
-      if (req.method === 'turn/start') reply({ turn: { id: turnId } })
+      if (req.method === 'thread/resume') peer.sessionId = sessionId = req.params.threadId
+      if (req.method === 'thread/start' || req.method === 'thread/resume') reply({ thread: { id: sessionId }, model: 'm' })
+      if (req.method === 'turn/start') {
+        peer.started = true
+        reply({ turn: { id: turnId } })
+      }
+      if (req.method === 'turn/steer') {
+        reply({ turnId })
+        ev('item/started', { item: { type: 'userMessage', clientId: req.params.clientUserMessageId } })
+      }
     })
     return { child, async close() { child.stdin.end(); child.stdout.end() } }
-  }, { clock, bindCodingRole: true, onMonitorEvent: e => events.push(e) })
+  }, { ...options, bindCodingRole: true })
 
   const call = async (command, payload) => JSON.parse((await promisify(execFile)(process.execPath,
     [f.env().CHONKYFISH_AGENT, command, JSON.stringify(payload)], { env: f.env() })).stdout)
@@ -1583,6 +1590,43 @@ test('回归：FishAgent 3 个同角色 coding 子进程在 5m/9m 阈值前 20ms
     id: 'coding', title: '编码', providerId: providerId || 'codex', model: '', effort: '', whenToUse: 'coding',
   } } })
   assert.ok(bound.data.roles.some(r => r.id === 'coding' && r.providerId))
+  return { f, call, childPeers }
+}
+
+test('FishAgent 同轮启动 8 个子任务，调低上限保留运行任务和实时追加，追问须有空位', async t => {
+  const { f, call, childPeers } = codingAgents(t)
+  const task = { role: 'coding', prompt: '独立任务' }
+  const setLimit = maxConcurrent => f.request('agentRoles', { input: { action: 'setMaxConcurrent', maxConcurrent } })
+  await f.start('批量任务')
+  const { results } = await call('spawn', { tasks: Array(8).fill(task) })
+  assert.equal(new Set(results.map(r => r.agentId)).size, 8)
+  await until(() => childPeers.length === 8 && childPeers.every(peer => peer.started))
+  await assert.rejects(call('spawn', task), /数量已达到上限/)
+  assert.equal(setLimit(1).data.maxConcurrent, 1)
+  assert.equal((await call('roles', {})).maxConcurrent, 1)
+  await assert.rejects(call('spawn', { tasks: [task, task] }), /批量任务数量无效/)
+  const send = index => call('send', { agentId: results[index].agentId, prompt: '核对结果' })
+  assert.equal((await send(1)).status, 'steered')
+  assert.equal(f.thread().messages.filter(m => m.role === 'agent' && m.status === 'running').length, 8)
+  const first = childPeers[0]
+  first.ev('turn/completed', { turn: { id: first.turnId, status: 'completed' } })
+  await until(() => f.thread().messages.some(m => m.role === 'agent' && m.status === 'completed'))
+  await assert.rejects(send(0), /数量已达到上限/)
+  await assert.rejects(call('spawn', task), /数量已达到上限/)
+  assert.equal(childPeers.length, 8)
+  setLimit(8)
+  assert.equal((await send(0)).status, 'running')
+  await until(() => childPeers[8]?.started)
+  assert.equal(childPeers[8].sessionId, first.sessionId)
+  for (const peer of childPeers.slice(1)) peer.ev('turn/completed', { turn: { id: peer.turnId, status: 'completed' } })
+  await until(() => !f.thread().messages.some(m => m.role === 'agent' && m.status === 'running'))
+  f.end()
+})
+
+test('回归：FishAgent 3 个同角色 coding 子进程在 5m/9m 阈值前 20ms 收到待合并 delta/step 时不误判卡住，不重复输出', async t => {
+  const clock = createFakeClock()
+  const events = []
+  const { f, call, childPeers } = codingAgents(t, { clock, onMonitorEvent: e => events.push(e) })
 
   await f.start('批量编码')
   const spawned = await call('spawn', { tasks: [

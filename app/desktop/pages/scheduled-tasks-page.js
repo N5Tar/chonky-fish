@@ -68,7 +68,6 @@ export function scheduledTasksPageHtml({ hostContext, catalog } = {}) {
     routes: {
       plugins: DESKTOP.routes.plugins,
       schedule: ROUTES.schedule,
-      schedulePage: DESKTOP.routes.schedulePage,
       chat: DESKTOP.routes.chat,
       chatPage: `${DESKTOP.routes.page}?view=chat`,
       state: ROUTES.state,

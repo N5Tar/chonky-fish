@@ -10,8 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { ROUTES } from '../../../../core/contracts/spec.js'
-import { streamChat } from '../../models/openai-stream.js'
-import { listProviders, saveProviders } from '../../models/store.js'
+import { streamCompletion } from '../../models/agent-loop.js'
+import { listProviders, publicProvider, saveModelsState, saveProviders } from '../../models/store.js'
 import { listMcpTools } from '../../mcp/client.js'
 import { listServers, readSession, saveGoogleClient, saveServers, saveSession } from '../../mcp/store.js'
 import { createConnectionHandler } from '../http.js'
@@ -76,7 +76,7 @@ await test('Google 登录使用离线授权和 PKCE', async () => {
 
 await test('OpenAI 兼容接口按 stream 拼出回复', async () => {
   let body
-  const text = await streamChat({
+  const result = await streamCompletion({
     baseUrl: 'https://example.test/v1',
     apiKey: 'secret',
     model: 'demo',
@@ -94,7 +94,7 @@ await test('OpenAI 兼容接口按 stream 拼出回复', async () => {
   })
   assert.equal(body.stream, true)
   assert.equal(body.model, 'demo')
-  assert.equal(text, '你好')
+  assert.equal(result.content, '你好')
 })
 
 await test('HTTP MCP 先初始化再列出工具', async () => {
@@ -140,70 +140,34 @@ await test('stdio MCP 从本机进程读取工具', async () => {
   assert.equal(tools[0].name, 'local')
 })
 
-await test('保存后的厂商可以用假接口试一句，并支持拉取模型与切换默认模型', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chonkyfish-conn-'))
-  const server = createServer(createConnectionHandler({
-    modelsFile: join(dir, 'models.json'),
-    mcpFile: join(dir, 'mcp.json'),
-    fetchImpl: async url => {
-      if (String(url).endsWith('/models')) {
-        return { ok: true, json: async () => ({ data: [{ id: 'deepseek-reasoner' }, { id: 'deepseek-chat' }] }) }
-      }
-      return sse(['data: {"choices":[{"delta":{"content":"好"}}]}\n', 'data: [DONE]\n'])
-    },
-    renderPage: kind => `<html data-page="${kind}">rendered</html>`,
-  }))
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+await test('模型存储读写保留未提交的密钥，并仅对外暴露脱敏摘要', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chonkyfish-models-'))
+  const file = join(dir, 'models.json')
   try {
-    const base = `http://127.0.0.1:${server.address().port}`
-    const saved = saveProviders(join(dir, 'models.json'), [{ name: '演示', baseUrl: 'https://example.test/v1', model: 'demo', apiKey: 'k' }])
-    assert.equal(listProviders(join(dir, 'models.json'))[0].name, '演示')
-    const probe = await (await fetch(base + '/chonkyfish/models/probe', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: saved[0].id }),
-    })).json()
-    assert.deepEqual(probe, { ok: true, text: '好', model: 'demo' })
+    const saved = saveProviders(file, [{ name: '演示', baseUrl: 'https://example.test/v1', model: 'demo', apiKey: 'k' }])
+    assert.equal(listProviders(file)[0].name, '演示')
 
-    const catalog = await (await fetch(base + '/chonkyfish/models/catalog', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: saved[0].id }),
-    })).json()
-    assert.deepEqual(catalog, { ok: true, models: ['deepseek-chat', 'deepseek-reasoner'] })
-
-    const updated = await (await fetch(base + '/chonkyfish/models', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        providers: [{ id: saved[0].id, name: '演示', baseUrl: 'https://example.test/v1', model: 'deepseek-reasoner' }],
-        activeId: saved[0].id,
-      }),
-    })).json()
-    assert.equal(updated.ok, true)
+    const updated = saveModelsState(file, {
+      providers: [{ id: saved[0].id, name: '演示', baseUrl: 'https://example.test/v1', model: 'deepseek-reasoner' }],
+      activeId: saved[0].id,
+    })
+    const view = publicProvider(updated.providers[0])
     assert.equal(updated.activeId, saved[0].id)
-    assert.equal(updated.providers[0].model, 'deepseek-reasoner')
-    assert.equal(updated.providers[0].hasApiKey, true)
-    assert.equal(typeof updated.providers[0].apiKeyMask, 'string')
-    assert.equal(listProviders(join(dir, 'models.json'))[0].apiKey, 'k')
+    assert.equal(view.model, 'deepseek-reasoner')
+    assert.equal(view.hasApiKey, true)
+    assert.equal(typeof view.apiKeyMask, 'string')
+    assert.equal(view.apiKey, undefined)
+    assert.equal(listProviders(file)[0].apiKey, 'k')
 
-    const replaced = await (await fetch(base + '/chonkyfish/models', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        providers: [{ id: saved[0].id, name: '演示', baseUrl: 'https://example.test/v1', model: 'deepseek-chat', apiKey: 'sk-1234567890abcd' }],
-        activeId: saved[0].id,
-      }),
-    })).json()
-    assert.equal(replaced.ok, true)
-    assert.equal(replaced.providers[0].apiKeyMask, 'sk-1…abcd')
-    assert.equal(replaced.providers[0].apiKey, undefined)
-    assert.equal(listProviders(join(dir, 'models.json'))[0].apiKey, 'sk-1234567890abcd')
-
-    const page = await (await fetch(base + ROUTES.modelsPage)).text()
-    assert.equal(page, '<html data-page="models">rendered</html>')
+    const replaced = saveModelsState(file, {
+      providers: [{ id: saved[0].id, name: '演示', baseUrl: 'https://example.test/v1', model: 'deepseek-chat', apiKey: 'sk-1234567890abcd' }],
+      activeId: saved[0].id,
+    })
+    const replacedView = publicProvider(replaced.providers[0])
+    assert.equal(replacedView.apiKeyMask, 'sk-1…abcd')
+    assert.equal(replacedView.apiKey, undefined)
+    assert.equal(listProviders(file)[0].apiKey, 'sk-1234567890abcd')
   } finally {
-    await new Promise(resolve => server.close(resolve))
     rmSync(dir, { recursive: true, force: true })
   }
 })
@@ -213,7 +177,6 @@ await test('MCP 支持断开 Google 授权（撤回令牌+清会话+移出服务
   const mcpFile = join(dir, 'mcp.json')
   const revokedTokens = []
   const server = createServer(createConnectionHandler({
-    modelsFile: join(dir, 'models.json'),
     mcpFile,
     fetchImpl: async (url, options) => {
       if (String(url) === 'https://oauth2.googleapis.com/revoke') {
@@ -273,10 +236,9 @@ await test('MCP 支持断开 Google 授权（撤回令牌+清会话+移出服务
 // 使用实际存储文件和本地回环回调，所有外部请求与子进程均由测试替身接管。
 async function withoutWrites(run) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'chonkyfish-connections-')))
-  const files = { modelsFile: join(dir, 'models.json'), mcpFile: join(dir, 'mcp.json') }
+  const files = { mcpFile: join(dir, 'mcp.json') }
   const snapshot = () => Object.values(files).map(path => [readFileSync(path), statSync(path, { bigint: true }).mtimeNs])
   try {
-    saveProviders(files.modelsFile, [{ id: 'demo', name: '演示', baseUrl: 'https://model.test', model: 'test' }])
     saveGoogleClient(files.mcpFile, { clientId: 'client', clientSecret: 'secret' })
     saveSession(files.mcpFile, 'google-gmail', { refreshToken: 'old', expiresAt: 0 })
     saveServers(files.mcpFile, [
@@ -306,9 +268,6 @@ function request(handler, path, method, body, onData) {
 }
 
 const mutations = [
-  [ROUTES.models, 'PUT', { providers: [] }],
-  [ROUTES.modelsCatalog, 'POST', { id: 'demo' }],
-  [ROUTES.modelsProbe, 'POST', { id: 'demo' }],
   [ROUTES.mcp, 'PUT', { servers: [] }],
   [ROUTES.mcpGoogleClient, 'PUT', { clientId: 'changed' }],
   [ROUTES.mcpGoogleAuth, 'POST', { id: 'google-gmail' }],
@@ -328,7 +287,7 @@ await test('只读及已停用的连接不写入文件、发起网络请求、�
     assert.deepEqual(await request(readOnly, ...args), { status: 409, body: { ok: false, error: 'READ_ONLY' } })
     assert.deepEqual(await request(cancelled, ...args), stopped)
   }
-  for (const path of [ROUTES.models, ROUTES.mcp]) assert.equal((await request(readOnly, path, 'GET', {})).status, 200)
+  assert.equal((await request(readOnly, ROUTES.mcp, 'GET', {})).status, 200)
   assert.equal(calls, 0)
 }))
 
@@ -346,9 +305,8 @@ await test('写请求读到一半或请求体刚结束时停用，均不提交�
   }
 }))
 
-await test('模型目录、流式探测、远程 MCP 和 Google 令牌请求中途停用，晚到结果不落盘', () => withoutWrites(async files => {
+await test('远程 MCP 和 Google 令牌请求中途停用，晚到结果不落盘', () => withoutWrites(async files => {
   for (const [path, method, id] of [
-    [ROUTES.modelsCatalog, 'POST', 'demo'], [ROUTES.modelsProbe, 'POST', 'demo'],
     [ROUTES.mcpTools, 'POST', 'remote'], [ROUTES.mcpTools, 'POST', 'google-gmail'],
     [ROUTES.mcpGoogleAuth, 'DELETE', 'google-gmail'],
   ]) {
@@ -360,8 +318,7 @@ await test('模型目录、流式探测、远程 MCP 和 Google 令牌请求中�
         signals.push(options.signal)
         controller.abort()
         if (id === 'remote') throw options.signal.reason
-        if (path === ROUTES.modelsProbe) return sse(['data: [DONE]\n'])
-        return { ok: true, json: async () => ({ data: [{ id: 'new' }], access_token: 'new' }) }
+        return { ok: true, json: async () => ({ access_token: 'new' }) }
       },
     })
     assert.deepEqual(await request(handler, path, method, { id }), stopped)

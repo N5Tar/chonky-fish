@@ -2,6 +2,8 @@
 
 Windows PowerShell：长任务 JSON 先写到 `$env:TEMP\fish-agents.json`，用 `& $env:CHONKYFISH_NODE $env:CHONKYFISH_AGENT spawn --file $env:TEMP\fish-agents.json` 发送；不要用 heredoc `<<` 或 here-string `<<<`。
 
+按需读取章节：`"$CHONKYFISH_AGENT" guide --list` 查看目录，`"$CHONKYFISH_AGENT" guide <ID>` 读取单节（如 `dispatch`、`resources`、`cargo`、`locks`、`steer`、`recovery`、`verify`、`review`）；无参或 `--help` / `-h` 输出全文。
+
 ## 何时派发
 
 - 主会话先明确目标、约束和验收方式。每轮动手前按完整任务匹配 `<fish_agents>` 中的职责，讨论结束转入实施时重新判断。遵循用户指定的 CLI、模型或本轮不委派的要求。
@@ -9,7 +11,7 @@ Windows PowerShell：长任务 JSON 先写到 `$env:TEMP\fish-agents.json`，用
 - 功能实现、多文件改动、独立 UI 工作、批量检索等实质任务命中已绑定职责时，默认按角色派发，无需用户明说委派。通过 `"$CHONKYFISH_AGENT"` 派发，不用宿主内置子智能体。角色可以和主会话使用相同的 CLI 或模型。
 - 用户说 review / 审查当前代码变更（包括前文已有目标后的简短 review）时，默认用已配置的 `review` 角色做独立只读审查，不需要用户额外说“委派”。用户明确要求自己查或本轮不委派时照做。编码与独立审查保持分开。
 - 没有匹配职责时由主会话处理。没有已授权角色时，仅在用户点名执行器或独立并行有明确收益时查询 `models` 并按可用的 `provider` 派发。
-- 两到四个互相独立的模块、多视角审查，或调研与设计可以并行时，批量派发。
+- 多个互相独立的模块、多视角审查，或调研与设计可以并行时，按可用并发名额批量派发。
 - 需要先实现再审查时按阶段推进；先验收实现结果，再发起独立审查，修复后可让原审查者复审。
 
 ## 任务简报
@@ -19,53 +21,50 @@ Windows PowerShell：长任务 JSON 先写到 `$env:TEMP\fish-agents.json`，用
 1. 目标和必要背景。
 2. 精确的文件或目录范围。并行写代码时各任务文件归属必须互斥。
 3. 约束和期望交付；只读审查、调研任务明确写“不要修改文件”。
-4. 验收证据、需要说明的限制。
+4. 验收证据、验证分工与需要说明的限制；非负责人写明不要自行发起竞争性构建，只交回待执行命令、范围与就绪状态（细则见 `guide resources` / `guide locks`）。
+
+## 并行构建与验证交接
+
+目标是减少构建锁等待与重复验证；不为此新增调度器或锁包装机制，也不替代仓库既有规则与 wrapper。
+
+1. **派发前定负责人**：结合仓库约束、构建工具与实际共享的构建/输出目录（而非只看 crate/package 名），按共享资源指定**唯一验证负责人**（主会话或一个指定子任务），并标清可并行项（独立编辑、补用例、不写共享输出目录的检查）与须交接的竞争性检查。
+2. **简报提醒与非负责人交付**：简报（含复用 `send` 续跑时）明确提醒非负责人不要自行发起竞争性构建。完成后只提交：待执行的精确命令、受影响范围（文件/包/用例）及依赖就绪情况（接口、生成物、锁文件等），**不得报作已验证**。
+3. **分批合并与定向交回**：主会话或唯一负责人按依赖就绪情况及时分批验证（不必等无关慢任务全结束），仅合并参数与环境兼容的命令且不擅自扩大验证范围；复用当前改动下仍有效的通过结果；失败时保留命令和输出，通过 `send` 定向交回原实现者修复后再验。
+
+### Rust Cargo（重点）
+
+- 同 workspace 默认共享 `target/`，按**实际共享构建/输出目录**判断（含 `CARGO_TARGET_DIR`、自定义输出目录或共享缓存）；不同 crate 仍可能竞争同一构建锁。
+- 遵循项目 wrapper 和已有构建调度。对同一共享资源，`cargo check` / `build` / `test` / `clippy` 等竞争性命令**一次只跑一个**，不要为此限制 Cargo 内部并行（如无故加 `-j 1`）。
+- 仅在 profile、features、`--target`、过滤参数、环境变量与 cwd/toolchain 兼容且不扩大验证范围时合并；例如：
+
+```sh
+cargo test -p crate-a -p crate-b
+```
+
+- 遇锁或目录占用时不要默认给每个子任务另建 `target/`，也不要把 `cargo test -p` 当作避锁手段（同一 workspace 仍可能共享 `target/`）；其余按下方跨会话/外部占用规则处理。
+
+### 遇锁或外部占用（含跨会话）
+
+- **先判状态、不猜持锁方**：先区分是正常等待、真实失败还是长时间无进展的真正停滞；不假定能知道哪个会话或外部进程持锁，不删锁文件、不杀外部进程、不绕过项目 wrapper。
+- **不重复提交、先做独立工作**：不重复提交在途命令、不忙轮询；主会话和子任务都先推进不依赖被占资源的编辑、补用例或检查。
+- **谨慎缩围与隔离**：仅在确实避开同一共享资源时才缩小范围或改用替代检查；仅在符合仓库规则且成本合理时，才隔离临时目录、端口或测试库。
+- **保留状态并按释放补缺**：继续推进时保留唯一负责人、原命令与范围、未覆盖项和就绪/恢复条件。已有完成回执优先复用，依赖或代码变更后复核有效性；资源释放后只补齐未覆盖缺口，**不将部分、替代或未执行检查报为通过**。
+- **无事可做再等待或上报**：无其他独立工作时，按现有等待/阻塞上报机制处理（有限长命令等待唤醒、子任务回报阻塞、真正停滞时向用户说明）。
+
+### 其他工具链的共享资源与并行边界
+
+均按实际共享目录、锁文件、端口或设备判断，不按语言一刀切：
+
+- **Node.js**：共享 `node_modules/`、锁文件、构建输出目录（如 `dist/`）及测试端口/数据库。独立单测与只读 lint/typecheck 通常可并行；装依赖、写同一输出目录的构建/打包、共用端口或状态的 E2E 须串行或交接，勿并发多次 install。
+- **Python**：共享虚拟环境（`.venv`）、依赖缓存、可编辑安装与构建/生成目录（`build/`、`dist/`）。互不写环境的 `pytest` / lint / 类型检查可并行；装包、改环境及写入同一缓存/产物或共用端口/数据库的测试须交接。
+- **Go**：`GOCACHE` / `GOMODCACHE` 通常支持并发复用。互不写同一生成物或共享外部资源的包级 `go test`/`go build` 可并行；`go mod tidy`、改 `go.work`/`go.sum`、`go generate` 写共享文件、覆盖同一 `-o` 产物或共用端口/数据库的测试须串行。
+- **Java / Gradle**：共享 `.gradle/`、daemon/项目缓存、`build/` 及依赖锁/本地 Maven 仓库；遵循项目 wrapper（如 `./gradlew`）。避免同项目并发执行会写同一 `build/`、生成源码或刷新依赖的任务；参数与范围兼容时可合并为 `./gradlew :a:test :b:test`。
+- **C++ / CMake**：共享同一 `build/`（含 `CMakeCache.txt`、Ninja/Make 图与产物）。同目录并发 configure/build 须单负责人串行，不限制 `cmake --build` 内部并行；勿默认复制整套构建目录。
+- **Swift / Xcode**：共享 `DerivedData`（或 SPM `.build/`）、`Package.resolved`、模拟器与签名/构建锁。同 `DerivedData` / `.build/` 的 `swift build`/`test` 或 `xcodebuild` 一次一个（不同 target 也可能冲突）；同一模拟器避免并发 UI/宿主测试。
 
 ## 派发和收结果
 
-单个已绑定角色直接用 `role` 调用 `spawn`，无需先查 `guide` 或 `models`。并行或分阶段编排多个智能体前先查一次 `guide`（`--help` / `-h` 同 `guide`）。指定具体模型前先查 `models`。
-
-普通主轮次可用 `roles` 查看或保存「设置 → 子智能体分工」。保存会影响后续派发。只有用户明确要求记住某个角色的长期偏好时，才用 `roles remember` 写入该角色手册。
-
-### 查看或保存分工配置
-
-```sh
-"$CHONKYFISH_AGENT" roles
-"$CHONKYFISH_AGENT" roles '{"action":"save","role":{"id":"review","title":"代码审查","providerId":"agy","model":"model-id","effort":"","whenToUse":"独立审查代码改动"}}'
-```
-
-保存时 `id`、`title`、`providerId`、`model`、`effort`、`whenToUse` 都必填。提供方和模型须匹配当前设置中的可用项；命令会返回保存后的实际角色列表。
-
-### 记住角色偏好
-
-只在用户明确说要记住某个角色的偏好时调用，不必先读取角色私有手册。`scope` 可选 `role`（所有项目通用）或 `project`（当前宿主项目）；不要传 `projectId`，项目身份由工作台提供。`topic` 是该作用域内稳定的 ASCII slug：同一主题后续更正沿用同一个 topic，不同主题用不同 topic。
-
-```sh
-"$CHONKYFISH_AGENT" roles '{"action":"remember","roleId":"review","scope":"role","topic":"review-format","preference":"审查结论按严重程度排序，并给出文件位置和证据。"}'
-"$CHONKYFISH_AGENT" roles '{"action":"remember","roleId":"backend","scope":"project","topic":"db-migrations","preference":"本项目数据库变更必须带迁移和回滚说明。"}'
-```
-
-该命令仅在未取消的普通主轮次可用；wake、斜杠命令和子智能体轮次不可用。一次性要求留在任务简报中。
-
-### 查询可用提供方与模型
-
-不确定模型 ID，或用户点名具体模型时，先查询 `models` 获取精确 `id`，**不要盲猜模型名**：
-
-```sh
-"$CHONKYFISH_AGENT" models
-"$CHONKYFISH_AGENT" models '{"provider":"agy"}'
-```
-
-### 命令参数格式
-
-- `spawn`（单任务）：`{"role?":"...", "provider?":"...", "model?":"...", "effort?":"...", "title?":"...", "prompt":"..."}`
-  - `prompt` 必填；`role`（已在设置中绑定的角色）与 `provider`（可用提供方 ID）至少提供其一。未配置角色绑定时必须传 `provider`；同时传入时以 `provider` 为准。
-  - `model` 可选，须使用 `models` 返回的该提供方可用模型 ID（省略时用角色绑定模型或提供方默认模型）。
-  - `effort` 可选，仅 `codex` 生效（`minimal` / `low` / `medium` / `high` / `xhigh`）。
-- `spawn`（并行批量）：`{"tasks":[ ... ]}`，最多 4 项，每项字段同单任务。
-- `send`（运行中追加指令，结束后追问 / 修复 / 复审）：`{"agentId":"agt_...", "prompt":"..."}`
-- `read`（核对追加指令回执、补读截断输出）：`{"agentId":"agt_..."}`
-- `stop`（中止运行中任务）：`{"agentId":"agt_..."}`
+单个已绑定角色直接用 `role` 调用 `spawn`，无需先查 `guide` 或 `models`。并行或分阶段编排多个智能体前可先读 `"$CHONKYFISH_AGENT" guide dispatch`（更多章节见 `guide --list`；`--help` / `-h` 输出全文）。指定具体模型前先查 `models`（详见 `guide models`）。
 
 单任务示例（按已绑定角色或直接指定提供方与模型；角色可和主会话使用同一 CLI / 模型）：
 
@@ -74,24 +73,95 @@ Windows PowerShell：长任务 JSON 先写到 `$env:TEMP\fish-agents.json`，用
 "$CHONKYFISH_AGENT" spawn '{"provider":"codex","model":"gpt-5.4","effort":"high","title":"后端实现","prompt":"..."}'
 ```
 
-并行任务用一次 `spawn` 传入 `{ "tasks": [...] }`，最多四项，可对同一角色并行派发多个独立子任务（各分配独立 `agentId`，写入范围互斥）：
+每个会话同时运行的子智能体数和单批任务数都受 `<fish_agents>` 中的并发上限约束。分批追加和对已结束任务的 `send` 共用该会话的并发名额。调低上限不会中断已有任务，运行中追加指令不占新名额。批次大小合规但剩余名额不足时，逐项检查 `results`，只重试确认失败的任务。
+
+并行任务用一次 `spawn` 传入 `{ "tasks": [...] }`，可对同一角色并行派发多个独立子任务（各分配独立 `agentId`，写入范围互斥；简报与验证交接见 `guide brief` / `guide resources`，遇锁见 `guide locks`）：
 
 ```sh
-"$CHONKYFISH_AGENT" spawn '{"tasks":[{"role":"coding","title":"实现模块 A","prompt":"只改 module-a，按约定接口实现并补单测。"},{"role":"coding","title":"实现模块 B","prompt":"只改 module-b，按约定接口实现并补单测。"}]}'
+"$CHONKYFISH_AGENT" spawn '{"tasks":[{"role":"coding","title":"实现模块 A","prompt":"只改 module-a，按约定接口实现并补单测；勿跑共享构建，交回待验证命令与就绪状态。"},{"role":"coding","title":"实现模块 B","prompt":"只改 module-b，按约定接口实现并补单测；勿跑共享构建，交回待验证命令与就绪状态。"}]}'
 ```
 
-同一主会话后续轮次也能给运行中的同事纠偏，直接用原 `agentId`，无需停止或重新派发。
+长简报和多行内容写入临时 JSON 文件，再用 `spawn --file <path>` 发送；也可通过 stdin 传入 JSON。不要使用 heredoc 或 here-string。
+
+`spawn` 成功后立即结束本轮，让大肥鱼完成后台任务并唤醒主会话。不要 sleep 或轮询。派发失败或结果未知时，不要盲目重复派发同一任务。
+
+按需续读相关章节：运行中追加/纠偏与 `stop` 见 `guide steer`；异常停滞与截断恢复见 `guide recovery`；验收集成见 `guide verify`；独立审查与修复见 `guide review`；角色配置见 `guide roles`；角色手册偏好（非 `$CHONKYFISH_MEMORY` 常驻记忆）见 `guide remember`；模型查询见 `guide models`；命令参数全集见 `guide commands`。
+
+## 运行中追加与纠偏
+
+同一主会话后续轮次给运行中子任务追加指令、纠偏方向或要求收尾，直接复用原 `agentId` 调用 `send`，无需停止或重新派发：
 
 ```sh
 "$CHONKYFISH_AGENT" send '{"agentId":"agt_...","prompt":"停止扩大排查，立即汇总已有证据并收尾。"}'
 ```
 
-`steered` 表示原生子轮次已确认收到指令，任务仍需验收。`pending` 表示尚未确认，可用 `read` 查看“追加指令”的结果。未就绪、不支持、拒绝或送达不明时不会自动排队或重试。不要重复发送，子任务结束后再调用 `send` 会启动新一轮追问。
+- **运行中 `send` vs. 结束后追问**：运行中追加指令走原生子轮次 `steer`，不占新的并发名额；子任务结束后再调用 `send`，会在原 `agentId` 上延续原生会话（跨分叉或无原生会话时附脱敏上下文交接）发起新一轮追问、修复或复审，占用会话并发名额。
+- **回执与勿重发**：`steered` 表示原生子轮次已确认收到指令，任务仍需验收。`pending` 表示尚未确认，可用 `read` 核对“追加指令”记录。未就绪、不支持、拒绝或送达不明时宿主不会自动排队或重试，**不要重复发送**。
+- **结束本轮**：`send` 成功后立即结束本轮等待唤醒，不要 sleep 或轮询。
+- **何时 `stop`**：仅在任务已不需要继续执行，或纠偏无法生效且继续运行会造成错误改动/无意义消耗时调用 `stop`（返回 `stopping` / `stopped`）；只需调整范围或收尾时优先用 `send`。
 
-长简报和多行内容写入临时 JSON 文件，再用 `spawn --file <path>` 发送；也可通过 stdin 传入 JSON。不要使用 heredoc 或 here-string。
+## 异常、停滞与恢复
 
-`spawn` 或 `send` 成功后立即结束本轮，让大肥鱼完成后台任务并唤醒主会话。不要 sleep 或轮询。派发失败或结果未知时，不要盲目重复派发同一任务。
+- **先辨状态**：区分等待共享资源/构建锁、正常但较慢（仍有产出或步骤推进），以及长时间无进展的真正停滞；若命中资源锁或外部占用，转查 `guide locks`。
+- **先核对最新状态与输出**：调用 `read` 查看 `status` 和 `messages`（含步骤摘要、命令状态/退出码、末段输出与“追加指令”回执）。注意宿主在输出超出读取上限、单条消息已截断、子任务仍在运行或尚无消息时会返回 `truncated: true`，且运行中文本按尾部截断保留。
+- **按证据恢复**：仍在健康推进或等待资源时不要盲目 `stop` 或重复派发；偏离范围先用 `send` 纠偏/收尾（见 `guide steer`）；需转交时保留负责人、原定命令/范围、未覆盖项与恢复条件；确认停滞、重复失败或已无效时再 `stop`，改派其他可用 CLI 或向用户说明。
+- **避免忙轮询**：不要 `sleep` 或循环 `read` 轮询；有限长命令交由既有等待唤醒机制，委托子任务由工作台在完成后自动唤醒。
+- **何时求助**：同一问题反复尝试仍未解决、缺少必要输入/权限，或出现无法自行恢复的真正停滞时，停止重试并向用户说明已尝试动作、失败/状态证据与需要的输入。
 
-唤醒后逐项核对 `agentId`、提供方、模型、状态和输出。若回执标记 `truncated: true`，用 `read` 补读。追问、修复和复审优先复用合适的原 `agentId` 调用 `send`，延续原生子会话；独立审查仍与编码分开。需要中止时调用 `stop`。
+## 结果验收与集成
 
-失败、超时或阻塞的任务不得报告为完成。根据原因通过 `send` 澄清、改派到其他可用 CLI，或向用户说明阻塞。汇总每项结果、关键文件与证据、遗留限制；没有缺口或矛盾时不要重复运行检查。
+- **逐项核对证据**：唤醒后逐项核对 `agentId`、提供方、模型、状态、修改范围与交付证据。若回执标记 `truncated: true`，先用 `read` 补读最新输出与状态。
+- **复用有效结果**：当前代码与依赖未变、覆盖范围匹配的已通过结果直接复用；没有缺口或矛盾时不要重复运行相同检查。
+- **集成与补缺口**：合并核对跨任务改动及接口一致性，只补跑缺失、受联动影响或此前因锁延后的检查；共享构建资源仍按 `guide resources` 由唯一负责人执行。
+- **区分失败类型**：阻断性或改动相关失败优先通过 `send` 定向交回原实现者修复并复验；已确认与本次改动无关的基线失败或环境限制如实记录来源与证据，不擅自扩大修改范围或掩盖问题。
+- **如实汇报**：失败、超时、阻塞、取消或未执行的任务与检查**不得报为完成或通过**；汇总关键结果、文件与证据、遗留限制与未测项，跳过重复完成报告。
+
+## 独立审查与修复
+
+- **独立只读审查**：用户要求 review / 审查当前代码变更（含简短 `review`）时，默认派发给已配置的 `review` 角色做独立只读审查，编码与审查保持分开；简报明确写“不要修改文件”。
+- **只审不改与无授权边界**：若用户或仓库要求只审查不修改、或修改前须先获批准，只汇报发现并等待确认；若明确要求主会话自查或本轮不委派，或未配置已授权 `review` 角色，按 `guide when` 边界处理（无已授权角色且独立并行有明确收益时，可查 `models` 后按可用 `provider` 派发只读审查；否则由主会话本地审查并如实说明）。
+- **发现格式与修复门槛**：审查者按严重程度报告每项发现的级别、位置、触发条件与影响；**已确认的 P0、P1 必须修复并验证**后才可关闭审查；P2 及更低级别（P3 等）默认暂缓并汇报，不另开修复轮次。
+- **修复与复审闭环**：主会话将已确认发现通过 `send` 发回原实现者修复，再把改动与测试证据通过 `send` 发回原独立审查者复审。
+- **轮次上限**：每个任务**至多 3 轮**（1 轮 = 审查反馈 → 修复 → 独立复审），无必修项时提前结束。若第 3 轮后仍需继续，暂停并向用户汇总已尝试过程、未解决问题、风险和建议下一步，经用户确认后再继续。
+
+## 查看或保存分工配置
+
+普通主轮次可用 `roles` 查看或保存「设置 → 子智能体分工」中的角色。保存会影响后续派发。并发上限只能在设置页修改，`roles` 返回的 `maxConcurrent` 是最新值。
+
+```sh
+"$CHONKYFISH_AGENT" roles
+"$CHONKYFISH_AGENT" roles '{"action":"save","role":{"id":"review","title":"代码审查","providerId":"agy","model":"model-id","effort":"","whenToUse":"独立审查代码改动"}}'
+```
+
+保存时 `id`、`title`、`providerId`、`model`、`effort`、`whenToUse` 都必填。提供方和模型须匹配当前设置中的可用项；命令会返回保存后的实际角色列表。该命令仅在未取消的普通主轮次可用；wake、斜杠命令和子智能体轮次不可用。
+
+## 记住角色偏好
+
+只在用户明确说要记住某个角色的长期偏好时调用 `roles remember` 写入该**角色手册**（与工作台 `$CHONKYFISH_MEMORY` 常驻/项目记忆不同），不必先读取角色私有手册。`scope` 可选 `role`（所有项目通用）或 `project`（当前宿主项目）；不要传 `projectId`，项目身份由工作台提供。`topic` 是该作用域内稳定的 ASCII slug：同一主题后续更正沿用同一个 topic，不同主题用不同 topic。
+
+```sh
+"$CHONKYFISH_AGENT" roles '{"action":"remember","roleId":"review","scope":"role","topic":"review-format","preference":"审查结论按严重程度排序，并给出文件位置和证据。"}'
+"$CHONKYFISH_AGENT" roles '{"action":"remember","roleId":"backend","scope":"project","topic":"db-migrations","preference":"本项目数据库变更必须带迁移和回滚说明。"}'
+```
+
+该命令仅在未取消的普通主轮次可用；wake、斜杠命令和子智能体轮次不可用。一次性要求留在任务简报中。
+
+## 查询可用提供方与模型
+
+不确定模型 ID，或用户点名具体模型时，先查询 `models` 获取精确 `id`，**不要盲猜模型名**：
+
+```sh
+"$CHONKYFISH_AGENT" models
+"$CHONKYFISH_AGENT" models '{"provider":"agy"}'
+```
+
+## 命令参数格式
+
+- `spawn`（单任务）：`{"role?":"...", "provider?":"...", "model?":"...", "effort?":"...", "title?":"...", "prompt":"..."}`
+  - `prompt` 必填；`role`（已在设置中绑定的角色）与 `provider`（可用提供方 ID）至少提供其一。未配置角色绑定时必须传 `provider`；同时传入时以 `provider` 为准。
+  - `model` 可选，须使用 `models` 返回的该提供方可用模型 ID（省略时用角色绑定模型或提供方默认模型）。
+  - `effort` 可选，仅 `codex` 生效（`minimal` / `low` / `medium` / `high` / `xhigh`）。
+- `spawn`（并行批量）：`{"tasks":[ ... ]}`，每项字段同单任务。空批次或超过 `maxConcurrent` 的批次会整批拒绝。
+- `send`（运行中追加指令，结束后追问 / 修复 / 复审）：`{"agentId":"agt_...", "prompt":"..."}`
+- `read`（核对追加指令回执、补读截断输出）：`{"agentId":"agt_..."}`
+- `stop`（中止运行中任务）：`{"agentId":"agt_..."}`

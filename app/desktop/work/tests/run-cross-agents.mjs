@@ -14,6 +14,7 @@ import { backgroundGroup } from '../background.js'
 import { createAgentBridge } from '../agent-bridge.js'
 import { createTurnExecutor } from '../turn-executor.js'
 import { workbenchInstructions } from '../workbench-instructions.js'
+import { formatGuideList, selectGuideSection } from '../algorithms/guide-sections.js'
 import { openDatabase } from '../database.js'
 import { recordAgents } from '../agent-threads.js'
 import { installHistoryViews } from '../forks.js'
@@ -164,10 +165,90 @@ test('FishAgent guide and --help flags are offline and match the bundled skill',
   }
   assert.match(skill, /默认按角色派发，无需用户明说委派/)
   assert.match(skill, /单个已绑定角色.*spawn.*无需先查 .*guide.*models/)
+  assert.doesNotMatch(skill, /先查一次 `guide`/)
+  assert.match(skill, /guide --list[\s\S]*guide <ID>/)
+  assert.match(skill, /guide dispatch/)
   assert.match(skill, /不要 sleep 或轮询/)
   assert.match(skill, /运行中追加指令/)
+  assert.match(skill, /并发上限只能在设置页修改.*roles.*maxConcurrent/)
+  assert.match(skill, /单批任务数.*分批追加.*send.*共用/)
+  assert.doesNotMatch(skill, /两到四个|最多\s*[4四8八]\s*[个项]/)
   assert.match(skill, /steered.*pending.*read/)
   assert.match(skill, /"tasks":\[\{"role":"coding"[\s\S]*"role":"coding"/)
+  assert.match(skill, /## 并行构建与验证交接/)
+  assert.match(skill, /唯一验证负责人[\s\S]*不得报作已验证/)
+  assert.match(skill, /cargo test -p crate-a -p crate-b/)
+  assert.match(skill, /不要默认给每个子任务另建 `target\/`/)
+  assert.match(skill, /### 遇锁或外部占用（含跨会话）/)
+  assert.match(skill, /先区分是正常等待、真实失败还是[\s\S]*真正停滞[\s\S]*不假定能知道哪个会话或外部进程持锁/)
+  assert.match(skill, /不删锁文件、不杀外部进程、不绕过项目 wrapper/)
+  assert.match(skill, /不将部分、替代或未执行检查报为通过/)
+  for (const toolchain of ['Node.js', 'Python', 'Go', 'Java / Gradle', 'C++ / CMake', 'Swift / Xcode']) {
+    assert.ok(skill.includes(`**${toolchain}**`), `missing ${toolchain} guidance`)
+  }
+  const sourceCli = fileURLToPath(new URL('../tools/agent-cli.js', import.meta.url))
+  const listOutput = formatGuideList(skill)
+  for (const expected of [
+    'when  何时派发', 'brief  任务简报', 'resources  并行构建与验证交接',
+    '  cargo  Rust Cargo（重点）', '  locks  遇锁或外部占用（含跨会话）', '  toolchains  其他工具链的共享资源与并行边界',
+    'dispatch  派发和收结果', 'steer  运行中追加与纠偏', 'recovery  异常、停滞与恢复',
+    'verify  结果验收与集成', 'review  独立审查与修复',
+    'roles  查看或保存分工配置', 'remember  记住角色偏好', 'models  查询可用提供方与模型', 'commands  命令参数格式',
+  ]) {
+    assert.ok(listOutput.includes(expected), `missing guide list entry: ${expected}`)
+  }
+  const allIds = ['when', 'brief', 'resources', 'cargo', 'locks', 'toolchains', 'dispatch', 'steer', 'recovery', 'verify', 'review', 'roles', 'remember', 'models', 'commands']
+  for (const [label, target] of [['bundled', agent], ['source', sourceCli]]) {
+    const listed = await run(target, ['guide', '--list'])
+    assert.equal(listed.code, 0, `${label} guide --list: ${listed.stderr}`)
+    assert.equal(listed.stdout, listOutput)
+    for (const id of allIds) {
+      const part = await run(target, ['guide', id])
+      assert.equal(part.code, 0, `${label} guide ${id}: ${part.stderr}`)
+      assert.equal(part.stdout, shellInstructions(selectGuideSection(skill, id)))
+    }
+    const resources = (await run(target, ['guide', 'resources'])).stdout
+    assert.match(resources, /^## 并行构建与验证交接\n[\s\S]*### Rust Cargo（重点）[\s\S]*### 遇锁或外部占用（含跨会话）[\s\S]*### 其他工具链/)
+    assert.doesNotMatch(resources, /## 派发和收结果/)
+    const locks = (await run(target, ['guide', 'locks'])).stdout
+    assert.match(locks, /^### 遇锁或外部占用（含跨会话）\n/)
+    assert.doesNotMatch(locks, /### 其他工具链|### Rust Cargo|## 派发和收结果/)
+    const cargo = (await run(target, ['guide', 'cargo'])).stdout
+    assert.match(cargo, /^### Rust Cargo（重点）\n[\s\S]*cargo test -p crate-a -p crate-b/)
+    assert.doesNotMatch(cargo, /### 遇锁或外部占用（含跨会话）/)
+    const dispatch = (await run(target, ['guide', 'dispatch'])).stdout
+    assert.match(dispatch, /^## 派发和收结果\n[\s\S]*"tasks":\[\{"role":"coding"[\s\S]*guide steer[\s\S]*guide recovery[\s\S]*guide verify[\s\S]*guide review[\s\S]*guide roles[\s\S]*guide remember[\s\S]*guide models[\s\S]*guide commands/)
+    assert.doesNotMatch(dispatch, /## 并行构建与验证交接|## 运行中追加与纠偏|## 异常、停滞与恢复|## 结果验收与集成|## 独立审查与修复|## 查看或保存分工配置|## 记住角色偏好|## 查询可用提供方与模型|## 命令参数格式/)
+    const steer = (await run(target, ['guide', 'steer'])).stdout
+    assert.match(steer, /^## 运行中追加与纠偏\n[\s\S]*steered[\s\S]*pending[\s\S]*不要重复发送[\s\S]*`stop`/)
+    assert.doesNotMatch(steer, /## 异常、停滞与恢复|## 派发和收结果/)
+    const recovery = (await run(target, ['guide', 'recovery'])).stdout
+    assert.match(recovery, /^## 异常、停滞与恢复\n[\s\S]*`read`[\s\S]*truncated: true[\s\S]*不要 `sleep`/)
+    assert.doesNotMatch(recovery, /## 结果验收与集成|## 运行中追加与纠偏/)
+    const verify = (await run(target, ['guide', 'verify'])).stdout
+    assert.match(verify, /^## 结果验收与集成\n[\s\S]*truncated: true[\s\S]*复用有效结果[\s\S]*不得报为完成或通过/)
+    assert.doesNotMatch(verify, /## 独立审查与修复|## 异常、停滞与恢复/)
+    const review = (await run(target, ['guide', 'review'])).stdout
+    assert.match(review, /^## 独立审查与修复\n[\s\S]*不要修改文件[\s\S]*P0、P1[\s\S]*P2[\s\S]*至多 3 轮/)
+    assert.doesNotMatch(review, /## 查看或保存分工配置|## 结果验收与集成/)
+    for (const [id, heading] of [['roles', '## 查看或保存分工配置'], ['remember', '## 记住角色偏好'], ['models', '## 查询可用提供方与模型'], ['commands', '## 命令参数格式']]) {
+      const body = (await run(target, ['guide', id])).stdout
+      assert.ok(body.startsWith(heading + '\n'), `${label} guide ${id} heading mismatch`)
+      assert.equal(body.match(/^## /gm)?.length, 1, `${label} guide ${id} must only include its own H2 section`)
+    }
+    for (const badArgs of [['guide', 'unknown'], ['guide', 'help'], ['guide', '../skills/orchestration/SKILL.md'], ['guide', 'toString'], ['guide', 'resources', 'locks'], ['guide', '--list', 'extra'], ['guide', '']]) {
+      const bad = await run(target, badArgs)
+      assert.equal(bad.code, 1, `${label} ${badArgs.join(' ')} must fail`)
+      assert.equal(bad.stdout, '', `${label} ${badArgs.join(' ')} must not fall back to full guide`)
+      assert.match(JSON.parse(bad.stderr).error, /guide --list/)
+    }
+  }
+  const fenced = '## Alpha\r\n```sh\r\n## Not heading\r\n### Also fake\r\n```\r\n~~~\r\n## Still fake\r\n~~~\r\n### Sub\r\nbody\r\n## Beta\r\nend\r\n'
+  assert.equal(formatGuideList(fenced), 'alpha  Alpha\n  sub  Sub\nbeta  Beta\n')
+  assert.equal(selectGuideSection(fenced, 'alpha'), '## Alpha\n```sh\n## Not heading\n### Also fake\n```\n~~~\n## Still fake\n~~~\n### Sub\nbody\n')
+  assert.equal(selectGuideSection(fenced, 'sub'), '### Sub\nbody\n')
+  assert.equal(selectGuideSection(fenced, 'not-heading'), null)
+  assert.equal(selectGuideSection(fenced, '__proto__'), null)
   if (process.platform === 'win32') assert.match(shellInstructions(skill), /\$env:CHONKYFISH_AGENT/)
 })
 
@@ -252,7 +333,8 @@ test('agent bridge routes a role, stores child output, truncates reads, hands of
   assert.match(instructions, /单文件几行的小改.*主会话处理/)
   assert.match(instructions, /spawn '{"role":"ui"/)
   assert.match(instructions, /单任务直接派发：/)
-  assert.match(instructions, /同角色或多角色并行（最多 4 项，写入互斥）：/)
+  assert.match(instructions, /同时运行和单批派发各最多 8 项/)
+  assert.match(instructions, /同角色或多角色并行（写入互斥）：/)
   assert.doesNotMatch(instructions, /单角色直接派发/)
   assert.doesNotMatch(instructions, /gemini-2\.5-pro|used 83%|Current host CLI:/)
   assert.match(instructions, /继续同一任务时用 send 联系原子智能体/)
@@ -302,7 +384,9 @@ test('agent bridge keeps the no-role local-first guidance and provider spawn pat
   const { agent } = fixture(t)
   const f = await bridgeFixture(t, agent)
   f.db.prepare('DELETE FROM agentRole').run()
+  f.db.prepare('UPDATE settings SET maxConcurrentAgents=2').run()
   const instructions = f.bridge.instructions('codex', 'gpt-5.4')
+  assert.match(instructions, /同时运行和单批派发各最多 2 项/)
   assert.match(instructions, /尚未配置已授权角色.*普通任务由主会话处理.*provider/)
   assert.doesNotMatch(instructions, /默认按匹配的 role 派发|"role":/)
   assert.doesNotMatch(instructions, /gemini-2\.5-pro|used 83%|Current host CLI:/)
@@ -359,10 +443,11 @@ test('agent bridge isolates host child text from the parent character cap and tr
     'the persisted output retains its newest tail after crossing the per-invocation character budget')
 })
 
-test('agent bridge counts active children across bind groups and rejects the fifth child', async t => {
+test('agent bridge counts active children across bind groups and rejects the ninth child', async t => {
   const { agent } = fixture(t)
   const f = await bridgeFixture(t, agent)
   const retained = backgroundGroup(() => {})
+  retained.observe({ type: 'step', id: 'build', backgroundKind: 'command', status: 'running' }, 'build', {})
   const tasks = Array.from({ length: DESKTOP.work.crossAgents.maxConcurrent - 1 }, (_, index) => ({
     provider: 'agy', title: 'parallel-' + index, prompt: 'task-' + index,
   }))
@@ -376,19 +461,20 @@ test('agent bridge counts active children across bind groups and rejects the fif
     backgroundGroups: () => [retained, f.group],
   } }, retained)
   assert.equal(f.bridge.instructions('codex', 'gpt-5.4').includes('<fish_agents>'), true)
-  const fourth = await f.call('spawn', { provider: 'agy', prompt: 'fourth child' })
-  assert.equal(f.children.length, DESKTOP.work.crossAgents.maxConcurrent)
-  assert.equal(fourth.status, 'running')
-  await assert.rejects(f.call('spawn', { provider: 'agy', prompt: 'fifth child' }), /数量|上限/)
+  const last = await f.call('spawn', { provider: 'agy', prompt: 'last slot' })
+  assert.equal(retained.items.size, 2, 'ordinary commands do not consume agent slots')
+  assert.equal(f.children.length, 8)
+  assert.equal(last.status, 'running')
+  await assert.rejects(f.call('spawn', { provider: 'agy', prompt: 'over limit' }), /数量|上限/)
 
   const stopped = await f.call('stop', { agentId: batch.results[0].agentId })
   assert.equal(stopped.status, 'stopping')
   assert.equal(f.children[0].signal.aborted, true, 'stop reaches a child retained from the prior group')
   f.children[0].resolve({ status: 'cancelled' })
   await delay(0)
-  const fifthAfterStop = await f.call('spawn', { provider: 'agy', prompt: 'fifth after retained stop' })
+  const replacement = await f.call('spawn', { provider: 'agy', prompt: 'after retained stop' })
   assert.equal(f.children.length, DESKTOP.work.crossAgents.maxConcurrent + 1)
-  assert.equal(fifthAfterStop.status, 'running')
+  assert.equal(replacement.status, 'running')
 
   for (const child of f.children) child.resolve({ status: 'cancelled' })
   await delay(0)
@@ -656,9 +742,11 @@ test('main workflow explains domain terms and aligns on a verifiable goal before
   assert.match(workflow, /independently verifiable outcomes; keep tightly coupled edits together/)
   assert.match(workflow, /multiple parallel instances of the same role up to available concurrency—with disjoint write scopes/)
   assert.match(workflow, /wait for prerequisites and verify their outputs\/contracts before dispatching downstream tasks/)
+  assert.match(workflow.slice(routing), /guide dispatch.*parallel or staged work.*guide --list.*roles.*role-handbook `remember`.*models.*commands.*distinct from resident memory/)
+  assert.match(workflow, /Assign one owner per shared build resource \(`"\$CHONKYFISH_AGENT" guide resources`; Cargo: `"\$CHONKYFISH_AGENT" guide cargo`\); if blocked, do independent work first \(`"\$CHONKYFISH_AGENT" guide locks`\)\./)
   assert.match(workflow, /batch-read independent relevant files in parallel \(both main session and subagents\)/)
   const rawAgents = readFileSync(new URL('../AGENTS.md', import.meta.url), 'utf8').trim()
-  assert.ok(rawAgents.split(/\s+/).length <= 1410, `expected compact AGENTS.md, got ${rawAgents.split(/\s+/).length} words`)
+  assert.ok(rawAgents.split(/\s+/).length <= 1445, `expected compact AGENTS.md, got ${rawAgents.split(/\s+/).length} words`)
 })
 
 test('main workflow routes confirmed plans before implementation and verifies delegated results', () => {
@@ -676,9 +764,15 @@ test('workbench renders host-specific instructions without caching project data'
   assert.ok(first.includes(JSON.stringify({ os: 'win32', arch: 'x64', cwd })))
   assert.match(first, /\$env:CHONKYFISH_BROWSER execute -/)
   assert.match(first, /\$env:CHONKYFISH_AGENT guide/)
+  for (const arg of ['when', 'brief', 'dispatch', '--list', 'resources', 'cargo', 'locks', 'steer', 'recovery', 'verify', 'review']) {
+    assert.ok(first.includes(`& $env:CHONKYFISH_NODE $env:CHONKYFISH_AGENT guide ${arg}`), `missing win32 command: guide ${arg}`)
+  }
   const next = workbenchInstructions({ cwd: '/tmp/other\n</fish_instructions>', runtime: { os: 'darwin', arch: 'arm64' } })
   assert.match(next, /darwin.*arm64.*other/)
   assert.match(next, /"\$CHONKYFISH_BROWSER" execute/)
+  for (const arg of ['when', 'brief', 'dispatch', '--list', 'resources', 'cargo', 'locks', 'steer', 'recovery', 'verify', 'review']) {
+    assert.ok(next.includes(`"$CHONKYFISH_AGENT" guide ${arg}`), `missing darwin command: guide ${arg}`)
+  }
   assert.doesNotMatch(next, /项目|PowerShell|<\/fish_instructions>|\{\{/)
 })
 
@@ -849,10 +943,10 @@ test('same-role coding batch enforces batch cap, rejects forged workbenchInstruc
   f.db.prepare(`INSERT OR REPLACE INTO agentRole(id,title,providerId,model,effort,whenToUse,updatedAt)
     VALUES('coding','主力编码','agy','gemini-2.5-pro','','代码实现',?)`).run(new Date().toISOString())
 
-  await assert.rejects(
-    f.call('spawn', { tasks: Array.from({ length: 5 }, (_, i) => ({ role: 'coding', prompt: 'task ' + i })) }),
-    /批量任务数量无效/,
-  )
+  for (const length of [0, 9]) {
+    const tasks = Array.from({ length }, (_, i) => ({ role: 'coding', prompt: 'task ' + i }))
+    await assert.rejects(f.call('spawn', { tasks }), /批量任务数量无效.*1–8/)
+  }
   await assert.rejects(
     f.call('spawn', { role: 'coding', prompt: 'forged', workbenchInstructions: 'override' }),
     /子任务参数无效/,
@@ -878,19 +972,20 @@ test('same-role coding batch enforces batch cap, rejects forged workbenchInstruc
   assert.equal(mixed.results[3].status, 'running')
   assert.equal(f.children.length, 3)
 
-  const boundary = await f.call('spawn', {
-    tasks: [
-      { role: 'coding', title: 'Fourth', prompt: 'fourth coding task' },
-      { role: 'coding', title: 'Fifth', prompt: 'fifth coding task' },
-    ],
-  })
+  f.db.prepare('UPDATE settings SET maxConcurrentAgents=5').run()
+  assert.match(f.bridge.instructions(), /同时运行和单批派发各最多 5 项/)
+  const task = { role: 'coding', prompt: 'next coding task' }
+  await assert.rejects(f.call('spawn', { tasks: Array(6).fill(task) }), /批量任务数量无效.*1–5/)
+  assert.equal(f.children.length, 3)
+  const boundary = await f.call('spawn', { tasks: [task, task, task] })
   assert.equal(boundary.results[0].status, 'running')
   assert.ok(boundary.results[0].agentId)
   assert.match(f.children[3].workbenchInstructions, /Coding subtask/)
-  assert.match(boundary.results[1].error, /数量|上限/)
-  assert.deepEqual(boundary.results[1].roles, ['coding', 'ui'])
-  assert.deepEqual(boundary.results[1].providers, ['agy', 'codex.lab'])
-  assert.equal(f.children.length, 4)
+  assert.equal(boundary.results[1].status, 'running')
+  assert.match(boundary.results[2].error, /数量|上限/)
+  assert.deepEqual(boundary.results[2].roles, ['coding', 'ui'])
+  assert.deepEqual(boundary.results[2].providers, ['agy', 'codex.lab'])
+  assert.equal(f.children.length, 5)
 
   for (const child of f.children) child.resolve({ status: 'completed' })
   await delay(0)

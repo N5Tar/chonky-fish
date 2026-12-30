@@ -238,10 +238,6 @@ export function resolveExecutable(provider, binaryPath) {
   return executable(provider, binaryPath)
 }
 
-export function verifyExecutable(provider, binaryPath) {
-  return verifiedPath(provider, binaryPath)
-}
-
 export function cliEnvironment(provider, runtime) {
   return environment(provider, runtime)
 }

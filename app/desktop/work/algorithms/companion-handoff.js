@@ -16,9 +16,6 @@ const POSIX_PATH_RE = /(?<![A-Za-z0-9:\/_.-])\/(?:Users|home|private|var|tmp|etc
 const WIN_PATH_RE = /(?<![A-Za-z0-9_])[A-Za-z]:\\(?:[^\s"'`<>|;,)\]]+\\?)+|(?<![A-Za-z0-9_])[A-Za-z]:\/(?:[^\s"'`<>|;,)\]]+\/?)+/g
 const UNC_PATH_RE = /(?<![A-Za-z0-9_])\\\\[^\s\\"'`<>|;,)\]]+\\[^\s"'`<>|;,)\]]+/g
 const STATUS_FILTERS = new Set(['all', 'active', 'waiting', 'completed', 'failed', 'idle'])
-const WRITE_OPS = new Set(['session_create', 'session_send', 'session_settle'])
-
-export const isCompanionWriteOp = op => WRITE_OPS.has(op)
 
 export function isPlainObject(value) {
   return Boolean(value && typeof value === 'object' && !Array.isArray(value))

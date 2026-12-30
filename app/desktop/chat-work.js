@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { requestsWorkSchedule } from './algorithms/schedule-request.js'
 import { DESKTOP } from '../../core/contracts/spec.js'
+import { createPrivateToolFilter } from './chat-memory.js'
 
 const limits = DESKTOP.work.companion
 const settleLimits = limits.settle
@@ -432,7 +433,6 @@ export function createWorkHandoffBridge({
 
 // Turn-local capability matching turnMemory: never persisted into chat-session.json or memory extraction.
 export function turnWorkHandoff({ bridge, enabled = () => false, source = null, origin = null, signal, onReadTurns, ownerText, schedule } = {}) {
-  const privateIds = new Set()
   const observedReadTurns = []
   let unknownWriteBlocked = false
   const created = new Map()
@@ -526,17 +526,6 @@ export function turnWorkHandoff({ bridge, enabled = () => false, source = null, 
         return errorResult('WORK_UNAVAILABLE', '无法访问工作台，请稍后再试。')
       }
     },
-    persistent(message) {
-      if (!message) return null
-      if (message.role === 'tool' && privateIds.delete(message.tool_call_id)) return null
-      if (!message.tool_calls?.length) return message
-      const kept = message.tool_calls.filter(call => {
-        if (!owns(call.function.name)) return true
-        privateIds.add(call.id)
-        return false
-      })
-      if (!kept.length) return null
-      return kept.length === message.tool_calls.length ? message : { ...message, content: null, tool_calls: kept }
-    },
+    persistent: createPrivateToolFilter(owns),
   }
 }

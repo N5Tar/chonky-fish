@@ -9,6 +9,7 @@
  */
 import { LIMITS, ROUTES } from '../../../core/contracts/spec.js'
 import { NUDGE_SOURCE } from '../../../core/modules/proactive/narration.js'
+import { readJsonBody } from '../../shared/http/json-body.js'
 import { createProactiveService } from '../../shared/storage/proactive.js'
 
 
@@ -17,37 +18,9 @@ function replyJson(response, request, status, body) {
   response.end(request.method === 'HEAD' ? undefined : JSON.stringify(body))
 }
 
-function readJsonBody(request, limit) {
-  return new Promise((resolve) => {
-    let size = 0
-    let tooLarge = false
-    const chunks = []
-    request.on('data', (chunk) => {
-      size += chunk.length
-      if (size > limit) {
-        tooLarge = true
-        chunks.length = 0
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      if (tooLarge) {
-        resolve({ __tooLarge: true })
-        return
-      }
-      if (chunks.length === 0) {
-        resolve(null)
-        return
-      }
-      try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      } catch {
-        resolve(null)
-      }
-    })
-    request.on('error', () => resolve(null))
-  })
+function readProactiveBody(request, limit) {
+  return readJsonBody(request, limit, { empty: 'null', trimEmpty: false, onLimit: 'drain' })
+    .catch(error => error?.status === 413 ? { __tooLarge: true } : null)
 }
 
 /**
@@ -112,7 +85,7 @@ export function install(runtime, context = {}) {
         replyJson(response, request, 405, { ok: false, error: 'method-not-allowed' })
         return
       }
-      readJsonBody(request, limits.jsonBodyBytes).then((body) => {
+      readProactiveBody(request, limits.jsonBodyBytes).then((body) => {
         if (body?.__tooLarge) {
           replyJson(response, request, 413, { ok: false, error: 'body-too-large' })
           return
@@ -164,7 +137,7 @@ export function install(runtime, context = {}) {
         replyJson(response, request, 405, { ok: false, error: 'method-not-allowed' })
         return
       }
-      readJsonBody(request, limits.jsonBodyBytes).then((body) => {
+      readProactiveBody(request, limits.jsonBodyBytes).then((body) => {
         if (body?.__tooLarge) {
           replyJson(response, request, 413, { ok: false, error: 'body-too-large' })
           return

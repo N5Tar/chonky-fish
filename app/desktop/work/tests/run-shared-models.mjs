@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.js'
 import { createResources } from '../../../shared/resources/index.js'
 import { desktopDataDirectory } from '../../host-lock.js'
-import { createDesktopLlm } from '../../modules/events.js'
+import { runPiCompletion } from '../../pi-direct.js'
 import { startPageServer } from '../../page-server.js'
 import { companionModels } from '../../providers/companion.js'
 import { createWorkspace } from '../../ui/work/workspace.js'
@@ -387,18 +387,21 @@ test('Pi 错误和跨帧回显不进入会话或工作记录，已锁定的请�
   }
 })
 
-test('共用直连的后台生成也拦截凭据回显，正常前缀在流结束时完整交付', async () => {
+test('Pi Direct 生成拦截整段与跨帧凭据回显，正常前缀在流结束时完整交付', async () => {
   const apiKey = randomUUID()
   async function collect(response, deltas) {
-    const llm = createDesktopLlm({ getProvider: () => ({ apiKey, baseUrl: endpoint, model: 'mini' }),
-      fetchImpl: async () => response })
-    for await (const item of llm.stream({ messages: [] })) if (item.type === 'text-delta') deltas.push(item.text)
+    await runPiCompletion({
+      provider: { apiKey, baseUrl: endpoint, model: 'mini' },
+      messages: [{ role: 'user', content: 'check' }],
+      fetchImpl: async () => response,
+      onDelta: delta => deltas.push(delta),
+    })
   }
   const stream = parts => new Response(parts.map(content =>
-    'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n').join('') + 'data: [DONE]\n\n',
+    'data: ' + JSON.stringify({ choices: [{ index: 0, delta: { content } }] }) + '\n\n').join('') + 'data: [DONE]\n\n',
   { headers: { 'content-type': 'text/event-stream' } })
   const deltas = []
-  await assert.rejects(collect(Response.json({ choices: [{ message: { content: apiKey } }] }), deltas), /凭据/)
+  await assert.rejects(collect(stream([apiKey]), deltas), /凭据/)
   await assert.rejects(collect(stream(['安全', apiKey.slice(0, 10), apiKey.slice(10)]), deltas), /凭据/)
   assert.equal(deltas.join(''), '安全')
   await collect(stream(['正常', apiKey.slice(0, 3)]), deltas)

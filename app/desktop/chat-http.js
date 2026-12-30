@@ -8,38 +8,16 @@
  *   POST turn        同步一轮（兼容旧接口和测试）
  */
 import { DESKTOP } from '../../core/contracts/spec.js'
+import { readJsonBody } from '../shared/http/json-body.js'
 
 function sendJson(response, status, body) {
   response.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
   response.end(JSON.stringify(body))
 }
 
-function readJson(request, limit) {
-  return new Promise((resolve, reject) => {
-    const chunks = []
-    let size = 0
-    request.on('data', chunk => {
-      size += chunk.length
-      if (size > limit) {
-        reject(Object.assign(new Error('too large'), { status: 413 }))
-        request.destroy()
-        return
-      }
-      chunks.push(chunk)
-    })
-    request.on('end', () => {
-      const text = Buffer.concat(chunks).toString('utf8').trim()
-      if (!text) { resolve({}); return }
-      try { resolve(JSON.parse(text)) }
-      catch { reject(Object.assign(new Error('请求不是 JSON'), { status: 400 })) }
-    })
-    request.on('error', reject)
-  })
-}
-
 async function readOptionalJson(request, limit) {
   try {
-    const body = await readJson(request, limit)
+    const body = await readJsonBody(request, limit, { invalidMessage: '请求不是 JSON' })
     return { ok: true, body: body && typeof body === 'object' && !Array.isArray(body) ? body : {} }
   } catch (error) {
     return { ok: false, status: error?.status || 400, error: error?.message || '请求格式无效' }

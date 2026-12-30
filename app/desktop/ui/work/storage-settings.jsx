@@ -33,33 +33,40 @@ const StorageSettings = forwardRef(function StorageSettings({ workspace, openSec
   const live = useRef(true)
   const scanningRef = useRef(false)
   const cleaningRef = useRef(false)
+  const scanIdRef = useRef(0)
 
   useEffect(() => () => { live.current = false }, [])
 
   async function scan(force = false) {
     if (cleaningRef.current) return
     if (scanningRef.current && !force) return
+    const id = ++scanIdRef.current
     scanningRef.current = true
     setScanning(true)
     setError('')
     if (force) setNotice('')
     try {
       const result = await workspace.storage({ action: 'scan', force })
-      if (!live.current) return
+      if (!live.current || id !== scanIdRef.current) return
       if (result?.report) setReport(result.report)
     } catch (cause) {
-      if (live.current) setError(cause?.message || t('settings.storage.scanFailed'))
+      if (live.current && id === scanIdRef.current) setError(cause?.message || t('settings.storage.scanFailed'))
     } finally {
-      scanningRef.current = false
-      if (live.current) setScanning(false)
+      if (id === scanIdRef.current) {
+        scanningRef.current = false
+        if (live.current) setScanning(false)
+      }
     }
   }
 
   async function cancel() {
     if (!scanningRef.current) return
+    const id = ++scanIdRef.current
+    scanningRef.current = false
+    if (live.current) setScanning(false)
     try {
       const result = await workspace.storage({ action: 'cancel' })
-      if (live.current && result?.report) setReport(result.report)
+      if (live.current && id === scanIdRef.current && result?.report) setReport(result.report)
     } catch { /* ignore cancel failure */ }
   }
 

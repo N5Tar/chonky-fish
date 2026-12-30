@@ -319,17 +319,35 @@ await test('保留 sendTurn 测试注入，并提供清晰 executeTurn 单轮执
   const dir = makeTempDir()
   try {
     let seenSendTurn = ''
+    const seenUpdates = []
     const rtSend = createFishRuntime({
       sessionFile: join(dir, 'send-turn.json'),
       getProvider: () => ({ id: 'p', baseUrl: 'http://127.0.0.1:1', apiKey: 'k', model: 'm' }),
       sendTurn: async text => {
         seenSendTurn = text
+        if (text === '缺驱动') throw Object.assign(new Error('spawn pi ENOENT'), { code: 'ENOENT' })
         return { text: '来自 sendTurn' }
       },
     })
+    rtSend.subscribe(() => seenUpdates.push(rtSend.getMessages().map(m => m.text).join('|')))
+    assert.equal(rtSend.getStatus().phase, 'ready')
+    assert.equal(rtSend.isRunning(), false)
     assert.equal((await rtSend.send('测注入')).ok, true)
+    assert.equal(rtSend.isRunning(), false)
     assert.equal(seenSendTurn, '测注入')
+    assert.deepEqual(rtSend.getMessages().map(m => m.role), ['user', 'fish'])
     assert.equal(rtSend.getMessages().at(-1)?.text, '来自 sendTurn')
+    assert.equal(seenUpdates.at(-1)?.includes('来自 sendTurn'), true)
+    rtSend.reset()
+    assert.equal(rtSend.getMessages().length, 0)
+    const missing = await rtSend.send('缺驱动')
+    assert.equal(missing.ok, false)
+    assert.equal(rtSend.isRunning(), false)
+    assert.equal(rtSend.getStatus().phase, 'ready')
+    assert.equal(rtSend.getStatus().error?.code, 'ENOENT')
+    assert.equal(rtSend.getStatus().error?.message, 'spawn pi ENOENT')
+    assert.equal(rtSend.getMessages().at(-1)?.role, 'fish')
+    assert.equal(rtSend.getMessages().at(-1)?.text, '（没连上大脑：spawn pi ENOENT）')
     await rtSend.close()
 
     let capturedTurn = null

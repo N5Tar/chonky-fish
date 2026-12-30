@@ -91,13 +91,9 @@ await test('桌面独立页返回 200、包含标题、顶栏导航且脚本语�
         navId: 'preferences',
         title: '设置',
         markers: [
-          '通用开关', '主动搭话', '日记', '技能', '感知', '记忆',
-          '锁屏保持运行（不休眠）', 'desktop-sleep-switch', DESKTOP.routes.preferences,
-          '语音设置', '资料导入 / 导出',
-          ROUTES.config, ROUTES.voiceSettings, ROUTES.voiceCapabilities,
-          ROUTES.migrationExport, ROUTES.migrationImportInspect,
-          ROUTES.migrationImportCommit, ROUTES.migrationImportCancel, ROUTES.migrationStatus,
-          'application/zip',
+          'id="open-settings-compat"', 'data-open-settings="general"', '设置 → 通用',
+          DESKTOP.routes.uiSettingsJs, 'data-cf-settings-meta=',
+          'panel-voice', 'panel-transfer', 'desktop-storage-section', 'config-switches',
         ],
       },
       {
@@ -122,7 +118,7 @@ await test('桌面独立页返回 200、包含标题、顶栏导航且脚本语�
         assert.doesNotMatch(html, /tab-btn-schedule|settings-schedule|loadSettingsSchedule/)
         assert.ok(!html.includes(ROUTES.schedule))
       }
-      if (spec.navId === 'preferences' || spec.navId === 'schedule') {
+      if (spec.navId === 'preferences' || spec.navId === 'schedule' || spec.navId === 'ui-kit') {
         assert.equal(
           html.includes(`class="desktop-nav-pill is-active" href="${spec.path}"`),
           false,
@@ -552,9 +548,9 @@ await test('/desktop/locale 支持查询、校验、切换英文并驱动主页/
 
     const settingsHtml = await (await fetch(`${base}${DESKTOP.routes.settingsPage}`)).text()
     assert.equal(settingsHtml.includes('<html lang="en">'), true, 'settings html lang')
-    assert.equal(settingsHtml.includes('id="desktop-locale-select"'), true, 'settings locale selector')
-    assert.equal(settingsHtml.includes('Interface language'), true, 'settings language heading')
-    assert.equal(settingsHtml.includes('Keep running when locked'), true, 'settings keep awake')
+    assert.equal(settingsHtml.includes('data-open-settings="general"'), true, 'settings compat reopen button')
+    assert.equal(settingsHtml.includes('Settings → General'), true, 'settings compat button label in en')
+    assert.equal(settingsHtml.includes('Manage loaded desktop features and preferences.'), true, 'settings compat lead in en')
 
     const pluginsHtml = await (await fetch(`${base}${DESKTOP.routes.plugins}`)).text()
     assert.equal(pluginsHtml.includes('<html lang="en">'), true, 'plugins html lang')

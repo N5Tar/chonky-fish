@@ -9,7 +9,7 @@ import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../core/contracts/spec.js'
 import { MENUS } from '../desktop/nav.js'
 import { activationRequirements } from '../desktop/plugin-host.js'
 import { cuaRoutes } from '../desktop/modules/cua-routes.js'
-import { workMcpRoutes } from '../desktop/modules/mcp-routes.js'
+import { mcpRoutes, workMcpRoutes } from '../desktop/modules/mcp-routes.js'
 import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.js'
 import { buildVoiceBundle } from '../desktop/voice-bundle.js'
 import { buildCompanionBundle } from '../desktop/ui/companion/build.mjs'
@@ -89,7 +89,7 @@ export function shellConfig() {
       commands: [...commands.keys()].filter(key => key !== 'openProject'),
       providers: windowsPlugins.filter(p => p.id === 'work.' + p.native).map(p => p.id),
       cuaRoutes: workMcpRoutes(cuaRoutes), companionCuaRoutes: cuaRoutes, cuaRequestBytes: DESKTOP.cua.requestBytes, cuaTimeout: DESKTOP.cua.settingsTimeoutSeconds,
-      mcpRoutes: workMcpRoutes(), companionMcpRoutes: Object.fromEntries(Object.entries(workMcpRoutes()).map(([a, [m, p]]) => [a, [m, p.replace(/\?scope=work$/, '')]])),
+      mcpRoutes: workMcpRoutes(), companionMcpRoutes: mcpRoutes,
       companionSettingsRoutes, routeState: ROUTES.state, routeMigrationExport: ROUTES.migrationExport,
       routeMigrationInspect: ROUTES.migrationImportInspect, routeVoicePreview: ROUTES.voicePreview,
       migrationMaxBytes: LIMITS.migrationArchiveBytes, voiceWavBytes: LIMITS.voiceWavBytes,
@@ -153,13 +153,18 @@ export function stageHostResources(res) {
   const copy = (path, dest = path) => cpSync(join(root, path), join(res, dest), {
     recursive: true, filter(src) {
       const item = relative(root, src).replaceAll('\\', '/')
-      if (['app/desktop/ui/work', 'app/desktop/ui/conversation', 'app/desktop/ui/companion', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/desktop/ui/settings', 'app/desktop/ui/scheduled-tasks', 'app/desktop/work/tools', 'app/desktop/ui/AppIcon.png'].includes(item)) return false
+      if (['app/desktop/ui/work', 'app/desktop/ui/conversation', 'app/desktop/ui/companion', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/desktop/ui/settings', 'app/desktop/ui/scheduled-tasks', 'app/desktop/work/tools', 'app/desktop/ui/AppIcon.png',
+        'app/shared/platform/perception/build-native.mjs', 'app/desktop/companion/build-pi.mjs', 'app/desktop/companion/pi-sdk-entry.js', 'app/desktop/work/algorithms/browser-page.js'].includes(item)) return false
       return !/(^|\/)(?:tests?|\.build|\.git|\.env.*|native|__snapshots__)(\/|$)/.test(item) &&
         !/\.(?:log|pem|key|sqlite|bak|pfx|zip|tgz)$/i.test(item)
     },
   })
   for (const path of ['core', 'app/shared', 'app/desktop', 'app/windows/host',
-    ASSETS.file, 'assets/avatar/random']) copy(path)
+    'assets/avatar/random']) copy(path)
+  const assets = read(join(root, ASSETS.file))
+  const stagedAssets = join(res, ASSETS.file)
+  mkdirSync(dirname(stagedAssets), { recursive: true })
+  writeFileSync(stagedAssets, JSON.stringify({ ...assets, poses: { idle: assets.poses.idle } }))
   if (existsSync(join(here, 'work'))) copy('app/windows/work')
   copy('app/desktop/ui/work/folder.svg')
   copy('app/desktop/ui/work/T3-LICENSE.txt', 'notices/T3-LICENSE.txt')

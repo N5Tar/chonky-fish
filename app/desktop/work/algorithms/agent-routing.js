@@ -5,6 +5,10 @@ export const defaultAgentRoles = Object.freeze([
   Object.freeze({ id: 'fast', title: '快速检索', whenToUse: '批量读文件、资料整理与信息摘要' }),
 ])
 
+export function isValidAgentConcurrency(value, { minConcurrent, maxConcurrent }) {
+  return Number.isInteger(value) && value >= minConcurrent && value <= maxConcurrent
+}
+
 export function normalizeAgentRole(role, { now, driverOf, resolveProvider, models, isEffort }) {
   if (!role || typeof role !== 'object' || Array.isArray(role)) return null
   const id = String(role.id ?? '').toLowerCase()

@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { workWindow } from './work/manifest.js'
 import { DESKTOP, ROUTES } from '../../core/contracts/spec.js'
-import { activeMenus, hostI18n, hostLocale, MENU_ICONS } from './nav.js'
+import { activeMenus, DEV_VIEWS, hostI18n, hostLocale, MENU_ICONS, settingsSectionAttr } from './nav.js'
 import { desktopUiHeadTags, renderDesktopWindow } from './ui/shell.js'
 
 function escapeHtml(text) {
@@ -48,7 +48,6 @@ export function homePageHtml({ notice, avatarSrc, petSrc, hostContext = null }) 
     ? `<img class="hero-avatar" src="${avatarSrc}" width="68" height="68" alt="${escapeHtml(t('companion.appName'))}"/>`
     : `<div class="hero-avatar hero-avatar-fallback" aria-hidden="true">🐟</div>`
   const badgeRoutes = Object.fromEntries(Object.entries({
-    abs: ROUTES.abs,
     mcp: ROUTES.mcp,
     skills: ROUTES.skills,
   }).filter(([view]) => visible.has(view)))
@@ -61,7 +60,7 @@ export function homePageHtml({ notice, avatarSrc, petSrc, hostContext = null }) 
     } else if (badgeRoutes[view]) {
       badge = `<span class="card-badge" data-count-for="${view}" aria-live="polite"></span>`
     }
-    return `<a class="home-card" data-view="${view}" href="${href || `${DESKTOP.routes.page}?view=${view}`}">
+    return `<a class="home-card" data-view="${view}" href="${href || `${DESKTOP.routes.page}?view=${view}`}"${settingsSectionAttr(view)}>
       <div class="card-head">
         <span class="home-icon icon-${iconKey}" aria-hidden="true">${MENU_ICONS[iconKey] || ''}</span>
         ${badge}
@@ -74,7 +73,8 @@ export function homePageHtml({ notice, avatarSrc, petSrc, hostContext = null }) 
     </a>`
   }
   const places = menus.filter(item => !item[4]).map(card).join('')
-  const links = menus.filter(item => item[4]).map(card).join('')
+  const links = menus.filter(item => item[4] && !DEV_VIEWS.includes(item[0])).map(card).join('')
+  const dev = menus.filter(item => item[4] && DEV_VIEWS.includes(item[0])).map(card).join('')
 
   return `<!doctype html>
 <html lang="${locale}">
@@ -226,6 +226,31 @@ ${desktopUiHeadTags()}
 
   .group-places { --rise: 6px; animation: riseIn 200ms var(--cf-ease-out) 35ms both; }
   .group-links { --rise: 4px; animation: riseIn 200ms var(--cf-ease-out) 65ms both; }
+  .group-dev { --rise: 4px; animation: riseIn 200ms var(--cf-ease-out) 80ms both; }
+  .dev-summary {
+    list-style: none;
+    cursor: pointer;
+    align-items: center;
+    margin: 0 2px;
+    padding: 6px 4px;
+    border-radius: 8px;
+    user-select: none;
+  }
+  .dev-summary::-webkit-details-marker { display: none; }
+  .dev-summary:focus-visible { outline: 2px solid var(--cf-accent); outline-offset: 2px; }
+  .dev-meta { display: inline-flex; align-items: center; gap: 6px; }
+  .dev-chevron {
+    width: 14px;
+    height: 14px;
+    fill: none;
+    stroke: var(--cf-ink-tertiary);
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    transition: transform 180ms var(--cf-ease-out);
+  }
+  .group-dev[open] .dev-chevron { transform: rotate(90deg); }
+  .dev-links { margin-top: 10px; }
   .section-head {
     display: flex;
     align-items: baseline;
@@ -373,6 +398,7 @@ ${desktopUiHeadTags()}
       stroke: var(--cf-accent);
     }
     .home-card:active { transform: scale(0.982); }
+    .dev-summary:hover { background: rgba(20, 38, 63, 0.04); }
   }
 
   @media (max-width: 860px) {
@@ -385,12 +411,13 @@ ${desktopUiHeadTags()}
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .hero, .group-places, .group-links { animation: reducedFade 160ms ease both; }
+    .hero, .group-places, .group-links, .group-dev { animation: reducedFade 160ms ease both; }
     @keyframes reducedFade { from { opacity: 0; } to { opacity: 1; } }
     .home-card, .home-card:hover, .home-card:active, .card-arrow {
       transform: none !important;
       transition: opacity 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
     }
+    .dev-chevron { transition: none; }
   }
   @media (prefers-reduced-transparency: reduce) {
     .hero { background: #ffffff; }
@@ -439,6 +466,17 @@ ${renderDesktopWindow({
     </div>
     <nav class="links" aria-label="${escapeHtml(t('companion.home.sectionLinksAria'))}">${links}</nav>
   </section>` : ''}
+
+  ${dev ? `<details class="group-dev">
+    <summary class="section-head dev-summary">
+      <h2>${escapeHtml(t('companion.home.sectionDev'))}</h2>
+      <span class="dev-meta">
+        <span class="section-hint">${escapeHtml(t('companion.home.sectionDevHint'))}</span>
+        <svg class="dev-chevron" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+      </span>
+    </summary>
+    <nav class="links dev-links" aria-label="${escapeHtml(t('companion.home.sectionDevAria'))}">${dev}</nav>
+  </details>` : ''}
 </main></div>`,
 })}
 <script>
@@ -447,7 +485,6 @@ ${renderDesktopWindow({
     openWork: t('companion.home.openWork'),
     connected: t('companion.home.badgeConnected'),
     unconfigured: t('companion.home.badgeUnconfigured'),
-    abs: { active: t('companion.home.absActive'), shadow: t('companion.home.absShadow'), off: t('companion.home.absOff') },
     skillsCount: t('companion.home.skillsCount'),
     skillsEmpty: t('companion.home.skillsEmpty'),
   })}
@@ -472,13 +509,6 @@ ${renderDesktopWindow({
       node.className = 'card-badge is-ready'
     }
   }
-  if (R.abs) fetch(R.abs).then(function (r) { return r.json() }).then(function (b) {
-    var node = document.querySelector('[data-count-for="abs"]')
-    var mode = b && b.state && b.state.mode
-    if (!node || !mode) return
-    node.textContent = L.abs[mode] || mode
-    node.className = 'card-badge ' + (mode === 'active' ? 'is-connected' : 'is-ready')
-  }).catch(function () {})
   if (R.mcp) fetch(R.mcp).then(function (r) { return r.json() }).then(function (b) {
     var servers = Array.isArray(b.servers) ? b.servers.length : 0
     var signed = b.google && Array.isArray(b.google.signedIn) ? b.google.signedIn.length : 0
