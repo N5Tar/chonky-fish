@@ -120,19 +120,19 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
   // Spell forging strictly uses the thread's approved provider/model on the
   // existing tool-free path, and never reroutes content to another provider.
   async function forge(prompt, { provider, model = '', generation, projectId, signal } = {}) {
-    if (typeof prompt !== 'string' || !prompt.trim() || !projectId) reject('无法定位当前会话或提炼内容。')
+    if (typeof prompt !== 'string' || !prompt.trim() || !projectId) reject('无法定位当前会话或拟令内容。')
     const apiProvider = apiId(provider)
-    if (!apiProvider && !providerId(provider)) reject('当前会话模型暂不支持提炼咒语。')
+    if (!apiProvider && !providerId(provider)) reject('当前会话模型暂不支持拟令。')
     if (apiProvider) {
       if (!canManage()) rejectModel('disabled')
       if (!model) reject('请先为当前会话选择可用模型。')
     } else {
-      if (!drivers[driverOf(provider)]?.text) reject('当前会话所选执行器不支持无工具提炼，不会改送其他供应商。')
-      if (!runner.generateText) reject('当前工作台未启用文本生成，无法炼制咒语。')
-      if (model && (!isModelId(model) || /claude[\s_.:/-]*code/i.test(model))) reject('当前会话模型不可用于提炼咒语。')
+      if (!drivers[driverOf(provider)]?.text) reject('当前会话所选执行器不支持无工具拟令，不会改送其他供应商。')
+      if (!runner.generateText) reject('当前工作台未启用文本生成，无法拟令。')
+      if (model && (!isModelId(model) || /claude[\s_.:/-]*code/i.test(model))) reject('当前会话模型不可用于拟令。')
     }
     const bounded = signalFor(signal, limits.timeoutMs)
-    const abortMessage = () => bounded.reason?.name === 'TimeoutError' ? '提炼超时，请重试。' : '提炼已取消。'
+    const abortMessage = () => bounded.reason?.name === 'TimeoutError' ? '拟令超时，请重试。' : '拟令已取消。'
     const info = inspect(provider, projectId)
     const projectEnabled = info?.overrides && Object.hasOwn(info.overrides, projectId) ? info.overrides[projectId] : info?.enabled !== false
     if (!info || !projectEnabled || (generation !== undefined && generation !== (info.generation || ''))) {
@@ -151,9 +151,9 @@ export function textGeneration({ db, directory, transaction, runner, inspect, pu
       if (bounded.aborted) reject(abortMessage())
       if (error instanceof WorkError) throw error
       const msg = error?.message || ''
-      if (/启动参数无法安全/.test(msg)) reject('当前模型启动参数无法安全用于无工具提炼，未改送其他供应商。')
-      if (/hooks\/MCP|agy 本机配置/.test(msg)) reject('Antigravity 本机存在 hooks 或 MCP 配置，无法安全用于无工具提炼；请切换 Codex 或 API 模型后再试。')
-      reject('提炼请求失败，请检查模型状态后重试。')
+      if (/启动参数无法安全/.test(msg)) reject('当前模型启动参数无法安全用于无工具拟令，未改送其他供应商。')
+      if (/hooks\/MCP|agy 本机配置/.test(msg)) reject('Antigravity 本机存在 hooks 或 MCP 配置，无法安全用于无工具拟令；请切换 Codex 或 API 模型后再试。')
+      reject('拟令请求失败，请检查模型状态后重试。')
     }
     if (bounded.aborted) reject(abortMessage())
     if (typeof output !== 'string' || !output.trim()) reject('当前会话模型未能返回有效结果，未改送其他供应商，请稍后重试。')

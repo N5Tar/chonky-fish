@@ -54,16 +54,16 @@ export async function forgeSpell({ db, generators, inspect, available, signal } 
   const row = sql.context.get(threadId)
   if (!row) reject('未找到当前会话，请刷新后重试。')
   const project = row.pId ? { id: row.pId, name: row.pName, path: row.pPath, device: row.pDevice, inode: row.pInode, scratch: row.pScratch } : null
-  if (!checkProject(available, project)) reject('当前项目目录不可用，无法炼制咒语。')
+  if (!checkProject(available, project)) reject('当前项目目录不可用，无法拟令。')
   if (row.threadReconfirm) reject('连接账号已更改，请重新选择模型。')
   if (row.accountReconfirm) reject('账号操作尚未完成，请稍后重试。')
-  if (typeof generators?.forge !== 'function') reject('当前工作台未启用文本生成，无法炼制咒语。')
+  if (typeof generators?.forge !== 'function') reject('当前工作台未启用文本生成，无法拟令。')
 
   const info = typeof inspect === 'function' ? inspect(row.provider, row.projectId) : undefined
   const query = row.hasFork ? sql.forked : sql.owned
   const context = buildForgeContext(query.iterate(row.id, limits.contextRows), limits.contextChars, { desc: true })
-  if (!context.messages.length) reject('当前会话还没有可提炼的对话内容。先完成一轮对话，再告诉我你想留下哪一招吧。')
-  if (context.totalChars < limits.minContextChars) reject('当前对话内容还太短，不足以提炼可复用的短咒。再多聊几句，或告诉我你想留下哪一招。')
+  if (!context.messages.length) reject('当前会话还没有可用于拟令的对话内容。先完成一轮对话，再告诉我你想留下哪一招吧。')
+  if (context.totalChars < limits.minContextChars) reject('当前对话内容还太短，不足以拟出可复用的敕令。再多聊几句，或告诉我你想留下哪一招。')
 
   const prompt = buildForgePrompt({
     messages: context.messages,
@@ -80,7 +80,7 @@ export async function forgeSpell({ db, generators, inspect, available, signal } 
     })
   } catch (error) {
     if (error instanceof WorkError) throw error
-    reject('提炼请求失败，请稍后重试。')
+    reject('拟令请求失败，请稍后重试。')
   }
   const parsed = parseForgeCandidate(raw, { limits, previous })
   if (parsed.error) reject(parsed.error)

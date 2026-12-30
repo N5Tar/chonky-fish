@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createInstallationMonitor, installation, launchCli } from '../cli.js'
+import { createInstallationMonitor, installation, launchAgyText, launchCli } from '../cli.js'
 
 const mac = { skip: process.platform !== 'darwin' }
 const providers = ['codex', 'agy']
@@ -184,6 +184,14 @@ test('both CLIs use local login locations across projects with no private copy, 
     assert.equal(call.env.GITHUB_TOKEN, undefined)
     assert(!call.shell)
     await custom.close()
+    const agyText = launchAgyText(root)
+    const textCall = calls.at(-1)
+    assert.equal(textCall.path, join(bin, 'agy'))
+    assert.deepEqual(textCall.args, ['acp', '--stdio'])
+    assert.equal(textCall.cwd, root)
+    assert.equal(textCall.env.GITHUB_TOKEN, undefined)
+    assert(!textCall.shell)
+    await agyText.close()
     assert.equal(readdirSync(root).length, 5)
   } finally {
     process.env = old.env

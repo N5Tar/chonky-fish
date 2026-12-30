@@ -297,9 +297,7 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
         id effort = body[@"effort"];
         if (effort && (![effort isKindOfClass:NSString.class] || [effort length] > CHONKYFISH_WORK_MAX_REQUEST_ID ||
             ([effort length] && [effort rangeOfString:@"\\A[a-z][a-z0-9_-]*\\z" options:NSRegularExpressionSearch].location != 0))) return NO;
-        id permission = body[@"agyPermission"];
-        if (permission && ![@[@"full", @"ask"] containsObject:permission]) return NO;
-        NSUInteger fields = 4 + (body[@"modelGeneration"] != nil) + (body[@"model"] != nil) + (effort != nil) + (permission != nil);
+        NSUInteger fields = 4 + (body[@"modelGeneration"] != nil) + (body[@"model"] != nil) + (effort != nil);
         if ([type isEqual:@"saveSessionDraft"]) return body.count == fields + 2 && ValidWorkUUID(body[@"threadId"]) &&
             ValidWorkUUID(body[@"projectId"]) && ValidConversationID(body[@"provider"]);
         if (body[@"provider"]) return body.count == fields + 1 && body[@"model"] &&

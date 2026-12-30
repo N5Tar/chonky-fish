@@ -1114,6 +1114,112 @@ async function benchmarkExclusiveVsShared() {
   console.log(`10. benchmark (N=${N} fake CLI): exclusive=${JSON.stringify(baseline)} shared=${JSON.stringify(shared)}`)
 }
 
+async function testHostWakeWriterIsolation() {
+  const random = mulberry32(32600)
+  const failures = [
+    ['already has an active writer', /占用/],
+    ['no rollout found for thread id', /历史记录/],
+    ['invalid request', /-32600/],
+  ]
+  for (let i = 0; i < 16; i++) {
+    let tools = false, stops = 0
+    const failure = failures[i % 4]
+    let reject = !!failure
+    const fleet = createFakeFleet({
+      onThread(phys, rec) {
+        if (rec.method !== 'thread/resume' || !reject) return false
+        reject = false
+        phys.replyError(rec.id, { code: -32600, message: 'SECRET ' + failure[0], data: 'SECRET' })
+        return true
+      },
+    })
+    const executor = createTurnExecutor(k => tools && k === workDetails, null, fleet.launch, undefined, undefined, { sharedCodex: true })
+    const group = backgroundGroup(() => {})
+    const pending = Array.from({ length: 3 + Math.floor(random() * 4) }, (_, j) => 'agent-' + j)
+    const observe = (agentId, status) => group.observe({ type: 'agent', helper: true, agentId, status }, agentId)
+    for (const id of pending) observe(id, 'running')
+    for (const item of group.items.values()) item.stop = () => stops++
+    const run = extra => executor.run(makeTurnOptions({ threadId: 'parent', ...extra }).options)
+    try {
+      const { sessionId } = await run({ background: group })
+      assert.ok(sessionId)
+      let sent = 1
+      while (pending.length) {
+        const [id] = pending.splice(Math.floor(random() * pending.length), 1)
+        observe(id, 'completed')
+        group.results.length = 0
+        if (!pending.length) {
+          group.wakePending = true
+          group.close()
+        }
+        tools = !tools // Force the virtual channel to reopen on the same writer.
+        const expectFailure = reject
+        const result = await run({ wake: true, sessionId, canResume: () => true, text: id, background: backgroundGroup(() => {}) })
+        if (expectFailure) {
+          assert.equal(result.status, 'failed')
+          assert.equal(result.keepHostBackground, true)
+          assert.match(result.error, failure[1])
+          assert.doesNotMatch(result.error, /SECRET/)
+          if (i % 2) {
+            const manual = await run({ sessionId, text: '继续', background: backgroundGroup(() => {}) })
+            assert.equal(manual.status, 'completed')
+            assert.equal(manual.sessionId, sessionId)
+            sent++
+          }
+        } else {
+          assert.equal(result.status, 'completed')
+          assert.equal(result.sessionId, sessionId)
+          sent++
+        }
+        assert.equal(stops, 0)
+        assert.equal(group.items.size, pending.length)
+        assert.equal(fleet.phys.length, 1)
+        assert.equal(fleet.phys[0].starts.length, sent)
+        assert.ok(fleet.phys[0].threadRequests.every(r => r.threadId === sessionId))
+      }
+    } finally { await executor.close() }
+  }
+  console.log('11. randomized host completions preserve writer, siblings and at-most-once submission')
+}
+
+async function testWriterHandoff() {
+  for (const busy of [true, false]) {
+    let sibling
+    const fleet = createFakeFleet({
+      onTurnStart(phys, rec) {
+        if (rec.params.input[0].text !== 'hold') return false
+        sibling = rec
+        phys.reply(rec.id, { turn: { id: rec.turnId } })
+        return true
+      },
+      onThread(phys, rec) {
+        if (rec.method !== 'thread/resume') return false
+        assert.equal(fleet.phys[0].closed, !busy)
+        if (!busy) return false
+        phys.replyError(rec.id, { code: -32600, message: 'thread already has an active writer' })
+        return true
+      },
+    })
+    const executor = createTurnExecutor(() => false, null, fleet.launch, undefined, undefined, { sharedCodex: true })
+    const run = extra => executor.run(makeTurnOptions(extra).options)
+    try {
+      const { sessionId } = await run({ threadId: 'a' })
+      await executor.release('a')
+      const running = busy && run({ threadId: 'b', text: 'hold' })
+      if (busy) await waitFor(() => sibling)
+      const result = await run({ threadId: 'a', sessionId, runtime: { args: ['--strict-config'] } })
+      assert.equal(fleet.phys.length, 2)
+      assert.equal(fleet.phys[1].starts.length, busy ? 0 : 1)
+      if (busy) {
+        assert.match(result.error, /占用/)
+        completeTurn(fleet.phys[0], sibling)
+        assert.equal((await running).status, 'completed')
+      } else assert.equal(result.sessionId, sessionId)
+    } finally { await executor.close() }
+  }
+  console.log('12. incompatible runtime hands off idle writer only')
+}
+
 try {
   process.env.CHONKYFISH_WORK_ISSUE = buildWorkIssue(root)
   process.env.CHONKYFISH_WORK_MEMORY = buildWorkMemory(root)
@@ -1132,6 +1238,8 @@ try {
   await testGenerativeInterleavedSequences()
   await testConfigReadExcludeForcesExclusive()
   await benchmarkExclusiveVsShared()
+  await testHostWakeWriterIsolation()
+  await testWriterHandoff()
   console.log('ALL codex shared tests passed')
 } finally {
   mock.timers.reset()

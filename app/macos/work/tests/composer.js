@@ -9,7 +9,7 @@
     editor.dispatchEvent(new Event('input', { bubbles: true }))
   }
   const a = { id: 'a', projectId: 'p', title: '附件', provider: 'codex', draft: '', messages: [], status: 'idle' }
-  const b = { ...a, id: 'b', title: '另一条', draft: '原草稿', provider: 'agy', agyPermission: 'full' }
+  const b = { ...a, id: 'b', title: '另一条', draft: '原草稿', provider: 'agy' }
   const state = { revision: 1, providerSettings: true, projects: [{ id: 'p', name: '项目', path: '/tmp/repo' }], threads: [a, b],
     providers: { codex: { available: true }, agy: { available: true } }, followUpMode: 'steer' }
   function reply(type) {
@@ -18,7 +18,7 @@
     if (type === 'saveDraft') {
       const target = state.threads.find(item => item.id === request.threadId) || a
       target.draft = request.draft
-      if (request.agyPermission) target.agyPermission = request.agyPermission
+      check(!Object.hasOwn(request, 'agyPermission'), 'obsolete permission field')
     }
     state.revision++
     window.receiveWork({ requestId: request.requestId, ok: true, state: structuredClone(state) })
@@ -115,21 +115,11 @@
   select(1)
   emit('final', '迟到')
   check(editor.value === '' && strip.hidden && !editor.readOnly, 'recording leaked or legacy draft restored into another conversation')
-  const perm = get('agyPermission'), permMenu = get('permissionMenu'), model = get('modelPicker')
-  check(!perm.hidden && perm.tagName === 'BUTTON' && perm.dataset.value === 'full', 'agy permission button missing')
-  const permStyle = getComputedStyle(perm), modelStyle = getComputedStyle(model)
-  check(permStyle.borderTopWidth === '0px' && permStyle.backgroundColor === modelStyle.backgroundColor &&
-    permStyle.fontSize === modelStyle.fontSize && permStyle.fontWeight === modelStyle.fontWeight &&
-    permStyle.height === modelStyle.height, 'permission style mismatch with modelPicker')
-  check(get('attach').getBoundingClientRect().right <= perm.getBoundingClientRect().left &&
-    perm.getBoundingClientRect().right < model.getBoundingClientRect().left &&
+  const model = get('modelPicker')
+  check(!get('agyPermission') && !get('permissionMenu'), 'obsolete AGY permission selector')
+  check(get('attach').getBoundingClientRect().right < model.getBoundingClientRect().left &&
     model.getBoundingClientRect().right <= mic.getBoundingClientRect().left, 'agy toolbar alignment')
-  perm.click()
-  check(!permMenu.hidden && perm.getAttribute('aria-expanded') === 'true' &&
-    permMenu.getBoundingClientRect().bottom <= perm.getBoundingClientRect().top, 'permission menu did not open above trigger')
-  permMenu.querySelector('[data-value="ask"]').click()
-  check(permMenu.hidden && perm.dataset.value === 'ask' && get('agyPermissionLabel').textContent === '按需确认', 'permission selection failed')
-  check(await window.flushWorkDrafts() === true && !calls.length, 'permission change does not autosave composer draft')
+  check(await window.flushWorkDrafts() === true && !calls.length, 'switch must not autosave composer draft')
   select(0)
   check(strip.hidden && editor.value === '', 'switching back must not auto-restore unsent draft')
   input('前中间后 @doc')

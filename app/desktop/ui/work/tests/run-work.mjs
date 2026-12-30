@@ -284,7 +284,7 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.ok(html.includes(`maxlength="${DESKTOP.work.maxDraftChars}"`))
     assert.match(html, /使用本机 CLI 登录状态/)
     assert.doesNotMatch(html, /暂时不能发送或执行|执行器尚未通过|隔离登录|写入需确认|npm run|navigator\.clipboard\??\.read/)
-    for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agyPermission', 'permissionMenu', 'agentAvatar']) assert.ok(html.includes('id="' + id + '"'), id)
+    for (const id of ['send', 'cancel', 'notice', 'approvals', 'review', 'refreshModels', 'agentAvatar']) assert.ok(html.includes('id="' + id + '"'), id)
     assert.doesNotMatch(html, /--cf-main-avatar/)
     assert.doesNotMatch(html, /\.msg-avatar-art/)
     assert.match(html, /id="companion"[\s\S]*?<img src="data:image\/(?:webp|png);base64,[A-Za-z0-9+/=]+"/)
@@ -333,11 +333,11 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.match(html, /默认开启，开启或缩短保留天数后，已有且到期的收尾会话也会被永久删除/)
     assert.match(html, /保留项目文件及 Git 工作树/)
     assert.doesNotMatch(html, /__SETTLED_RETENTION__/)
-    const toolsOrder = ['id="attach"', 'id="agyPermission"', 'id="voiceLevel"', 'id="modelPicker"', 'id="dictate"', 'id="send"']
+    const toolsOrder = ['id="attach"', 'id="voiceLevel"', 'id="modelPicker"', 'id="dictate"', 'id="send"']
       .map(marker => html.indexOf(marker))
     assert.ok(toolsOrder.every((pos, idx) => pos >= 0 && (idx === 0 || pos > toolsOrder[idx - 1])), 'composer toolbar order')
-    assert.match(html, /<button[^>]*id="agyPermission"[^>]*aria-controls="permissionMenu"/)
-    assert.match(html, /#agyPermission,\s*#modelPicker\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent;/)
+    assert.doesNotMatch(html, /agyPermission|permissionMenu|setAgyPermission/)
+    assert.match(html, /#modelPicker\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent;/)
     assert.match(html, /#modelPicker\s*\{\s*margin-left:\s*auto;\s*\}/)
     for (const layout of ['inline', 'split', 'full']) assert.ok(html.includes('data-layout="' + layout + '"'))
     assert.doesNotMatch(html, /id="save"|composer\.retrySave|composer\.draftSaved|重试保存|草稿已保存/)
@@ -477,18 +477,14 @@ test('可恢复空白输入页，缓存指向已删除或其他项目的会话�
   assert.equal(fixture(state, { projectId: 'missing', threadId: 'b' }).model.view().thread.id, 'a')
 })
 
-test('AGY 权限选择在发送前仅保存权限元数据，不把输入保存为草稿', () => {
-  const item = { ...thread('a', 'agy'), status: 'idle', agyPermission: 'full' }
+test('AGY 发送不再为旧权限字段额外保存草稿', () => {
+  const item = { ...thread('a', 'agy'), status: 'idle', agyPermission: 'ask' }
   const ctx = fixture({ projects: [project], threads: [item], providers })
-  ctx.model.action('setAgyPermission', 'ask')
   ctx.model.editDraft('hello')
-  assert.equal(ctx.model.view().thread.agyPermission, 'ask')
   ctx.model.action('startTurn')
-  const save = take(ctx.sent, 'saveDraft', { draft: '', agyPermission: 'ask' })
+  const command = take(ctx.sent, 'startTurn', { draft: 'hello', expectedDraft: '' })
+  assert.ok(!Object.hasOwn(command, 'agyPermission'))
   assert.equal(ctx.sent.length, 0)
-  item.agyPermission = 'ask'
-  ctx.reply(save)
-  take(ctx.sent, 'startTurn', { draft: 'hello', expectedDraft: '' })
 })
 
 test('添加项目即进入空白输入，可切换执行器，切换或反复新建不写入草稿也不回填旧内容', () => {
@@ -2334,15 +2330,6 @@ test('未建档、改模型或权限、已有在途请求、超请求大小时�
     ctx.reply(rename)
     expectSaveThen(ctx, { save: { draft: '' }, next: { draft: '并行发送', expectedDraft: '' } })
   }
-  // 4. 变更 AGY 权限 -> 仅保存权限元数据，不写正文
-  {
-    const item = { ...thread('a', 'agy'), status: 'idle', agyPermission: 'full' }
-    const ctx = fixture({ projects: [project], threads: [item], providers })
-    ctx.model.action('setAgyPermission', 'ask')
-    ctx.model.editDraft('需确认')
-    ctx.model.action('startTurn')
-    expectSaveThen(ctx, { save: { draft: '', agyPermission: 'ask' }, apply: () => { item.agyPermission = 'ask' }, next: { draft: '需确认', expectedDraft: '' } })
-  }
   // 5. 运行中变更模型 -> 仅保存模型元数据，不写正文
   {
     const row = { ...thread('a'), status: 'running', turnId: 't-1', model: 'm1', draft: '' }
@@ -2556,20 +2543,15 @@ test('编辑排队消息暂存并恢复内存输入（含空串），切换会�
   }
 })
 
-test('切换模型或权限后 retryTurn 先同步元数据再重试；失败不误拼 undefined；发送期间重编相同文本不被回执误清空', () => {
-  // 1. 切换模型与 AGY 权限后 retryTurn 排队元数据 saveDraft（不写 Composer 新文本）。
+test('切换模型后 retryTurn 先同步元数据再重试；失败不误拼 undefined；发送期间重编相同文本不被回执误清空', () => {
+  // 1. AGY 重试不写 Composer 新文本，切换模型后仅保存元数据。
   {
-    const row = { ...thread('a'), provider: 'agy', model: '', agyPermission: 'full', status: 'failed',
+    const row = { ...thread('a'), provider: 'agy', model: '', status: 'failed',
       turnId: 't-1', canRetry: true, draft: '遗留草稿' }
     const ctx = fixture({ projects: [project], threads: [row], providers })
     ctx.model.editDraft('不要写入 retry 元数据')
-    ctx.model.action('setAgyPermission', 'ask')
     ctx.model.action('retryTurn', { threadId: 'a', turnId: 't-1' })
-    const { next: retry } = expectSaveThen(ctx, {
-      save: { agyPermission: 'ask', draft: '遗留草稿' },
-      apply: () => { row.agyPermission = 'ask' },
-      nextType: 'retryTurn',
-    })
+    const retry = take(ctx.sent, 'retryTurn')
     assert.equal(ctx.sent.length, 0)
     // retryTurn 失败时保留输入，不误拼 undefined
     ctx.reply(retry, { ok: false, error: '重试失败' })
@@ -3702,8 +3684,11 @@ test('斜杠菜单包含 /spell 与动态自定义咒语，过滤保留名与非
     })
   }
   const controls = { modelPicker: makeNode('button'), attach: makeNode('button'), dictate: makeNode('button') }
-  globalThis.document = { createElement: makeNode, getElementById: id => controls[id] }
+  globalThis.document = Object.assign(new EventTarget(), {
+    documentElement: {}, createElement: makeNode, getElementById: id => controls[id],
+  })
   t.after(() => {
+    syncLocale({ resolvedLocale: 'zh-CN' })
     delete globalThis.__WORK_COMPOSER__
     if (prevDoc === undefined) delete globalThis.document
     else globalThis.document = prevDoc
@@ -3750,13 +3735,19 @@ test('斜杠菜单包含 /spell 与动态自定义咒语，过滤保留名与非
   const labels = () => menuEl.hidden ? [] : menuEl.children.map(row => row.children.map(c => c.textContent))
 
   set('/')
-  assert.ok(labels().some(([name, hint]) => name === '/spell' && hint === '将此刻的智慧，封印于魔法书中！'))
+  assert.ok(labels().some(([name, hint]) => name === '/spell' && hint === '方才这一招，落笔成令！'))
   assert.deepEqual(labels().filter(([name]) => name === '/nostale'), [['/nostale', '过期响应一律拒签']])
   assert.equal(labels().some(([name]) => name === '/help' || name === '/attach' || name === '/BadName' || name === '/has/slash'), false)
   assert.equal(labels().filter(([name]) => name === '/poteto').length, 1)
 
   set('/sp')
-  assert.deepEqual(labels(), [['/spell', '将此刻的智慧，封印于魔法书中！']])
+  assert.deepEqual(labels(), [['/spell', '方才这一招，落笔成令！']])
+  syncLocale({ resolvedLocale: 'en' })
+  menu.update()
+  assert.deepEqual(labels(), [['/spell', 'Turn that move into a slash spell!']])
+  syncLocale({ resolvedLocale: 'zh-CN' })
+  menu.update()
+  assert.deepEqual(labels(), [['/spell', '方才这一招，落笔成令！']])
   assert.equal(enter(), true)
   assert.equal(editor.value, '/spell ')
   assert.equal(menuEl.hidden, true)
@@ -3991,12 +3982,18 @@ test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长
   assert.match(nodes.composerNotice.textContent, /256/)
   assert.equal(draftValue, emoji257)
 
-  // 7) openSpell 失败/返回 false/抛错时保留输入
+  // 7) openSpell 失败/返回 false/{ ok: false, error }/抛错时保留输入
   openImpl = () => false
   syncView('/spell 保留')
   composer.submit(false)
   assert.match(nodes.composerNotice.textContent, /暂不可用/)
   assert.equal(draftValue, '/spell 保留')
+
+  openImpl = () => ({ ok: false, error: '当前会话还没有对话记录' })
+  syncView('/spell 空历史')
+  composer.submit(false)
+  assert.match(nodes.composerNotice.textContent, /还没有对话记录/)
+  assert.equal(draftValue, '/spell 空历史')
 
   openImpl = () => { throw new Error('铸咒台忙') }
   syncView('/spell 保留2')
@@ -4296,4 +4293,427 @@ test('生成式属性回归：/spell 判定与 parseSpellCommand 严格等价，
       assert.equal(menuEl.hidden, true)
     }
   }
+})
+
+test('对话内 /spell 状态机：前置校验、草稿冲突保护、重炼 previous 与乱序/切会话/保存隔离', async () => {
+  const mod = await import('../algorithms/spell-forge-inline.ts')
+  const { validateSpellDraft, countSpellChars, normalizeCategory, normalizeCmdInput } = await import('../spellbook-rules.js')
+  const limits = DESKTOP.work.composer.spells
+  const helpers = {
+    countChars: countSpellChars,
+    normalizeCmd: normalizeCmdInput,
+    normalizeCategory,
+    validateDraft: validateSpellDraft,
+  }
+
+  // 1) 空历史 / 草稿 / 未就绪 / 断线不可启动
+  assert.deepEqual(mod.canStartInlineSpell({ ready: false, thread: { id: 't1', messages: [{ id: 'm1' }] } }, true), { ok: false, reason: 'unavailable' })
+  assert.deepEqual(mod.canStartInlineSpell({ ready: true, disconnected: true, thread: { id: 't1', messages: [{ id: 'm1' }] } }, true), { ok: false, reason: 'unavailable' })
+  assert.deepEqual(mod.canStartInlineSpell({ ready: true, thread: { id: 't1', messages: [{ id: 'm1' }] } }, false), { ok: false, reason: 'unavailable' })
+  assert.deepEqual(mod.canStartInlineSpell({ ready: true, thread: { id: 't1', isDraft: true, messages: [{ id: 'm1' }] } }, true), { ok: false, reason: 'noHistory' })
+  assert.deepEqual(mod.canStartInlineSpell({ ready: true, thread: { id: 't1', messages: [] } }, true), { ok: false, reason: 'noHistory' })
+  assert.deepEqual(mod.canStartInlineSpell({ ready: true, thread: { id: 't1', title: '调试', messages: [], historyTruncated: true } }, true), { ok: true, threadId: 't1', title: '调试' })
+
+  // 2) 创建 -> 成功 -> 修改草稿 -> 冲突保护
+  const entry = mod.createInlineSpellEntry('sf-1', 't1', '  保留缩进\n第二行  ', '调试', 1)
+  assert.deepEqual(mod.buildInitialForgeRequest(entry), { action: 'forge', threadId: 't1', focus: '保留缩进\n第二行' })
+  assert.deepEqual(mod.checkStartConflict(entry), { blocked: true, reason: 'busy' })
+  assert.equal(mod.applyForgeSuccess(entry, 99, 't1', { cmd: 'bad', hint: 'bad', body: 'bad', category: 'spark' }, helpers, '空候选'), false)
+  assert.equal(mod.applyForgeSuccess(entry, 1, 't2', { cmd: 'bad', hint: 'bad', body: 'bad', category: 'spark' }, helpers, '空候选'), false)
+  assert.equal(mod.applyForgeSuccess(entry, 1, 't1', { cmd: '/nostale', hint: ' 拒收旧回包 ', body: ' 丢弃过期回调。 ', category: 'guard' }, helpers, '空候选'), true)
+  assert.equal(entry.phase, 'ready')
+  assert.deepEqual(entry.draft, { cmd: 'nostale', hint: '拒收旧回包', body: '丢弃过期回调。', category: 'guard' })
+  assert.deepEqual(mod.checkStartConflict(entry), { blocked: true, reason: 'activeDraft' })
+
+  // 3) 编辑后重炼携带 previous，重炼失败保留已编辑草稿
+  mod.updateInlineFocus(entry, '加上取消校验')
+  mod.updateInlineDraft(entry, { body: '丢弃过期或已取消的回调。' })
+  const reforge = mod.beginReforge(entry, 2, limits, countSpellChars)
+  assert.equal(reforge.ok, true)
+  assert.deepEqual(reforge.payload, { action: 'forge', threadId: 't1', focus: '加上取消校验', previous: '丢弃过期或已取消的回调。' })
+  // 迟到的 seq=1 不得覆盖
+  assert.equal(mod.applyForgeSuccess(entry, 1, 't1', { cmd: 'stale', hint: 'h', body: 'b', category: 'spark' }, helpers, '空候选'), false)
+  assert.equal(mod.applyForgeError(entry, 2, 't1', '模型繁忙'), true)
+  assert.equal(entry.phase, 'ready')
+  assert.equal(entry.error, '模型繁忙')
+  assert.equal(entry.draft.body, '丢弃过期或已取消的回调。')
+
+  // 4) 超长 previous 被省略，避免触发后端拒绝
+  mod.updateInlineDraft(entry, { body: '😀'.repeat(limits.maxChars + 5) })
+  const reforgeLong = mod.beginReforge(entry, 3, limits, countSpellChars)
+  assert.equal(reforgeLong.ok, true)
+  assert.equal('previous' in reforgeLong.payload, false)
+  mod.applyForgeError(entry, 3, 't1', '忽略')
+  mod.updateInlineDraft(entry, { body: '精简后的正文。' })
+
+  // 5) 保存校验、上限、防重复提交、成功/失败回包
+  assert.equal(mod.beginInlineSave(entry, limits, [{ id: 'x', cmd: 'nostale', hint: '已存在' }], helpers, '已达上限').ok, false)
+  assert.equal(entry.errorField, 'cmd')
+  const many = Array.from({ length: limits.maxEntries }, (_, i) => ({ id: 'id-' + i, cmd: 'cmd' + i, hint: 'h' }))
+  assert.equal(mod.beginInlineSave(entry, limits, many, helpers, '已达上限').reason, 'limit')
+  mod.updateInlineDraft(entry, { cmd: 'guardok' })
+  const savePlan = mod.beginInlineSave(entry, limits, [{ id: 'x', cmd: 'nostale', hint: '已存在' }], helpers, '已达上限')
+  assert.equal(savePlan.ok, true)
+  assert.deepEqual(savePlan.payload, { action: 'save', spell: { cmd: 'guardok', hint: '拒收旧回包', body: '精简后的正文。', category: 'guard' } })
+  assert.equal(mod.beginInlineSave(entry, limits, [], helpers, '已达上限').reason, 'busy')
+  assert.equal(mod.applyCancel(entry, 4), false)
+  assert.equal(mod.applySaveError(entry, 3, 't1', '写入失败'), true)
+  assert.equal(entry.saving, false)
+  assert.equal(entry.draft.cmd, 'guardok')
+  const retryPlan = mod.beginInlineSave(entry, limits, [], helpers, '已达上限')
+  assert.equal(retryPlan.ok, true)
+  assert.equal(mod.applySaveSuccess(entry, 99, 't1', 'wrong'), false)
+  assert.equal(mod.applySaveSuccess(entry, 3, 't1', 'guardok'), true)
+  assert.equal(entry.phase, 'saved')
+  assert.deepEqual(mod.checkStartConflict(entry), { blocked: false })
+
+  // 6) 过期 list 回包判断与已删线程清理
+  const cached = [{ id: 's1', cmd: 'before', hint: '原命令' }]
+  assert.deepEqual(mod.toExistingSpellRecords(cached, []), [], '设置中已移除的命令不能阻止草稿保存')
+  assert.deepEqual(mod.toExistingSpellRecords(cached, [{ cmd: 'renamed', hint: '已改名' }]).map(s => s.cmd), ['renamed'])
+  assert.deepEqual(mod.toExistingSpellRecords(cached, undefined), cached)
+  assert.equal(mod.shouldIgnoreListResult(1, 2, 0, 0), true)
+  assert.equal(mod.shouldIgnoreListResult(2, 2, 0, 1), true)
+  assert.equal(mod.shouldIgnoreListResult(2, 2, 1, 1), false)
+  const map = new Map([['t1', entry], ['t2', mod.createInlineSpellEntry('sf-2', 't2', '', '', 5)]])
+  mod.pruneRemovedThreads(map, [{ id: 't2' }])
+  assert.equal(map.has('t1'), false)
+  assert.equal(map.has('t2'), true)
+})
+
+test('对话内 /spell 控制器与 composer 真实联调：同步展现、重炼保存、错误/取消/切会话/乱序隔离且不弹设置', async t => {
+  const prevDoc = globalThis.document, prevWin = globalThis.window
+  const prevRaf = globalThis.requestAnimationFrame
+  function makeNode(tag, id = '') {
+    const classes = new Set()
+    const attrs = new Map()
+    const node = Object.assign(new EventTarget(), {
+      tagName: String(tag).toUpperCase(), id, textContent: '', value: '', placeholder: '',
+      hidden: false, disabled: false, readOnly: false, maxLength: 32768,
+      selectionStart: 0, selectionEnd: 0, children: [], dataset: {},
+      scrollTop: 0, scrollHeight: 420,
+      classList: {
+        add: (...xs) => xs.forEach(x => x && classes.add(x)),
+        remove: (...xs) => xs.forEach(x => classes.delete(x)),
+        toggle: (x, f) => f === undefined ? (classes.has(x) ? (classes.delete(x), false) : (classes.add(x), true)) : (f ? classes.add(x) : classes.delete(x), !!f),
+        contains: x => classes.has(x),
+      },
+      setAttribute(k, v) { attrs.set(k, String(v)) },
+      getAttribute(k) { return attrs.get(k) ?? null },
+      removeAttribute(k) { attrs.delete(k) },
+      append(...xs) {
+        for (const x of xs) {
+          if (!x) continue
+          this.children.push(x)
+          if (x.id) byId.set(x.id, x)
+          registerTree(x)
+        }
+      },
+      before() {},
+      replaceChildren(...xs) {
+        this.children = []
+        this.append(...xs)
+      },
+      querySelector(sel) {
+        if (sel === 'img') return null
+        if (sel === 'strong') return makeNode('strong')
+        if (sel === 'svg') return makeNode('svg')
+        if (sel === 'path') return makeNode('path')
+        return null
+      },
+      cloneNode() {
+        const copy = makeNode(this.tagName, this.id)
+        copy.className = this.className
+        copy.textContent = this.textContent
+        copy.children = this.children.map(c => c.cloneNode?.() ?? c)
+        return copy
+      },
+      focus() { doc.activeElement = node },
+      setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b },
+      scrollIntoView() { scrolled.push(node.id || node.className) },
+      setRangeText(text, start, end) {
+        this.value = this.value.slice(0, start) + text + this.value.slice(end)
+        this.selectionStart = this.selectionEnd = start + text.length
+      },
+    })
+    Object.defineProperty(node, 'className', {
+      enumerable: true,
+      get() { return [...classes].join(' ') },
+      set(val) {
+        classes.clear()
+        for (const c of String(val || '').split(/\s+/)) if (c) classes.add(c)
+      },
+    })
+    return node
+  }
+  const byId = new Map()
+  const scrolled = []
+  const registerTree = node => {
+    if (!node || typeof node !== 'object') return
+    if (node.id) byId.set(node.id, node)
+    if (Array.isArray(node.children)) for (const c of node.children) registerTree(c)
+  }
+  const fixedIds = [
+    'draft', 'attachedFiles', 'send', 'attach', 'dictate', 'composerNotice',
+    'replyBanner', 'cancelReply', 'replySource', 'draftBox', 'composerMenu',
+    'citationComment', 'followUps', 'modelPicker', 'feed', 'messages', 'spellForgeFeed', 'workSettings',
+  ]
+  for (const id of fixedIds) {
+    const n = makeNode(id === 'draft' ? 'textarea' : id === 'workSettings' ? 'dialog' : 'div', id)
+    n.hidden = ['citationComment', 'composerMenu', 'spellForgeFeed'].includes(id)
+    if (id === 'workSettings') n.open = false
+    byId.set(id, n)
+  }
+  byId.get('draft').maxLength = DESKTOP.work.maxDraftChars
+  byId.get('messages').dataset.avatarLayout = 'outside'
+  byId.get('send').querySelector = () => ({ setAttribute() {}, cloneNode: () => ({ querySelector: () => ({ setAttribute() {} }) }) })
+  const doc = Object.assign(new EventTarget(), {
+    activeElement: null,
+    documentElement: { style: {} },
+    createElement: tag => makeNode(tag),
+    createElementNS: (_ns, tag) => makeNode(tag),
+    getElementById: id => byId.get(id) || null,
+    querySelector: () => null,
+  })
+  const win = new EventTarget()
+  globalThis.document = doc
+  globalThis.window = win
+  globalThis.requestAnimationFrame = fn => { fn(0); return 1 }
+  t.after(() => {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+  })
+
+  const bundle = (await build({
+    stdin: {
+      contents: [
+        "export { createComposer } from './composer.js'",
+        "export { createComposerMenu } from './composer-menu.js'",
+        "export { createFollowUpControls } from './follow-ups.js'",
+        "export { createInlineSpellForge } from './spell-forge-inline.ts'",
+      ].join('\n'),
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+      sourcefile: 'inline-spell-e2e-test.js',
+    },
+    platform: 'node', format: 'cjs', bundle: true, write: false,
+    plugins: [{
+      name: 'stubs',
+      setup(b) {
+        b.onResolve({ filter: /issue-content\.jsx$/ }, () => ({ path: 'ic', namespace: 's' }))
+        b.onLoad({ filter: /.*/, namespace: 's' }, () => ({ contents: 'export const issueSources = () => ({}); export const mountIssueReference = () => () => {};', loader: 'js' }))
+        b.onResolve({ filter: /citation-editor\.js$/ }, () => ({ path: 'ce', namespace: 'c' }))
+        b.onLoad({ filter: /.*/, namespace: 'c' }, () => ({
+          contents: 'export function citationEditor(editor) { return { invalid: false, focus() { editor.focus() }, selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }), flush: () => true, sync() {}, insert: () => false } }',
+          loader: 'js',
+        }))
+      },
+    }],
+    define: { __WORK_COMPOSER__: JSON.stringify(DESKTOP.work.composer) },
+  })).outputFiles[0].text
+  const mod = { exports: {} }
+  vm.runInNewContext(bundle, {
+    module: mod, exports: mod.exports, require: createRequire(import.meta.url),
+    document: doc, window: win, process: { env: { NODE_ENV: 'test' } },
+    globalThis: { ...globalThis, __WORK_COMPOSER__: DESKTOP.work.composer },
+    Event, EventTarget, TextEncoder, TextDecoder, URL, setTimeout, clearTimeout, queueMicrotask, crypto,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+  })
+  const { createComposer, createComposerMenu, createFollowUpControls, createInlineSpellForge } = mod.exports
+
+  const threads = [
+    { id: 't1', title: '排查竞态', provider: 'codex', status: 'completed', messages: [{ id: 'm1', role: 'user', text: '旧问题' }, { id: 'm2', role: 'assistant', text: '已加序号校验。' }], followUps: [] },
+    { id: 't2', title: '另一会话', provider: 'codex', status: 'completed', messages: [{ id: 'm3', role: 'assistant', text: '第二段。' }], followUps: [] },
+    { id: 't3', title: '空会话', provider: 'codex', status: 'idle', messages: [], followUps: [] },
+  ]
+  let currentId = 't1', draft = '', spells = [{ cmd: 'rootcause', hint: '先抓根因' }]
+  let ready = true, disconnected = false
+  const actions = [], pendingSpells = []
+  const workspace = {
+    editDraft(next) { draft = next },
+    action(type, value) { actions.push({ type, value, draft, threadId: currentId }) },
+    spells(input) {
+      let resolve, reject
+      const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+      pendingSpells.push({ input, resolve, reject })
+      return promise
+    },
+    view: () => ({
+      ready, busy: false, running: false, editing: null, disconnected, sending: false,
+      project: { id: 'p1' },
+      thread: threads.find(th => th.id === currentId),
+      state: { followUpMode: 'steer', threads, spells },
+      draft, editorDraft: draft,
+      canSend: ready && !disconnected && Boolean(draft.trim()),
+    }),
+  }
+  const flush = async (n = 4) => { for (let i = 0; i < n; i++) await Promise.resolve() }
+  const takeSpell = action => {
+    const idx = pendingSpells.findIndex(r => r.input.action === action)
+    assert.ok(idx >= 0, `expected spells.${action}, pending=${JSON.stringify(pendingSpells.map(p => p.input.action))}`)
+    return pendingSpells.splice(idx, 1)[0]
+  }
+  const setVal = (node, value) => { node.value = value; node.dispatchEvent(new Event('input')) }
+  const findByClass = (node, cls) => {
+    if (!node || typeof node !== 'object') return null
+    if (node.classList?.contains(cls)) return node
+    for (const child of node.children || []) {
+      const hit = findByClass(child, cls)
+      if (hit) return hit
+    }
+    return null
+  }
+  const editor = byId.get('draft'), menuEl = byId.get('composerMenu'), feedEl = byId.get('feed'), host = byId.get('spellForgeFeed')
+  const menu = createComposerMenu({
+    editor, menu: menuEl, attachments: null, voice: null, workspace,
+    add() {}, citeIssue() {}, notice() {}, newSession() {},
+    draftEditor: () => ({
+      selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }),
+      replace(text, start, end) { editor.setRangeText(text, start, end); editor.dispatchEvent(new Event('input')); return true },
+    }),
+  })
+  const followUps = createFollowUpControls(workspace, () => false, () => {}, () => ({ start: 0, end: 0 }))
+  const inlineForge = createInlineSpellForge(workspace, { focusComposer: () => editor.focus() })
+  const composer = createComposer(workspace, {
+    refresh() {}, fit() {}, submit: followUps.submit, newSession() {}, reveal() {},
+    openSpell: focus => inlineForge.start(focus),
+  })
+  const syncAll = next => {
+    if (next !== undefined) {
+      draft = next
+      editor.value = next
+      editor.selectionStart = editor.selectionEnd = next.length
+    }
+    const v = workspace.view()
+    followUps.render(v)
+    composer.render(v)
+    inlineForge.sync(v)
+  }
+
+  // 1) 空历史会话：提示清楚且不吞输入、不弹设置、不发 turn
+  currentId = 't3'
+  syncAll('/spell 别吞我的要求')
+  composer.submit(false)
+  assert.equal(draft, '/spell 别吞我的要求')
+  assert.match(byId.get('composerNotice').textContent, /还没有对话记录/)
+  assert.equal(host.hidden, true)
+  assert.equal(byId.get('workSettings').open, false)
+  assert.equal(actions.length, 0)
+  assert.equal(pendingSpells.length, 0)
+
+  // 2) 正常会话提交 /spell：同步显示用户请求和助手提炼中，自动滚动，不弹设置
+  currentId = 't1'
+  syncAll('/spell 只留防竞态检查')
+  composer.submit(false)
+  assert.equal(draft, '')
+  assert.equal(byId.get('workSettings').open, false)
+  assert.equal(actions.length, 0)
+  assert.equal(host.hidden, false)
+  assert.equal(host.dataset.avatarLayout, 'outside')
+  assert.equal(findByClass(host, 'sf-user-focus').textContent, ' 只留防竞态检查')
+  assert.equal(findByClass(host, 'sf-card').dataset.phase, 'forging')
+  assert.ok(scrolled.includes('spellForgeFeed') && feedEl.scrollTop === feedEl.scrollHeight)
+  const list1 = takeSpell('list')
+  const forge1 = takeSpell('forge')
+  assert.deepEqual({ ...forge1.input }, { action: 'forge', threadId: 't1', focus: '只留防竞态检查' })
+
+  // 3) 提炼中再次提交 /spell：拒绝覆盖并保留新输入
+  syncAll('/spell 第二次')
+  composer.submit(false)
+  assert.equal(draft, '/spell 第二次')
+  assert.match(byId.get('composerNotice').textContent, /正在提炼|取消/)
+  assert.equal(pendingSpells.length, 0)
+
+  // 4) 初始提炼失败 -> 就地错误且保留关注点 -> 修改关注点重试
+  forge1.reject(new Error('模型暂时超时'))
+  await flush()
+  assert.equal(findByClass(host, 'sf-card').dataset.phase, 'error')
+  assert.match(findByClass(host, 'sf-error').textContent, /模型暂时超时/)
+  assert.equal(byId.get('sfFocusInput').value, '只留防竞态检查')
+  setVal(byId.get('sfFocusInput'), '改为保留序号与取消')
+  findByClass(host, 'sf-reforge-btn').dispatchEvent(new Event('click'))
+  const forge2 = takeSpell('forge')
+  assert.deepEqual({ ...forge2.input }, { action: 'forge', threadId: 't1', focus: '改为保留序号与取消' })
+  forge2.resolve({ candidate: { cmd: 'nostale', hint: '过期回包拒签', body: '用请求序号拦截过期回包。', category: 'guard' } })
+  await flush()
+  assert.equal(findByClass(host, 'sf-card').dataset.phase, 'ready')
+  assert.equal(byId.get('sfCmdInput').value, 'nostale')
+  assert.equal(byId.get('sfHintInput').value, '过期回包拒签')
+
+  // 5) 在聊天中修改草稿并重炼，失败不丢草稿
+  setVal(byId.get('sfBodyInput'), '用序号和取消标记拦截过期回包。')
+  findByClass(host, 'sf-reforge-btn').dispatchEvent(new Event('click'))
+  const reforge1 = takeSpell('forge')
+  assert.equal(reforge1.input.previous, '用序号和取消标记拦截过期回包。')
+  reforge1.reject(new Error('重炼失败'))
+  await flush()
+  assert.equal(findByClass(host, 'sf-card').dataset.phase, 'ready')
+  assert.match(findByClass(host, 'sf-error').textContent, /重炼失败/)
+  assert.equal(byId.get('sfBodyInput').value, '用序号和取消标记拦截过期回包。')
+
+  // 6) 保存校验、防重复保存、成功反馈与 / 菜单立即可用
+  setVal(byId.get('sfCmdInput'), 'rootcause')
+  findByClass(host, 'sf-save-btn').dispatchEvent(new Event('click'))
+  assert.match(findByClass(host, 'sf-error').textContent, /rootcause/)
+  assert.equal(pendingSpells.length, 0)
+  setVal(byId.get('sfCmdInput'), 'nostale')
+  findByClass(host, 'sf-save-btn').dispatchEvent(new Event('click'))
+  findByClass(host, 'sf-save-btn').dispatchEvent(new Event('click'))
+  const saveCalls = pendingSpells.filter(p => p.input.action === 'save')
+  assert.equal(saveCalls.length, 1, 'must prevent duplicate save requests')
+  const saveReq = takeSpell('save')
+  assert.equal('id' in saveReq.input, false)
+  assert.equal('revision' in saveReq.input, false)
+  // 晚到的 list1 不得覆盖更鲜的 save 结果
+  spells = [{ cmd: 'nostale', hint: '过期回包拒签' }, ...spells]
+  saveReq.resolve({ spells: [{ id: 'sp1', ...saveReq.input.spell, revision: 1, uses: 0 }] })
+  await flush()
+  list1.resolve({ spells: [] })
+  await flush()
+  assert.equal(findByClass(host, 'sf-card').dataset.phase, 'saved')
+  assert.match(findByClass(host, 'sf-saved-text').textContent, /\/nostale/)
+  assert.equal(byId.get('workSettings').open, false)
+  syncAll('/no')
+  menu.update()
+  assert.equal(menuEl.hidden, false)
+  assert.ok(menuEl.children.some(b => b.children.some(c => c.textContent === '/nostale')))
+
+  // 7) 取消在途提炼 + 乱序迟到回包不恢复
+  syncAll('/spell 取消测试')
+  composer.submit(false)
+  const lateList = takeSpell('list')
+  const cancelledForge = takeSpell('forge')
+  findByClass(host, 'sf-cancel-btn').dispatchEvent(new Event('click'))
+  assert.equal(host.hidden, true)
+  cancelledForge.resolve({ candidate: { cmd: 'ghost', hint: '幽灵', body: '不应出现。', category: 'spark' } })
+  lateList.resolve({ spells: [] })
+  await flush()
+  assert.equal(host.hidden, true)
+
+  // 8) 切会话隔离：t1 在途回包不在 t2 展示，切回 t1 正常呈现且不串台
+  syncAll('/spell 会话1')
+  composer.submit(false)
+  takeSpell('list').resolve({ spells: [] })
+  const t1Forge = takeSpell('forge')
+  currentId = 't2'
+  syncAll('')
+  assert.equal(host.hidden, true)
+  t1Forge.resolve({ candidate: { cmd: 'only-t1', hint: '仅t1', body: '仅属于 t1 的草稿。', category: 'debug' } })
+  await flush()
+  assert.equal(host.hidden, true)
+  currentId = 't1'
+  syncAll('')
+  assert.equal(host.hidden, false)
+  assert.equal(byId.get('sfCmdInput').value, 'only-t1')
+  assert.equal(byId.get('sfBodyInput').value, '仅属于 t1 的草稿。')
+  // 正常输入不受影响
+  syncAll('正常发送消息')
+  composer.submit(false)
+  assert.equal(actions.at(-1).type, 'startTurn')
+  assert.equal(actions.at(-1).draft, '正常发送消息')
+  assert.equal(byId.get('workSettings').open, false)
+  inlineForge.dispose()
 })

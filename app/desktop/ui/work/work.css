@@ -148,22 +148,15 @@ h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
 .project-picker:hover { color: var(--cf-pond); }
 .project-picker:focus-within { outline: 2px solid var(--cf-focus-ring); outline-offset: 4px; border-radius: 6px; }
 /* The popup spans both panes. Keep the selected model and its levels in a single control. */
-#agyPermission, #modelPicker {
+#modelPicker {
   display: flex; align-items: center; min-width: 0; flex: 0 1 auto; gap: 7px; height: 30px; padding: 0 7px;
   font-size: 14px; font-weight: 540; border: 0; border-radius: var(--cf-radius-xs);
   background: transparent; color: var(--cf-ink-secondary);
 }
-#agyPermission { flex: 0 0 auto; max-width: 45%; gap: 6px; }
-#agyPermission .caret { width: 12px; height: 12px; opacity: .7; }
 #modelPicker { margin-left: auto; }
-:is(#agyPermission, #modelPicker):hover:enabled,
-:is(#agyPermission, #modelPicker)[aria-expanded="true"] { background: var(--cf-accent-soft); color: var(--cf-accent); }
-:is(#agyPermission, #modelPicker):disabled { opacity: .45; }
-#permissionMenu { min-width: 152px; background: var(--cf-surface-solid); }
-#permissionMenu .cf-dropdown-option { height: 30px; padding-inline: 9px; }
-#permissionMenu .cf-dropdown-option:hover:enabled,
-#permissionMenu .cf-dropdown-option:focus-visible { background: var(--cf-accent-soft); color: var(--cf-accent); outline: none; }
-#permissionMenu .is-selected { color: var(--cf-accent); font-weight: 590; }
+#modelPicker:hover:enabled,
+#modelPicker[aria-expanded="true"] { background: var(--cf-accent-soft); color: var(--cf-accent); }
+#modelPicker:disabled { opacity: .45; }
 html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter: invert(1); }
 #modelIcon { display: inline-flex; color: var(--cf-pond); }
 #effortGlyph { flex: none; display: inline-flex; align-items: end; gap: 2px; color: var(--cf-ink-tertiary); font-weight: 480; }

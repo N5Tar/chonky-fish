@@ -2,7 +2,7 @@ import { onLocaleChange, t } from '../i18n.js'
 import { element } from './elements.js'
 import {
   SPELL_CATEGORIES, countSpellChars, expandSpellForPreview, getBuiltinSpells, getSpellLimits,
-  guardSpellBody, makeHeroArt, makeIcon, makeSigil, normalizeCategory, normalizeCmdInput,
+  guardSpellBody, makeIcon, makeSigil, normalizeCategory, normalizeCmdInput,
   parseSpellCommand, validateSpellDraft,
 } from './spellbook-rules.js'
 
@@ -168,17 +168,23 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
 
   function ensureMounted() {
     if (ui) return ui
-    const kickerText = element('span'), heroTitle = el('h1', 'sb-hero-title'), heroLead = el('p', 'sb-hero-lead')
-    tr(kickerText, 'kicker'); tr(heroTitle, 'title'); tr(heroLead, 'lead')
-    const statVals = ['0', '0', '0'].map((v, i) => el('span', 'sb-stat-val' + (i ? '' : ' is-mint'), { text: v }))
-    const statKeys = ['statTotal', 'statCustom', 'statBuiltin']
-    const heroStats = el('div', 'sb-hero-stats', null, ...statVals.map((v, i) => {
-      const lbl = element('span', '', 'sb-stat-label'); tr(lbl, statKeys[i])
-      return el('div', 'sb-stat-chip', null, v, lbl)
-    }))
-    tr(heroStats, 'statsLabel', 'aria-label')
-    const openForgeBtn = mkBtn('', 'sb-btn-forge', 'sparkBtn', () => (forgeOpen ? closeForge() : openForge('', false)), { 'aria-expanded': 'false', 'aria-controls': 'sbForgeStudio' })
-    tr(openForgeBtn, 'forgeBtn'); openForgeBtn.append(element('code', '/spell'))
+    const headTitle = el('h1', 'sb-title'), headLead = el('p', 'sb-lead')
+    tr(headTitle, 'title')
+    reg(() => {
+      const parts = keyText('lead').split('/spell')
+      if (parts.length === 2) headLead.replaceChildren(document.createTextNode(parts[0]), element('code', '/spell', 'sb-inline-code'), document.createTextNode(parts[1]))
+      else headLead.textContent = keyText('lead')
+    })
+    const jumpSandboxBtn = mkBtn('', 'sb-btn is-ghost', null, () => { sandbox.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); sandboxInput.focus() })
+    tr(jumpSandboxBtn, 'jumpSandbox')
+    const openForgeBtn = mkBtn('', 'sb-btn-forge', 'sparkBtn', () => (forgeOpen ? closeForge() : openForge('')), { 'aria-expanded': 'false', 'aria-controls': 'sbForgeStudio' })
+    tr(openForgeBtn, 'forgeBtn')
+    const header = el('header', 'sb-head', null,
+      el('div', 'sb-head-copy', null, headTitle, headLead),
+      el('div', 'sb-head-actions', null, jumpSandboxBtn, openForgeBtn),
+    )
+    tr(header, 'title', 'aria-label')
+
     const searchInput = el('input', 'sb-search-input', {
       type: 'search', autocomplete: 'off', spellcheck: false,
       on: { input: () => { search = searchInput.value; searchLower = search.trim().toLowerCase().replace(/^\/+/, ''); clearSearchBtn.hidden = !search; renderDeck() } },
@@ -188,18 +194,10 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
       search = searchLower = searchInput.value = ''; clearSearchBtn.hidden = true; renderDeck(); searchInput.focus()
     }, { hidden: true })
     tr(clearSearchBtn, 'clearSearch', 'aria-label')
-    const jumpSandboxBtn = mkBtn('', 'sb-btn-hero-ghost', null, () => { sandbox.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); sandboxInput.focus() })
-    tr(jumpSandboxBtn, 'jumpSandbox')
-    const hero = el('header', 'sb-hero', null, makeHeroArt(),
-      el('div', 'sb-hero-top', null, el('div', 'sb-hero-brand', null,
-        el('div', 'sb-kicker-row', null, el('span', 'sb-kicker-badge', null, el('span', 'sb-kicker-dot', { 'aria-hidden': 'true' }), kickerText)),
-        heroTitle, heroLead), heroStats),
-      el('div', 'sb-hero-dock', null, openForgeBtn, el('div', 'sb-search-wrap', null, makeIcon('search', 'sb-search-icon'), searchInput, clearSearchBtn), jumpSandboxBtn),
-    )
-    tr(hero, 'title', 'aria-label')
+    const searchWrap = el('div', 'sb-search-wrap', null, makeIcon('search', 'sb-search-icon'), searchInput, clearSearchBtn)
 
     const listBannerText = element('span')
-    const listRetryBtn = mkBtn('', 'sb-btn is-soft is-xs', 'refresh', () => loadList(true))
+    const listRetryBtn = mkBtn('', 'sb-btn is-ghost is-xs', 'refresh', () => loadList(true))
     tr(listRetryBtn, 'retry')
     const listBanner = el('div', 'sb-banner', { role: 'status', hidden: true }, listBannerText, listRetryBtn)
 
@@ -218,7 +216,7 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     })
     tr(forgeFocusInput, 'forge.focusPlaceholder', 'placeholder'); tr(forgeFocusInput, 'forge.focusLabel', 'aria-label')
     const forgeFocusMeta = element('span', '', 'sb-focus-meta')
-    const runForgeBtn = mkBtn('', 'sb-btn is-dark', 'sparkBtn', () => requestForge(false))
+    const runForgeBtn = mkBtn('', 'sb-btn is-secondary', 'sparkBtn', () => requestForge(false))
     const forgeDraftTag = element('span', '', 'sb-draft-tag')
     const forgeMeter = mkMeter(limits.maxChars, false)
     const forgeFields = mkSpellFields('sbDraft', 'field.hintForge', () => t('spellbook.field.bodyLimit', { max: limits.maxChars }), () => {
@@ -228,8 +226,8 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     tr(forgeFields.body, 'forge.draftPlaceholder', 'placeholder')
     const forgeNoticeNode = el('div', 'sb-note', { role: 'status', hidden: true })
     const learnBtn = mkBtn('', 'sb-btn is-primary', 'check', saveForgeDraft)
-    const reforgeBtn = mkBtn('', 'sb-btn is-soft', 'refresh', () => requestForge(true)); tr(reforgeBtn, 'forge.reforge')
-    const tweakBtn = mkBtn('', 'sb-btn is-soft', 'edit', () => forgeFields.body.focus()); tr(tweakBtn, 'forge.tweak')
+    const reforgeBtn = mkBtn('', 'sb-btn is-ghost', 'refresh', () => requestForge(true)); tr(reforgeBtn, 'forge.reforge')
+    const tweakBtn = mkBtn('', 'sb-btn is-ghost', 'edit', () => forgeFields.body.focus()); tr(tweakBtn, 'forge.tweak')
     const forge = el('section', 'sb-forge', { id: 'sbForgeStudio', hidden: true },
       el('div', 'sb-forge-header', null, el('div', 'sb-forge-title-group', null, element('span', '/spell', 'sb-badge'), forgeTitle), forgeCloseBtn),
       el('div', 'sb-forge-body', null,
@@ -243,11 +241,11 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     )
     tr(forge, 'forgeBtn', 'aria-label')
 
-    // Filter Rail
+    // Filter Rail (segmented tabs + search, plus conditional purpose tags)
     const scopeBtns = {}, scopeCnts = {}
     const scopeTabs = el('div', 'sb-segmented', {
       role: 'tablist',
-      on: { click: e => { const b = e.target.closest('[data-scope]'); if (b && b.dataset.scope !== scope) { scope = b.dataset.scope; renderFilters(); renderDeck() } } },
+      on: { click: e => { const b = e.target.closest('[data-scope]'); if (b && b.dataset.scope !== scope) { scope = b.dataset.scope; if (scope === 'builtin') category = 'all'; renderFilters(); renderDeck() } } },
     }, ...[['all', 'scopeAll'], ['builtin', 'scopeBuiltin'], ['custom', 'scopeCustom']].map(([key, lk]) => {
       const lbl = element('span'), cnt = element('span', '0', 'sb-seg-count'); tr(lbl, lk)
       const b = el('button', 'sb-seg-btn', { type: 'button', role: 'tab', 'data-scope': key, 'aria-selected': String(key === scope) }, lbl, cnt)
@@ -255,17 +253,17 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     }))
     tr(scopeTabs, 'scopeLabel', 'aria-label')
     const catChips = el('div', 'sb-cat-chips', {
-      role: 'group',
+      role: 'group', hidden: true,
       on: { click: e => { const b = e.target.closest('[data-cat]'); if (b && b.dataset.cat !== category) { category = b.dataset.cat; renderFilters(); renderDeck() } } },
     })
     tr(catChips, 'catFilterLabel', 'aria-label')
-    const filterRail = el('div', 'sb-filter-rail', null, scopeTabs, catChips)
+    const filterRail = el('div', 'sb-filter-rail', null, el('div', 'sb-toolbar', null, scopeTabs, searchWrap), catChips)
     tr(filterRail, 'scopeLabel', 'aria-label')
 
     // Deck (delegated clicks, cached cards)
     const emptyText = element('p')
-    const emptyResetBtn = mkBtn('', 'sb-btn is-soft', null, () => { scope = category = 'all'; search = searchLower = searchInput.value = ''; renderFilters(); renderDeck() })
-    const emptyForgeBtn = mkBtn('', 'sb-btn is-primary', 'sparkBtn', () => openForge('', false))
+    const emptyResetBtn = mkBtn('', 'sb-btn is-ghost', null, () => { scope = category = 'all'; search = searchLower = searchInput.value = ''; renderFilters(); renderDeck() })
+    const emptyForgeBtn = mkBtn('', 'sb-btn is-secondary', 'sparkBtn', () => openForge(''))
     const emptyNode = el('div', 'sb-empty', null, emptyText, el('div', 'sb-empty-actions', null, emptyResetBtn, emptyForgeBtn))
     const deck = el('section', 'sb-deck', {
       on: {
@@ -282,25 +280,23 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     // Inspector (persistent view + edit shells; built-ins omit edit/forget buttons from DOM)
     const inspSigil = el('div', 'sb-sigil is-lg', { 'aria-hidden': 'true' })
     const inspCmd = el('h2', 'sb-inspector-cmd'), inspBadge = el('span', 'sb-pill'), inspUses = el('span', 'sb-meter-text'), inspOrigin = el('p', 'sb-inspector-origin')
-    const inspTryBtn = mkBtn('', 'sb-btn is-primary', 'play', () => selectedId && loadIntoSandbox(selectedId)); tr(inspTryBtn, 'insp.tryBtn')
-    const inspCopyBtn = mkBtn('', 'sb-btn is-soft', 'copy', () => { const sp = findSpell(selectedId); if (sp) copyText(sp.body, t('spellbook.insp.copiedToast', { cmd: sp.cmd })) }); tr(inspCopyBtn, 'insp.copyBtn')
-    const inspEditBtn = mkBtn('', 'sb-btn is-soft', 'edit', () => {
+    const inspTryBtn = mkBtn('', 'sb-btn is-secondary', 'play', () => selectedId && loadIntoSandbox(selectedId)); tr(inspTryBtn, 'insp.tryBtn')
+    const inspCopyBtn = mkBtn('', 'sb-btn is-ghost', 'copy', () => { const sp = findSpell(selectedId); if (sp) copyText(sp.body, t('spellbook.insp.copiedToast', { cmd: sp.cmd })) }); tr(inspCopyBtn, 'insp.copyBtn')
+    const inspEditBtn = mkBtn('', 'sb-btn is-ghost', 'edit', () => {
       const sp = findSpell(selectedId); if (!sp || sp.builtin) return
       editingId = sp.id; editDraft = { cmd: sp.cmd, hint: sp.hint, body: sp.body, category: sp.category }; editError = ''; confirmForgetId = null
       renderInspector(); editFields.hint.focus()
     }); tr(inspEditBtn, 'insp.editBtn')
     const inspForgetBtn = mkBtn('', 'sb-btn is-danger-soft', 'trash', () => { confirmForgetId = selectedId; renderInspector() }); tr(inspForgetBtn, 'insp.forgetBtn')
-    const inspCancelEdit = mkBtn('', 'sb-btn is-soft', null, () => { editingId = null; editDraft = null; editError = ''; renderInspector() }); tr(inspCancelEdit, 'insp.cancel')
+    const inspCancelEdit = mkBtn('', 'sb-btn is-ghost', null, () => { editingId = null; editDraft = null; editError = ''; renderInspector() }); tr(inspCancelEdit, 'insp.cancel')
     const inspSaveEdit = mkBtn('', 'sb-btn is-primary', null, () => { const sp = findSpell(editingId); if (sp) saveEditedSpell(sp) })
     const inspViewActions = el('div', 'sb-inspector-actions', null, inspTryBtn, inspCopyBtn)
     const inspEditActions = el('div', 'sb-inspector-actions', { hidden: true }, inspCancelEdit, inspSaveEdit)
     const inspStripLabel = el('span', 'sb-menu-strip-label'), inspStripCmd = el('span', 'sb-menu-strip-cmd'), inspStripHint = el('span', 'sb-menu-strip-hint')
     const inspBodyLbl = el('span', 'sb-prompt-label'), inspMeter = mkMeter(limits.maxChars, true), inspBodyText = el('p', 'sb-prompt-text')
     const inspViewBody = el('div', 'sb-prompt-well', null, el('div', 'sb-prompt-head', null, inspBodyLbl, inspMeter.wrap), inspBodyText)
-    const inspReadonlyStrong = element('strong'), inspReadonlyRest = document.createTextNode('')
-    const inspReadonly = el('div', 'sb-readonly-note', { hidden: true }, makeIcon('lock'), el('span', null, null, inspReadonlyStrong, inspReadonlyRest))
     const inspForgetMsg = element('span')
-    const inspForgetCancel = mkBtn('', 'sb-btn is-soft is-xs', null, () => { confirmForgetId = null; renderInspector() }); tr(inspForgetCancel, 'insp.forgetCancel')
+    const inspForgetCancel = mkBtn('', 'sb-btn is-ghost is-xs', null, () => { confirmForgetId = null; renderInspector() }); tr(inspForgetCancel, 'insp.forgetCancel')
     const inspForgetDo = mkBtn('', 'sb-btn is-danger is-xs', null, () => { const sp = findSpell(confirmForgetId); if (sp) forgetSpell(sp) })
     const inspForgetBar = el('div', 'sb-forget-bar', { role: 'alert', hidden: true }, inspForgetMsg, el('div', 'sb-forget-actions', null, inspForgetCancel, inspForgetDo))
     const editMeter = mkMeter(limits.maxChars, true)
@@ -314,7 +310,7 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
       el('div', null, null, editFields.catLbl, editFields.cat.row), editFields.err)
     const inspBody = el('div', 'sb-inspector-body', null,
       el('div', 'sb-menu-strip', null, inspStripLabel, el('div', 'sb-menu-strip-item', null, inspStripCmd, inspStripHint)),
-      inspViewBody, inspReadonly)
+      inspViewBody)
     const inspector = el('section', 'sb-inspector sb-tone', { hidden: true },
       el('div', 'sb-inspector-top', null,
         el('div', 'sb-inspector-id', null, inspSigil, el('div', 'sb-inspector-titles', null, el('div', 'sb-inspector-cmd-line', null, inspCmd, inspBadge, inspUses), inspOrigin)),
@@ -323,14 +319,14 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     tr(inspector, 'insp.label', 'aria-label')
 
     // Try Desk Sandbox
-    const sandboxBadge = el('span', 'sb-badge is-neutral'), sandboxTitle = el('h2', 'sb-sandbox-title'), sandboxSub = el('div', 'sb-sandbox-sub')
-    tr(sandboxBadge, 'sandbox.badge'); tr(sandboxTitle, 'sandbox.title'); tr(sandboxSub, 'sandbox.sub')
-    const toggleMenuBtn = mkBtn('', 'sb-btn is-soft is-xs', null, () => {
+    const sandboxTitle = el('h2', 'sb-sandbox-title'), sandboxSub = el('div', 'sb-sandbox-sub')
+    tr(sandboxTitle, 'sandbox.title'); tr(sandboxSub, 'sandbox.sub')
+    const toggleMenuBtn = mkBtn('', 'sb-btn is-ghost is-xs', null, () => {
       if (menuOpen) return closeSlashMenu()
       if (!sandboxInput.value.trim()) sandboxInput.value = '/'
       setCaretEnd(sandboxInput); updateSlashMenu(true)
     }); tr(toggleMenuBtn, 'sandbox.toggleMenu')
-    const quickSpellBtn = mkBtn('', 'sb-btn is-soft is-xs', null, () => {
+    const quickSpellBtn = mkBtn('', 'sb-btn is-ghost is-xs', null, () => {
       sandboxInput.value = '/spell '; closeSlashMenu(); syncComposerStatus(); setCaretEnd(sandboxInput); updatePreviewFromInput()
     }); tr(quickSpellBtn, 'sandbox.quickSpell')
     const sHL = element('span'), sHR = element('span'), sFL = element('span'), sFR = element('span')
@@ -363,14 +359,14 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     })
     tr(sandboxInput, 'sandbox.inputLabel', 'aria-label'); tr(sandboxInput, 'sandbox.placeholder', 'placeholder')
     const composerStatusDot = el('span', 'sb-status-dot'), composerStatusText = element('span')
-    const clearComposerBtn = mkBtn('', 'sb-btn is-soft is-xs', null, () => {
+    const clearComposerBtn = mkBtn('', 'sb-btn is-ghost is-xs', null, () => {
       sandboxInput.value = ''; closeSlashMenu(); previewState = { kind: 'idle', spell: null, appendix: '', raw: '' }; syncComposerStatus(); renderDispatch(); sandboxInput.focus()
     }); tr(clearComposerBtn, 'sandbox.clear')
-    const previewBtn = mkBtn('', 'sb-btn is-primary is-xs', null, runSandboxPreview); tr(previewBtn, 'sandbox.previewBtn')
+    const previewBtn = mkBtn('', 'sb-btn is-secondary is-xs', null, runSandboxPreview); tr(previewBtn, 'sandbox.previewBtn')
     const dispatchUserLabel = el('span', 'sb-dispatch-label'), dispatchUserBubble = el('div', 'sb-dispatch-bubble')
     const dispatchModelLabel = el('span', 'sb-dispatch-label'), dispatchFxBanner = el('span', 'sb-fx-banner', { hidden: true })
     tr(dispatchUserLabel, 'sandbox.bubbleLabel'); tr(dispatchModelLabel, 'sandbox.expandedLabel')
-    const copyExpandedBtn = mkBtn('', 'sb-btn is-soft is-xs', 'copy', () => { const text = expandedCopyText(); if (text) copyText(text, keyText('insp.copiedExpandedToast')) })
+    const copyExpandedBtn = mkBtn('', 'sb-btn is-ghost is-xs', 'copy', () => { const text = expandedCopyText(); if (text) copyText(text, keyText('insp.copiedExpandedToast')) })
     tr(copyExpandedBtn, 'insp.copyBtn')
     const dispatchExpandedBody = el('p', 'sb-dispatch-expanded'), dispatchAppendixBox = el('div', 'sb-dispatch-appendix', { hidden: true })
     const dispatchModelCard = el('div', 'sb-dispatch-card', null,
@@ -378,10 +374,10 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
       dispatchExpandedBody, dispatchAppendixBox)
     const sandbox = el('section', 'sb-sandbox', null,
       el('div', 'sb-sandbox-head', null,
-        el('div', 'sb-sandbox-title-wrap', null, sandboxBadge, el('div', null, null, sandboxTitle, sandboxSub)),
+        el('div', 'sb-sandbox-title-wrap', null, sandboxTitle, sandboxSub),
         el('div', 'sb-quick-row', null, toggleMenuBtn, quickSpellBtn,
-          mkBtn('/poteto', 'sb-btn is-soft is-xs', null, () => loadIntoSandbox('poteto')),
-          mkBtn('/bloodlust', 'sb-btn is-soft is-xs', null, () => loadIntoSandbox('bloodlust')))),
+          mkBtn('/poteto', 'sb-btn is-ghost is-xs', null, () => loadIntoSandbox('poteto')),
+          mkBtn('/bloodlust', 'sb-btn is-ghost is-xs', null, () => loadIntoSandbox('bloodlust')))),
       el('div', 'sb-sandbox-body', null, slashMenu,
         el('div', 'sb-composer-box', null, sandboxInput, el('div', 'sb-composer-bar', null,
           el('div', 'sb-composer-status', null, composerStatusDot, composerStatusText),
@@ -394,18 +390,18 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     const toastTextNode = element('span')
     const toastUndoBtn = mkBtn('', 'sb-toast-undo', null, restoreForgotten, { hidden: true }); tr(toastUndoBtn, 'insp.undo')
     const toastPill = el('div', 'sb-toast', { role: 'status', 'aria-live': 'polite', hidden: true }, toastTextNode, toastUndoBtn)
-    const shell = el('div', 'sb-shell', null, el('div', 'sb-stack', null, hero, listBanner, forge, filterRail, deck, inspector, sandbox, footNote), toastPill)
+    const shell = el('div', 'sb-shell', null, el('div', 'sb-stack', null, header, listBanner, forge, filterRail, deck, inspector, sandbox, footNote), toastPill)
     pane.replaceChildren(shell)
     dialog?.addEventListener('settings-escape', e => { if (shown && menuOpen) { e.preventDefault(); closeSlashMenu(); sandboxInput.focus() } })
 
     ui = {
-      shell, statVals, openForgeBtn, searchInput, clearSearchBtn, listBanner, listBannerText, listRetryBtn,
+      shell, openForgeBtn, searchInput, clearSearchBtn, listBanner, listBannerText, listRetryBtn,
       forge, forgeSourceCard, forgeSourceTitle, forgeSourceHint, forgeFocusInput, forgeFocusMeta,
       runForgeBtn, forgeDraftBox: forgeFields.err.parentElement, forgeDraftTag, forgeMeter, forgeFields, forgeNoticeNode, learnBtn, reforgeBtn,
       scopeBtns, scopeCnts, catChips, deck, emptyNode, emptyText, emptyResetBtn, emptyForgeBtn,
       inspector, inspBody, inspSigil, inspCmd, inspBadge, inspUses, inspOrigin, inspEditBtn, inspForgetBtn,
       inspCancelEdit, inspSaveEdit, inspViewActions, inspEditActions, inspStripLabel, inspStripCmd, inspStripHint,
-      inspBodyLbl, inspMeter, inspBodyText, inspViewBody, inspReadonly, inspReadonlyStrong, inspReadonlyRest,
+      inspBodyLbl, inspMeter, inspBodyText, inspViewBody,
       inspForgetBar, inspForgetMsg, inspForgetCancel, inspForgetDo, inspEditBody, editFields, editMeter,
       sandbox, slashMenu, slashList, sandboxInput, composerStatusDot, composerStatusText,
       dispatchUserBubble, dispatchModelCard, dispatchFxBanner, copyExpandedBtn, dispatchExpandedBody, dispatchAppendixBox,
@@ -492,21 +488,26 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
   function renderFilters() {
     if (!ui) return
     const bc = builtins.length, cc = customSpells.length, total = bc + cc
-    ui.statVals[0].textContent = ui.scopeCnts.all.textContent = String(total)
-    ui.statVals[1].textContent = ui.scopeCnts.custom.textContent = String(cc)
-    ui.statVals[2].textContent = ui.scopeCnts.builtin.textContent = String(bc)
+    ui.scopeCnts.all.textContent = String(total)
+    ui.scopeCnts.custom.textContent = String(cc)
+    ui.scopeCnts.builtin.textContent = String(bc)
     for (const k of ['all', 'builtin', 'custom']) ui.scopeBtns[k].setAttribute('aria-selected', String(k === scope))
     const present = new Set(customSpells.map(s => s.category))
-    const activeCats = ['all', ...SPELL_CATEGORIES.filter(c => present.has(c))]
+    const showCats = scope !== 'builtin' && present.size > 0
+    if (!showCats && category !== 'all') category = 'all'
+    const activeCats = showCats ? ['all', ...SPELL_CATEGORIES.filter(c => present.has(c))] : []
     if (category !== 'all' && !activeCats.includes(category)) category = 'all'
-    reconcile(ui.catChips, activeCats.map(cat => {
-      let btn = catBtnCache.get(cat)
-      if (!btn) { btn = el('button', 'sb-cat-chip', { type: 'button', 'data-cat': cat }); catBtnCache.set(cat, btn) }
-      const lbl = cat === 'all' ? keyText('cat.all') : catText(cat)
-      if (btn.textContent !== lbl) btn.textContent = lbl
-      btn.setAttribute('aria-pressed', String(cat === category))
-      return btn
-    }))
+    ui.catChips.hidden = !showCats
+    if (showCats) {
+      reconcile(ui.catChips, activeCats.map(cat => {
+        let btn = catBtnCache.get(cat)
+        if (!btn) { btn = el('button', 'sb-cat-chip', { type: 'button', 'data-cat': cat }); catBtnCache.set(cat, btn) }
+        const lbl = cat === 'all' ? keyText('cat.all') : catText(cat)
+        if (btn.textContent !== lbl) btn.textContent = lbl
+        btn.setAttribute('aria-pressed', String(cat === category))
+        return btn
+      }))
+    }
     ui.clearSearchBtn.hidden = !search
   }
 
@@ -518,7 +519,7 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
       const newPill = el('span', 'sb-pill is-new', { hidden: true })
       const hint = element('p', '', 'sb-card-hint'), snippet = element('p', '', 'sb-card-snippet')
       const selectBtn = el('button', 'sb-card-select', { type: 'button', 'aria-pressed': 'false' },
-        el('div', 'sb-card-head', null, sigilBox, el('div', 'sb-card-id', null, el('div', 'sb-card-cmd-row', null, cmd, badge, newPill)), element('span', '', 'sb-card-index')),
+        el('div', 'sb-card-head', null, sigilBox, el('div', 'sb-card-id', null, el('div', 'sb-card-cmd-row', null, cmd, badge, newPill))),
         hint, snippet)
       const meter = mkMeter(limits.maxChars, false), tryBtn = mkBtn('', 'sb-card-try', 'play')
       const card = el('article', 'sb-card sb-tone', { 'data-spell-id': sp.id }, selectBtn, el('div', 'sb-card-foot', null, meter.wrap, tryBtn))
@@ -540,13 +541,14 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
       if (entry.badgeKey !== badgeKey) {
         entry.badgeKey = badgeKey
         entry.badge.className = 'sb-pill' + (sp.builtin ? ' is-readonly' : '')
-        if (sp.builtin) entry.badge.replaceChildren(makeIcon('lock'), document.createTextNode(keyText('readonly')))
+        if (sp.builtin) entry.badge.replaceChildren(makeIcon('lock'), document.createTextNode(catText('builtin')))
         else entry.badge.textContent = catText(sp.category)
       }
       entry.newPill.hidden = !isNew
       if (isNew) entry.newPill.textContent = keyText('newBadge')
       entry.hint.textContent = sp.hint; entry.snippet.textContent = sp.snippet
-      syncMeter(entry.meter, sp.builtin ? limits.maxChars : sp.charCount, limits.maxChars,
+      entry.meter.bar.hidden = Boolean(sp.builtin)
+      syncMeter(entry.meter, sp.builtin ? 0 : sp.charCount, limits.maxChars,
         sp.builtin ? t('spellbook.meterBuiltin', { count: sp.charCount }) : t('spellbook.meterCustom', { count: sp.charCount, max: limits.maxChars }),
         !sp.builtin && sp.charCount > limits.maxChars)
       setBtnText(entry.tryBtn, keyText('tryShort')); entry.tryBtn.title = keyText('tryTitle')
@@ -622,7 +624,7 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     if (isEditing) {
       ui.inspCmd.textContent = t('spellbook.insp.editTitle', { cmd: sp.cmd })
       ui.inspBadge.className = 'sb-pill'; ui.inspBadge.textContent = keyText('insp.syncTag')
-      ui.inspUses.hidden = ui.inspReadonly.hidden = true; ui.inspForgetBar.remove()
+      ui.inspUses.hidden = true; ui.inspForgetBar.remove()
       ui.inspStripLabel.textContent = keyText('insp.menuPreviewEdit')
       ui.inspCancelEdit.disabled = ui.inspSaveEdit.disabled = editSaving
       setBtnText(ui.inspSaveEdit, keyText(editSaving ? 'insp.saving' : 'insp.save'))
@@ -631,7 +633,7 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     }
     ui.inspCmd.textContent = '/' + sp.cmd
     ui.inspBadge.className = 'sb-pill' + (sp.builtin ? ' is-readonly' : '')
-    if (sp.builtin) ui.inspBadge.replaceChildren(makeIcon('lock'), document.createTextNode(keyText('readonlyFull')))
+    if (sp.builtin) ui.inspBadge.replaceChildren(makeIcon('lock'), document.createTextNode(catText('builtin')))
     else ui.inspBadge.textContent = catText(sp.category)
     ui.inspUses.hidden = sp.builtin || !Number.isSafeInteger(sp.uses)
     if (!ui.inspUses.hidden) ui.inspUses.textContent = t('spellbook.insp.uses', { count: sp.uses })
@@ -641,12 +643,11 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     ui.inspStripLabel.textContent = keyText('insp.menuPreview')
     ui.inspStripCmd.textContent = '/' + sp.cmd; ui.inspStripHint.textContent = sp.hint
     ui.inspBodyLbl.textContent = keyText(sp.builtin ? 'insp.bodyLabelBuiltin' : 'insp.bodyLabelCustom')
-    syncMeter(ui.inspMeter, sp.builtin ? limits.maxChars : sp.charCount, limits.maxChars,
+    ui.inspMeter.bar.hidden = Boolean(sp.builtin)
+    syncMeter(ui.inspMeter, sp.builtin ? 0 : sp.charCount, limits.maxChars,
       sp.builtin ? t('spellbook.meterDetailBuiltin', { count: sp.charCount }) : t('spellbook.meterDetailCustom', { count: sp.charCount, max: limits.maxChars }),
       !sp.builtin && sp.charCount > limits.maxChars)
     ui.inspBodyText.textContent = sp.body
-    ui.inspReadonly.hidden = !sp.builtin
-    if (sp.builtin) { ui.inspReadonlyStrong.textContent = keyText('insp.readonlyNoteTitle'); ui.inspReadonlyRest.nodeValue = t('spellbook.insp.readonlyNoteBody', { cmd: sp.cmd }) }
     const showConfirm = !sp.builtin && confirmForgetId === sp.id
     if (showConfirm) {
       if (!ui.inspForgetBar.parentNode) ui.inspBody.append(ui.inspForgetBar)
@@ -732,19 +733,15 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     forgeFocus = ''; forgeHasCandidate = false; forgeLastCandidateBody = ''; forgeNotice = forgeError = ''
     applyForgeInputs()
   }
-  function openForge(focus, fromComposer) {
+  function openForge(focus = '') {
     ensureMounted()
     forgeOpen = true; ui.forge.hidden = false; ui.openForgeBtn.setAttribute('aria-expanded', 'true')
-    if (fromComposer) forgeFocus = focus
+    if (typeof focus === 'string' && focus) forgeFocus = focus
     forgeNotice = forgeError = ''; applyForgeInputs()
     ui.forge.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-    if (!fromComposer) { ui.forgeFocusInput.focus(); return true }
-    if (!hasThreadHistory(currentThread())) { forging = false; syncForgeMeta(); return false }
-    const focusLen = countSpellChars(forgeFocus)
-    if (focusLen > limits.maxFocusChars) { forgeError = t('spellbook.forge.focusTooLong', { max: limits.maxFocusChars, count: focusLen }); syncForgeMeta(); ui.forgeFocusInput.focus(); return false }
-    void requestForge(false); return true
+    ui.forgeFocusInput.focus()
+    return true
   }
-  const openForgeFromComposer = (focus = '') => openForge(focus, true)
   function closeForge() {
     forgeSeq += 1; forging = forgeSaving = false; forgeOpen = false
     if (ui) { ui.forge.hidden = true; ui.openForgeBtn.setAttribute('aria-expanded', 'false'); syncForgeMeta() }
@@ -915,7 +912,7 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
     if (!raw.trim()) { ui.sandboxInput.focus(); updateSlashMenu(true); return }
     closeSlashMenu()
     const parsed = parseSpellCommand(raw)
-    if (parsed && !findByCmd(parsed.cmd) && parsed.cmd === 'spell') { forgeFocus = parsed.appendix; openForge(parsed.appendix, false); return }
+    if (parsed && !findByCmd(parsed.cmd) && parsed.cmd === 'spell') { forgeFocus = parsed.appendix; openForge(parsed.appendix); return }
     updatePreviewFromInput()
   }
   const expandedCopyText = () => (previewState.kind === 'spell' && previewState.spell ? expandSpellForPreview(previewState.spell, previewState.appendix) : previewState.kind === 'raw' ? previewState.raw : '')
@@ -987,5 +984,5 @@ export function mountSpellbook(pane, workspace, { dialog, isOpen }) {
       if (interrupted && forgeOpen && ui) { forgeNotice = keyText('forge.sourceSwitched'); syncForgeMeta() }
     } else if (forgeOpen && ui && isOpen()) syncForgeSource()
   }
-  return { show, sync, openForgeFromComposer, dispose() { show(false) } }
+  return { show, sync, dispose() { show(false) } }
 }

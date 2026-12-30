@@ -130,7 +130,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     }
     // A background completion belongs to its original CLI. A new picker
     // selection applies to the next user message, including queued input.
-    const { provider, model, effort, agyPermission } = wake ?? thread
+    const { provider, model, effort } = wake ?? thread
     if (expectedModel !== undefined && model !== expectedModel) reject('模型已变化，请核对后重新发送。')
     if (expectedEffort !== undefined && effort !== expectedEffort) reject('思考强度已变化，请核对后重新发送。')
     const instanceId = wake?.instanceId ?? thread.instanceId ?? provider
@@ -157,7 +157,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     ).get(threadId, instanceId) ?? {}
     const sessionId = storedId || null
     const changeModel = !!sessionId && model !== appliedModel
-    if (wake && (thread.settledAt || !sessionId || sessionId !== wake.sessionId)) {
+    if (wake && (thread.settledAt || !sessionId || sessionId !== wake.sessionId || changeModel || info.generation !== wake.generation)) {
       reject(thread.settledAt ? '会话已收尾。' : '原会话已失效。')
     }
     // A fresh context has seen neither provider's completed turns. Keep this
@@ -194,7 +194,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
       .run(preserveDraft ? thread.draft : '', turnId, time, titleOf(draft), threadId)
     if (!wake) message.run(randomUUID(), threadId, turnId, 'user', '', draft, '')
     return { turnId, threadId, afterCommit() {
-      const task = { threadId, turnId, provider, instanceId, model, generation: info.generation, effort, agyPermission, sessionId, changeModel, plan, project: plan.target, handoff, fork: fork?.nativeId ? fork : null, text: draft, deliveryText,
+      const task = { threadId, turnId, provider, instanceId, model, generation: info.generation, effort, sessionId, changeModel, plan, project: plan.target, handoff, fork: fork?.nativeId ? fork : null, text: draft, deliveryText,
         deferHistory: deferred, handoffError, issueIds: new Map(issueId ? [[inputId, issueId]] : []),
         forkPoint: fork && handoff ? thread.turnId : null,
         nameThread: !thread.turnId && !thread.title && !isNativeCommand(draft), projectId: thread.projectId,
@@ -488,7 +488,6 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
           ? options => runWorkApi({ ...options, resolve: resolveApi, generation: task.generation, translate })
           : options => runner.run(options)
         result = await run({
-          agyPermission: task.agyPermission,
           background: task.background, wake: task.wake, monitorWake: task.monitorWake,
           onBackgroundChange: () => { push(); background.schedule() },
           agentContext: { db, transaction, runner, inspect, providerRoster: () => agentProviders(task.projectId),
@@ -545,6 +544,10 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
               .run(value.used, size, threadId, task.instanceId, task.model))
           },
           onSteerReady: steer => follow.ready(task, steer),
+          canResume() {
+            const current = inspect(task.instanceId, task.projectId)
+            return current.available && current.generation === task.generation && available(project) && runner.background?.()
+          },
           onRetry(attempt, total) {
             update(() => setStatus.run('starting', '执行器连接失败，正在重试（' + attempt + '/' + total + '）…', now(), turnId))
           },
@@ -557,11 +560,12 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
         { status: 'failed', error: error instanceof WorkError ? error.message : '无法准备工作区，未启动执行器。' }
     }
     if (fault || questions.size || !terminal.has(result?.status)) result = { status: 'unknown', error: '本轮执行中断，结果未知。' }
-    const keepBackgroundOnMonitorFailure = task.monitorWake && !signal.aborted && result.status === 'failed' &&
-      (!launched || result.protocolTurnEnded) && background.thread(threadId).length > 0
+    const keepBackground = !signal.aborted && result.status === 'failed' &&
+      (result.keepHostBackground || (task.monitorWake && (!launched || result.protocolTurnEnded))) &&
+      background.thread(threadId).length > 0
     if (result.status !== 'completed' || signal.aborted) {
       task.background?.close()
-      if (!keepBackgroundOnMonitorFailure) {
+      if (!keepBackground) {
         background.discard(threadId)
         runner.release?.(threadId)
       }
@@ -571,7 +575,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
       background.onMonitorWakeOutcome(threadId, {
         turnId,
         succeeded: result.status === 'completed' && !signal.aborted,
-        keepBackground: keepBackgroundOnMonitorFailure,
+        keepBackground,
       })
     }
     abandon()
@@ -627,7 +631,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     const backgroundWaiting = background.snapshot(threadId).backgroundWaiting
     if (!continued.continued && !backgroundWaiting && noticeKind) notice(noticeKind)
     const committedSource = turnSource(turnId)
-    const reportKind = !keepBackgroundOnMonitorFailure && committedSource === 'companion'
+    const reportKind = !keepBackground && committedSource === 'companion'
       ? deriveContinuationDisposition({
           status: result.status,
           backgroundWaiting,

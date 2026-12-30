@@ -98,28 +98,29 @@ function fixture(t, issuesEnabled) {
     close: () => workspace.close() }
 }
 
-test('AGY 权限随草稿保存，普通编辑保留选择并传入下一轮', async t => {
-  const { request, create, thread, draft, calls, finish, project } = fixture(t)
-  assert.equal(thread(create(project, 'agy')).agyPermission, 'full')
+test('工作台不再接收、展示或传递旧 AGY 权限字段', async t => {
+  const { request, thread, draft, calls, finish, project, dbFile } = fixture(t)
   const { projectId } = request('openProject', { path: project })
   const threadId = randomUUID()
   const body = { threadId, provider: 'agy', projectId, draft: 'hello' }
-  request('saveSessionDraft', { ...body, agyPermission: 'invalid' }, false)
-  request('saveSessionDraft', { ...body, agyPermission: 'ask' })
-  const input = draft(threadId)
-  assert.equal(thread(threadId).agyPermission, 'ask')
-  request('startTurn', input)
+  request('saveSessionDraft', { ...body, agyPermission: 'ask' }, false)
+  request('saveSessionDraft', body)
+  const db = new DatabaseSync(dbFile)
+  try { db.prepare("UPDATE thread SET agyPermission='ask' WHERE id=?").run(threadId) }
+  finally { db.close() }
+  request('saveDraft', { threadId, draft: '', agyPermission: 'full' }, false)
+  request('saveDraft', { threadId, draft: 'hello' })
+  assert.ok(!Object.hasOwn(thread(threadId), 'agyPermission'))
+  request('startTurn', draft(threadId))
   await setImmediate()
-  assert.equal(calls[0].agyPermission, 'ask')
+  assert.ok(!Object.hasOwn(calls[0], 'agyPermission'))
   await finish(calls[0])
-  request('saveDraft', { threadId, draft: '', agyPermission: 'full' })
-  assert.equal(thread(threadId).agyPermission, 'full')
 })
 
-test('AGY 权限默认全权限，按需确认不允许附加参数重复跳过审批', () => {
-  const skip = '--dangerously-skip-permissions'
-  assert.deepEqual(launchArguments('agy'), ['acp', '--stdio', skip])
-  assert.deepEqual(launchArguments('agy', { agyPermission: 'ask', args: [skip, skip + '=true'] }), ['acp', '--stdio'])
+test('AGY 工作会话固定使用全权限启动参数', () => {
+  const args = ['acp', '--stdio', '--dangerously-skip-permissions']
+  assert.deepEqual(launchArguments('agy'), args)
+  assert.deepEqual(launchArguments('agy', { agyPermission: 'ask' }), args)
 })
 
 test('无项目首次发送才分配独立目录，重开和分叉沿用原目录', async t => {

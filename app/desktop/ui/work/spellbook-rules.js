@@ -143,30 +143,3 @@ export const makeIcon = (name, cls) => {
   if (!spec) return null
   return cachedSvg('i:' + name + ':' + (cls || ''), () => createSvg(spec[0], spec[0], spec[1], spec[2], cls))
 }
-export function makeHeroArt() {
-  return cachedSvg('hero', () => {
-    const defs = document.createElementNS(SVG_NS, 'defs')
-    const grad = document.createElementNS(SVG_NS, 'linearGradient')
-    for (const [k, v] of [['id', 'sbHeroArcGrad'], ['x1', '20'], ['y1', '14'], ['x2', '200'], ['y2', '156'], ['gradientUnits', 'userSpaceOnUse']]) grad.setAttribute(k, v)
-    for (const [offset, color, opacity] of [['0%', '#52E5A9', '0.72'], ['52%', '#38BDF8', '0.45'], ['100%', '#0A66D6', '0.06']]) {
-      const stop = document.createElementNS(SVG_NS, 'stop')
-      stop.setAttribute('offset', offset)
-      stop.setAttribute('stop-color', color)
-      stop.setAttribute('stop-opacity', opacity)
-      grad.append(stop)
-    }
-    defs.append(grad)
-    const svg = createSvg(220, 176, '0 0 220 176', [
-      C(136, 78, 64, { stroke: 'url(#sbHeroArcGrad)', 'stroke-width': 1, 'stroke-dasharray': '4 6' }),
-      C(136, 78, 44, { stroke: 'rgba(125,211,252,0.28)', 'stroke-width': 1.2 }),
-      S('M90 112 C110 62, 152 36, 194 46 C172 64, 158 84, 154 114 C132 104, 112 104, 90 112Z', { stroke: 'url(#sbHeroArcGrad)', fill: 'rgba(56,189,248,0.08)' }),
-      S('M104 94 L176 58', { stroke: 'rgba(82,229,169,0.52)', 'stroke-width': 1.2 }),
-      ['path', { d: 'M136 18 L139 27 L148 30 L139 33 L136 42 L133 33 L124 30 L133 27Z', fill: '#52E5A9', opacity: 0.9 }],
-      C(182, 108, 3, { fill: '#79B8FF' }),
-      C(94, 48, 2.2, { fill: '#FDE68A' }),
-      S('M72 78 H84 M188 78 H200', { stroke: 'rgba(255,255,255,0.26)', 'stroke-width': 1.2 }),
-    ], 'sb-hero-art')
-    svg.prepend(defs)
-    return svg
-  })
-}

@@ -344,9 +344,7 @@ export function launchAgyText(cwd, signal, runtime) {
 }
 
 export function launchArguments(provider, runtime) {
-  const args = [...drivers[provider].launch.args, ...(runtime?.args ?? [])]
-  if (provider !== 'agy' || runtime?.agyPermission !== 'ask') return args
-  return args.filter(arg => arg.split('=', 1)[0] !== '--dangerously-skip-permissions')
+  return [...drivers[provider].launch.args, ...(runtime?.args ?? [])]
 }
 
 export function launchCli(provider, cwd, signal, tools, runtime) {

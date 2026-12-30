@@ -201,11 +201,6 @@ async function exerciseRetry(mode) {
       },
     }
     const result = await executor.run(options)
-    if (mode === 'permissions') {
-      for (const agyPermission of ['full', 'ask', 'ask', 'full']) {
-        assert.equal((await executor.run({ ...options, agyPermission })).status, 'completed')
-      }
-    }
     assert.doesNotMatch(result.error || '', /secret|private endpoint/)
     if (mode === 'noConfig') assert.match(result.error, /模型配置.*网络/)
     if (created) assert.equal(newCount, 1)
@@ -218,7 +213,6 @@ async function exerciseRetry(mode) {
 
 const root = mkdtempSync(join(tmpdir(), 'fish-reuse-'))
 try {
-  assert.deepEqual(await exerciseRetry('permissions'), ['completed', 3, 5, []])
   assert.deepEqual(await exerciseRetry('configure'), ['completed', 2, 1, [1]])
   assert.deepEqual(await exerciseRetry('restoreConfig'), ['completed', 3, 1, [1, 2]])
   assert.deepEqual(await exerciseRetry('noConfig'), ['failed', 5, 0, [1, 2, 3, 4]])
@@ -358,6 +352,25 @@ try {
       assert.equal(after, before)
       assert.equal(await agentTurn('agent-warm'), after)
       assert.equal(agentSockets.length, 1)
+      const background = backgroundGroup(() => {})
+      const job = { type: 'agent', agentId: 'child', helper: true }
+      background.observe({ ...job, status: 'running' }, 'child')
+      assert.equal(await turn('wake-source', { agentContext, background }), after)
+      const parent = children.at(-1)
+      const exited = once(parent, 'exit')
+      parent.kill()
+      await exited
+      background.observe({ ...job, status: 'completed' }, 'child')
+      assert.equal(background.results.length, 1)
+      background.wakePending = true
+      background.close()
+      const attempts = []
+      const recovered = await turn('wake-result', { agentContext, background: backgroundGroup(() => {}),
+        wake: true, onRetry: n => attempts.push(n) })
+      assert.notEqual(recovered, after)
+      assert.deepEqual(attempts, [1])
+      assert.deepEqual(agentSockets, [agentSockets[0], agentSockets[0]])
+      assert.equal(await agentTurn('agent-warm'), recovered)
       await executor.release('a')
       // Time travel only in this process. The child still speaks over real pipes.
       mock.timers.enable({ apis: ['setTimeout'] })

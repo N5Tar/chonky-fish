@@ -257,7 +257,7 @@ export function createCompanionHandoff({
 
   function loadSessionRow(threadId, projectId) {
     return db.prepare(`SELECT t.id,t.projectId,coalesce(t.instanceId,t.provider) provider,t.model,t.effort,
-      t.agyPermission,t.title,t.updatedAt,t.settledAt,t.turnId,t.unread,
+      t.title,t.updatedAt,t.settledAt,t.turnId,t.unread,
       turn.id turnRowId,coalesce(turn.status,'idle') turnStatus,coalesce(turn.error,'') turnError,
       turn.startedAt turnStartedAt,turn.updatedAt turnUpdatedAt,
       p.name projectName,p.path projectPath,p.device projectDevice,p.inode projectInode,p.scratch projectScratch,
@@ -293,7 +293,7 @@ export function createCompanionHandoff({
   }
 
   function priorThreadForProject(projectId) {
-    return db.prepare(`SELECT coalesce(instanceId,provider) provider,model,effort,agyPermission
+    return db.prepare(`SELECT coalesce(instanceId,provider) provider,model,effort
       FROM thread WHERE projectId=? AND turnId IS NOT NULL
       ORDER BY updatedAt DESC,rowid DESC LIMIT 1`).get(projectId) || null
   }
@@ -429,7 +429,7 @@ export function createCompanionHandoff({
     const params = [projectId, projectId, includeSettled ? 1 : 0, scheduledPrefix]
     if (sqlPage) params.push(lim.limit + 1, offset)
     const rows = db.prepare(`SELECT t.id,t.projectId,coalesce(t.instanceId,t.provider) provider,t.model,t.effort,
-      t.agyPermission,t.title,t.updatedAt,t.settledAt,t.turnId,t.unread,coalesce(turn.status,'idle') turnStatus,
+      t.title,t.updatedAt,t.settledAt,t.turnId,t.unread,coalesce(turn.status,'idle') turnStatus,
       p.name projectName,p.path projectPath,p.device projectDevice,p.inode projectInode,p.scratch projectScratch,
       c.id checkoutId,c.mode checkoutMode,c.branch checkoutBranch,c.isRemote checkoutRemote,
       c.startFromOrigin checkoutStartFromOrigin,c.path checkoutPath,c.device checkoutDevice,
@@ -713,10 +713,10 @@ export function createCompanionHandoff({
     if (!picked.ok) rejectCode(picked.code, picked.message)
     const threadId = randomUUID()
     const time = now()
-    db.prepare(`INSERT INTO thread (id,projectId,provider,instanceId,model,effort,draft,updatedAt,agyPermission)
-      VALUES (?,?,?,?,?,?,?,?,?)`)
+    db.prepare(`INSERT INTO thread (id,projectId,provider,instanceId,model,effort,draft,updatedAt)
+      VALUES (?,?,?,?,?,?,?,?)`)
       .run(threadId, projectId, driverOf(picked.provider), picked.provider.includes('.') ? picked.provider : null,
-        picked.model, picked.effort, '', time, picked.agyPermission)
+        picked.model, picked.effort, '', time)
     return threadId
   }
 

@@ -12,11 +12,11 @@ import { createNewThreadPicker } from './new-thread.js'
 import { workspacePath } from './workspace-path.js'
 import { createSidebar } from './sidebar.js'
 import { createModelPicker } from './model-picker.js'
-import { createPermissionPicker } from './permission-picker.js'
 import { createBranchToolbar } from './branch-toolbar.js'
 import { createUsage } from './usage.jsx'
 import { createWorkSettings } from './settings.js'
 import { createFollowUpControls } from './follow-ups.js'
+import { createInlineSpellForge } from './spell-forge-inline.ts'
 import { createWorkspace } from './workspace.js'
 import { createBloodlustEffect } from './bloodlust.js'
 import { isSendStartLayoutOnly } from './algorithms/send-start-render.js'
@@ -64,21 +64,17 @@ const background = createBackgroundView(workspace, timeline)
 const followUps = createFollowUpControls(workspace, () => composing, renderControls, () => composer.selection())
 const composer = createComposer(workspace, {
   refresh: () => renderControls(workspace.view()), fit: fitDraft, submit: followUps.submit, newSession, reveal: timeline.reveal,
-  openSpell: focus => settings.openSpell?.(focus) ?? false,
+  openSpell: focus => inlineSpellForge.start(focus),
 })
+const inlineSpellForge = createInlineSpellForge(workspace, { focusComposer: () => composer.focus() })
 const modelPicker = createModelPicker(workspace)
 const branchToolbar = createBranchToolbar(workspace, modelPicker)
-const permissionPicker = createPermissionPicker(workspace, () => {
-  modelPicker.close()
-  branchToolbar.close()
-})
 const details = createThreadDetails(workspace, branchToolbar, timeline)
 const sidebar = createSidebar(workspace, { select, newSession, drawer })
 const beforePanel = () => {
   sidebar.close()
   modelPicker.close()
   branchToolbar.close()
-  permissionPicker.close()
   if (document.body.classList.contains('show-nav')) drawer(false)
 }
 const newThreadPicker = createNewThreadPicker(workspace, beforePanel, newSession)
@@ -218,15 +214,14 @@ function renderHealth({ state, ready, busy, thread, project, running }) {
   if (handoff) hints.push(t('health.handoff', { provider: displayName }))
   get('handoff').hidden = !hints.length
   get('handoff').textContent = hints.join(' ')
-  const { ask, title: permissionTitle } = permissionPicker.sync({ ready, busy, thread, running })
   const api = provider.startsWith('api.')
   get('privacy').dataset.i18n = api ? 'models.apiPrivacy' : 'composer.privacy'
   get('privacy').textContent = t(get('privacy').dataset.i18n)
   const ownPermissions = provider.split('.')[0] === 'dsh'
   get('permission').textContent = (available || health?.checking) && ready
-    ? api ? t('models.textOnly') : ownPermissions ? t('health.permDsh') : t(ask ? 'health.permAsk' : 'health.permFull')
+    ? api ? t('models.textOnly') : ownPermissions ? t('health.permDsh') : t('health.permFull')
     : t('health.permDraftOnly')
-  get('permission').title = api ? t('models.textOnlyHelp') : ownPermissions ? t('health.permDshTitle') : permissionTitle
+  get('permission').title = api ? t('models.textOnlyHelp') : ownPermissions ? t('health.permDshTitle') : t('health.permFullTitle')
   let reason = ''
   if (project?.scratch && (project.unavailable || thread?.worktreeUnavailable)) reason = t('health.scratchUnavailable')
   else if (project?.unavailable) reason = t('health.projectUnavailable')
@@ -399,6 +394,7 @@ function render(reason, fromWorkspace = false) {
   }
   const layoutOnly = isSendStartLayoutOnly(lastTimeline, nextTimeline)
   timeline.show(thread, view.state, cwd, view.forking, view.canRetry, layoutOnly, view.pendingMessage)
+  inlineSpellForge.sync(view)
   lastTimeline = nextTimeline
   if (thread?.unread) markVisibleRead()
   const inIssue = !get('issuePage').hidden
@@ -464,6 +460,7 @@ get('send').addEventListener('click', event => composer.submit(event.metaKey))
 window.addEventListener('pagehide', event => {
   if (!event.persisted) {
     bloodlust.dispose()
+    inlineSpellForge.dispose()
     inspector.dispose()
   }
 })

@@ -1,3 +1,4 @@
+import { t } from '../i18n.js'
 import { workspacePath } from './workspace-path.js'
 import { element } from './elements.js'
 import { apiId } from '../../providers/algorithms/catalog.js'
@@ -28,7 +29,7 @@ export function createComposerMenu({ editor, menu, attachments, voice, workspace
     ['new', '新建会话', () => newSession(workspace.view().project.id)],
     ['poteto', '急急如律令，恭请土豆姐降临！', '/poteto '],
     ['bloodlust', '开嗜血！爆发全交，今晚就过！', '/bloodlust '],
-    ['spell', '将此刻的智慧，封印于魔法书中！', '/spell '],
+    ['spell', () => t('spellbook.menuHint'), '/spell '],
     ['model', '选择模型和思考强度', () => document.getElementById('modelPicker').click()],
     ...(attachments ? [['attach', '添加文件或文件夹', () => document.getElementById('attach').click()]] : []),
     ...(voice ? [['voice', '开始语音输入', () => document.getElementById('dictate').click()]] : []),
@@ -161,7 +162,8 @@ export function createComposerMenu({ editor, menu, attachments, voice, workspace
       const rows = []
       for (let i = 0; i < builtinItems.length; i++) {
         const entry = builtinItems[i]
-        if (entry.label.startsWith(term) && !(api && (entry.label === 'compact' || entry.label === 'attach'))) rows.push(entry)
+        if (!entry.label.startsWith(term) || (api && (entry.label === 'compact' || entry.label === 'attach'))) continue
+        rows.push(typeof entry.hint === 'function' ? { ...entry, hint: entry.hint() } : entry)
       }
       const custom = customSpells(view.state?.spells)
       for (let i = 0; i < custom.length; i++) {

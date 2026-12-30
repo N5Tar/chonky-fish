@@ -43,10 +43,22 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     })
   }
 
+  // FishAgent and FishWait run in the host. A broken CLI cannot report the
+  // outcome of a native job, but must not cancel host-owned siblings.
+  function hostOwned(entry) {
+    for (const group of entry.transport.background) {
+      if (group.stopping || group.lost) return false
+      for (const item of group.items.values()) if (item.native) return false
+    }
+    return true
+  }
+
+  const reserved = entry => entry.wakePending || entry.transport.background.size > 0
+
   function releaseForProcess(proc, reason) {
     for (const [id, state] of [...idle]) {
       if (state.process !== proc) continue
-      if (reason === 'stale' && state.transport.background.size) continue
+      if (reserved(state) && (reason === 'stale' || hostOwned(state))) continue
       release(id)
     }
   }
@@ -55,6 +67,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     const entry = idle.get(threadId)
     if (entry) {
       idle.delete(threadId)
+      entry.wakePending = false
       clearTimeout(entry.timer)
       entry.cli.child.stdin.off('error', entry.retire)
     }
@@ -90,11 +103,11 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     if (closed) return
     const limit = Math.max(0, maxIdle - reserve)
     let evictable = 0
-    for (const state of idle.values()) if (!state.transport.background.size) evictable++
+    for (const state of idle.values()) if (!reserved(state)) evictable++
     if (evictable <= limit) return
     for (const [id, state] of [...idle]) {
       if (evictable <= limit) break
-      if (state.transport.background.size) continue
+      if (reserved(state)) continue
       evictable--
       release(id)
     }
@@ -104,17 +117,29 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     if (idle.has(threadId)) release(threadId)
     entry.lease?.setState('parked', entry.transport.background.size > 0)
     evictIdle(entry.transport.background.size ? 0 : 1)
-    const retire = () => { if (idle.get(threadId) === entry) release(threadId) }
+    const parked = entry.transport
+    const retire = () => {
+      if (idle.get(threadId) !== entry || entry.transport !== parked) return
+      if (reserved(entry) && hostOwned(entry)) {
+        entry.transport.disconnected = true
+        return
+      }
+      release(threadId)
+    }
     idle.set(threadId, entry)
     entry.retire = retire
     entry.expire = () => {
       if (idle.get(threadId) !== entry || entry.transport.background.size) return
       clearTimeout(entry.timer)
-      entry.timer = setTimeout(retire, DESKTOP.work.cliIdleMs).unref()
+      entry.timer = setTimeout(() => {
+        if (idle.get(threadId) === entry) release(threadId)
+      }, DESKTOP.work.cliIdleMs).unref()
     }
     entry.expire()
-    entry.cli.child.stdin.once('error', retire)
-    entry.transport.park(retire)
+    if (!parked.disconnected) {
+      entry.cli.child.stdin.once('error', retire)
+      parked.park(retire)
+    }
     pool?.trim()
   }
 
@@ -122,33 +147,56 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
     const delays = DESKTOP.work.cliStartRetryDelaysMs
     const setupUntil = performance.now() + DESKTOP.work.cliStartTimeoutMs
     options = { ...options, setupUntil }
-    for (let attempt = 0; ; attempt++) {
-      let result = await runOnce(options)
-      if (result.forceExclusive) {
-        options = { ...options, forceExclusive: true }
-        result = await runOnce(options)
+    const recovery = {}
+    try {
+      for (let attempt = 0; ; attempt++) {
+        let result = await runOnce(options, recovery)
+        if (result.reopen) result = await runOnce(options, recovery)
+        if (result.forceExclusive) {
+          options = { ...options, forceExclusive: true }
+          result = await runOnce(options, recovery)
+        }
+        if (!result.retrySetup || (options.wake && !recovery.entry) || attempt === delays.length ||
+            performance.now() + delays[attempt] >= setupUntil) {
+          // A failed reconnect has no prompt in flight. Keep the host bridges for
+          // later results, but never read from the rejected channel again.
+          const held = recovery.entry
+          if (held && result.status === 'failed' && held.transport.background.size && hostOwned(held)) {
+            held.transport.disconnected = true
+            await held.cli.close()
+            if (!closed && !options.signal.aborted && options.canResume?.() !== false &&
+                held.transport.background.size && hostOwned(held)) {
+              park(options.threadId, held)
+              recovery.entry = null
+              return { ...result, keepHostBackground: true }
+            }
+          }
+          return result
+        }
+        if (result.resumeSetup) options = { ...options, sessionId: result.resumeSetup, changeModel: true }
+        if (closed || options.signal.aborted) return { status: 'cancelled' }
+        options.onRetry?.(attempt + 1, delays.length)
+        try { await delay(delays[attempt], undefined, { signal: options.signal }) }
+        catch (error) {
+          if (options.signal.aborted) return { status: 'cancelled' }
+          throw error
+        }
       }
-      if (!result.retrySetup || options.wake || attempt === delays.length ||
-          performance.now() + delays[attempt] >= setupUntil) return result
-      if (result.resumeSetup) options = { ...options, sessionId: result.resumeSetup, changeModel: true }
-      if (closed || options.signal.aborted) return { status: 'cancelled' }
-      options.onRetry?.(attempt + 1, delays.length)
-      try { await delay(delays[attempt], undefined, { signal: options.signal }) }
-      catch (error) {
-        if (options.signal.aborted) return { status: 'cancelled' }
-        throw error
-      }
+    } finally {
+      if (recovery.entry) await closeEntry(recovery.entry)
     }
   }
 
-  async function runOnce(options) {
+  async function runOnce(options, recovery) {
     const { readIssue, forceExclusive, ...turn } = options
     const { provider, project, threadId, signal, onProcess, sessionId, changeModel } = options
     if (closed || signal.aborted) return { status: 'cancelled' }
     const cwd = project.path
     const instanceId = options.instanceId ?? provider
     const binaryIdentity = verifiedIdentity(provider, options.runtime?.binaryPath)
-    let entry = take(threadId)
+    const resuming = !!recovery.entry
+    let entry = recovery.entry ?? take(threadId)
+    recovery.entry = null
     entry?.lease?.setState('active')
     let visual, browser, wait, issue, panelTool, memoryTool, agent, reusable = false
     try {
@@ -171,23 +219,48 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         runtime = codexOverrides(runtime, mcpServers)
       }
       if (options.subagent) runtime = { ...runtime, subagent:true }
-      const agyPermission = options.agyPermission ?? 'full'
-      if (provider === 'agy' && agyPermission === 'ask') runtime = { ...runtime, agyPermission }
       const candidateScope = sharedCodex && provider === 'codex' && !options.subagent
-        ? codexScope({ instanceId, provider, cwd, project, binaryIdentity, agyPermission, mcpServers, runtime })
+        ? codexScope({ instanceId, provider, cwd, project, binaryIdentity, mcpServers, runtime })
         : null
       const baseIdentity = [provider, binaryIdentity, options.instanceId, options.runtime?.generation, cwd, project.device, project.inode,
-        agyPermission, mcpServers, Boolean(options.subagent), candidateScope?.key ?? null]
+        mcpServers, Boolean(options.subagent), candidateScope?.key ?? null]
       const identityMatches = entry && isDeepStrictEqual(baseIdentity, entry.baseIdentity) &&
-        (entry.shared ? !forceExclusive : (entry.exclusiveFallback || !candidateScope))
-      if (entry && (!sessionId || entry.transport.session.sessionId !== sessionId ||
-          changeModel || !identityMatches || disconnected(entry))) {
+        (entry.shared ? resuming || !forceExclusive : (entry.exclusiveFallback || !candidateScope))
+      const sameSession = identityMatches && sessionId && entry.sessionId === sessionId && !changeModel &&
+        (!options.wake || entry.model === options.model)
+      // A user can type "continue" before the next background result arrives.
+      // A disconnected parent must not take its remaining host jobs down then.
+      const canResume = sameSession && !options.subagent && hostOwned(entry) &&
+        (options.wake || (provider === 'codex' && entry.transport.background.size > 0 &&
+          entry.model === options.model && (resuming || disconnected(entry))))
+      function retryWake(reason) {
+        recovery.entry = entry
+        channel('chonkyfish.work.cli').publish({ provider, action: 'wake-retry', reason })
+        if (entry.shared && reason === 'tool-environment') return { reopen: true }
+        return { status: 'failed', retrySetup: true, error: '无法重新连接原会话，未发送本轮消息。' }
+      }
+      if ((options.wake && entry && !sameSession) || (resuming && (!canResume || options.canResume?.() === false))) {
+        return { status: 'failed', error: '原会话、连接或工作区已变化，未发送本轮消息。' }
+      }
+      if (entry && !resuming && (!sameSession || disconnected(entry))) {
+        if (canResume) return retryWake(entry.process?.draining && !entry.process.dead ? 'draining' : 'disconnected')
         await closeEntry(entry)
         entry = null
       }
-      const scope = forceExclusive ? null : candidateScope
+      // Replace the virtual channel, not the writer. A second app-server can
+      // still be locked out after thread/unsubscribe has acknowledged success.
+      if (resuming) {
+        await entry.cli.close()
+        entry.issue?.close()
+        entry.panel?.close()
+        entry.memory?.close()
+        entry.issue = entry.panel = entry.memory = null
+        if (closed || signal.aborted) return { status: 'cancelled' }
+      }
+      const scope = forceExclusive || (resuming && (!entry.shared || entry.process.dead || entry.process.draining))
+        ? null : candidateScope
       let useShared = Boolean(scope) && !entry?.exclusiveFallback
-      const previous = entry?.environment
+      const previous = resuming ? undefined : entry?.environment
       if (!options.subagent && enabled(workVisual)) {
         const { createVisualSession } = await import('./visuals.js')
         visual = createVisualSession(process.env.CHONKYFISH_WORK_VISUAL, options.onEvent, signal, previous?.CHONKYFISH_VISUAL_DIR)
@@ -205,7 +278,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       const agentPath = !options.wake && options.background && !options.subagent && options.agentContext && process.env.CHONKYFISH_WORK_AGENT
       const environment = { ...visual?.environment, ...browser?.environment, ...wait?.environment,
         ...(!options.subagent && enabled(workDetails) && { CHONKYFISH_WORK_THREAD: threadId }) }
-      // These sockets belong to the CLI. Only compare them here, never copy them to a replacement.
+      // Match the full tool environment before reusing a live connection.
       const matchesPrevious = extra => isDeepStrictEqual({
         ...environment, ...entry?.agent?.environment, ...entry?.memory?.environment, ...extra,
       }, previous)
@@ -227,7 +300,8 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
           ? entry.issue : await issueBridge(tool)
         Object.assign(environment, issue?.environment)
       }
-      if (entry && (mustReplaceEntry || disconnected(entry) || !matchesPrevious())) {
+      if (entry && !resuming && (mustReplaceEntry || disconnected(entry) || !matchesPrevious())) {
+        if (canResume) return retryWake(disconnected(entry) ? 'disconnected' : 'tool-environment')
         if (wait === entry.wait) entry.wait = null
         await closeEntry(entry)
         entry = null
@@ -238,20 +312,20 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
           status: 'failed',
           error: options.monitorWake
             ? '原执行器连接已关闭，本次后台巡检未自动续跑。'
-            : '后台任务已结束，原执行器连接已关闭，未自动续跑。',
+            : '原执行器连接已关闭，无法核实原会话，未发送后台结果。',
         }
       }
       agent = entry?.agent
       if (!agent && agentPath) {
         agent = createAgentBridge({ ...options.agentContext, agentPath,
-          execute:child => run({ ...child, agyPermission:options.agyPermission, runtime:options.agentContext.runner.runtime(child.instanceId) }) })
+          execute:child => run({ ...child, runtime:options.agentContext.runner.runtime(child.instanceId) }) })
         Object.assign(environment, agent.environment)
       }
       if (panelPath) {
         panelTool = entry?.panel || await (await import('./details/panel-bridge.js')).panelBridge(panelPath)
         Object.assign(environment, panelTool?.environment)
       }
-      if (memoryPath && !entry) {
+      if (memoryPath && (!entry || resuming)) {
         memoryTool = await memoryBridge(memoryPath)
         Object.assign(environment, memoryTool?.environment)
       } else if (keepMemory) memoryTool = entry.memory
@@ -261,7 +335,7 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         const candidate = codexThreadConfig(fullEnvironment, runtime)
         if (candidate === null || !isPlainRecord(candidate)) {
           useShared = false
-          if (entry?.shared) {
+          if (entry?.shared && !resuming) {
             if (entry.lease?.isSolo()) entry.lease.invalidate()
             if (wait === entry.wait) entry.wait = null
             await closeEntry(entry)
@@ -272,32 +346,37 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
           threadConfig = candidate
         }
       }
-      const reused = Boolean(entry)
-      if (!entry) {
-        if (useShared) {
-          const lease = ensurePool().acquire({
-            ...scope,
-            provider,
-            cwd,
-            runtime,
-            onDisconnect: releaseForProcess,
-          })
-          entry = {
-            memoryFingerprint: null, agent, cli: lease.cli, lease, process: lease.process, shared: true,
-            baseIdentity, instanceId, environment, wait, issue, panel:panelTool, memory:memoryTool,
-            transport: new SessionTransport(lease.cli.child, provider),
-          }
-        } else {
-          const cli = launch(provider, cwd, signal, environment, runtime)
-          entry = {
-            memoryFingerprint: null, agent, cli, exclusiveFallback: Boolean(candidateScope),
-            baseIdentity, instanceId, environment, wait, issue, panel:panelTool, memory:memoryTool,
-            transport: new SessionTransport(cli.child, provider),
-          }
+      const reused = !!entry && !resuming
+      if (!reused) {
+        if (resuming) Object.assign(environment, agent?.environment)
+        if (provider === 'codex' && sessionId && !options.subagent) {
+          const handoff = pool?.prepareResume(instanceId, sessionId, useShared ? scope.key : null)
+          if (handoff) await handoff
+          if (closed || signal.aborted) return { status: 'cancelled' }
         }
+        let cli, lease
+        try {
+          if (useShared) lease = ensurePool().acquire({ ...scope, provider, cwd, runtime, onDisconnect: releaseForProcess })
+          cli = lease?.cli ?? launch(provider, cwd, signal, environment, runtime)
+        } catch (error) {
+          if (!resuming) throw error
+          if (signal.aborted) return { status: 'cancelled' }
+          if (['EAGAIN', 'EMFILE', 'ENFILE'].includes(error.code)) return retryWake('launch')
+          return { status: 'failed', error: '无法验证或启动原执行器，未发送后台结果。' }
+        }
+        const transport = new SessionTransport(cli.child, provider)
+        if (resuming) {
+          transport.background = entry.transport.background
+          entry.transport.background = new Set()
+        }
+        entry = Object.assign(entry ?? { memoryFingerprint: null }, {
+          cli, transport, lease, process: lease?.process, shared: !!lease, exclusiveFallback: !lease && !!candidateScope,
+          baseIdentity, instanceId, agent, environment, wait, issue, panel: panelTool, memory: memoryTool,
+        })
       }
       const { cli, transport } = entry
       const pid = cli.child.pid || entry.process?.cli.child.pid
+      if (!pid && resuming) return retryWake('launch')
       if (!pid) return { status: 'failed', error: '无法启动本机执行器。' }
       const processReused = reused || Boolean(entry.lease?.reused)
       onProcess(pid)
@@ -350,16 +429,26 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
         ...(panelTool && { panelInstructions: shellInstructions(panelInstructions) }),
         browserInstructions: browser?.instructions ?? turn.browserTool?.instructions,
         onEvent(event) {
+          if (resuming && event.type === 'session' && (closed || options.canResume?.() === false)) {
+            throw new Error('原会话已失效。')
+          }
+          if (event.type === 'session') entry.lease?.rememberSession(event.sessionId)
           emit(event)
           if (event.type === 'session') wait?.bind(options, transport.background)
         } })
-      if ((result.retrySetup || result.forceExclusive) && entry.shared && (disconnected(entry) || entry.lease?.isSolo())) {
-        entry.lease?.invalidate()
+      if ((result.retrySetup || result.forceExclusive) && entry.lease?.isSolo()) {
+        await entry.lease?.invalidate()
       }
+      if (canResume && (result.forceExclusive || (result.status === 'failed' && !result.sessionId && !transport.session))) {
+        recovery.entry = entry
+      }
+      if (result.retrySetup && canResume) return retryWake('handshake')
       if (result.compacted) entry.memoryFingerprint = result.memoryFingerprint
       if (result.status === 'completed') {
         visual?.collect?.()
         reusable = !!threadId && !!transport.session
+        entry.sessionId = transport.session?.sessionId
+        entry.model = options.model
         const group = options.background
         if (group?.active && reusable && !signal.aborted) {
           group.detach()
@@ -370,11 +459,12 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
             if (disposed) return
             disposed = true
             prevDispose?.()
-            transport.background.delete(group)
-            const hasBg = transport.background.size > 0
+            if (group.wakePending && idle.get(threadId) === entry) entry.wakePending = true
+            entry.transport.background.delete(group)
+            const hasBg = entry.transport.background.size > 0
             if (idle.get(threadId) === entry) {
               entry.lease?.setState('parked', hasBg)
-              if (!hasBg && entry.process?.draining) {
+              if (!hasBg && !entry.wakePending && disconnected(entry)) {
                 release(threadId)
                 return
               }
@@ -410,10 +500,10 @@ export function createTurnExecutor(enabled, broker, launch = launchCli, mcpFile,
       if (wait && entry?.wait !== wait) wait.close()
       browser?.close()
       visual?.close?.()
-      const canPark = reusable && !closed && !signal.aborted && !entry?.process?.dead &&
-        (!entry?.process?.draining || entry.transport.background.size > 0)
+      const canPark = reusable && !closed && !signal.aborted &&
+        (!entry.process?.draining || (entry.transport.background.size && (!entry.process.dead || hostOwned(entry))))
       if (canPark) park(threadId, entry)
-      else if (entry) await closeEntry(entry)
+      else if (entry && recovery.entry !== entry) await closeEntry(entry)
     }
   }
 

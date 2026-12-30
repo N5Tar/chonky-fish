@@ -29,7 +29,7 @@ function makeFakeChild(pid) {
 }
 
 // Fake physical Codex app-server speaking JSONL over stdin/stdout (works with real codex-multiplexer.js).
-function createPhysicalHarness({ onTurn, configFor } = {}) {
+function createPhysicalHarness({ onTurn, configFor, onResume } = {}) {
   let nextPid = 100
   let nextSession = 0
   let nextTurn = 0
@@ -79,6 +79,7 @@ function createPhysicalHarness({ onTurn, configFor } = {}) {
       } else if (method === 'config/read') {
         reply({ config: configFor ? configFor(record) : { shell_environment_policy: {} }, layers: [] })
       } else if (method === 'thread/start' || method === 'thread/resume') {
+        if (method === 'thread/resume' && onResume?.({ record, req, send })) return
         const sessionId = params.threadId || `sess-${pid}-${++nextSession}`
         record.threadStarts.push({ method, sessionId, params })
         reply({ thread: { id: sessionId, cwd: params.cwd }, model: params.model || 'm' })
@@ -198,7 +199,6 @@ test('codexScope isolates every compatibility dimension and reuses cliEnvironmen
     cwd: '/repo/a',
     project: { device: '1', inode: '2' },
     binaryIdentity: 'bin-v1',
-    agyPermission: 'full',
     mcpServers: [{ name: 'm1', command: 'node', args: ['a.js'] }],
     runtime: {
       binaryPath: '/usr/local/bin/codex',
@@ -242,7 +242,6 @@ test('codexScope isolates every compatibility dimension and reuses cliEnvironmen
     { ...base, cwd: '/repo/b' },
     { ...base, project: { device: '1', inode: '3' } },
     { ...base, project: { device: '2', inode: '2' } },
-    { ...base, agyPermission: 'ask' },
     { ...base, runtime: { ...base.runtime, args: ['-c', 'sandbox_mode="read-only"'] } },
     { ...base, runtime: { ...base.runtime, args: ['-c', 'a=1', '-c', 'b=2'] } },
     { ...base, runtime: { ...base.runtime, args: ['-c', 'b=2', '-c', 'a=1'] } },
@@ -593,6 +592,70 @@ test('background group end rechecks idle and empty-process capacity without kill
   assert.equal(stats.processes, maxIdle)
 
   await executor.close()
+})
+
+test('后台结果仅在提交前重连原会话，退避有界，禁止跨身份或重放', async t => {
+  const root = makeTempEnv(t)
+  for (const mode of ['draining', 'crash', 'handoff', 'launch', 'once', 'exhaust', 'wrong-session', 'after-send', 'cancel', 'changed', 'disabled', 'disable-on-resume']) {
+    const retries = [], submissions = []
+    const controller = new AbortController()
+    let resumes = 0
+    const h = createPhysicalHarness({
+      onTurn({ record, params, send, complete }) {
+        submissions.push(params.input[0].text)
+        if (submissions.length === 1 && mode === 'draining') send({ method: 'account/updated', params: {} })
+        if (submissions.length === 2 && mode === 'after-send') record.crash()
+        else complete()
+      },
+      onResume({ req, send }) {
+        resumes++
+        assert.equal(req.params.threadId, sessionId)
+        if (mode === 'exhaust' || (mode === 'once' && resumes === 1)) {
+          send({ id: req.id, error: { code: -32603, message: 'ECONNRESET' } })
+        } else if (mode === 'wrong-session') {
+          send({ id: req.id, result: { thread: { id: 'foreign' } } })
+        } else return false
+        return true
+      },
+    })
+    const executor = createTurnExecutor(() => false, null, (...args) => {
+      if (mode === 'launch' && retries.length === 1) throw Object.assign(new Error(), { code: 'EAGAIN' })
+      return h.launch(...args)
+    }, undefined, undefined, { sharedCodex: true })
+    t.after(() => executor.close())
+    const group = backgroundGroup(() => {})
+    group.observe({ type: 'agent', helper: true, agentId: 'a', status: 'running' }, 'msg-a')
+    const opts = { provider: 'codex', threadId: 'th', project: { path: root }, model: 'm',
+      signal: controller.signal, onEvent() {}, onProcess() {} }
+    const { sessionId } = await executor.run({ ...opts, background: group, text: 'source' })
+    assert.ok(sessionId)
+    if (!['draining', 'handoff'].includes(mode)) h.physicals[0].crash()
+    await delay(0)
+    assert.ok(group.active)
+    group.observe({ type: 'agent', helper: true, agentId: 'a', status: 'completed' }, 'msg-a')
+    group.wakePending = true
+    group.close()
+    if (mode === 'handoff') h.physicals[0].crash()
+    const result = await executor.run({ ...opts, text: 'result', sessionId, wake: true,
+      ...(mode === 'changed' && { runtime: { generation: 'another' } }),
+      canResume: () => mode !== 'disabled' && !(mode === 'disable-on-resume' && resumes),
+      onRetry(n) {
+        retries.push(n)
+        if (mode === 'cancel') controller.abort()
+      },
+    })
+    const success = ['draining', 'crash', 'handoff', 'launch', 'once'].includes(mode)
+    assert.equal(result.status, success ? 'completed' : mode === 'cancel' ? 'cancelled' :
+      mode === 'after-send' ? 'unknown' : 'failed', mode)
+    const count = mode === 'exhaust' ? DESKTOP.work.cliStartRetryDelaysMs.length : ['launch', 'once'].includes(mode) ? 2 :
+      mode === 'changed' ? 0 : 1
+    assert.deepEqual(retries, Array.from({ length: count }, (_, i) => i + 1), mode)
+    assert.equal(resumes, ['cancel', 'disabled'].includes(mode) ? 0 : count - Number(mode === 'launch'), mode)
+    assert.deepEqual(submissions, success || mode === 'after-send' ? ['source', 'result'] : ['source'], mode)
+    assert.equal(h.physicals.flatMap(p => p.requests).filter(r => r.method === 'thread/start').length, 1)
+    await executor.close()
+    assert.ok(h.physicals.every(p => p.closes === 1), mode)
+  }
 })
 
 test('injected launch without sharedCodex stays exclusive and solo retrySetup invalidates physical process', async t => {

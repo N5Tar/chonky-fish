@@ -172,6 +172,9 @@ function fixture(t, provider = 'codex', enabled = true, memory = false, launchAg
       const { id, method } = request
       const reply = result => sendTo(peerIndex, { id, result })
       if (method === 'initialize') reply(codex ? { userAgent: 'test' } : { protocolVersion: 1, agentCapabilities: {} })
+      else if (method === 'thread/resume' && executorHooks?.rejectResume?.()) {
+        sendTo(peerIndex, { id, error: { code: -32600, message: 'thread already has an active writer' } })
+      }
       else if (method === 'thread/start' || method === 'thread/resume') reply({ thread: { id: session }, model: 'm' })
       else if (method === 'session/new') reply({ sessionId: session, models: { currentModelId: 'm' } })
       else if (method === 'thread/backgroundTerminals/list') {
@@ -376,6 +379,41 @@ const tickMemoryIdle = t => {
   t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
   t.mock.timers.reset()
 }
+
+test('首个子任务完成后恢复被拒绝，另两个子任务继续运行并分别唤醒原会话', async t => {
+  const peers = []
+  let resumes = 0
+  const f = fixture(t, 'codex', true, false, () => createSubagentPeer({
+    sessionId: 'child-' + peers.length, onSpawn: peer => peers.push(peer),
+  }), { executorHooks: { rejectResume: () => ++resumes === 1 } })
+  await f.start('三个任务')
+  for (let i = 0; i < 3; i++) await callAgent(f, 'spawn', { provider: 'codex', prompt: '任务' + i })
+  await until(() => peers.length === 3 && peers.every(peer => peer.started))
+  f.end()
+  await until(() => f.thread().status === 'background')
+  f.children[0].stdout.end()
+  await settleAsync()
+  for (const [index, peer] of peers.entries()) {
+    assert.equal(peer.child.stdin.writableEnded, false)
+    peer.ev('item/completed', { item: { type: 'agentMessage', id: 'msg', text: '结果' + index } })
+    peer.ev('turn/completed', { turn: { id: 'child-turn', status: 'completed' } })
+    if (!index) {
+      await until(() => resumes === 1 && f.thread().backgroundWaiting && f.thread().messages.filter(m =>
+        m.role === 'agent' && m.status === 'running').length === 2)
+      assert.equal(f.prompts.length, 1)
+    } else {
+      await until(() => f.prompts.length === index + 1)
+      const prompt = f.prompts[index].params
+      assert.equal(prompt.threadId, f.session)
+      assert.match(prompt.input[0].text, new RegExp('结果' + index))
+      assert.doesNotMatch(prompt.input[0].text, /结果0/)
+      f.end(index + 1)
+    }
+  }
+  await until(() => f.thread().status === 'completed' && !f.thread().backgroundWaiting)
+  assert.equal(f.thread().messages.filter(m => m.role === 'agent' && m.status === 'completed').length, 3)
+  assert.equal(resumes, 2)
+})
 
 test('FishAgent send 跨主轮次追加到原 Codex 子轮次，只在子任务完成时自动唤醒一次', async t => {
   const requests = []
@@ -811,6 +849,41 @@ test('FishWait 批量标记已有的原生后台命令，未匹配 ID 不会创�
   await until(() => f.prompts.length === 2)
   f.end(2)
   await until(() => f.thread().status === 'completed')
+})
+
+test('FishAgent 等待时父连接断开，两个结果分别回到原会话，不重发主人消息或取消同伴', async t => {
+  const peers = []
+  const f = fixture(t, 'codex', true, false, () => createSubagentPeer({
+    sessionId: 'child-' + peers.length, onSpawn: peer => peers.push(peer),
+  }))
+  await f.start('仅运行一次')
+  for (const prompt of ['任务一', '任务二']) await callAgent(f, 'spawn', { provider: 'codex', prompt })
+  await until(() => peers.length === 2 && peers.every(peer => peer.started))
+  f.end()
+  await until(() => f.thread().status === 'background')
+  f.children[0].stdout.end()
+  await settleAsync()
+  assert.equal(f.thread().background.length, 2)
+  f.save('保留新草稿')
+  for (const [i, peer] of peers.entries()) {
+    const text = '子结果' + i
+    peer.ev('item/completed', { item: { type: 'agentMessage', id: 'm' + i, text } })
+    peer.ev('turn/completed', { turn: { id: 'child-turn', status: 'completed' } })
+    await until(() => f.prompts.length === i + 2)
+    const { threadId, input } = f.prompts[i + 1].params
+    assert.equal(threadId, f.session)
+    assert.ok(input[0].text.includes(text))
+    assert.ok(!input[0].text.includes('仅运行一次'))
+    if (i === 1) assert.ok(!input[0].text.includes('子结果0'))
+    f.end(i + 2)
+    await until(() => f.thread().status === 'completed')
+  }
+  assert.equal(f.children.length, 2)
+  assert.deepEqual(f.requests.filter(r => ['thread/start', 'thread/resume'].includes(r.method))
+    .map(r => [r.method, r.params.threadId]), [['thread/start', undefined], ['thread/resume', f.session]])
+  assert.equal(f.thread().draft, '保留新草稿')
+  assert.equal(f.thread().messages.filter(m => m.role === 'user').length, 1)
+  assert.equal(f.thread().background, undefined)
 })
 
 test('执行器在后台等待时断开，不重启 CLI 或重发初始提示', async t => {

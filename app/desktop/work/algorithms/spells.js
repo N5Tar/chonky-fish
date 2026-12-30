@@ -23,7 +23,7 @@ function readLimits(limits) {
   if (!limits || typeof limits !== 'object' ||
       !isPositiveInt(limits.maxChars) || !isPositiveInt(limits.maxHintChars) ||
       !Number.isSafeInteger(limits.maxNameChars) || limits.maxNameChars < 2) {
-    throw new TypeError('咒语限额配置无效。')
+    throw new TypeError('敕令限额配置无效。')
   }
   return limits
 }
@@ -31,7 +31,7 @@ function readLimits(limits) {
 /** Validate { cmd, hint, body, category } against DESKTOP.work.composer.spells; returns '' when valid. */
 export function validateSpell(spell, limits) {
   const { maxChars, maxHintChars, maxNameChars } = readLimits(limits)
-  if (!spell || typeof spell !== 'object' || Array.isArray(spell)) return '咒语内容无效。'
+  if (!spell || typeof spell !== 'object' || Array.isArray(spell)) return '敕令内容无效。'
   const { cmd, hint, body, category } = spell
   if (typeof cmd !== 'string' || !cmd.isWellFormed() || !cmd) return '请填写命令名。'
   if (cmd.includes('/')) return '命令名不要包含斜杠 /。'
@@ -49,16 +49,16 @@ export function validateSpell(spell, limits) {
   if (hintLen > maxHintChars) return `菜单文案最多 ${maxHintChars} 字，当前 ${hintLen} 字。`
 
   if (typeof body !== 'string' || !body.isWellFormed() || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\uFFFC]/.test(body)) {
-    return '短咒正文包含无效字符。'
+    return '敕令正文包含无效字符。'
   }
   const trimmedBody = body.trim()
-  if (!trimmedBody) return '短咒正文不能为空。'
+  if (!trimmedBody) return '敕令正文不能为空。'
   const bodyLen = codePointLength(trimmedBody)
   if (bodyLen > maxChars) {
     return `当前 ${bodyLen} 字，超出 ${maxChars} 字上限；请精炼 ${bodyLen - maxChars} 字。`
   }
 
-  if (typeof category !== 'string' || !CATEGORY_SET.has(category)) return '请选择有效的咒语分类。'
+  if (typeof category !== 'string' || !CATEGORY_SET.has(category)) return '请选择有效的敕令分类。'
   return ''
 }
 

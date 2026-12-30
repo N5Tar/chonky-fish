@@ -76,6 +76,7 @@ test('算法校验：拒绝控制字符/附件分隔符/内部命令，脱敏凭
   const single = selectProjectProvider({ candidates: [codex] })
   assert.equal(single.ok, true)
   assert.equal(single.provider, 'codex')
+  assert.equal(Object.hasOwn(single, 'agyPermission'), false)
   const ambiguous = selectProjectProvider({ candidates: [codex, agy] })
   assert.equal(ambiguous.ok, false)
   assert.equal(ambiguous.code, 'AMBIGUOUS_PROVIDER')
@@ -85,7 +86,7 @@ test('算法校验：拒绝控制字符/附件分隔符/内部命令，脱敏凭
   })
   assert.equal(inherited.ok, true)
   assert.equal(inherited.provider, 'agy')
-  assert.equal(inherited.agyPermission, 'ask')
+  assert.equal(Object.hasOwn(inherited, 'agyPermission'), false)
 
   assert.equal(deriveSessionStatus({ turnStatus: 'background', backgroundWaiting: true, backgroundCount: 1 }).status, 'running')
   assert.equal(deriveSessionStatus({ turnStatus: 'background', backgroundWaiting: false, backgroundCount: 1 }).status, 'completed')
@@ -95,10 +96,18 @@ test('算法校验：拒绝控制字符/附件分隔符/内部命令，脱敏凭
   assert.notEqual(deriveHandoffInputId({ origin: makeOrigin({ messageId: 'msg-2' }) }), deriveHandoffInputId({ origin: makeOrigin() }))
   const baseProj = { id: 'p1', path: '/a', device: '1', inode: '2', scratch: 0 }
   assert.notEqual(
-    projectFingerprint(baseProj, { ok: true, provider: 'codex', model: '', effort: '', agyPermission: 'full' }),
+    projectFingerprint(baseProj, { ok: true, provider: 'codex', model: '', effort: '' }),
+    projectFingerprint(baseProj, { ok: true, provider: 'agy', model: '', effort: '' }),
+  )
+  assert.equal(
+    projectFingerprint(baseProj, { ok: true, provider: 'agy', model: '', effort: '', agyPermission: 'ask' }),
     projectFingerprint(baseProj, { ok: true, provider: 'agy', model: '', effort: '', agyPermission: 'full' }),
   )
   const baseSess = { id: 't1', projectId: 'p1', provider: 'codex', model: 'm1', checkoutMode: 'worktree' }
+  assert.equal(
+    sessionFingerprint({ ...baseSess, provider: 'agy', agyPermission: 'ask' }),
+    sessionFingerprint({ ...baseSess, provider: 'agy', agyPermission: 'full' }),
+  )
   assert.notEqual(
     sessionFingerprint({ ...baseSess, checkoutId: 'c1', checkoutBranch: 'a' }),
     sessionFingerprint({ ...baseSess, checkoutId: 'c2', checkoutBranch: 'b' }),
@@ -281,7 +290,7 @@ test('原子创建+首发、幂等去重、失败不留空会话、多执行器�
   assertErr(f.handoff('project_list', {}, makeOrigin({ epoch: 'epoch-2', messageId: 'owner-msg-14' })), 'HANDOFF_DISABLED')
 })
 
-test('目标快照复核与幂等冲突：执行器/模型/权限/收尾/工作区变化返回 STALE_TARGET，回执查询仍幂等，独立 itemId 可并存', async t => {
+test('目标快照复核与幂等冲突：执行器/模型/思考强度/收尾/工作区变化返回 STALE_TARGET，忽略旧权限字段，拒绝夹带 agyPermission，回执查询仍幂等，独立 itemId 可并存', async t => {
   const f = workspaceFixture(t, { availableProviders: ['codex', 'agy'] })
   const pA = f.ui('openProject', { path: f.projectA }).projectId
   const pB = f.ui('openProject', { path: f.projectB }).projectId
@@ -299,10 +308,20 @@ test('目标快照复核与幂等冲突：执行器/模型/权限/收尾/工作�
   assertErr(f.handoff('session_create', { projectRef: pARef, text: '创建新任务' }, createTurn), 'STALE_TARGET')
   assert.equal(f.ui('snapshot').state.threads.length, countBefore)
 
-  // 2) Model / permission / settledAt / checkout change between session_list and session_send -> STALE_TARGET.
+  // 1b) Changing only legacy thread.agyPermission does not invalidate projectRef or sessionRef.
+  const legacyPermOrigin = makeOrigin({ messageId: 'pin-legacy-perm-1' })
+  const pARefLegacy = f.handoff('project_list', {}, legacyPermOrigin).data.projects[0].projectRef
+  const sRefLegacy = f.handoff('session_list', {}, legacyPermOrigin).data.sessions[0].sessionRef
+  runSql('UPDATE thread SET agyPermission=? WHERE id=?', 'full', seed)
+  assert.equal(f.handoff('project_list', {}, legacyPermOrigin).data.projects[0].projectRef, pARefLegacy)
+  assert.equal(f.handoff('session_read', { sessionRef: sRefLegacy }, legacyPermOrigin).ok, true)
+  runSql('UPDATE thread SET agyPermission=? WHERE id=?', 'ask', seed)
+
+  // 2) Model / provider / effort / settledAt / checkout change between session_list and session_send -> STALE_TARGET.
   for (const mutate of [
     () => runSql('UPDATE thread SET model=? WHERE id=?', 'new-model', seed),
-    () => runSql('UPDATE thread SET agyPermission=? WHERE id=?', 'full', seed),
+    () => runSql('UPDATE thread SET provider=?, model=? WHERE id=?', 'codex', 'new-model', seed),
+    () => runSql('UPDATE thread SET effort=? WHERE id=?', 'high', seed),
     () => runSql('UPDATE thread SET settledAt=? WHERE id=?', new Date().toISOString(), seed),
     () => runSql(`INSERT OR REPLACE INTO checkout(threadId,id,mode,branch,isRemote,startFromOrigin,path,device,inode,cleaned)
       VALUES(?,?,'worktree','feat/a',0,0,NULL,NULL,NULL,0)`, seed, 'wt-1'),
@@ -318,7 +337,7 @@ test('目标快照复核与幂等冲突：执行器/模型/权限/收尾/工作�
   }
 
   // Restore un-settled local state and test idempotent receipt lookup even after target changes.
-  runSql('UPDATE thread SET settledAt=NULL, model=? WHERE id=?', '', seed)
+  runSql('UPDATE thread SET provider=?, settledAt=NULL, model=?, effort=? WHERE id=?', 'agy', '', '', seed)
   runSql('DELETE FROM checkout WHERE threadId=?', seed)
   const retryOrigin = makeOrigin({ messageId: 'pin-idem-1', itemId: '1' })
   const listedRetry = f.handoff('session_list', {}, retryOrigin).data.sessions[0].sessionRef
@@ -343,9 +362,29 @@ test('目标快照复核与幂等冲突：执行器/模型/权限/收尾/工作�
   const freshP = f.handoff('project_list', {}, multiOrigin1).data.projects
   const refA = freshP.find(p => !p.name.includes('副本')).projectRef
   const refB = freshP.find(p => p.name.includes('副本')).projectRef
+  const beforeMultiIds = new Set(f.ui('snapshot').state.threads.map(item => item.id))
   assertOk(f.handoff('session_create', { projectRef: refA, text: '独立任务 A' }, multiOrigin1), { outcome: 'accepted' })
+  const taskAThread = f.ui('snapshot').state.threads.find(item => !beforeMultiIds.has(item.id))
+  assert.deepEqual(
+    { ...f.withDb(db => db.prepare('SELECT provider, agyPermission FROM thread WHERE id=?').get(seed)) },
+    { provider: 'agy', agyPermission: 'ask' },
+    '旧行历史 agyPermission 不得被改写',
+  )
+  assert.deepEqual(
+    { ...f.withDb(db => db.prepare('SELECT provider, agyPermission FROM thread WHERE id=?').get(taskAThread.id)) },
+    { provider: 'agy', agyPermission: 'full' },
+    '新会话不得继承旧行 ask，应保持默认 full',
+  )
   assertOk(f.handoff('session_create', { projectRef: refB, text: '独立任务 B' }, multiOrigin2), { outcome: 'accepted' })
   assertErr(f.handoff('session_create', { projectRef: refB, text: '独立任务 B' }, multiOrigin1), 'IDEMPOTENCY_CONFLICT')
+  // Reject agyPermission in envelope, args, and origin.
+  assertErr(f.workspace.handleCompanion({
+    type: 'companionHandoff', requestId: randomUUID(), op: 'project_list', args: {}, origin: multiOrigin1, agyPermission: 'ask',
+  }), 'INVALID_REQUEST')
+  assertErr(f.handoff('project_list', { agyPermission: 'ask' }, multiOrigin1), 'INVALID_ARGUMENTS')
+  assertErr(f.handoff('session_create', { projectRef: refA, text: '夹带字段', agyPermission: 'ask' }, multiOrigin1), 'INVALID_ARGUMENTS')
+  assertErr(f.handoff('session_send', { sessionRef: listedRetry, text: '夹带字段', agyPermission: 'ask' }, multiOrigin1), 'INVALID_ARGUMENTS')
+  assertErr(f.handoff('project_list', {}, { ...multiOrigin1, agyPermission: 'ask' }), 'INVALID_ORIGIN')
   await flushImmediate()
   f.calls[3].finish('completed')
   f.calls[4].finish('completed')

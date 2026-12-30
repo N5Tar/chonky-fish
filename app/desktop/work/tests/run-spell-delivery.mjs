@@ -319,7 +319,7 @@ test('忽略已删除/保留名/未知命令及陪伴/定时/内部唤醒输入'
   await setImmediate()
 
   // Background wake must not match.
-  h.startDraft(tid, '/live 内部唤醒', { preserveDraft: true, wake: { provider: 'codex', instanceId: 'codex', model: '', effort: '', sessionId: 'cli-' + tid } })
+  h.startDraft(tid, '/live 内部唤醒', { preserveDraft: true, wake: { provider: 'codex', instanceId: 'codex', generation: 1, model: '', effort: '', sessionId: 'cli-' + tid } })
   await setImmediate()
   assert.equal(h.calls.at(-1).text, '/live 内部唤醒')
   assert.equal(h.turnOf(h.calls.at(-1).turnId).spellBody, null)

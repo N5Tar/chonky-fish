@@ -162,12 +162,12 @@ export function hasUnsafeDirective(text) {
 }
 
 export function validateForgeInput(input, limits) {
-  if (!isPlainObject(input) || input.action !== 'forge') return { error: '铸咒请求格式不正确。' }
+  if (!isPlainObject(input) || input.action !== 'forge') return { error: '拟令请求格式不正确。' }
   const hasPrevious = Object.hasOwn(input, 'previous')
   const expected = hasPrevious ? ['action', 'threadId', 'focus', 'previous'] : ['action', 'threadId', 'focus']
   const keys = Object.keys(input)
   if (keys.length !== expected.length || !expected.every(key => Object.hasOwn(input, key))) {
-    return { error: '铸咒请求格式不正确。' }
+    return { error: '拟令请求格式不正确。' }
   }
   if (typeof input.threadId !== 'string' || !input.threadId ||
       input.threadId.length > DESKTOP.work.maxRequestIdChars || !IDENTIFIER_RE.test(input.threadId)) {
@@ -322,13 +322,13 @@ function extractSingleJsonObject(raw) {
   try { return { parsed: JSON.parse(trimmed) } } catch { /* Strip surrounding noise below. */ }
   if (trimmed.includes('```')) {
     const matches = [...trimmed.matchAll(/```(?:json)?[ \t]*\r?\n?([\s\S]*?)\r?\n?```/gi)]
-    if (matches.length > 1) return { error: '模型返回了多个代码块，请重新炼制。' }
+    if (matches.length > 1) return { error: '模型返回了多个代码块，请重新拟令。' }
     if (matches.length === 1) {
       const m = matches[0]
       if (/[{}]/.test(trimmed.slice(0, m.index)) || /[{}]/.test(trimmed.slice(m.index + m[0].length))) {
-        return { error: '模型返回了混杂内容，请重新炼制。' }
+        return { error: '模型返回了混杂内容，请重新拟令。' }
       }
-      try { return { parsed: JSON.parse(m[1].trim()) } } catch { return { error: '模型未能返回有效的咒语 JSON，请重新炼制。' } }
+      try { return { parsed: JSON.parse(m[1].trim()) } } catch { return { error: '模型未能返回有效的敕令 JSON，请重新拟令。' } }
     }
   }
   let depth = 0, start = -1, inString = false, escaped = false, block = ''
@@ -343,30 +343,30 @@ function extractSingleJsonObject(raw) {
     if (ch === '"') inString = true
     else if (ch === '{') { if (!depth) start = i; depth++ }
     else if (ch === '}') {
-      if (!depth) return { error: '模型返回格式不正确，请重新炼制。' }
+      if (!depth) return { error: '模型返回格式不正确，请重新拟令。' }
       if (--depth === 0) {
-        if (block) return { error: '模型返回了多个候选对象，请重新炼制。' }
+        if (block) return { error: '模型返回了多个候选对象，请重新拟令。' }
         block = trimmed.slice(start, i + 1)
       }
     }
   }
-  if (depth || !block) return { error: '模型未能返回有效的咒语候选，请重新炼制。' }
-  try { return { parsed: JSON.parse(block) } } catch { return { error: '模型未能返回有效的咒语 JSON，请重新炼制。' } }
+  if (depth || !block) return { error: '模型未能返回有效的敕令候选，请重新拟令。' }
+  try { return { parsed: JSON.parse(block) } } catch { return { error: '模型未能返回有效的敕令 JSON，请重新拟令。' } }
 }
 
 export function parseForgeCandidate(raw, { limits, previous = '' } = {}) {
   if (typeof raw !== 'string' || !raw.isWellFormed() || !raw.trim() || raw.length > DESKTOP.work.textGeneration.outputChars) {
-    return { error: '模型返回内容无效或过长，请重新炼制。' }
+    return { error: '模型返回内容无效或过长，请重新拟令。' }
   }
   if (raw.includes('\x1e') || raw.includes(citationMark) || INPUT_CONTROL_RE.test(raw)) {
-    return { error: '模型返回包含无效控制字符，已拒绝，请重新炼制。' }
+    return { error: '模型返回包含无效控制字符，已拒绝，请重新拟令。' }
   }
   const { parsed: data, error } = extractSingleJsonObject(raw)
   if (error) return { error }
-  if (!isPlainObject(data)) return { error: '模型未能返回咒语对象，请重新炼制。' }
+  if (!isPlainObject(data)) return { error: '模型未能返回敕令对象，请重新拟令。' }
   const keys = Object.keys(data)
   if (keys.length !== REQUIRED_KEYS.length || !REQUIRED_KEYS.every(k => Object.hasOwn(data, k) && typeof data[k] === 'string')) {
-    return { error: '模型返回包含缺失、多余或类型无效字段，已拒绝，请重新炼制。' }
+    return { error: '模型返回包含缺失、多余或类型无效字段，已拒绝，请重新拟令。' }
   }
   const candidate = {
     cmd: data.cmd.trim().replace(/^\//, '').toLowerCase(),
@@ -376,18 +376,18 @@ export function parseForgeCandidate(raw, { limits, previous = '' } = {}) {
   }
   const invalid = validateSpell(candidate, limits)
   if (invalid) return { error: invalid }
-  if (SINGLE_LINE_BREAK_RE.test(candidate.hint)) return { error: '菜单文案不能包含换行，请重新炼制。' }
+  if (SINGLE_LINE_BREAK_RE.test(candidate.hint)) return { error: '菜单文案不能包含换行，请重新拟令。' }
   if (LEADING_SLASH_CMD_RE.test(candidate.body) || candidate.body.startsWith('```') || candidate.body.startsWith('{')) {
-    return { error: '模型生成的咒文格式不安全，已拒绝，请重新炼制。' }
+    return { error: '模型生成的敕令正文格式不安全，已拒绝，请重新拟令。' }
   }
   if (hasSensitiveContent(candidate.hint) || hasSensitiveContent(candidate.body, { allowNewlines: true })) {
-    return { error: '模型生成内容疑似包含敏感信息或本机路径，已拒绝，请重新炼制。' }
+    return { error: '模型生成内容疑似包含敏感信息或本机路径，已拒绝，请重新拟令。' }
   }
   if (hasUnsafeDirective(candidate.hint) || hasUnsafeDirective(candidate.body)) {
-    return { error: '模型生成内容包含越权或不安全指令，已拒绝，请重新炼制。' }
+    return { error: '模型生成内容包含越权或不安全指令，已拒绝，请重新拟令。' }
   }
   if (previous && normalizeForCompare(candidate.body) === normalizeForCompare(previous)) {
-    return { error: '这次炼出的内容和上次一样，请再点一次重新炼制。' }
+    return { error: '这次拟出的内容和上次一样，请再点一次重新拟令。' }
   }
   return { candidate }
 }

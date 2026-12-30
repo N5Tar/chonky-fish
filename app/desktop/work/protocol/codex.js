@@ -132,9 +132,19 @@ async function openThread(rpc) {
     result = fork ?? await rpc.setup(
       sessionId ? 'thread/resume' : 'thread/start',
       params,
-      sessionId && params.config
+      sessionId
         ? error => {
-          if (error?.code === THREAD_UNLOAD_UNCONFIRMED_CODE) {
+          // The same Invalid Request code covers distinct failures. Never
+          // expose raw server text or open a replacement thread for either.
+          if (error?.code === -32600 && typeof error.message === 'string') {
+            if (/already has an active writer/i.test(error.message)) {
+              throw new ProtocolError('原会话仍被其他 Codex 进程占用，未发送本轮消息。请在会话释放后重试。')
+            }
+            if (/no rollout found for thread id/i.test(error.message)) {
+              throw new ProtocolError('Codex 找不到原会话的历史记录，未发送本轮消息。')
+            }
+          }
+          if (params.config && error?.code === THREAD_UNLOAD_UNCONFIRMED_CODE) {
             unloadUnconfirmed = true
             return 'Codex 会话环境尚未卸载。'
           }

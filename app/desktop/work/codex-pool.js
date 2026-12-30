@@ -60,7 +60,6 @@ export function codexScope({
   cwd,
   project,
   binaryIdentity,
-  agyPermission = 'full',
   mcpServers = [],
   runtime,
   processEnv = cliEnvironment(provider, runtime),
@@ -87,7 +86,6 @@ export function codexScope({
       cwd,
       device: project?.device ?? null,
       inode: project?.inode ?? null,
-      agyPermission,
       env: canonicalEnv,
       mcpServers: canonicalMcp,
       runtime: canonicalRuntime,
@@ -226,7 +224,9 @@ export function createCodexPool({
       syncBucket(proc)
       try { state.stop = Promise.resolve(virtual.close()).catch(() => {}) }
       catch { state.stop = Promise.resolve() }
-      if (proc.leases.size === 0 && (proc.draining || proc.dead)) closeProcess(proc)
+      if (proc.leases.size === 0 && (proc.draining || proc.dead)) {
+        state.stop = Promise.allSettled([state.stop, closeProcess(proc)])
+      }
       else if (!closed) trim()
       return state.stop
     }
@@ -237,6 +237,12 @@ export function createCodexPool({
       reused,
       setState,
       setBackground: hasBackground => setState(state.state, hasBackground),
+      rememberSession(id) {
+        // Unsubscribing releases the subscription, not necessarily the rollout writer.
+        proc.sessions.delete(id)
+        proc.sessions.add(id)
+        if (proc.sessions.size > DESKTOP.work.maxEntries) proc.sessions.delete(proc.sessions.values().next().value)
+      },
       isSolo: () => proc.leases.size === 1 && proc.leases.has(state),
       invalidate: () => invalidate(proc, true),
     }
@@ -259,7 +265,7 @@ export function createCodexPool({
     }
     const proc = {
       key, instanceId, generation, accountKey, cli, controller,
-      mux: null, leases: new Set(), activeCount: 0, bgCount: 0,
+      mux: null, leases: new Set(), sessions: new Set(), activeCount: 0, bgCount: 0,
       dead: false, draining: false, closed: false, registered: false, stop: null,
       onDisconnect, onPhysicalClose: null,
     }
@@ -320,6 +326,19 @@ export function createCodexPool({
     return spawnProcess(request)
   }
 
+  // Only hand off a known local writer. Never terminate an active sibling or
+  // a process owned by another instance to obtain a thread lock.
+  function prepareResume(instanceId, id, key) {
+    const group = byInstance.get(instanceId)
+    if (!group) return
+    for (const proc of group) {
+      if (!proc.sessions.has(id) || (proc.key === key && !proc.draining)) continue
+      if (proc.activeCount || proc.bgCount) return
+      retireProcess(proc)
+      return proc.stop
+    }
+  }
+
   function releaseInstance(instanceId) {
     const group = byInstance.get(instanceId)
     if (!group) return Promise.resolve([])
@@ -338,5 +357,5 @@ export function createCodexPool({
     await Promise.allSettled(stopping)
   }
 
-  return { acquire, retireStale, trim, releaseInstance, stats, close }
+  return { acquire, prepareResume, retireStale, trim, releaseInstance, stats, close }
 }

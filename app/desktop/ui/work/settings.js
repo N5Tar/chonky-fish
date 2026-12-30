@@ -335,16 +335,5 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   })
   clean.addEventListener('click', () => remove(choices.filter(row => row.box.checked).map(row => row.tree)))
   refresh.addEventListener('click', () => scan())
-  function openSpell(focus = '') {
-    if (!spellbookPane || !spellbook) return false
-    const text = typeof focus === 'string' ? focus : ''
-    if (!workspace.view().ready) return false
-    spellbookPane.dataset.available = 'true'
-    shell.sync()
-    shell.open('spellbook')
-    if (!dialog.open) return false
-    return spellbook.openForgeFromComposer(text)
-  }
-
-  return { sync, openSpell }
+  return { sync }
 }

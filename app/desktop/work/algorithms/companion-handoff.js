@@ -184,7 +184,6 @@ export function projectFingerprint(project, selection) {
     selection?.provider || '',
     selection?.model || '',
     selection?.effort || '',
-    selection?.agyPermission || '',
   ])
 }
 
@@ -199,7 +198,6 @@ export function sessionFingerprint(row) {
     row.provider || '',
     row.model || '',
     row.effort || '',
-    row.agyPermission || 'full',
     row.settledAt || '',
     row.checkoutId || '',
     row.checkoutMode || 'local',
@@ -258,7 +256,6 @@ export function selectProjectProvider({ candidates = [], priorThread = null }) {
         matched.models.some(model => model.id === priorModel && !model.hidden)
       const model = modelKnown ? priorModel : ''
       const effort = model && typeof priorThread.effort === 'string' ? priorThread.effort : ''
-      const agyPermission = matched.driver === 'agy' && priorThread.agyPermission === 'ask' ? 'ask' : 'full'
       return {
         ok: true,
         status: 'ready',
@@ -266,7 +263,6 @@ export function selectProjectProvider({ candidates = [], priorThread = null }) {
         label: matched.label || matched.name || matched.driver || matched.id,
         model,
         effort,
-        agyPermission,
       }
     }
   }
@@ -279,7 +275,6 @@ export function selectProjectProvider({ candidates = [], priorThread = null }) {
       label: only.label || only.name || only.driver || only.id,
       model: '',
       effort: '',
-      agyPermission: 'full',
     }
   }
   return {

@@ -18,7 +18,7 @@ const isUniqueViolation = error =>
 /** Strict RPC shape validation before routing any spells action. */
 export function validateSpellInput(input, limits) {
   const spellLimits = limits.composer.spells
-  if (!isPlainObject(input) || typeof input.action !== 'string') reject('咒语请求格式不正确。')
+  if (!isPlainObject(input) || typeof input.action !== 'string') reject('敕令请求格式不正确。')
   const { action, id, revision, spell } = input
   if (action === 'forge') {
     const { error } = validateForgeInput(input, spellLimits)
@@ -29,17 +29,17 @@ export function validateSpellInput(input, limits) {
   if (action === 'save') {
     keys.push('spell')
     if (!isPlainObject(spell) || !hasExactKeys(spell, ['cmd', 'hint', 'body', 'category'])) {
-      reject('咒语字段不完整或包含多余项。')
+      reject('敕令字段不完整或包含多余项。')
     }
     const error = validateSpell(spell, spellLimits)
     if (error) reject(error)
-    if (Object.hasOwn(input, 'id') !== Object.hasOwn(input, 'revision')) reject('编辑咒语须同时提供 id 和 revision。')
-  } else if (!['list', 'forget', 'restore'].includes(action)) reject('未知的咒语操作。')
+    if (Object.hasOwn(input, 'id') !== Object.hasOwn(input, 'revision')) reject('编辑敕令须同时提供 id 和 revision。')
+  } else if (!['list', 'forget', 'restore'].includes(action)) reject('未知的敕令操作。')
   if (action === 'forget' || action === 'restore' || (action === 'save' && Object.hasOwn(input, 'id'))) {
     keys.push('id', 'revision')
-    if (!isIdentifier(id, limits.maxRequestIdChars) || !isRevision(revision)) reject('咒语标识或版本无效。')
+    if (!isIdentifier(id, limits.maxRequestIdChars) || !isRevision(revision)) reject('敕令标识或版本无效。')
   }
-  if (!hasExactKeys(input, keys)) reject('咒语请求格式不正确。')
+  if (!hasExactKeys(input, keys)) reject('敕令请求格式不正确。')
 }
 
 export function createSpellbook({ db, limits }) {
@@ -69,7 +69,7 @@ export function createSpellbook({ db, limits }) {
     const current = nextRevisionStmt.get().current
     const next = current + 1
     if (!Number.isSafeInteger(current) || !Number.isSafeInteger(next) || next < 1) {
-      reject('咒语版本计数异常，无法保存。')
+      reject('敕令版本计数异常，无法保存。')
     }
     return next
   }
@@ -95,14 +95,14 @@ export function createSpellbook({ db, limits }) {
     if (action === 'list') return list()
     const restoring = action === 'restore'
     const forgetting = action === 'forget'
-    if (!restoring && !forgetting && action !== 'save') reject('未知的咒语操作。')
+    if (!restoring && !forgetting && action !== 'save') reject('未知的敕令操作。')
     const current = id && byIdStmt.get(id)
     const stale = restoring ? '撤销信息已过期，请刷新后重试。' :
-      `咒语已更新，请刷新后再${forgetting ? '遗忘' : '保存'}。`
+      `敕令已更新，请刷新后再${forgetting ? '移除' : '保存'}。`
     if (restoring) {
-      if (!current) reject('该咒语已无法撤销遗忘。')
-      if (!current.deleted) reject('咒语已在魔法书中。')
-    } else if ((id || forgetting) && (!current || current.deleted)) reject('咒语不存在或已被遗忘。')
+      if (!current) reject('该敕令已无法撤销移除。')
+      if (!current.deleted) reject('敕令已在敕令簿中。')
+    } else if ((id || forgetting) && (!current || current.deleted)) reject('敕令不存在或已被移除。')
     if (current && current.revision !== revision) reject(stale)
 
     const next = nextRevision()
@@ -114,11 +114,11 @@ export function createSpellbook({ db, limits }) {
     }
     const cmd = restoring ? current.cmd : spell.cmd
     if (restoring && isReservedSpellCommand(cmd)) reject(`/${cmd} 是内置或保留命令，无法撤销。`)
-    const duplicate = restoring ? `/${cmd} 已被新咒语占用，无法撤销。` : `魔法书里已有 /${cmd} 了，换个名字吧。`
+    const duplicate = restoring ? `/${cmd} 已被新敕令占用，无法撤销。` : `敕令簿里已有 /${cmd} 了，换个名字吧。`
     const conflict = activeByCmdStmt.get(cmd)
     if (conflict && conflict.id !== id) reject(duplicate)
     if ((!id || restoring) && countActiveStmt.get().count >= spellLimits.maxEntries) {
-      reject(`自定义咒语已达 ${spellLimits.maxEntries} 条上限，请先遗忘一条再${restoring ? '撤销' : '保存'}。`)
+      reject(`自定义敕令已达 ${spellLimits.maxEntries} 条上限，请先移除一条再${restoring ? '撤销' : '保存'}。`)
     }
     try {
       if (restoring) {

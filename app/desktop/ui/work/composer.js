@@ -119,13 +119,14 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
         if (spell?.cmd === 'spell') {
           menu.close()
           if (decoded.files.length || decoded.replyTo || decoded.citations?.length || decoded.issue || decoded.invalidIssue) {
-            return notice('暂不支持在 /spell 中携带附件、引用或议题，请先移除后再试。', true)
+            return notice(t('spellbook.inline.withExtras'), true)
           }
           const maxFocus = __WORK_COMPOSER__?.spells?.maxFocusChars
           if (maxFocus && Array.from(spell.appendix).length > maxFocus) {
-            return notice(`关注点最多 ${maxFocus} 个字，请精简后再试。`, true)
+            return notice(t('spellbook.inline.focusMax', { max: maxFocus }), true)
           }
-          const failSpell = msg => notice(msg || '魔法书暂不可用，请稍后重试。', true)
+          const failSpell = msg => notice(msg || t('spellbook.inline.unavailable'), true)
+          const failedResult = value => value === false || (value && typeof value === 'object' && value.ok === false)
           if (typeof openSpell !== 'function') return failSpell()
           const activeThreadId = latest.thread?.id
           const sameDraft = () => {
@@ -135,10 +136,10 @@ export function createComposer(workspace, { refresh, fit, submit: sendDraft, new
           notice('')
           let result
           try { result = openSpell(spell.appendix) } catch (error) { return failSpell(error?.message) }
-          if (result === false) return failSpell()
+          if (failedResult(result)) return failSpell(result?.error)
           if (result && typeof result.then === 'function') {
             result.then(
-              value => { if (sameDraft()) value === false ? failSpell() : change('', EMPTY_FILES) },
+              value => { if (sameDraft()) failedResult(value) ? failSpell(value?.error) : change('', EMPTY_FILES) },
               error => { if (sameDraft()) failSpell(error?.message) },
             )
             return

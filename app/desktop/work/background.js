@@ -572,7 +572,12 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
           // The retained turn owns its original immutable ID. Close it before
           // the wake turn takes over the task slot.
           const completedSources = tasks.filter(task => !task.background.items.size)
-          for (const task of completedSources) finish(task,'completed','',false)
+          for (const task of completedSources) {
+            // The next turn starts on a later tick. Reserve the original
+            // session identity across that gap, even for the last result.
+            task.background.wakePending = true
+            finish(task, 'completed', '', false)
+          }
           try {
             if (!runner.background?.()) throw new Error()
             const next = transaction(() => {
@@ -629,7 +634,7 @@ export function backgroundQueue({ db, transaction, live, runner, start, push, no
     attach(task)
     group.detach()
     task.identity = { sessionId: result.sessionId, provider: task.provider, instanceId: task.instanceId,
-      model: task.model, effort: task.effort, agyPermission: task.agyPermission }
+      model: task.model, effort: task.effort, generation: task.generation }
     task.settlementTurnId = task.turnId
     waiting.set(task.turnId, task)
     if ([...group.items.values()].some(holdsCompletion)) {

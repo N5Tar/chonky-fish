@@ -46,10 +46,11 @@ If repeated attempts fail on the same issue, stop and ask the user. Explain atte
 
 ## Code development
 
-- Include these rules in every coding assignment. Ask implementers to report what they reused and to return any proposed refactor to the main session for user confirmation.
-- Before coding, inspect existing implementations, callers and tests for similar functionality. Identify what to reuse or extend and explain any gap that requires new code. Keep shared behavior in one place.
-- Limit tests to behavior affected by the change. Reuse or extend existing cases. Add a case only for a distinct coverage gap. Assign each gap to one owner to prevent duplicates.
-- Prioritize runtime performance over declaring a feature complete. Check for repeated reads of the same data. Prefer loading it once into a shared, application-wide in-memory cache and reusing it across callers. Keep entries isolated by data owner and access scope. Refresh on change notifications or at a suitable interval. Verify that repeated reads reuse the cached value and that updates become visible.
+- Include these rules in every coding assignment. Have implementers report reuse and route proposed refactors through the main session for user confirmation.
+- Before coding, inspect similar implementations, callers and tests. Identify reuse opportunities, justify new code and centralize shared behavior.
+- Test affected behavior only. Reuse or extend existing cases. Assign one owner per distinct coverage gap and add cases only for those gaps.
+- Prefer direct project test commands with isolated fixtures. Keep read-only checks separate from cleanup. Avoid compound shell scripts with `rm -rf` cleanup. For temporary directories, prefer scoped cleanup (e.g. Node's `mkdtempDisposableSync` with `using` when supported). Clean only directories created for this run. Respect approval requirements.
+- Prioritize runtime performance before declaring completion. For repeated reads, prefer loading once into a shared application-wide memory cache, isolated by owner and access scope. Refresh on change notifications or at suitable intervals. Verify cache reuse across callers and visibility of updates.
 - Prefer refactoring the underlying implementation over adding a local workaround. Before refactoring, explain the current behavior, why the refactor is needed, the proposed changes and how to verify them. Get user confirmation before proceeding.
 - Remove dead, unused and duplicate code within the change scope. Check the final diff for obsolete branches and redundant implementations before delivery.
 

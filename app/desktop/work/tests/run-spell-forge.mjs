@@ -252,7 +252,7 @@ test('textGeneration.forge 仅走会话当前获准 CLI/API，不改送其他供
   const countBefore = calls.length
   await assert.rejects(gen.forge('提炼提示', { provider: 'agy', model: '', projectId: 'p1' }), WorkError)
   await assert.rejects(gen.forge('提炼提示', { provider: 'codex', model: 'm1', projectId: 'blocked' }), /此项目已停用/)
-  await assert.rejects(gen.forge('提炼提示', { provider: 'dsh', model: '', projectId: 'p1' }), /不支持无工具提炼/)
+  await assert.rejects(gen.forge('提炼提示', { provider: 'dsh', model: '', projectId: 'p1' }), /不支持无工具拟令/)
   await assert.rejects(gen.forge('提炼提示', { provider: 'codex', model: 'm1', generation: 'stale', projectId: 'p1' }), WorkError)
   assert.equal(calls.length, countBefore)
 
@@ -377,7 +377,7 @@ test('forgeSpell 空对话、太短、reconfirm、项目不可用与 API 供应�
   await assert.rejects(
     forgeSpell({ db: f.db, generators: cliGen, inspect: () => ({ available: true }), available: f.available },
       { action: 'forge', threadId: emptyThread, focus: '' }),
-    /还没有可提炼/,
+    /还没有可用于拟令/,
   )
   await assert.rejects(
     forgeSpell({ db: f.db, generators: cliGen, inspect: () => ({ available: true }), available: f.available },
