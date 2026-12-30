@@ -34,13 +34,3 @@ export function isFishHeader(header, { workspaceRoot, preset = FISH_PRESET, path
   const base = resolve(workspaceRoot)
   return pathSemantics.isSamePath(base, cwd) || pathSemantics.isWithin(base, cwd)
 }
-
-/**
- * 会话对象（含 header 属性）是否属于鱼鱼对话。
- * @param {any} session
- * @param {{ workspaceRoot: string, preset?: string }} options
- * @returns {boolean}
- */
-export function isFishSession(session, options) {
-  return Boolean(session && isFishHeader(session.header, options))
-}

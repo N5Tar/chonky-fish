@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate as flushImmediate } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,7 +7,6 @@ import { DESKTOP } from '../../../../core/contracts/spec.js'
 import { createWorkHandoffBridge, turnWorkHandoff, workHandoffToolDefs } from '../../chat-work.js'
 import { openDatabase } from '../database.js'
 import { installHistoryViews } from '../forks.js'
-import { openWorkspace } from '../store.js'
 import { createCompanionHandoff } from '../companion-handoff.js'
 import { windowsWorkspace } from '../../../windows/work/session.js'
 import { workHandoff, workWindow } from '../manifest.js'
@@ -26,142 +22,65 @@ import {
   summarizeSettledRetention,
 } from '../algorithms/session-settle.js'
 import { parseIsoTimestamp } from '../algorithms/settled-retention.js'
+import { assertErr, assertOk, createWorkspaceFixture, makeOrigin, toHandoffResult } from './companion-test-helpers.mjs'
 
 const DAY_MS = 86_400_000
 
-function tempRoot(t, prefix = 'cf-settle-') {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  return dir
-}
-
-function makeOrigin(overrides = {}) {
-  return { sessionId: 'desktop', epoch: 'epoch-1', messageId: 'msg-1', ...overrides }
-}
-
 function workspaceFixture(t, { initialHandoff = true, clockStart = null } = {}) {
-  const root = tempRoot(t)
-  const directory = join(root, 'data')
-  const projectA = join(root, '项目 A')
-  mkdirSync(directory)
-  mkdirSync(projectA)
-  if (clockStart !== null) {
-    t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: clockStart })
-  }
-  let handoffAllowed = initialHandoff
-  const calls = []
-  const released = []
   const settledHooks = []
   const runningJobs = new Set()
-  let workspace
-  const runner = {
-    inspect: () => ({ available: true, name: 'Codex', model: '', reason: '' }),
-    agentEnabled: () => true,
-    notices: () => true,
-    background: () => true,
-    release(threadId) { released.push(threadId) },
-    run(options) {
-      const deferred = Promise.withResolvers()
-      const call = {
-        ...options,
-        finish(status = 'completed', error = '') {
-          deferred.resolve({ status, ...(error ? { error } : {}) })
-        },
-        reply(text, phase = 'final_answer') {
-          options.onEvent({ type: 'delta', id: 'ans-' + randomUUID(), text, phase })
-        },
-        bgStep(id = 'bg-1', status = 'running') {
-          options.onEvent({
-            type: 'step',
-            id,
-            kind: 'command',
-            title: '长命令',
-            detail: 'sleeping',
-            summary: 'sleep 60',
-            backgroundKind: 'command',
-            awaited: true,
-            status,
-          })
-        },
+  const base = createWorkspaceFixture(t, {
+    prefix: 'cf-settle-',
+    projects: ['项目 A'],
+    initialHandoff,
+    clockStart,
+    background: true,
+    trackRelease: true,
+    details: () => ({
+      handle: async () => ({}),
+      settled(threadId) { settledHooks.push(threadId) },
+      hasRunningJobs(threadId) { return runningJobs.has(threadId) },
+      removed() {},
+      close() {},
+    }),
+    extendCall(call, options) {
+      call.bgStep = (id = 'bg-1', status = 'running') => {
+        options.onEvent({
+          type: 'step', id, kind: 'command', title: '长命令', detail: 'sleeping',
+          summary: 'sleep 60', backgroundKind: 'command', awaited: true, status,
+        })
       }
-      calls.push(call)
-      options.signal.addEventListener('abort', () => call.finish('cancelled'), { once: true })
-      options.onEvent({ type: 'session', sessionId: 'cli-' + options.threadId, model: 'test-model' })
-      return deferred.promise
     },
-  }
-  const details = () => ({
-    handle: async () => ({}),
-    settled(threadId) { settledHooks.push(threadId) },
-    hasRunningJobs(threadId) { return runningJobs.has(threadId) },
-    removed() {},
-    close() {},
   })
-  const reopen = () => {
-    workspace = openWorkspace({
-      directory,
-      protectedRoots: [],
-      runner,
-      details,
-      detailsEnabled: () => true,
-      handoffEnabled: () => handoffAllowed,
-    })
-  }
-  reopen()
-  t.after(async () => { await workspace?.close() })
-
-  const ui = (type, body = {}, ok = true) => {
-    const res = workspace.handle({ requestId: randomUUID(), type, ...body })
-    assert.equal(res.ok, ok, `${type}: ${res.error}`)
-    return res
-  }
-  const handoff = (op, args = {}, origin = makeOrigin()) =>
-    workspace.handleCompanion({ type: 'companionHandoff', requestId: 'req-' + randomUUID(), op, args, origin })
-  const dbPath = join(directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore)
 
   async function seedEndedThread(projectId, { title = '已结束会话', status = 'completed', draft = '未发送草稿' } = {}) {
-    const threadId = ui('createThread', { projectId, provider: 'codex' }).threadId
-    ui('saveDraft', { threadId, draft: title })
-    ui('startTurn', { threadId, inputId: randomUUID(), draft: title })
-    await flushImmediate()
-    const call = calls.at(-1)
-    if (status === 'completed') call.reply('完成啦')
-    call.finish(status, status === 'failed' ? '出错' : '')
-    await flushImmediate()
-    ui('saveDraft', { threadId, draft })
+    const threadId = base.ui('createThread', { projectId, provider: 'codex' }).threadId
+    await base.runTurn(threadId, title, {
+      reply: status === 'completed' ? '完成啦' : undefined,
+      status,
+      error: status === 'failed' ? '出错' : '',
+    })
+    base.ui('saveDraft', { threadId, draft })
     return threadId
   }
 
   return {
-    root, directory, projectA, dbPath, calls, released, settledHooks, runningJobs,
-    get workspace() { return workspace },
-    async restart() {
-      await workspace.close()
-      reopen()
-    },
-    setAllowed(value) { handoffAllowed = value },
-    ui,
-    handoff,
+    ...base,
+    settledHooks,
+    runningJobs,
     seedEndedThread,
-    withDb(fn) {
-      const raw = new DatabaseSync(dbPath)
-      try { return fn(raw) } finally { raw.close() }
-    },
     setAgeDays(threadId, days, { nowMs = Date.now() } = {}) {
       const iso = new Date(nowMs - days * DAY_MS).toISOString()
-      const raw = new DatabaseSync(dbPath)
-      try {
+      base.withDb(raw => {
         const turnId = raw.prepare('SELECT turnId FROM thread WHERE id=?').get(threadId)?.turnId
         raw.prepare('UPDATE thread SET updatedAt=? WHERE id=?').run(iso, threadId)
-        if (turnId) {
-          raw.prepare('UPDATE turn SET updatedAt=?, startedAt=? WHERE id=?').run(iso, iso, turnId)
-        }
-      } finally { raw.close() }
+        if (turnId) raw.prepare('UPDATE turn SET updatedAt=?, startedAt=? WHERE id=?').run(iso, iso, turnId)
+      })
     },
     sessionRefOf(threadId, origin) {
       // List via companion, correlate by title or single-page unique title.
-      const row = this.withDb(db => db.prepare('SELECT title FROM thread WHERE id=?').get(threadId))
-      const listed = handoff('session_list', { query: row.title, includeSettled: true }, origin)
+      const row = base.withDb(db => db.prepare('SELECT title FROM thread WHERE id=?').get(threadId))
+      const listed = base.handoff('session_list', { query: row.title, includeSettled: true }, origin)
       assert.equal(listed.ok, true)
       const hit = listed.data.sessions.find(s => s.title === row.title)
       assert.ok(hit, `未找到会话 ${row.title}`)
@@ -178,20 +97,16 @@ test('纯算法校验：规则/阈值/去重引用、严格 ISO 时间、保留�
   assert.deepEqual(normalizeSettleRule(undefined, undefined), { ok: true, rule: 'explicit_refs', thresholdDays: null })
   assert.deepEqual(normalizeSettleRule('inactive_days', undefined), { ok: true, rule: 'inactive_days', thresholdDays: 30 })
   assert.deepEqual(normalizeSettleRule('inactive_days', 7), { ok: true, rule: 'inactive_days', thresholdDays: 7 })
-  assert.equal(normalizeSettleRule(undefined, 30).ok, false)
-  assert.equal(normalizeSettleRule('explicit_refs', 30).ok, false)
-  assert.equal(normalizeSettleRule('inactive_days', 0).ok, false)
-  assert.equal(normalizeSettleRule('inactive_days', 3651).ok, false)
-  assert.equal(normalizeSettleRule('inactive_days', 1.5).ok, false)
-  assert.equal(normalizeSettleRule('all_old', undefined).ok, false)
+  for (const [rule, days] of [[undefined, 30], ['explicit_refs', 30], ['inactive_days', 0], ['inactive_days', 3651], ['inactive_days', 1.5], ['all_old', undefined]]) {
+    assert.equal(normalizeSettleRule(rule, days).ok, false)
+  }
 
   const refA = 's_' + '1'.repeat(16)
   const refB = 's_' + '2'.repeat(16)
   assert.deepEqual(normalizeSessionRefs([refA, refB]), { ok: true, sessionRefs: [refA, refB] })
-  assert.equal(normalizeSessionRefs([]).ok, false)
-  assert.equal(normalizeSessionRefs([refA, refA]).ok, false)
-  assert.equal(normalizeSessionRefs(['p_' + '1'.repeat(16)]).ok, false)
-  assert.equal(normalizeSessionRefs(Array.from({ length: 21 }, (_, i) => 's_' + i.toString(16).padStart(16, '0'))).ok, false)
+  for (const bad of [[], [refA, refA], ['p_' + '1'.repeat(16)], Array.from({ length: 21 }, (_, i) => 's_' + i.toString(16).padStart(16, '0'))]) {
+    assert.equal(normalizeSessionRefs(bad).ok, false)
+  }
 
   assert.equal(parseIsoTimestamp('2026-02-30T00:00:00.000Z'), null)
   assert.equal(parseIsoTimestamp('not-a-date'), null)
@@ -222,25 +137,26 @@ test('纯算法校验：规则/阈值/去重引用、严格 ISO 时间、保留�
     settledAt: null, updatedAt: new Date(nowMs - 40 * DAY_MS).toISOString(),
     turnUpdatedAt: new Date(nowMs - 40 * DAY_MS).toISOString(), turnStartedAt: null,
   }
-  assert.equal(evaluateSettleAdmission({ row: null, stats: {}, rule: 'explicit_refs', nowMs }).code, 'SESSION_NOT_FOUND')
-  assert.equal(evaluateSettleAdmission({ row: { ...baseRow, turnId: null, turnRowId: null }, stats: {}, rule: 'explicit_refs', nowMs }).code, 'SESSION_EMPTY')
-  assert.equal(evaluateSettleAdmission({ row: { ...baseRow, turnRowId: null }, stats: {}, rule: 'explicit_refs', nowMs }).code, 'SESSION_EMPTY')
-  assert.equal(evaluateSettleAdmission({ row: baseRow, stats: { pendingCount: 1 }, rule: 'explicit_refs', nowMs }).code, 'SESSION_WAITING_CONFIRMATION')
-  assert.equal(evaluateSettleAdmission({ row: { ...baseRow, turnStatus: 'running' }, stats: {}, rule: 'explicit_refs', nowMs }).code, 'SESSION_RUNNING')
-  assert.equal(evaluateSettleAdmission({ row: { ...baseRow, turnStatus: 'background' }, stats: {}, rule: 'explicit_refs', nowMs }).code, 'SESSION_BACKGROUND_ACTIVE')
-  assert.equal(evaluateSettleAdmission({ row: baseRow, stats: { runningJobsCount: 1 }, rule: 'explicit_refs', nowMs }).code, 'SESSION_BACKGROUND_ACTIVE')
-  assert.equal(evaluateSettleAdmission({ row: baseRow, stats: { queuedCount: 1 }, rule: 'explicit_refs', nowMs }).code, 'SESSION_QUEUED_FOLLOWUPS')
-  assert.equal(evaluateSettleAdmission({ row: baseRow, stats: { heldCount: 1 }, rule: 'explicit_refs', nowMs }).code, 'SESSION_FOLLOWUP_UNCERTAIN')
-  assert.equal(evaluateSettleAdmission({ row: { ...baseRow, turnStatus: 'unknown' }, stats: {}, rule: 'explicit_refs', nowMs }).code, 'SESSION_UNKNOWN_STATE')
-  assert.equal(evaluateSettleAdmission({ row: { ...baseRow, turnStatus: 'idle' }, stats: {}, rule: 'explicit_refs', nowMs }).code, 'SESSION_UNKNOWN_STATE')
-  assert.equal(evaluateSettleAdmission({ row: { ...baseRow, settledAt: baseRow.updatedAt }, stats: {}, rule: 'explicit_refs', nowMs }).outcome, 'already_settled')
-  assert.equal(evaluateSettleAdmission({ row: baseRow, stats: {}, rule: 'explicit_refs', nowMs }).eligible, true)
-  assert.equal(evaluateSettleAdmission({ row: baseRow, stats: {}, rule: 'inactive_days', thresholdDays: 30, nowMs }).eligible, true)
+  for (const [row, stats, key, expected, extra] of [
+    [null, {}, 'code', 'SESSION_NOT_FOUND'],
+    [{ ...baseRow, turnId: null, turnRowId: null }, {}, 'code', 'SESSION_EMPTY'],
+    [{ ...baseRow, turnRowId: null }, {}, 'code', 'SESSION_EMPTY'],
+    [baseRow, { pendingCount: 1 }, 'code', 'SESSION_WAITING_CONFIRMATION'],
+    [{ ...baseRow, turnStatus: 'running' }, {}, 'code', 'SESSION_RUNNING'],
+    [{ ...baseRow, turnStatus: 'background' }, {}, 'code', 'SESSION_BACKGROUND_ACTIVE'],
+    [baseRow, { runningJobsCount: 1 }, 'code', 'SESSION_BACKGROUND_ACTIVE'],
+    [baseRow, { queuedCount: 1 }, 'code', 'SESSION_QUEUED_FOLLOWUPS'],
+    [baseRow, { heldCount: 1 }, 'code', 'SESSION_FOLLOWUP_UNCERTAIN'],
+    [{ ...baseRow, turnStatus: 'unknown' }, {}, 'code', 'SESSION_UNKNOWN_STATE'],
+    [{ ...baseRow, turnStatus: 'idle' }, {}, 'code', 'SESSION_UNKNOWN_STATE'],
+    [{ ...baseRow, settledAt: baseRow.updatedAt }, {}, 'outcome', 'already_settled'],
+    [baseRow, {}, 'eligible', true],
+    [baseRow, {}, 'eligible', true, { rule: 'inactive_days', thresholdDays: 30 }],
+  ]) {
+    assert.equal(evaluateSettleAdmission({ row, stats, rule: 'explicit_refs', nowMs, ...extra })[key], expected)
+  }
 
-  assert.equal(
-    deriveSettleExecutionKey({ origin: makeOrigin() }),
-    deriveSettleExecutionKey({ origin: makeOrigin({ itemId: '1' }) }),
-  )
+  assert.equal(deriveSettleExecutionKey({ origin: makeOrigin() }), deriveSettleExecutionKey({ origin: makeOrigin({ itemId: '1' }) }))
   assert.notEqual(
     deriveSettleRequestHash({ previewId: 'sp_a', sessionRefs: [refA, refB], rule: 'explicit_refs', thresholdDays: null }),
     deriveSettleRequestHash({ previewId: 'sp_a', sessionRefs: [refB, refA], rule: 'explicit_refs', thresholdDays: null }),
@@ -264,7 +180,6 @@ test('DB schema 49→50 迁移：纯增表、无数据修改、审计在 settled
   })
   const migrated = openDatabase(f.directory)
   try {
-    assert.equal(DESKTOP.work.schema, 53)
     assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
     const tables = new Set(migrated.db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(r => r.name))
     assert.ok(tables.has('sessionSettleExecution'))
@@ -274,23 +189,15 @@ test('DB schema 49→50 迁移：纯增表、无数据修改、审计在 settled
   } finally { migrated.close() }
 
   // Reopen workspace, configure 1-day retention, settle via companion, then advance clock so retention physically deletes thread.
-  const f2 = openWorkspace({
-    directory: f.directory,
-    protectedRoots: [],
-    runner: { inspect: () => ({ available: true, name: 'Codex', model: '' }), agentEnabled: () => true, notices: () => true, run: () => new Promise(() => {}) },
-    handoffEnabled: () => true,
-  })
-  t.after(() => f2.close())
-  const setDays = f2.handle({ requestId: randomUUID(), type: 'setSettledRetentionDays', days: 1 })
-  assert.equal(setDays.ok, true)
+  f.reopen()
+  assert.equal(f.ui('setSettledRetentionDays', { days: 1 }).ok, true)
   const origin = makeOrigin({ messageId: 'mig-settle-1' })
-  const list = f2.handleCompanion({ type: 'companionHandoff', requestId: 'l1', op: 'session_list', args: {}, origin })
-  const sRef = list.data.sessions[0].sessionRef
-  const preview = f2.handleCompanion({ type: 'companionHandoff', requestId: 'p1', op: 'session_settle_preview', args: { sessionRefs: [sRef] }, origin })
+  const sRef = f.handoff('session_list', {}, origin).data.sessions[0].sessionRef
+  const preview = f.handoff('session_settle_preview', { sessionRefs: [sRef] }, origin)
   assert.equal(preview.ok, true)
   assert.equal(preview.data.settledRetention.enabled, true)
   assert.equal(preview.data.settledRetention.days, 1)
-  const settled = f2.handleCompanion({ type: 'companionHandoff', requestId: 'e1', op: 'session_settle', args: { previewId: preview.data.previewId, sessionRefs: [sRef] }, origin })
+  const settled = f.handoff('session_settle', { previewId: preview.data.previewId, sessionRefs: [sRef] }, origin)
   assert.equal(settled.ok, true)
   assert.equal(settled.data.results[0].outcome, 'settled')
 
@@ -311,6 +218,10 @@ test('拒绝矩阵、老会话准入、只读预览不写库、批量部分成�
   const start = Date.parse('2026-12-28T12:00:00.000Z')
   const f = workspaceFixture(t, { clockStart: start })
   const pA = f.ui('openProject', { path: f.projectA }).projectId
+  const startNewTurn = async draft => {
+    const id = f.ui('createThread', { projectId: pA, provider: 'codex' }).threadId
+    return { id, call: await f.startTurn(id, draft) }
+  }
 
   const endedOk = await f.seedEndedThread(pA, { title: '老且已结束' })
   const endedRecent = await f.seedEndedThread(pA, { title: '新且已结束' })
@@ -319,28 +230,12 @@ test('拒绝矩阵、老会话准入、只读预览不写库、批量部分成�
   const alreadySettled = await f.seedEndedThread(pA, { title: '早已收尾' })
   f.ui('setSettled', { threadId: alreadySettled, settled: true })
 
-  // Old session that is RUNNING.
-  const runningId = f.ui('createThread', { projectId: pA, provider: 'codex' }).threadId
-  f.ui('saveDraft', { threadId: runningId, draft: '运行中旧会话' })
-  f.ui('startTurn', { threadId: runningId, inputId: randomUUID(), draft: '运行中旧会话' })
-  await flushImmediate()
-  const runningCall = f.calls.at(-1)
-
-  // Old session that is WAITING confirmation.
-  const waitingId = f.ui('createThread', { projectId: pA, provider: 'codex' }).threadId
-  f.ui('saveDraft', { threadId: waitingId, draft: '待确认旧会话' })
-  f.ui('startTurn', { threadId: waitingId, inputId: randomUUID(), draft: '待确认旧会话' })
-  await flushImmediate()
-  const waitingCall = f.calls.at(-1)
+  // Old sessions that are RUNNING, WAITING confirmation, or have a live BACKGROUND task.
+  const { id: runningId, call: runningCall } = await startNewTurn('运行中旧会话')
+  const { id: waitingId, call: waitingCall } = await startNewTurn('待确认旧会话')
   void waitingCall.approve({ title: '确认操作', options: [{ id: 'ok', label: '允许' }] })
   await flushImmediate()
-
-  // Old session with live BACKGROUND task.
-  const bgId = f.ui('createThread', { projectId: pA, provider: 'codex' }).threadId
-  f.ui('saveDraft', { threadId: bgId, draft: '后台任务旧会话' })
-  f.ui('startTurn', { threadId: bgId, inputId: randomUUID(), draft: '后台任务旧会话' })
-  await flushImmediate()
-  const bgCall = f.calls.at(-1)
+  const { id: bgId, call: bgCall } = await startNewTurn('后台任务旧会话')
   bgCall.bgStep('bg-cmd-1', 'running')
   bgCall.finish('completed')
   await flushImmediate()
@@ -349,7 +244,7 @@ test('拒绝矩阵、老会话准入、只读预览不写库、批量部分成�
   const jobId = await f.seedEndedThread(pA, { title: '脚本运行中会话' })
   f.runningJobs.add(jobId)
 
-  // Old session with QUEUED follow-up (seeded directly for clean deterministic state).
+  // Old session with QUEUED / HELD follow-up (seeded directly for clean deterministic state).
   const queuedId = await f.seedEndedThread(pA, { title: '排队旧会话' })
   const heldId = await f.seedEndedThread(pA, { title: '挂起旧会话' })
   const unknownId = await f.seedEndedThread(pA, { title: '不明态旧会话', status: 'unknown' })
@@ -391,39 +286,24 @@ test('拒绝矩阵、老会话准入、只读预览不写库、批量部分成�
   assert.match(preview.data.sideEffectsNote, /stopOnSettle/)
   assert.equal(f.withDb(db => db.prepare('SELECT revision FROM settings').get().revision), revBefore, '只读预览不得递增 settings.revision')
 
-  const byIdx = i => preview.data.results[i]
-  assert.equal(byIdx(0).code, 'ELIGIBLE')
-  assert.equal(byIdx(1).code, 'SESSION_TOO_RECENT')
-  assert.equal(byIdx(2).code, 'ELIGIBLE')
-  assert.equal(byIdx(3).code, 'ELIGIBLE')
-  assert.equal(byIdx(4).code, 'ALREADY_SETTLED')
-  assert.equal(byIdx(5).code, 'SESSION_RUNNING')
-  assert.equal(byIdx(6).code, 'SESSION_WAITING_CONFIRMATION')
-  assert.equal(byIdx(7).code, 'SESSION_BACKGROUND_ACTIVE')
-  assert.equal(byIdx(8).code, 'SESSION_BACKGROUND_ACTIVE')
-  assert.equal(byIdx(9).code, 'SESSION_QUEUED_FOLLOWUPS')
-  assert.equal(byIdx(10).code, 'SESSION_FOLLOWUP_UNCERTAIN')
-  assert.equal(byIdx(11).code, 'SESSION_UNKNOWN_STATE')
-  assert.equal(byIdx(12).code, 'SESSION_UNKNOWN_STATE')
+  assert.deepEqual(preview.data.results.map(r => r.code), [
+    'ELIGIBLE', 'SESSION_TOO_RECENT', 'ELIGIBLE', 'ELIGIBLE', 'ALREADY_SETTLED',
+    'SESSION_RUNNING', 'SESSION_WAITING_CONFIRMATION', 'SESSION_BACKGROUND_ACTIVE', 'SESSION_BACKGROUND_ACTIVE',
+    'SESSION_QUEUED_FOLLOWUPS', 'SESSION_FOLLOWUP_UNCERTAIN', 'SESSION_UNKNOWN_STATE', 'SESSION_UNKNOWN_STATE',
+  ])
   assert.deepEqual(preview.data.summary, { total: 13, willSettle: 3, alreadySettled: 1, rejected: 9 })
 
   // Custom threshold (5 days) lets endedRecent qualify while old running/pending/bg/queued remain rejected!
   const preview5 = f.handoff('session_settle_preview', { sessionRefs: refs, rule: 'inactive_days', inactiveDays: 5 }, origin)
   assert.equal(preview5.ok, true)
-  assert.equal(preview5.data.results[1].code, 'ELIGIBLE')
-  assert.equal(preview5.data.results[5].code, 'SESSION_RUNNING')
-  assert.equal(preview5.data.results[6].code, 'SESSION_WAITING_CONFIRMATION')
-  assert.equal(preview5.data.results[7].code, 'SESSION_BACKGROUND_ACTIVE')
-  assert.equal(preview5.data.results[9].code, 'SESSION_QUEUED_FOLLOWUPS')
+  for (const [idx, code] of [[1, 'ELIGIBLE'], [5, 'SESSION_RUNNING'], [6, 'SESSION_WAITING_CONFIRMATION'], [7, 'SESSION_BACKGROUND_ACTIVE'], [9, 'SESSION_QUEUED_FOLLOWUPS']]) {
+    assert.equal(preview5.data.results[idx].code, code)
+  }
 
   // Execute the 30-day preview. Only endedOk, endedFailed, endedCancelled transition; side effects and audits match EXACTLY those 3!
   f.released.length = 0
   f.settledHooks.length = 0
-  const exec = f.handoff('session_settle', {
-    previewId: preview.data.previewId,
-    sessionRefs: refs,
-    rule: 'inactive_days',
-  }, origin)
+  const exec = f.handoff('session_settle', { previewId: preview.data.previewId, sessionRefs: refs, rule: 'inactive_days' }, origin)
   assert.equal(exec.ok, true)
   assert.equal(exec.data.duplicate, false)
   assert.deepEqual(exec.data.summary, { total: 13, settled: 3, alreadySettled: 1, rejected: 9 })
@@ -434,13 +314,14 @@ test('拒绝矩阵、老会话准入、只读预览不写库、批量部分成�
   assert.equal(exec.data.results[1].code, 'SESSION_TOO_RECENT')
   assert.equal(exec.data.results[4].outcome, 'already_settled')
   assert.equal(exec.data.results[4].changed, false)
-  assert.deepEqual(f.released.sort(), [endedOk, endedFailed, endedCancelled].sort())
-  assert.deepEqual(f.settledHooks.sort(), [endedOk, endedFailed, endedCancelled].sort())
+  const expectedSettled = [endedOk, endedFailed, endedCancelled].sort()
+  assert.deepEqual(f.released.sort(), expectedSettled)
+  assert.deepEqual(f.settledHooks.sort(), expectedSettled)
 
   f.withDb(db => {
     const audits = db.prepare('SELECT threadId,rule,thresholdDays,actorKind,actorMessageId FROM sessionSettleAudit').all()
     assert.equal(audits.length, 3)
-    assert.deepEqual(audits.map(a => a.threadId).sort(), [endedOk, endedFailed, endedCancelled].sort())
+    assert.deepEqual(audits.map(a => a.threadId).sort(), expectedSettled)
     assert.ok(audits.every(a => a.rule === 'inactive_days' && a.thresholdDays === 30 && a.actorKind === 'companion' && a.actorMessageId === 'matrix-1'))
     // Draft preserved verbatim and unread cleared.
     const row = db.prepare('SELECT draft,unread,settledAt,scheduleGeneration FROM thread WHERE id=?').get(endedOk)
@@ -453,13 +334,12 @@ test('拒绝矩阵、老会话准入、只读预览不写库、批量部分成�
   // Also verify SESSION_EMPTY directly via raw empty thread row in a dedicated handoff service.
   const emptyList = f.withDb(db => db.prepare('SELECT * FROM thread WHERE id=?').get(emptyId))
   assert.equal(emptyList.turnId, null)
-  const settledCheck = evaluateSettleAdmission({
+  assert.equal(evaluateSettleAdmission({
     row: { ...emptyList, turnRowId: null, turnStatus: 'idle', turnUpdatedAt: null, turnStartedAt: null },
     stats: { status: 'idle' },
     rule: 'explicit_refs',
     nowMs: start,
-  })
-  assert.equal(settledCheck.code, 'SESSION_EMPTY')
+  }).code, 'SESSION_EMPTY')
 
   // Cleanup open mock calls so workspace closes cleanly.
   runningCall.finish('cancelled')
@@ -476,42 +356,32 @@ test('防陈旧绑定、事务内逐条重查、恢复后重复调用防误伤�
   const t2 = await f.seedEndedThread(pA, { title: '目标二' })
   const t3 = await f.seedEndedThread(pA, { title: '预览时运行' })
   const t4 = await f.seedEndedThread(pA, { title: '预览时已收尾' })
+  const rowOf = id => f.withDb(db => db.prepare('SELECT settledAt,draft,scheduleGeneration FROM thread WHERE id=?').get(id))
   f.ui('setSettled', { threadId: t4, settled: true })
-  const originalT4SettledAt = f.withDb(db => db.prepare('SELECT settledAt FROM thread WHERE id=?').get(t4).settledAt)
+  const originalT4SettledAt = rowOf(t4).settledAt
 
   // Make t3 currently running during preview.
-  f.ui('saveDraft', { threadId: t3, draft: '运行中' })
-  f.ui('startTurn', { threadId: t3, inputId: randomUUID(), draft: '运行中' })
-  await flushImmediate()
-  const t3Call = f.calls.at(-1)
+  const t3Call = await f.startTurn(t3, '运行中')
 
   const origin = makeOrigin({ messageId: 'stale-1' })
   const refs = [t1, t2, t3, t4].map(id => f.sessionRefOf(id, origin))
   const preview = f.handoff('session_settle_preview', { sessionRefs: refs }, origin)
   assert.equal(preview.ok, true)
-  const pid = preview.data.previewId
 
   // Cross-turn reuse of previewId is rejected.
-  assert.equal(
-    f.handoff('session_settle', { previewId: pid, sessionRefs: refs }, makeOrigin({ messageId: 'other-msg' })).error.code,
-    'STALE_PREVIEW',
-  )
+  assertErr(f.handoff('session_settle', { previewId: preview.data.previewId, sessionRefs: refs }, makeOrigin({ messageId: 'other-msg' })), 'STALE_PREVIEW')
   // Restore scope to stale-1 and re-preview.
   const refs2 = [t1, t2, t3, t4].map(id => f.sessionRefOf(id, origin))
-  const preview2 = f.handoff('session_settle_preview', { sessionRefs: refs2 }, origin)
-  const pid2 = preview2.data.previewId
+  const pid2 = f.handoff('session_settle_preview', { sessionRefs: refs2 }, origin).data.previewId
 
-  // Mismatched rule / refs rejected.
-  assert.equal(f.handoff('session_settle', { previewId: pid2, sessionRefs: [refs2[0]] }, origin).error.code, 'PREVIEW_MISMATCH')
-  assert.equal(f.handoff('session_settle', { previewId: pid2, sessionRefs: refs2, rule: 'inactive_days' }, origin).error.code, 'PREVIEW_MISMATCH')
-
-  // Retention setting change between preview and execute -> STALE_PREVIEW!
+  // Mismatched rule / refs rejected; retention change between preview and execute -> STALE_PREVIEW!
+  assertErr(f.handoff('session_settle', { previewId: pid2, sessionRefs: [refs2[0]] }, origin), 'PREVIEW_MISMATCH')
+  assertErr(f.handoff('session_settle', { previewId: pid2, sessionRefs: refs2, rule: 'inactive_days' }, origin), 'PREVIEW_MISMATCH')
   f.ui('setSettledRetentionDays', { days: 7 })
-  assert.equal(f.handoff('session_settle', { previewId: pid2, sessionRefs: refs2 }, origin).error.code, 'STALE_PREVIEW')
+  assertErr(f.handoff('session_settle', { previewId: pid2, sessionRefs: refs2 }, origin), 'STALE_PREVIEW')
 
   // Fresh preview under 7-day retention; mutate t2 (add queued followUp), t3 (finishes -> must STILL NOT settle!), t4 (restored -> must NOT settle!).
-  const preview3 = f.handoff('session_settle_preview', { sessionRefs: refs2 }, origin)
-  const pid3 = preview3.data.previewId
+  const pid3 = f.handoff('session_settle_preview', { sessionRefs: refs2 }, origin).data.previewId
   f.withDb(db => {
     const t2Turn = db.prepare('SELECT turnId FROM thread WHERE id=?').get(t2).turnId
     db.prepare("INSERT INTO followUp(id,threadId,turnId,text,state,source) VALUES('late-q',?,?, '新排队','queued','workbench')").run(t2, t2Turn)
@@ -529,50 +399,36 @@ test('防陈旧绑定、事务内逐条重查、恢复后重复调用防误伤�
 
   // Owner restores t1 in workbench UI.
   f.ui('setSettled', { threadId: t1, settled: false })
-  assert.equal(f.withDb(db => db.prepare('SELECT settledAt FROM thread WHERE id=?').get(t1).settledAt), null)
-  assert.equal(f.withDb(db => db.prepare('SELECT draft FROM thread WHERE id=?').get(t1).draft), '未发送草稿')
+  assert.equal(rowOf(t1).settledAt, null)
+  assert.equal(rowOf(t1).draft, '未发送草稿')
 
   // Duplicate retry with same origin + itemId + previewId MUST return persisted duplicate=true and MUST NOT re-settle t1!
   f.released.length = 0
   f.settledHooks.length = 0
-  const retry = f.handoff('session_settle', { previewId: pid3, sessionRefs: refs2 }, origin)
-  assert.equal(retry.ok, true)
-  assert.equal(retry.data.duplicate, true)
+  const retry = assertOk(f.handoff('session_settle', { previewId: pid3, sessionRefs: refs2 }, origin), { duplicate: true })
   assert.equal(retry.data.results[0].outcome, 'settled')
-  assert.equal(f.withDb(db => db.prepare('SELECT settledAt FROM thread WHERE id=?').get(t1).settledAt), null, '重复调用不得重新收尾主人已恢复的会话')
-  assert.equal(f.withDb(db => db.prepare('SELECT scheduleGeneration FROM thread WHERE id=?').get(t1).scheduleGeneration), 1)
+  assert.equal(rowOf(t1).settledAt, null, '重复调用不得重新收尾主人已恢复的会话')
+  assert.equal(rowOf(t1).scheduleGeneration, 1)
   assert.equal(f.withDb(db => db.prepare('SELECT count(*) c FROM sessionSettleAudit').get().c), 1)
   assert.equal(f.released.length, 0)
   assert.equal(f.settledHooks.length, 0)
 
-  // Same previewId with different itemId -> PREVIEW_ALREADY_USED.
-  assert.equal(
-    f.handoff('session_settle', { previewId: pid3, sessionRefs: refs2 }, makeOrigin({ messageId: 'stale-1', itemId: '2' })).error.code,
-    'PREVIEW_ALREADY_USED',
-  )
-  // Same origin + itemId with different args -> IDEMPOTENCY_CONFLICT.
-  assert.equal(
-    f.handoff('session_settle', { previewId: pid2, sessionRefs: refs2 }, origin).error.code,
-    'IDEMPOTENCY_CONFLICT',
-  )
+  // Same previewId with different itemId -> PREVIEW_ALREADY_USED; same origin + itemId with different args -> IDEMPOTENCY_CONFLICT.
+  assertErr(f.handoff('session_settle', { previewId: pid3, sessionRefs: refs2 }, makeOrigin({ messageId: 'stale-1', itemId: '2' })), 'PREVIEW_ALREADY_USED')
+  assertErr(f.handoff('session_settle', { previewId: pid2, sessionRefs: refs2 }, origin), 'IDEMPOTENCY_CONFLICT')
 
   // Restart persistence: after restarting workspace, duplicate replay STILL returns persisted receipt and leaves restored t1 unsettled!
   await f.restart()
-  const afterRestartRetry = f.handoff('session_settle', { previewId: pid3, sessionRefs: refs2 }, origin)
-  assert.equal(afterRestartRetry.ok, true)
-  assert.equal(afterRestartRetry.data.duplicate, true)
-  assert.equal(f.withDb(db => db.prepare('SELECT settledAt FROM thread WHERE id=?').get(t1).settledAt), null)
-  assert.equal(
-    f.handoff('session_settle', { previewId: pid3, sessionRefs: refs2 }, makeOrigin({ messageId: 'new-msg-after-restart' })).error.code,
-    'PREVIEW_ALREADY_USED',
-  )
+  assertOk(f.handoff('session_settle', { previewId: pid3, sessionRefs: refs2 }, origin), { duplicate: true })
+  assert.equal(rowOf(t1).settledAt, null)
+  assertErr(f.handoff('session_settle', { previewId: pid3, sessionRefs: refs2 }, makeOrigin({ messageId: 'new-msg-after-restart' })), 'PREVIEW_ALREADY_USED')
 
   // Preview expiry check.
   const expOrigin = makeOrigin({ messageId: 'exp-1' })
   const expRef = f.sessionRefOf(t1, expOrigin)
   const expPreview = f.handoff('session_settle_preview', { sessionRefs: [expRef] }, expOrigin)
   t.mock.timers.tick(DESKTOP.work.companion.settle.previewTtlMs + 1)
-  assert.equal(f.handoff('session_settle', { previewId: expPreview.data.previewId, sessionRefs: [expRef] }, expOrigin).error.code, 'STALE_PREVIEW')
+  assertErr(f.handoff('session_settle', { previewId: expPreview.data.previewId, sessionRefs: [expRef] }, expOrigin), 'STALE_PREVIEW')
 
   // Verify t4 original settledAt wasn't touched when re-previewing unused/restored state.
   assert.ok(originalT4SettledAt)
@@ -600,42 +456,46 @@ test('chat-work 边界：预览超时不锁写、执行超时返回 OUTCOME_UNKN
   assert.ok(turn.definitions.some(d => d.function.name === 'work_session_settle'))
 
   // Invalid inputs caught before hitting bridge.
-  assert.equal((await turn.execute('work_session_settle_preview', { sessionRefs: [] })).error.code, 'INVALID_ARGUMENTS')
-  assert.equal((await turn.execute('work_session_settle_preview', { sessionRefs: ['s_' + '1'.repeat(16), 's_' + '1'.repeat(16)] })).error.code, 'INVALID_ARGUMENTS')
-  assert.equal((await turn.execute('work_session_settle_preview', { sessionRefs: ['s_' + '1'.repeat(16)], inactiveDays: 30 })).error.code, 'INVALID_ARGUMENTS')
-  assert.equal((await turn.execute('work_session_settle', { previewId: 'bad', sessionRefs: ['s_' + '1'.repeat(16)] })).error.code, 'INVALID_ARGUMENTS')
+  const s1 = 's_' + '1'.repeat(16)
+  const s2 = 's_' + '2'.repeat(16)
+  for (const [name, args] of [
+    ['work_session_settle_preview', { sessionRefs: [] }],
+    ['work_session_settle_preview', { sessionRefs: [s1, s1] }],
+    ['work_session_settle_preview', { sessionRefs: [s1], inactiveDays: 30 }],
+    ['work_session_settle', { previewId: 'bad', sessionRefs: [s1] }],
+  ]) assertErr(await turn.execute(name, args), 'INVALID_ARGUMENTS')
   assert.equal(seen.length, 0)
 
   // Preview timeout is a READ timeout (NOT OUTCOME_UNKNOWN) and does NOT block writes.
   dropMode = 'session_settle_preview'
-  const prevTimeout = await turn.execute('work_session_settle_preview', { sessionRefs: ['s_' + '1'.repeat(16)] })
-  assert.equal(prevTimeout.ok, false)
-  assert.equal(prevTimeout.error.code, 'WORK_TIMEOUT')
+  const prevTimeout = assertErr(await turn.execute('work_session_settle_preview', { sessionRefs: [s1] }), 'WORK_TIMEOUT')
   assert.equal(prevTimeout.status, undefined)
   dropMode = null
   assert.equal((await turn.execute('work_session_create', { projectRef: 'p_' + '1'.repeat(16), text: '仍可写' })).ok, true)
 
   // Execute timeout returns OUTCOME_UNKNOWN and blocks ALL subsequent writes (create/send/settle) while allowing preview/read.
   dropMode = 'session_settle'
-  const execTimeout = await turn.execute('work_session_settle', { previewId: 'sp_' + 'a'.repeat(24), sessionRefs: ['s_' + '1'.repeat(16)] })
+  const execTimeout = await turn.execute('work_session_settle', { previewId: 'sp_' + 'a'.repeat(24), sessionRefs: [s1] })
   assert.equal(execTimeout.ok, false)
   assert.equal(execTimeout.status, 'unknown')
   const countBefore = seen.length
-  assert.equal((await turn.execute('work_session_settle', { previewId: 'sp_' + 'b'.repeat(24), sessionRefs: ['s_' + '2'.repeat(16)], itemIndex: 2 })).status, 'unknown')
-  assert.equal((await turn.execute('work_session_send', { sessionRef: 's_' + '2'.repeat(16), text: '禁止写入' })).status, 'unknown')
-  assert.equal((await turn.execute('work_session_create', { projectRef: 'p_' + '2'.repeat(16), text: '禁止写入' })).status, 'unknown')
+  for (const [name, args] of [
+    ['work_session_settle', { previewId: 'sp_' + 'b'.repeat(24), sessionRefs: [s2], itemIndex: 2 }],
+    ['work_session_send', { sessionRef: s2, text: '禁止写入' }],
+    ['work_session_create', { projectRef: 'p_' + '2'.repeat(16), text: '禁止写入' }],
+  ]) assert.equal((await turn.execute(name, args)).status, 'unknown')
   assert.equal(seen.length, countBefore)
   dropMode = null
-  assert.equal((await turn.execute('work_session_settle_preview', { sessionRefs: ['s_' + '1'.repeat(16)] })).ok, true)
+  assert.equal((await turn.execute('work_session_settle_preview', { sessionRefs: [s1] })).ok, true)
 
   // Windows wrapper gates session_settle_preview / session_settle with work.handoff.
   let granted = false
   const winWs = windowsWorkspace(f.workspace, plugin => plugin === workWindow || (plugin === workHandoff && granted))
-  assert.equal(winWs.handleCompanion({ type: 'companionHandoff', requestId: 'ws-1', op: 'session_settle_preview', args: { sessionRefs: ['s_' + '1'.repeat(16)] }, origin: makeOrigin() }).error.code, 'HANDOFF_DISABLED')
-  assert.equal(winWs.handleCompanion({ type: 'companionHandoff', requestId: 'ws-2', op: 'session_settle', args: { previewId: 'sp_' + 'a'.repeat(24), sessionRefs: ['s_' + '1'.repeat(16)] }, origin: makeOrigin() }).error.code, 'HANDOFF_DISABLED')
+  assert.equal(winWs.handleCompanion({ type: 'companionHandoff', requestId: 'ws-1', op: 'session_settle_preview', args: { sessionRefs: [s1] }, origin: makeOrigin() }).error.code, 'HANDOFF_DISABLED')
+  assert.equal(winWs.handleCompanion({ type: 'companionHandoff', requestId: 'ws-2', op: 'session_settle', args: { previewId: 'sp_' + 'a'.repeat(24), sessionRefs: [s1] }, origin: makeOrigin() }).error.code, 'HANDOFF_DISABLED')
   granted = true
   // Once granted, envelope passes gate and reaches companion handler (rejecting stale ref normally).
-  assert.equal(winWs.handleCompanion({ type: 'companionHandoff', requestId: 'ws-3', op: 'session_settle_preview', args: { sessionRefs: ['s_' + '1'.repeat(16)] }, origin: makeOrigin() }).error.code, 'STALE_TARGET')
+  assert.equal(winWs.handleCompanion({ type: 'companionHandoff', requestId: 'ws-3', op: 'session_settle_preview', args: { sessionRefs: [s1] }, origin: makeOrigin() }).error.code, 'STALE_TARGET')
 
   // Verify standalone createCompanionHandoff directly rejects when disabled.
   const standalone = createCompanionHandoff({
@@ -671,34 +531,29 @@ test('混合批次失效引用逐条返回 STALE_TARGET 不中断整批、单条
   assert.equal(preview.ok, true)
   assert.deepEqual(preview.data.summary, { total: 3, willSettle: 2, alreadySettled: 0, rejected: 1 })
   assert.deepEqual(preview.data.results.map(r => r.sessionRef), batchRefs)
-  assert.equal(preview.data.results[0].code, 'ELIGIBLE')
-  assert.equal(preview.data.results[1].code, 'STALE_TARGET')
+  assert.deepEqual(preview.data.results.map(r => r.code), ['ELIGIBLE', 'STALE_TARGET', 'ELIGIBLE'])
   assert.equal(preview.data.results[1].eligible, false)
   assert.equal(preview.data.results[1].counts, null)
-  assert.equal(preview.data.results[2].code, 'ELIGIBLE')
-  assert.match(preview.data.sideEffectsNote, /侧栏「已收尾」→「恢复会话」/)
-  assert.doesNotMatch(preview.data.sideEffectsNote, /随时恢复/)
-  assert.match(preview.data.settledRetention.warning, /侧栏「已收尾」→「恢复会话」/)
-  assert.doesNotMatch(preview.data.settledRetention.warning, /随时恢复/)
+  for (const text of [preview.data.sideEffectsNote, preview.data.settledRetention.warning]) {
+    assert.match(text, /侧栏「已收尾」→「恢复会话」/)
+    assert.doesNotMatch(text, /随时恢复/)
+  }
 
   const exec = f.handoff('session_settle', { previewId: preview.data.previewId, sessionRefs: batchRefs }, origin)
   assert.equal(exec.ok, true)
   assert.deepEqual(exec.data.summary, { total: 3, settled: 2, alreadySettled: 0, rejected: 1 })
   assert.deepEqual(exec.data.results.map(r => r.sessionRef), batchRefs)
-  assert.equal(exec.data.results[0].outcome, 'settled')
+  assert.deepEqual(exec.data.results.map(r => r.outcome), ['settled', 'rejected', 'settled'])
   assert.equal(exec.data.results[0].projectRef, preview.data.results[0].projectRef)
-  assert.equal(exec.data.results[1].outcome, 'rejected')
   assert.equal(exec.data.results[1].code, 'STALE_TARGET')
   assert.equal(exec.data.results[1].changed, false)
   assert.equal(exec.data.results[1].projectRef, undefined)
-  assert.equal(exec.data.results[2].outcome, 'settled')
   assert.equal(exec.data.results[2].projectRef, preview.data.results[2].projectRef)
   assert.match(exec.data.results[0].message, /侧栏「已收尾」→「恢复会话」/)
 
   // Audits exist strictly for the two valid settled threads.
   f.withDb(db => {
-    const audits = db.prepare('SELECT threadId FROM sessionSettleAudit').all().map(r => r.threadId).sort()
-    assert.deepEqual(audits, [t1, t2].sort())
+    assert.deepEqual(db.prepare('SELECT threadId FROM sessionSettleAudit').all().map(r => r.threadId).sort(), [t1, t2].sort())
   })
 })
 
@@ -715,14 +570,7 @@ test('turnWorkHandoff 经真实 bridge 端到端收尾、非主人来源拒调�
     send(frame) {
       bridgeCalls += 1
       const reply = f.workspace.handleCompanion({ type: 'companionHandoff', ...frame })
-      queueMicrotask(() => bridge.receive({
-        type: 'work.handoff.result',
-        requestId: frame.requestId,
-        ok: reply.ok,
-        ...(reply.status ? { status: reply.status } : {}),
-        ...(reply.data !== undefined ? { data: reply.data } : {}),
-        ...(reply.error ? { error: reply.error } : {}),
-      }))
+      queueMicrotask(() => bridge.receive(toHandoffResult(frame.requestId, reply)))
       return true
     },
   })
@@ -799,18 +647,18 @@ test('turnWorkHandoff 经真实 bridge 端到端收尾、非主人来源拒调�
     enabled: () => true,
     hasRunningJobs() { hasRunningJobsCalls += 1; return false },
   })
+  const directCall = (requestId, op, args, origin) => direct.handle({ type: 'companionHandoff', requestId, op, args, origin })
   const txOrigin = makeOrigin({ messageId: 'tx-guard-1' })
-  const listRes = direct.handle({ type: 'companionHandoff', requestId: 'tl1', op: 'session_list', args: {}, origin: txOrigin })
+  const listRes = directCall('tl1', 'session_list', {}, txOrigin)
   assert.equal(listRes.ok, true)
   const ref2 = listRes.data.sessions.find(s => s.title === '锁内过期与零IO').sessionRef
-  const readRes = direct.handle({ type: 'companionHandoff', requestId: 'tr1', op: 'session_read', args: { sessionRef: ref2 }, origin: txOrigin })
-  assert.equal(readRes.ok, true)
+  assert.equal(directCall('tr1', 'session_read', { sessionRef: ref2 }, txOrigin).ok, true)
   assert.equal(hasRunningJobsCalls, 0, '既有 session_list / session_read 不得额外调用 hasRunningJobs')
 
   // First execute succeeds with zero available/inspect calls inside transaction.
-  const prevOk = direct.handle({ type: 'companionHandoff', requestId: 'tp1', op: 'session_settle_preview', args: { sessionRefs: [ref2] }, origin: txOrigin })
+  const prevOk = directCall('tp1', 'session_settle_preview', { sessionRefs: [ref2] }, txOrigin)
   assert.equal(prevOk.ok, true)
-  const execOk = direct.handle({ type: 'companionHandoff', requestId: 'te1', op: 'session_settle', args: { previewId: prevOk.data.previewId, sessionRefs: [ref2] }, origin: txOrigin })
+  const execOk = directCall('te1', 'session_settle', { previewId: prevOk.data.previewId, sessionRefs: [ref2] }, txOrigin)
   assert.equal(execOk.ok, true)
   assert.equal(execOk.data.results[0].outcome, 'settled')
   assert.equal(availableCallsInTx, 0, '写入事务内不得调用 available()')
@@ -822,14 +670,11 @@ test('turnWorkHandoff 经真实 bridge 端到端收尾、非主人来源拒调�
   // Restore tid2, preview again, simulate lock wait expiring the preview right as transaction opens.
   rawDb.prepare('UPDATE thread SET settledAt=NULL WHERE id=?').run(tid2)
   const expOrigin = makeOrigin({ messageId: 'tx-exp-1' })
-  const expList = direct.handle({ type: 'companionHandoff', requestId: 'tl2', op: 'session_list', args: {}, origin: expOrigin })
-  const expRef = expList.data.sessions.find(s => s.title === '锁内过期与零IO').sessionRef
-  const expPrev = direct.handle({ type: 'companionHandoff', requestId: 'tp2', op: 'session_settle_preview', args: { sessionRefs: [expRef] }, origin: expOrigin })
+  const expRef = directCall('tl2', 'session_list', {}, expOrigin).data.sessions.find(s => s.title === '锁内过期与零IO').sessionRef
+  const expPrev = directCall('tp2', 'session_settle_preview', { sessionRefs: [expRef] }, expOrigin)
   assert.equal(expPrev.ok, true)
   expireOnTx = true
-  const expExec = direct.handle({ type: 'companionHandoff', requestId: 'te2', op: 'session_settle', args: { previewId: expPrev.data.previewId, sessionRefs: [expRef] }, origin: expOrigin })
-  assert.equal(expExec.ok, false)
-  assert.equal(expExec.error.code, 'STALE_PREVIEW')
+  assertErr(directCall('te2', 'session_settle', { previewId: expPrev.data.previewId, sessionRefs: [expRef] }, expOrigin), 'STALE_PREVIEW')
   assert.equal(rawDb.prepare('SELECT settledAt FROM thread WHERE id=?').get(tid2).settledAt, null)
   assert.equal(rawDb.prepare('SELECT count(*) c FROM sessionSettleExecution WHERE previewId=?').get(expPrev.data.previewId).c, 0)
   assert.equal(rawDb.prepare('SELECT count(*) c FROM sessionSettleAudit WHERE threadId=?').get(tid2).c, 1)

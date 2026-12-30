@@ -13,6 +13,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { DESKTOP } from '../../core/contracts/spec.js'
 import { credentialFilter } from './providers/algorithms/credential-filter.js'
 import { fetchWithRetry, formatFetchError, formatHttpError } from '../shared/models/openai-stream.js'
+import { applyToolsDisabledPrompt, createToolLoopGuard, isToolsUnsupportedError, toolsDisabledNotice } from '../shared/models/agent-loop.js'
 
 const BUNDLED_SDK_URL = new URL('./companion/pi-sdk.mjs', import.meta.url)
 const OPENAI_ORIGIN = new URL(DESKTOP.work.textGeneration.endpoints.openai).origin
@@ -20,31 +21,48 @@ const OPENAI_ORIGIN = new URL(DESKTOP.work.textGeneration.endpoints.openai).orig
 let cachedSdkPromise = null
 
 export async function loadPiSdk({ bundleUrl } = {}) {
+  const pickSdk = mod => {
+    if (
+      typeof mod.runAgentLoop !== 'function' ||
+      typeof mod.streamSimple !== 'function' ||
+      typeof mod.streamResponsesSimple !== 'function'
+    ) {
+      throw new Error('Pi SDK 打包产物不完整：缺少 runAgentLoop、streamSimple 或 streamResponsesSimple。')
+    }
+    return {
+      runAgentLoop: mod.runAgentLoop,
+      streamSimple: mod.streamSimple,
+      streamResponsesSimple: mod.streamResponsesSimple,
+    }
+  }
   if (bundleUrl) {
     const mod = await import(bundleUrl instanceof URL ? bundleUrl.href : pathToFileURL(bundleUrl).href)
-    if (typeof mod.runAgentLoop !== 'function' || typeof mod.streamSimple !== 'function') {
-      throw new Error('Pi SDK 打包产物不完整：缺少 runAgentLoop 或 streamSimple。')
-    }
-    return { runAgentLoop: mod.runAgentLoop, streamSimple: mod.streamSimple }
+    return pickSdk(mod)
   }
   if (!cachedSdkPromise) {
     cachedSdkPromise = (async () => {
       try {
         if (existsSync(fileURLToPath(BUNDLED_SDK_URL))) {
           const mod = await import(BUNDLED_SDK_URL.href)
-          if (typeof mod.runAgentLoop === 'function' && typeof mod.streamSimple === 'function') {
-            return { runAgentLoop: mod.runAgentLoop, streamSimple: mod.streamSimple }
-          }
-          throw new Error('Pi SDK 打包产物不完整。')
+          return pickSdk(mod)
         }
-        const [agentCore, openaiApi] = await Promise.all([
+        const [agentCore, openaiApi, responsesApi] = await Promise.all([
           import('@earendil-works/pi-agent-core'),
           import('@earendil-works/pi-ai/api/openai-completions'),
+          import('@earendil-works/pi-ai/api/openai-responses'),
         ])
-        if (typeof agentCore.runAgentLoop !== 'function' || typeof openaiApi.streamSimple !== 'function') {
+        if (
+          typeof agentCore.runAgentLoop !== 'function' ||
+          typeof openaiApi.streamSimple !== 'function' ||
+          typeof responsesApi.streamSimple !== 'function'
+        ) {
           throw new Error('Pi SDK 导出不完整。')
         }
-        return { runAgentLoop: agentCore.runAgentLoop, streamSimple: openaiApi.streamSimple }
+        return {
+          runAgentLoop: agentCore.runAgentLoop,
+          streamSimple: openaiApi.streamSimple,
+          streamResponsesSimple: responsesApi.streamSimple,
+        }
       } catch (error) {
         cachedSdkPromise = null
         throw new Error(`Pi SDK 不可用：请先安装依赖或重新构建桌面端（${String(error?.message || error)}）`, { cause: error })
@@ -59,11 +77,6 @@ export function isContextOverflowError(error) {
     /context_length_exceeded|maximum context length|context window (?:is )?(?:full|exceeded)|exceeds? (?:the )?(?:model.s )?(?:maximum )?context (?:length|window)/i.test(String(error?.detail || error?.message || ''))
 }
 
-function isToolsUnsupportedError(error) {
-  if (!error || (error.status !== 400 && error.status !== 422)) return false
-  return /tool|function/i.test(String(error?.detail || error?.message || ''))
-}
-
 function createZeroUsage() {
   return {
     input: 0,
@@ -75,17 +88,61 @@ function createZeroUsage() {
   }
 }
 
-function buildPiModel(provider, { hasCustomFetch = false } = {}) {
+const GPT6_MODEL_RE = /^gpt-6(?:$|[.-])/i
+
+function isOfficialOpenAiUrl(baseUrl) {
+  const endpoint = URL.parse(String(baseUrl || '').trim())
+  return endpoint?.protocol === 'https:' && endpoint.origin === OPENAI_ORIGIN
+}
+
+function shouldUseResponsesApi(provider, hasTools) {
+  if (!hasTools) return false
+  const modelId = String(provider?.model || '').trim()
+  return isOfficialOpenAiUrl(provider?.baseUrl) && GPT6_MODEL_RE.test(modelId)
+}
+
+function includeReasoningEncryptedContent(params) {
+  const current = Array.isArray(params?.include) ? params.include : []
+  if (current.includes('reasoning.encrypted_content')) return params
+  return { ...params, include: [...current, 'reasoning.encrypted_content'] }
+}
+
+function buildPiModel(provider, { hasCustomFetch = false, useResponses = false } = {}) {
   const rawBaseUrl = String(provider?.baseUrl || '').trim().replace(/\/$/, '')
   const baseUrl = rawBaseUrl || (hasCustomFetch ? 'https://local.invalid' : '')
   if (!baseUrl) throw new Error('尚未配置接口地址：请先在「设置 → 模型」填写 API 根地址。')
-  const endpoint = URL.parse(baseUrl)
-  const isOfficialOpenAi = endpoint?.protocol === 'https:' && endpoint.origin === OPENAI_ORIGIN
+  const isOfficialOpenAi = isOfficialOpenAiUrl(baseUrl)
   const modelId = String(provider?.model || '').trim()
   if (!modelId) throw new Error('尚未选择模型：请先在「设置 → 模型」配置模型名称。')
   const contextWindow = Number.isSafeInteger(provider?.contextWindow) && provider.contextWindow > 0
     ? provider.contextWindow
     : DESKTOP.chat.context.defaultWindow
+  if (useResponses) {
+    return {
+      id: modelId,
+      name: modelId,
+      api: 'openai-responses',
+      // Keep provider='openai' so pi-ai's OPENAI_TOOL_CALL_PROVIDERS preserves
+      // call_id|fc_itemId pairing across stateless multi-turn Responses continuations.
+      provider: 'openai',
+      baseUrl,
+      reasoning: true,
+      thinkingLevelMap: { off: null },
+      input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow,
+      maxTokens: 4096,
+      compat: {
+        supportsDeveloperRole: true,
+        supportsMidConvoSystemMessages: false,
+        supportsStrictMode: true,
+        supportsOpenAIGrammarTools: false,
+        supportsAdditionalTools: false,
+        supportsToolSearch: false,
+        supportsMaxOutputTokens: true,
+      },
+    }
+  }
   return {
     id: modelId,
     name: modelId,
@@ -392,13 +449,7 @@ export async function runPiCompletion({
   loadSdk = loadPiSdk,
   onDelta,
 }) {
-  const { streamSimple } = await loadSdk()
-  const model = buildPiModel(provider, { hasCustomFetch: Boolean(fetchImpl) })
-  const hasApiKey = Boolean(provider?.apiKey)
-  const apiKey = hasApiKey ? provider.apiKey : 'unused'
-  const diagnostics = credentialFilter(provider?.apiKey)
-  const wrappedFetch = createPiFetch(fetchImpl, { hasApiKey, signal, diagnostics })
-  const piMessages = toPiMessages(messages, model)
+  const { streamSimple, streamResponsesSimple } = await loadSdk()
   const toolDeclarations = tools
     .filter(t => t?.function?.name)
     .map(t => ({
@@ -408,17 +459,29 @@ export async function runPiCompletion({
         ? t.function.parameters
         : { type: 'object', properties: {} },
     }))
+  const useResponses = shouldUseResponsesApi(provider, toolDeclarations.length > 0)
+  const activeStreamSimple = useResponses ? streamResponsesSimple : streamSimple
+  if (useResponses && typeof activeStreamSimple !== 'function') {
+    throw new Error('Pi SDK 不可用：缺少 OpenAI Responses 适配器（streamResponsesSimple）。')
+  }
+  const model = buildPiModel(provider, { hasCustomFetch: Boolean(fetchImpl), useResponses })
+  const hasApiKey = Boolean(provider?.apiKey)
+  const apiKey = hasApiKey ? provider.apiKey : 'unused'
+  const diagnostics = credentialFilter(provider?.apiKey)
+  const wrappedFetch = createPiFetch(fetchImpl, { hasApiKey, signal, diagnostics })
+  const piMessages = toPiMessages(messages, model)
   const contextMessages = toolDeclarations.length
     ? (piMessages[0]?.role === 'system'
       ? [{ ...piMessages[0], toolsAdded: toolDeclarations }, ...piMessages.slice(1)]
       : [{ role: 'system', content: '', toolsAdded: toolDeclarations, timestamp: Date.now() }, ...piMessages])
     : piMessages
 
-  const stream = streamSimple(model, { messages: contextMessages }, {
+  const stream = activeStreamSimple(model, { messages: contextMessages }, {
     apiKey,
     fetch: wrappedFetch,
     signal,
     maxRetries: 0,
+    ...(useResponses ? { onPayload: includeReasoningEncryptedContent } : {}),
   })
 
   const output = credentialFilter(provider?.apiKey, onDelta)
@@ -456,7 +519,7 @@ export async function runPiDirectTurn({
   tools = [],
   refreshTools,
   executeTool,
-  maxSteps = DESKTOP.chat.maxToolSteps,
+  maxSteps,
   contextPolicy,
   fetchImpl,
   signal,
@@ -467,8 +530,7 @@ export async function runPiDirectTurn({
   onMessage,
   loadSdk = loadPiSdk,
 }) {
-  const { runAgentLoop, streamSimple } = await loadSdk()
-  const baseModel = buildPiModel(provider, { hasCustomFetch: Boolean(fetchImpl) })
+  const { runAgentLoop, streamSimple, streamResponsesSimple } = await loadSdk()
   const hasApiKey = Boolean(provider?.apiKey)
   const apiKey = hasApiKey ? provider.apiKey : 'unused'
   const diagnostics = credentialFilter(provider?.apiKey)
@@ -481,7 +543,18 @@ export async function runPiDirectTurn({
 
   let activeDefs = Array.isArray(tools) ? tools : []
   let activeTools = toPiTools(activeDefs, executeTool, signal)
+  const hadTools = activeTools.length > 0
+  const useResponses = shouldUseResponsesApi(provider, hadTools)
+  const activeStreamSimple = useResponses ? streamResponsesSimple : streamSimple
+  if (useResponses && typeof activeStreamSimple !== 'function') {
+    throw new Error('Pi SDK 不可用：缺少 OpenAI Responses 适配器（streamResponsesSimple）。')
+  }
+  const baseModel = buildPiModel(provider, { hasCustomFetch: Boolean(fetchImpl), useResponses })
+  const guard = createToolLoopGuard()
+  const blockedToolCallIds = new Set()
+  const recordedToolCallIds = new Set()
   let useTools = true
+  let disabledReason = ''
   let compacted = false
   let compactedPrefix = null
   const turnAppended = []
@@ -494,7 +567,21 @@ export async function runPiDirectTurn({
 
   const priorPi = toPiMessages(priorOpenAi, baseModel)
   const promptPi = currentUser ? toPiMessages([currentUser], baseModel) : []
-  const maxAllowedSteps = Math.max(1, maxSteps)
+  const maxAllowedSteps = Number.isSafeInteger(maxSteps) && maxSteps > 0 ? maxSteps : null
+
+  function disableToolsInSystem(piMessages, reason) {
+    const cleaned = piMessages.map(m => {
+      if (m.role !== 'system') return m
+      const { toolsAdded: _a, toolsRemoved: _r, ...rest } = m
+      return rest
+    })
+    if (cleaned[0]?.role === 'system') {
+      cleaned[0] = { ...cleaned[0], content: applyToolsDisabledPrompt(cleaned[0].content, reason) }
+      return cleaned
+    }
+    const notice = toolsDisabledNotice(reason)
+    return notice ? [{ role: 'system', content: notice, timestamp: Date.now() }, ...cleaned] : cleaned
+  }
 
   function seedToolsOnSystem(piMessages) {
     if (piMessages[0]?.role !== 'system') return piMessages
@@ -523,7 +610,8 @@ export async function runPiDirectTurn({
 
   const piStreamFn = async (reqModel, transcriptContext, options) => {
     const requestMessages = currentOpenAiMessages(transcriptContext.messages)
-    const requestDefs = useTools ? activeDefs : []
+    const effectiveToolsActive = useTools && activeTools.length > 0
+    const requestDefs = effectiveToolsActive ? activeDefs : []
     lastRequestOpenAi = requestMessages
     if (!compacted && contextPolicy?.due?.(requestMessages, requestDefs)) {
       const replacement = await contextPolicy.compact('threshold')
@@ -539,20 +627,18 @@ export async function runPiDirectTurn({
     // Always sync active authorized tools onto the leading system message so
     // mid-turn refreshTools() changes take effect even when supportsMidConvoSystemMessages is false.
     const syncedMessages = seedToolsOnSystem(transcriptContext.messages)
-    const effectiveCtx = useTools
-      ? { messages: syncedMessages }
-      : {
-          messages: syncedMessages.map(m => {
-            if (m.role !== 'system') return m
-            const { toolsAdded: _a, toolsRemoved: _r, ...rest } = m
-            return rest
-          }),
-        }
-    return streamSimple(reqModel, effectiveCtx, {
+    const reason = effectiveToolsActive ? '' : (disabledReason || (hadTools ? 'revoked' : ''))
+    const effectiveMessages = effectiveToolsActive
+      ? syncedMessages
+      : disableToolsInSystem(syncedMessages, reason)
+    if (!effectiveToolsActive) lastRequestOpenAi = currentOpenAiMessages(effectiveMessages)
+    const effectiveCtx = { messages: effectiveMessages }
+    return activeStreamSimple(reqModel, effectiveCtx, {
       apiKey,
       fetch: wrappedFetch,
       signal: options?.signal || signal,
       maxRetries: 0,
+      ...(useResponses ? { onPayload: includeReasoningEncryptedContent } : {}),
     })
   }
 
@@ -609,7 +695,19 @@ export async function runPiDirectTurn({
           const text = Array.isArray(event.result?.content)
             ? event.result.content.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n')
             : ''
-          const call = { id: event.toolCallId, name: event.toolName, arguments: toolArgsById.get(event.toolCallId) || '{}' }
+          const argsText = toolArgsById.get(event.toolCallId) || '{}'
+          toolArgsById.delete(event.toolCallId)
+          const wasBlocked = blockedToolCallIds.delete(event.toolCallId)
+          const wasRecorded = recordedToolCallIds.delete(event.toolCallId)
+          const call = { id: event.toolCallId, name: event.toolName, arguments: argsText }
+          if (!signal?.aborted && !wasBlocked && !wasRecorded) {
+            guard.record({
+              name: event.toolName,
+              rawArgs: argsText,
+              resultText: text,
+              isError: event.isError === true,
+            })
+          }
           try { onToolResult?.(call, text) } catch { /* ignore */ }
           return
         }
@@ -659,13 +757,49 @@ export async function runPiDirectTurn({
           steps += 1
           return { context }
         },
+        beforeToolCall: async ({ toolCall }) => {
+          const preCheck = guard.check({ name: toolCall.name, rawArgs: toolCall.arguments })
+          if (preCheck.blocked) {
+            blockedToolCallIds.add(toolCall.id)
+            return { block: true, reason: preCheck.message }
+          }
+          if (!useTools) {
+            return { block: true, reason: toolsDisabledNotice(disabledReason || 'revoked'), terminate: true }
+          }
+          if (typeof refreshTools === 'function') {
+            activeDefs = refreshTools()
+            activeTools = toPiTools(activeDefs, executeTool, signal)
+            if (!activeDefs.some(def => def?.function?.name === toolCall.name)) {
+              return { block: true, reason: '该工具未授权或当前不可用，已拒绝执行。' }
+            }
+          }
+          return undefined
+        },
+        afterToolCall: async ({ toolCall, args, result, isError }) => {
+          if (signal?.aborted) return undefined
+          const text = Array.isArray(result?.content)
+            ? result.content.filter(b => b && b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('\n')
+            : ''
+          const check = guard.record({
+            name: toolCall.name,
+            rawArgs: args,
+            resultText: text,
+            isError: isError === true,
+          })
+          recordedToolCallIds.add(toolCall.id)
+          if (!check.newlyBlocked) return undefined
+          const content = Array.isArray(result?.content) ? [...result.content] : []
+          content.push({ type: 'text', text: check.message })
+          return { content }
+        },
         finishTurn: async turn => {
           if (turn.message?.stopReason === 'error' || turn.message?.stopReason === 'aborted') {
             return { action: 'end' }
           }
           if (finalSummary) return { action: 'end' }
-          if (turn.toolResults?.length > 0 && steps >= maxAllowedSteps) {
+          if (turn.toolResults?.length > 0 && (guard.isExhausted() || (maxAllowedSteps !== null && steps >= maxAllowedSteps))) {
             finalSummary = true
+            disabledReason = guard.isExhausted() ? 'repeated_blocked' : 'step_limit'
             return { action: 'continue' }
           }
           return undefined
@@ -680,6 +814,7 @@ export async function runPiDirectTurn({
           if (useTools && refreshTools) {
             activeDefs = refreshTools()
             activeTools = toPiTools(activeDefs, executeTool, signal)
+            if (activeTools.length === 0 && hadTools && !disabledReason) disabledReason = 'revoked'
             return { context: { ...turn.context, tools: activeTools } }
           }
           return undefined
@@ -708,6 +843,7 @@ export async function runPiDirectTurn({
       if (!toolsRetried && activeTools.length && !isContextOverflowError(stepError) && isToolsUnsupportedError(stepError)) {
         toolsRetried = true
         useTools = false
+        disabledReason = 'unsupported'
         activeDefs = []
         activeTools = []
         steps = Math.max(0, steps - 1)

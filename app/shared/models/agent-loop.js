@@ -6,6 +6,78 @@
  * 由调用方决定怎么落盘。宿主无关：不碰会话和页面。
  */
 import { fetchWithRetry, formatFetchError, formatHttpError, isRetryableNetworkError, readSseRecords } from './openai-stream.js'
+import { checkToolStep, createToolLoopGuardState, evaluateToolStep } from './algorithms/tool-loop-guard.js'
+
+const TOOL_LOOP_GUARD_LIMITS = Object.freeze({
+  maxIdenticalNoProgress: 3,
+  maxConsecutiveFailures: 3,
+  maxBlockedRetries: 2,
+})
+
+const TOOLS_DISABLED_NOTICES = Object.freeze({
+  unsupported: '仅本次模型接口未接受工具调用参数，因此本次请求改用纯文本回复。这只影响本次请求，不能据此判断插件、工具或用户权限已被关闭，也不要从历史回复推断当前权限。请直接用文字如实说明本次接口未接受工具，不要尝试调用工具或假装调用过工具。',
+  repeated_blocked: '因同一重复操作连续被阻止且没有其他进展，本次已停止继续重试该重复操作并改为文字回复；这不代表所有工具或用户权限被禁用。请仅根据已有上下文和已获得的结果如实说明卡住的操作和需要的信息（若尚未完成请明确说明未完成）。',
+  revoked: '本轮工具已不可用或已撤回，请勿继续尝试调用工具，仅根据已有上下文和已获得的工具结果直接回复。',
+  step_limit: '本轮工具步数已达调用方上限，不再允许调用工具。请仅根据已有上下文和已获得的工具结果直接回复。',
+})
+
+const TOOL_LINE_REPLACEMENTS = Object.freeze({
+  unsupported: '（仅本次请求因模型接口未接受工具参数暂未附带工具，不能据此判断插件或权限已被关闭。）',
+  repeated_blocked: '（本次已因重复操作停止继续重试并进入文字收尾，并非所有工具或用户权限被禁用。）',
+  step_limit: '（本次已达调用方步数上限并进入文字收尾。）',
+})
+
+const AVAILABLE_TOOLS_LINE_RE = /^(?:可用工具：.*。需要时直接调用，不要假装调用过。|本轮额外挂载工具：.*。需要时直接调用，不要假装调用过。)$/gm
+const WORK_TOOL_INSTRUCTIONS_RE = /(?:^|\n)## 工作台会话工具指引（仅本轮可用）[\s\S]*?(?=\n## |$)/g
+
+export function createToolLoopGuard(limits = TOOL_LOOP_GUARD_LIMITS) {
+  let state = createToolLoopGuardState()
+  return {
+    check(step) {
+      const result = checkToolStep(state, step, limits)
+      state = result.state
+      return result
+    },
+    record(step) {
+      const result = evaluateToolStep(state, step, limits)
+      state = result.state
+      return result
+    },
+    isExhausted() {
+      return state.blockedStreak >= limits.maxBlockedRetries
+    },
+  }
+}
+
+export function toolsDisabledNotice(reason) {
+  return typeof reason === 'string' && Object.hasOwn(TOOLS_DISABLED_NOTICES, reason)
+    ? TOOLS_DISABLED_NOTICES[reason]
+    : ''
+}
+
+export function applyToolsDisabledPrompt(systemText, reason = '', { includeNotice = true } = {}) {
+  const replacement = Object.hasOwn(TOOL_LINE_REPLACEMENTS, reason)
+    ? TOOL_LINE_REPLACEMENTS[reason]
+    : '当前没有可用工具。'
+  const cleaned = String(systemText || '')
+    .replace(WORK_TOOL_INSTRUCTIONS_RE, '')
+    .replace(AVAILABLE_TOOLS_LINE_RE, replacement)
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  const notice = includeNotice ? toolsDisabledNotice(reason) : ''
+  if (!notice) return cleaned
+  return cleaned ? `${cleaned}\n\n${notice}` : notice
+}
+
+function messagesForRequest(messages, toolsActive, reason) {
+  if (toolsActive) return messages
+  const notice = toolsDisabledNotice(reason)
+  if (messages[0]?.role === 'system') {
+    const content = applyToolsDisabledPrompt(messages[0].content, reason)
+    return [{ ...messages[0], content }, ...messages.slice(1)]
+  }
+  return notice ? [{ role: 'system', content: notice }, ...messages] : messages
+}
 
 function cleanToolCalls(map) {
   return [...map.values()]
@@ -99,9 +171,52 @@ export function contextOverflow(error) {
     /context_length_exceeded|maximum context length|context window (?:is )?(?:full|exceeded)|exceeds? (?:the )?(?:model.s )?(?:maximum )?context (?:length|window)/i.test(error.detail || '')
 }
 
-function toolsUnsupported(error) {
+const NON_CAPABILITY_ERROR_CODES = new Set([
+  'invalid_function_parameters',
+  'invalid_json_schema',
+  'invalid_tool_call',
+  'invalid_tool_calls',
+  'invalid_tool_arguments',
+  'tool_call_error',
+  'context_length_exceeded',
+])
+const UNSUPPORTED_PARAM_CODES = new Set([
+  'unsupported_parameter',
+  'unknown_parameter',
+  'unrecognized_request_argument',
+])
+const TOOL_PARAM_NAMES = new Set(['tools', 'functions'])
+const NON_CAPABILITY_TEXT_RE = /\b(?:invalid schema for (?:function|tool)|invalid_function_parameters|invalid function (?:parameters|schema|name|arguments)|invalid value for ['"`]?tool_call|tool_call_id|must be followed by tool|must follow.*tool_calls|did not have response messages|unexpected role ['"`]?tool|arguments must be valid json|parameters must be (?:a valid json )?schema|tools\[\d+\]|functions\[\d+\])\b/i
+const TOOLS_FEATURE_UNSUPPORTED_PATTERNS = [
+  /\b(?:tools|functions|(?:tool|function)\s+(?:use|calling|calls?|feature|parameters?))(?:\s+(?:use|calling|calls?|parameter|feature))?\s+(?:is\s+|are\s+)?(?:not supported|unsupported)\b/i,
+  /\b(?:does not|doesn't|do not|don't|cannot|can't)\s+support\s+(?:the\s+)?(?:tools|functions|(?:tool|function)\s+(?:use|calling|calls?|feature|parameters?))\b/i,
+  /\b(?:unsupported|unknown|unrecognized)\s+(?:request\s+)?(?:parameter|argument|field)(?:\s+supplied)?\s*[:：]?\s*['"`]?(?:tools|functions)['"`]?(?=$|[\s.,;!?）)])/i,
+  /\bno endpoints found that support\s+(?:tools|tool use|tool calling|function calling|functions)\b/i,
+]
+
+export function isToolsUnsupportedError(error) {
   if (!error || (error.status !== 400 && error.status !== 422)) return false
-  return /tool|function/i.test(String(error.detail || error.message || ''))
+  const raw = String(error.detail || error.message || '').trim()
+  if (!raw) return false
+  let code = ''
+  let param = ''
+  let msg = raw
+  if (raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw)
+      const body = parsed?.error && typeof parsed.error === 'object' ? parsed.error : parsed
+      if (body && typeof body === 'object') {
+        code = String(body.code || '').trim().toLowerCase()
+        param = String(body.param || '').trim().toLowerCase()
+        msg = String(body.message || '').trim() || raw
+      }
+    } catch { /* fall back to raw message text */ }
+  }
+  if (NON_CAPABILITY_ERROR_CODES.has(code)) return false
+  if (param && !TOOL_PARAM_NAMES.has(param)) return false
+  if (NON_CAPABILITY_TEXT_RE.test(msg)) return false
+  if (UNSUPPORTED_PARAM_CODES.has(code) && TOOL_PARAM_NAMES.has(param)) return true
+  return TOOLS_FEATURE_UNSUPPORTED_PATTERNS.some(re => re.test(msg))
 }
 
 /**
@@ -122,13 +237,18 @@ function toolsUnsupported(error) {
  * @returns {Promise<{ text: string, appended: Array<object>, steps: number }>}
  */
 export async function runToolLoop({
-  baseUrl, apiKey, model, messages, tools = [], refreshTools, executeTool, maxSteps = 8, contextPolicy,
+  baseUrl, apiKey, model, messages, tools = [], refreshTools, executeTool, maxSteps, contextPolicy,
   onDelta, onToolCallStart, onToolCall, onToolResult, onMessage, fetchImpl = fetch, signal,
 }) {
+  const maxAllowedSteps = Number.isSafeInteger(maxSteps) && maxSteps > 0 ? maxSteps : null
+  const guard = createToolLoopGuard()
+  const hadTools = Array.isArray(tools) && tools.length > 0
   let history = [...messages]
   const appended = []
   let compacted = false
-  async function complete(options) {
+  const abortError = () => signal?.reason || Object.assign(new Error('Request aborted'), { name: 'AbortError' })
+  async function complete({ tools: reqToolsRaw = [], disabledReason: reqReason = '', ...rest }) {
+    const reqTools = Array.isArray(reqToolsRaw) ? reqToolsRaw : []
     async function compact(reason) {
       const replacement = await contextPolicy.compact(reason)
       if (!replacement) return false
@@ -136,19 +256,24 @@ export async function runToolLoop({
       history = [...replacement, ...appended]
       return true
     }
-    if (!compacted && contextPolicy?.due(history, options.tools)) await compact('threshold')
-    const request = () => streamCompletion({ baseUrl, apiKey, model, messages: history, fetchImpl, signal, onDelta, ...options })
+    if (!compacted && contextPolicy?.due(history, reqTools)) await compact('threshold')
+    const call = () => streamCompletion({
+      baseUrl, apiKey, model,
+      messages: messagesForRequest(history, reqTools.length > 0, reqReason),
+      tools: reqTools, fetchImpl, signal, onDelta, ...rest,
+    })
     let result
-    try { result = await request() }
+    try { result = await call() }
     catch (error) {
       if (!contextPolicy || compacted || !contextOverflow(error) || signal?.aborted || !await compact('overflow')) throw error
-      result = await request()
+      result = await call()
     }
-    if (result.promptTokens) contextPolicy?.observe(history, options.tools, result.promptTokens)
+    if (result.promptTokens) contextPolicy?.observe(history, reqTools, result.promptTokens)
     return result
   }
   let activeTools = Array.isArray(tools) ? tools : []
   let useTools = true
+  let disabledReason = ''
   let text = ''
   let steps = 0
   const push = message => {
@@ -156,21 +281,25 @@ export async function runToolLoop({
     appended.push(message)
     try { onMessage?.(message) } catch { /* listener must not break the loop */ }
   }
-  while (steps < Math.max(1, maxSteps)) {
+  while (maxAllowedSteps === null || steps < maxAllowedSteps) {
+    if (signal?.aborted) throw abortError()
     steps += 1
+    const toolsActive = useTools && activeTools.length > 0
+    const stepReason = toolsActive ? '' : (disabledReason || (hadTools ? 'revoked' : ''))
     let result
     try {
-      result = await complete({ tools: activeTools, onToolCallStart })
+      result = await complete({ tools: toolsActive ? activeTools : [], disabledReason: stepReason, onToolCallStart })
     } catch (error) {
-      if (activeTools.length && !contextOverflow(error) && toolsUnsupported(error)) {
+      if (toolsActive && !contextOverflow(error) && isToolsUnsupportedError(error)) {
         useTools = false
+        disabledReason = 'unsupported'
         activeTools = []
         steps -= 1
         continue
       }
       throw error
     }
-    const calls = executeTool ? result.toolCalls : []
+    const calls = toolsActive && executeTool ? result.toolCalls : []
     const assistant = { role: 'assistant', content: result.content || (calls.length ? null : '') }
     if (calls.length) assistant.tool_calls = calls
     push(assistant)
@@ -179,25 +308,53 @@ export async function runToolLoop({
       return { text, appended, steps }
     }
     if (result.content) text = result.content
-    for (const call of calls) {
+    for (let i = 0; i < calls.length; i += 1) {
+      const call = calls[i]
       if (signal?.aborted) break
       const plain = { id: call.id, name: call.function.name, arguments: call.function.arguments }
+      const preCheck = guard.check({ name: plain.name, rawArgs: plain.arguments })
+      if (preCheck.blocked) {
+        push({ role: 'tool', tool_call_id: call.id, content: preCheck.message })
+        continue
+      }
       try { onToolCall?.(plain) } catch { /* ignore */ }
       let output
+      let threw = false
       try {
         output = await executeTool(plain)
       } catch (error) {
+        threw = true
         output = `工具执行失败：${String(error?.message || error)}`
       }
       const content = typeof output === 'string' ? output : JSON.stringify(output ?? '')
       try { onToolResult?.(plain, content) } catch { /* ignore */ }
-      push({ role: 'tool', tool_call_id: call.id, content })
+      if (signal?.aborted) {
+        push({ role: 'tool', tool_call_id: call.id, content })
+        break
+      }
+      const guardResult = guard.record({ name: plain.name, rawArgs: plain.arguments, resultText: content, isError: threw })
+      push({
+        role: 'tool',
+        tool_call_id: call.id,
+        content: guardResult.newlyBlocked ? `${content}\n\n${guardResult.message}` : content,
+      })
     }
-    if (signal?.aborted) break
-    if (useTools && refreshTools) activeTools = refreshTools()
+    if (signal?.aborted) throw abortError()
+    if (guard.isExhausted()) {
+      disabledReason = 'repeated_blocked'
+      useTools = false
+      activeTools = []
+      break
+    }
+    if (refreshTools) {
+      activeTools = refreshTools()
+      if (activeTools.length === 0 && hadTools && !disabledReason) disabledReason = 'revoked'
+    }
   }
-  // 步数用完：再要一次不带工具的总结，避免以工具调用结尾。
-  const final = await complete({ tools: [] })
+  if (signal?.aborted) throw abortError()
+  if (!disabledReason && maxAllowedSteps !== null && steps >= maxAllowedSteps) disabledReason = 'step_limit'
+  // 因防空转停用或达到调用方显式上限：再要一次不带工具的总结，避免以工具调用结尾。
+  const final = await complete({ tools: [], disabledReason })
   push({ role: 'assistant', content: final.content || '' })
   return { text: final.content || text, appended, steps: steps + 1 }
 }

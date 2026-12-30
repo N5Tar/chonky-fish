@@ -1,4 +1,5 @@
 import { onLocaleChange, t } from '../i18n.js'
+import { AGENT_AVATAR_IDS, normalizeAgentAvatarId } from './algorithms/agent-persona.js'
 import { element } from './timeline.js'
 
 const BUILTIN = new Set(['coding', 'ui', 'review', 'fast'])
@@ -32,6 +33,11 @@ const GLYPH_ICONS = {
   reset: [['path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5' }]],
   plus: [['path', { d: 'M12 5v14M5 12h14' }]],
   warn: [['path', { d: 'M12 9v4m0 4h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z' }]],
+  auto: [
+    ['path', { d: 'M12 3.5 13.9 9.1 19.5 11l-5.6 1.9L12 18.5l-1.9-5.6L4.5 11l5.6-1.9Z' }],
+    ['path', { d: 'M19 3.5v3M17.5 5h3' }],
+  ],
+  check: [['path', { d: 'm5.5 12.5 4.2 4.2L18.5 8' }]],
 }
 
 function svgIcon(shapes, className = '') {
@@ -76,7 +82,20 @@ export function mountAgentRolesSettings(root, workspace) {
   let focusTitleNext = false
   let dropdowns = []
   let liveControls = null
+  let avatarKeyNav = null
   let disposed = false
+
+  function handleAvatarKeyDown(event) {
+    if (disposed || pending || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
+    const nav = avatarKeyNav
+    if (!nav || !nav.picker.isConnected) return
+    const optionBtn = event.target?.closest?.('.ar-avatar-option')
+    if (!optionBtn || optionBtn.disabled || !nav.picker.contains(optionBtn)) return
+    nav.onKey(event, optionBtn)
+  }
+  // Settings shell captures document keydown and calls stopImmediatePropagation().
+  // Handle picker arrow/activation keys on window capture phase so keyboard radio nav works.
+  window.addEventListener('keydown', handleAvatarKeyDown, true)
 
   const providerName = provider => provider?.name || PROVIDERS[provider?.driver] || provider?.driver || provider?.id || ''
 
@@ -138,6 +157,7 @@ export function mountAgentRolesSettings(root, workspace) {
     if (liveControls.asideAdd) liveControls.asideAdd.disabled = pending
     if (liveControls.proceed) liveControls.proceed.disabled = pending
     if (liveControls.remove) liveControls.remove.disabled = pending
+    liveControls.syncAvatar?.()
     liveControls.syncDirty?.()
   }
 
@@ -319,6 +339,22 @@ export function mountAgentRolesSettings(root, workspace) {
     return { card, select, errorEl }
   }
 
+  function avatarLabel(avatarId) {
+    const normalized = normalizeAgentAvatarId(avatarId)
+    if (!normalized) return t('agentRoles.avatarAuto')
+    const key = 'agentRoles.avatar.' + normalized
+    const label = t(key)
+    return label === key ? normalized : label
+  }
+
+  function avatarThumb(avatarId, className = '') {
+    const wrap = element('span', '', ['ar-avatar-thumb', className].filter(Boolean).join(' '))
+    wrap.dataset.character = avatarId
+    wrap.setAttribute('aria-hidden', 'true')
+    wrap.append(element('span', '', 'agent-avatar-art'))
+    return wrap
+  }
+
   function roleBadgeIcon(id) {
     const icon = element('span', '', 'ar-role-icon')
     icon.dataset.role = BUILTIN.has(id) ? id : 'custom'
@@ -326,10 +362,23 @@ export function mountAgentRolesSettings(root, workspace) {
     return icon
   }
 
+  function roleLeadingVisual(roleId, avatarId, className = '') {
+    const normalized = normalizeAgentAvatarId(avatarId)
+    return normalized ? avatarThumb(normalized, className) : roleBadgeIcon(roleId)
+  }
+
+  function addRole() {
+    const id = 'role-' + Math.random().toString(36).slice(2, 8)
+    focusTitleNext = true
+    confirmReset = false
+    request({ action: 'save', role: { id, title: t('agentRoles.newRole'), providerId: '', model: '', effort: '', whenToUse: '', avatarId: '' } }, { selectId: id })
+  }
+
   function render() {
     if (disposed) return
     destroyDropdowns()
     liveControls = null
+    avatarKeyNav = null
     const current = ensureSelection()
     const pane = element('div', '', 'agent-roles')
 
@@ -351,12 +400,7 @@ export function mountAgentRolesSettings(root, workspace) {
     add.type = 'button'
     add.disabled = pending || snapshot.roles.length >= snapshot.maxRoles
     add.append(svgIcon(GLYPH_ICONS.plus), element('span', t('agentRoles.add')))
-    add.addEventListener('click', () => {
-      const id = 'role-' + Math.random().toString(36).slice(2, 8)
-      focusTitleNext = true
-      confirmReset = false
-      request({ action: 'save', role: { id, title: t('agentRoles.newRole'), providerId: '', model: '', effort: '', whenToUse: '' } }, { selectId: id })
-    })
+    add.addEventListener('click', addRole)
     actions.append(reset, add)
     header.append(heading, actions)
     pane.append(header)
@@ -404,6 +448,7 @@ export function mountAgentRolesSettings(root, workspace) {
         asideAdd: null,
         proceed,
         remove: null,
+        syncAvatar: null,
         syncDirty: null,
       }
       syncConcurrencyControl()
@@ -417,9 +462,11 @@ export function mountAgentRolesSettings(root, workspace) {
 
     for (const role of snapshot.roles) {
       const active = current?.id === role.id
+      const roleAvatarId = normalizeAgentAvatarId(role.avatarId)
       const item = element('button', '', 'ar-item')
       item.type = 'button'
       item.dataset.active = String(active)
+      item.dataset.avatar = roleAvatarId || 'auto'
       item.setAttribute('aria-current', active ? 'true' : 'false')
       item.addEventListener('click', () => {
         if (selectedId === role.id) return
@@ -428,15 +475,23 @@ export function mountAgentRolesSettings(root, workspace) {
       })
 
       const copy = element('div', '', 'ar-item-copy')
+      const head = element('div', '', 'ar-item-head')
+      head.append(element('strong', role.title || role.id, 'truncate'))
+      if (!roleAvatarId) {
+        head.append(element('span', t('agentRoles.avatarAuto'), 'ar-avatar-tag is-auto'))
+      } else {
+        head.append(element('span', ' · ' + t('agentRoles.avatarOptionLabel', { name: avatarLabel(roleAvatarId) }), 'ar-visually-hidden'))
+      }
 
       const summary = routeSummary(role)
       const subLine = element('div', '', 'ar-item-sub' + (summary.unavailable ? ' is-warn' : ''))
       const logo = providerLogo(summary.driver)
       if (logo) subLine.append(logo)
       subLine.append(element('span', summary.text, 'truncate'))
+      item.title = [role.title || role.id, t('agentRoles.avatarOptionLabel', { name: avatarLabel(roleAvatarId) }), summary.text].filter(Boolean).join(' · ')
 
-      copy.append(element('strong', role.title || role.id, 'truncate'), subLine)
-      item.append(roleBadgeIcon(role.id), copy)
+      copy.append(head, subLine)
+      item.append(roleLeadingVisual(role.id, roleAvatarId, 'ar-item-avatar'), copy)
       navList.append(item)
     }
 
@@ -448,22 +503,22 @@ export function mountAgentRolesSettings(root, workspace) {
       asideAdd.type = 'button'
       asideAdd.disabled = pending
       asideAdd.append(svgIcon(GLYPH_ICONS.plus), element('span', t('agentRoles.add')))
-      asideAdd.addEventListener('click', () => {
-        const id = 'role-' + Math.random().toString(36).slice(2, 8)
-        focusTitleNext = true
-        confirmReset = false
-        request({ action: 'save', role: { id, title: t('agentRoles.newRole'), providerId: '', model: '', effort: '', whenToUse: '' } }, { selectId: id })
-      })
+      asideAdd.addEventListener('click', addRole)
       aside.append(asideAdd)
     }
 
+    const initialAvatarId = normalizeAgentAvatarId(current.avatarId)
     const detail = element('form', '', 'ar-detail')
     const detailHead = element('div', '', 'ar-detail-head')
     const detailIdentity = element('div', '', 'ar-detail-identity')
+    const detailAvatarSlot = element('div', '', 'ar-detail-avatar-slot')
     const detailMeta = element('div', '', 'ar-detail-meta')
     const titlePreview = element('h3', current.title || current.id, 'truncate')
-    detailMeta.append(titlePreview, element('code', current.id))
-    detailIdentity.append(roleBadgeIcon(current.id), detailMeta)
+    const detailBadges = element('div', '', 'ar-detail-badges')
+    const detailAvatarTag = element('span', avatarLabel(initialAvatarId), 'ar-avatar-tag')
+    detailBadges.append(element('code', current.id), detailAvatarTag)
+    detailMeta.append(titlePreview, detailBadges)
+    detailIdentity.append(detailAvatarSlot, detailMeta)
     detailHead.append(detailIdentity)
 
     // Group 1: Basic info
@@ -495,7 +550,73 @@ export function mountAgentRolesSettings(root, workspace) {
     infoCard.append(nameRow, descRow)
     infoSection.append(infoCard)
 
-    // Group 2: Model routing
+    // Group 2: Avatar selection (auto or fixed portrait)
+    const avatarSection = element('section', '', 'ar-section')
+    const avatarHeading = element('h4', t('agentRoles.avatar'))
+    avatarHeading.id = 'agentRoleAvatarLabel'
+    const avatarCard = element('div', '', 'ar-card ar-avatar-card')
+    const avatarPicker = element('div', '', 'ar-avatar-picker')
+    avatarPicker.setAttribute('role', 'radiogroup')
+    avatarPicker.setAttribute('aria-labelledby', avatarHeading.id)
+    avatarPicker.setAttribute('aria-describedby', 'agentRoleAvatarHelp')
+    const avatarChoices = ['', ...AGENT_AVATAR_IDS]
+    const avatarButtons = avatarChoices.map(avatarId => {
+      const isAuto = avatarId === ''
+      const labelText = avatarLabel(avatarId)
+      const btn = element('button', '', 'ar-avatar-option' + (isAuto ? ' is-auto' : ''))
+      btn.type = 'button'
+      btn.dataset.avatar = avatarId
+      btn.setAttribute('role', 'radio')
+      btn.setAttribute('aria-label', t('agentRoles.avatarOptionLabel', { name: labelText }))
+      btn.title = labelText
+      const preview = isAuto
+        ? (() => {
+          const badge = element('span', '', 'ar-avatar-auto-badge')
+          badge.setAttribute('aria-hidden', 'true')
+          badge.append(svgIcon(GLYPH_ICONS.auto))
+          return badge
+        })()
+        : avatarThumb(avatarId, 'ar-picker-avatar')
+      const check = element('span', '', 'ar-avatar-check')
+      check.setAttribute('aria-hidden', 'true')
+      check.append(svgIcon(GLYPH_ICONS.check))
+      btn.append(preview, element('span', labelText, 'ar-avatar-name'), check)
+      btn.addEventListener('click', () => {
+        if (pending) return
+        data.avatarId = avatarId
+        syncAvatar()
+        syncDirty()
+      })
+      avatarPicker.append(btn)
+      return btn
+    })
+    avatarKeyNav = {
+      picker: avatarPicker,
+      onKey(event, optionBtn) {
+        const currentIndex = avatarButtons.indexOf(optionBtn)
+        if (currentIndex < 0) return
+        let nextIndex = -1
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') nextIndex = (currentIndex + 1) % avatarButtons.length
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') nextIndex = (currentIndex - 1 + avatarButtons.length) % avatarButtons.length
+        else if (event.key === 'Home') nextIndex = 0
+        else if (event.key === 'End') nextIndex = avatarButtons.length - 1
+        else if (event.key === ' ' || event.key === 'Enter') nextIndex = currentIndex
+        if (nextIndex < 0) return
+        event.preventDefault()
+        event.stopPropagation()
+        const target = avatarButtons[nextIndex]
+        data.avatarId = target.dataset.avatar || ''
+        syncAvatar()
+        syncDirty()
+        target.focus()
+      },
+    }
+    const avatarHelp = element('p', t('agentRoles.avatarHelp'), 'ar-avatar-help')
+    avatarHelp.id = 'agentRoleAvatarHelp'
+    avatarCard.append(avatarPicker, avatarHelp)
+    avatarSection.append(avatarHeading, avatarCard)
+
+    // Group 3: Model routing
     const routeSection = element('section', '', 'ar-section')
     routeSection.append(element('h4', t('agentRoles.provider') + ' · ' + t('agentRoles.model')))
     const routeCard = element('div', '', 'ar-card agent-role-route')
@@ -539,6 +660,7 @@ export function mountAgentRolesSettings(root, workspace) {
     routeSection.append(routeCard)
 
     const data = {
+      avatarId: initialAvatarId,
       providerId: current.providerId || '',
       model: current.model || '',
       effort: current.effort || '',
@@ -551,12 +673,29 @@ export function mountAgentRolesSettings(root, workspace) {
       effortDropdown: null,
     }
 
+    function syncAvatar() {
+      const selected = normalizeAgentAvatarId(data.avatarId)
+      data.avatarId = selected
+      detailAvatarSlot.replaceChildren(roleLeadingVisual(current.id, selected, 'ar-detail-avatar'))
+      detailAvatarTag.textContent = avatarLabel(selected)
+      detailAvatarTag.classList.toggle('is-auto', !selected)
+      detailAvatarTag.dataset.avatar = selected || 'auto'
+      for (const btn of avatarButtons) {
+        const checked = (btn.dataset.avatar || '') === selected
+        btn.setAttribute('aria-checked', String(checked))
+        btn.tabIndex = checked ? 0 : -1
+        btn.classList.toggle('is-selected', checked)
+        btn.disabled = pending
+      }
+    }
+
     const save = element('button', t('agentRoles.save'), 'cf-btn is-primary is-sm ar-save-btn')
     save.type = 'submit'
 
     function isDirty() {
       return name.value.trim() !== (current.title || '') ||
         description.value.trim() !== (current.whenToUse || '') ||
+        data.avatarId !== initialAvatarId ||
         data.providerId !== (current.providerId || '') ||
         data.model !== (current.model || '') ||
         data.effort !== (current.effort || '')
@@ -579,7 +718,7 @@ export function mountAgentRolesSettings(root, workspace) {
 
     footer.append(save)
 
-    detail.append(detailHead, infoSection, routeSection, footer)
+    detail.append(detailHead, infoSection, avatarSection, routeSection, footer)
     grid.append(aside, detail)
     pane.append(grid)
     root.replaceChildren(pane)
@@ -599,11 +738,13 @@ export function mountAgentRolesSettings(root, workspace) {
       asideAdd,
       proceed,
       remove,
+      syncAvatar,
       syncDirty,
     }
     syncConcurrencyControl()
     updateProvider(data, data.providerId, true)
     providerDropdown?.sync?.()
+    syncAvatar()
     syncDirty()
 
     name.addEventListener('input', syncDirty)
@@ -633,6 +774,7 @@ export function mountAgentRolesSettings(root, workspace) {
         model: data.model,
         effort: data.effort,
         whenToUse: description.value.trim(),
+        avatarId: data.avatarId,
       } })
     })
 
@@ -653,6 +795,8 @@ export function mountAgentRolesSettings(root, workspace) {
     dispose() {
       disposed = true
       liveControls = null
+      avatarKeyNav = null
+      window.removeEventListener('keydown', handleAvatarKeyDown, true)
       destroyDropdowns()
       unlisten()
     },

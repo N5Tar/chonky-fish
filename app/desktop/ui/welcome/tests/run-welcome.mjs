@@ -5,14 +5,10 @@ import { join } from 'node:path'
 import { Script } from 'node:vm'
 import { DESKTOP } from '../../../../../core/contracts/spec.js'
 import {
-  createBubbleBatch,
-  createRipple,
   isHostPageReady,
   normalizeLocale,
   normalizeSurface,
-  readLaunchState,
   resolveWelcomePlan,
-  stepPondState,
   welcomeCopy,
   workLaunchState,
 } from '../algorithms/choreography.js'
@@ -22,18 +18,7 @@ import { buildWelcome } from '../build.mjs'
 
 const spec = DESKTOP.welcome
 
-// 1. State schema parsing & fallback
-assert.deepEqual(readLaunchState(null, spec), { schema: spec.schema, completed: false, surface: 'companion' })
-assert.deepEqual(readLaunchState({ schema: 999, completed: true, surface: 'work' }, spec), {
-  schema: spec.schema,
-  completed: false,
-  surface: 'companion',
-})
-assert.deepEqual(readLaunchState({ schema: spec.schema, completed: true, surface: 'work' }, spec), {
-  schema: spec.schema,
-  completed: true,
-  surface: 'work',
-})
+// 1. Surface & locale normalization
 assert.equal(normalizeSurface('invalid'), 'companion')
 assert.equal(normalizeLocale('en-US'), 'en')
 assert.equal(normalizeLocale('zh-CN'), 'zh-CN')
@@ -42,28 +27,24 @@ assert.equal(normalizeLocale('zh-CN'), 'zh-CN')
 assert.deepEqual(resolveWelcomePlan(null, spec), { show: false })
 assert.deepEqual(resolveWelcomePlan({ active: false, mode: 'first' }, spec), { show: false })
 
-const firstPlan = resolveWelcomePlan({ active: true, mode: 'first', surface: 'companion', workAvailable: true, locale: 'zh-CN' }, spec)
+const firstPlan = resolveWelcomePlan({ active: true, mode: 'first', surface: 'companion', locale: 'zh-CN' }, spec)
 assert.equal(firstPlan.show, true)
 assert.equal(firstPlan.mode, 'first')
-assert.equal(firstPlan.workAvailable, true)
-assert.equal(firstPlan.timings.act2AtMs, 220)
 assert.equal(firstPlan.timings.fadeOutMs, spec.fadeOutMs)
 
 const reducedPlan = resolveWelcomePlan({ active: true, mode: 'loading', surface: 'work', locale: 'en' }, spec, { reducedMotion: true })
 assert.equal(reducedPlan.reducedMotion, true)
 assert.equal(reducedPlan.locale, 'en')
-assert.equal(reducedPlan.timings.act3AtMs, 0)
 assert.equal(reducedPlan.timings.minLoadingMs, 140)
 
 const handoffPlan = resolveWelcomePlan({ active: true, mode: 'handoff', surface: 'work' }, spec)
 assert.equal(handoffPlan.mode, 'handoff')
 assert.equal(handoffPlan.timings.minLoadingMs, 320)
 
-// 3. Bilingual copy & disabled workbench feedback
-const zhFirst = welcomeCopy('zh-CN', 'first', 'companion', false)
+// 3. Bilingual copy
+const zhFirst = welcomeCopy('zh-CN', 'first', 'companion')
 assert.match(zhFirst.title, /小鱼塘已就绪/)
-assert.match(zhFirst.workDesc, /已停用/)
-const enLoading = welcomeCopy('en-US', 'loading', 'work', true)
+const enLoading = welcomeCopy('en-US', 'loading', 'work')
 assert.match(enLoading.title, /Preparing Workbench/)
 
 // 4. Host page readiness checks
@@ -190,20 +171,7 @@ const mockCompReady = {
 }
 assert.equal(isHostPageReady(mockCompReady, 'companion'), true)
 
-// 5. Pond ripple & bubble physics stepping
-const ripples = [createRipple(100, 120, 90, 1000, 0, 0.3)]
-const bubbles = createBubbleBatch(100, 120, 6, 0, () => 0.5)
-assert.equal(bubbles.length, 6)
-const mid = stepPondState(ripples, bubbles, 500)
-assert.equal(mid.ripples.length, 1)
-assert.ok(mid.ripples[0].rx > 10 && mid.ripples[0].rx < 90)
-assert.equal(mid.particles.length, 6)
-assert.ok(mid.particles[0].y < bubbles[0].y)
-const expired = stepPondState(ripples, bubbles, 3000)
-assert.equal(expired.ripples.length, 0)
-assert.equal(expired.particles.length, 0)
-
-// 6. Bundle generation & syntax verification
+// 5. Bundle generation & syntax verification
 const dir = mkdtempSync(join(tmpdir(), 'chonkyfish-welcome-test-'))
 try {
   buildWelcome(dir, ';window.__TEST_BRIDGE__ = true;')
@@ -221,4 +189,4 @@ try {
   rmSync(dir, { recursive: true, force: true })
 }
 
-console.log('PASS desktop welcome choreography, readiness, particles & bundle build')
+console.log('PASS desktop welcome choreography, readiness & bundle build')

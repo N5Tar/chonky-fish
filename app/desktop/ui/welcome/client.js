@@ -26,7 +26,7 @@ function mountCurtain(plan) {
     request('dismiss', { surface: plan.surface })
     return
   }
-  const copy = welcomeCopy(plan.locale, plan.mode, plan.surface, plan.workAvailable)
+  const copy = welcomeCopy(plan.locale, plan.mode, plan.surface)
   const host = document.createElement('div')
   host.id = 'cf-launch-curtain'
   host.setAttribute('role', 'region')

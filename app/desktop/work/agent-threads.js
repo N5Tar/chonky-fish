@@ -2,6 +2,7 @@
 // stay on this side of the bridge, including when a child is reused.
 import { randomUUID } from 'node:crypto'
 import { DESKTOP } from '../../../core/contracts/spec.js'
+import { isFixedAgentAvatarId } from './algorithms/agent-avatars.js'
 import {
   canRecoverHistoricalCard,
   identityFromStoredCard,
@@ -37,9 +38,11 @@ export function recordAgents(db, insert, threadId, turnId) {
     }
     const name = title(rawName)
     if (!prior) {
+      const avatar = isFixedAgentAvatarId(event.agentAvatar) ? event.agentAvatar : ''
       insert.run(child.id, threadId, turnId, 'agent', name, '', status)
-      db.prepare('INSERT INTO agentThread(messageId,nativeTurnId,childId,revision,nativeSessionId,instanceId,model,roleId) VALUES(?,?,?,1,?,?,?,?)')
-        .run(child.id, nativeTurnId || null, agentId, event.nativeSessionId || null, event.instanceId || '', event.model || '', event.roleId || null)
+      db.prepare('INSERT INTO agentThread(messageId,nativeTurnId,childId,revision,nativeSessionId,instanceId,model,roleId,avatar) VALUES(?,?,?,1,?,?,?,?,?)')
+        .run(child.id, nativeTurnId || null, agentId, event.nativeSessionId || null, event.instanceId || '', event.model || '', event.roleId || null, avatar)
+      child.avatar = avatar
       children.set(key, child)
     } else {
       db.prepare('UPDATE message SET title=?,status=? WHERE id=?').run(name, status, child.id)
@@ -67,7 +70,7 @@ export function recordAgents(db, insert, threadId, turnId) {
       save.run(child.id, message.id, body)
       child.sizes.set(message.id, body.length)
     }
-    return { id: child.id, name, created: !prior }
+    return { id: child.id, name, created: !prior, ...(child.avatar && { agentAvatar: child.avatar }) }
   }
 }
 
@@ -86,7 +89,10 @@ function visibleAgent(agent, budget) {
     if (budget < 0) break
     messages.push(item)
   }
-  return { name: title(agent.name), status: agent.status, messages: messages.reverse(),
+  const agentAvatar = isFixedAgentAvatarId(agent.agentAvatar) ? agent.agentAvatar : ''
+  return { name: title(agent.name), status: agent.status,
+    ...(agentAvatar && { agentAvatar }),
+    messages: messages.reverse(),
     truncated: messages.length < agent.messages.length }
 }
 
@@ -254,7 +260,7 @@ export function createAgyAgentRecovery({ db, transaction, runner, isTurnLive = (
 
 export function agentReader(db, runner, active, recovery) {
   const find = db.prepare(`SELECT m.threadId,m.title,m.status,m.turnId,m.seq,t.provider,t.status turnStatus,
-    a.nativeTurnId,a.childId,a.nativeSessionId,a.instanceId agentInstanceId,a.model agentModel,t.instanceId FROM visibleMessage m JOIN turn t ON t.id=m.turnId
+    a.nativeTurnId,a.childId,a.nativeSessionId,a.instanceId agentInstanceId,a.model agentModel,a.avatar agentAvatar,t.instanceId FROM visibleMessage m JOIN turn t ON t.id=m.turnId
     LEFT JOIN stepInfo s ON s.messageId=m.id LEFT JOIN agentThread a ON a.messageId=m.id
     WHERE m.viewId=? AND m.id=? AND (m.role='agent' OR (${legacyAgent}))`)
   const agyBinding = db.prepare(`SELECT t.instanceId,coalesce(c.path,j.path) cwd
@@ -293,10 +299,12 @@ export function agentReader(db, runner, active, recovery) {
     }
     let local
     if (row.childId) {
+      const agentAvatar = isFixedAgentAvatarId(row.agentAvatar) ? row.agentAvatar : ''
+      const avatarField = agentAvatar ? { agentAvatar } : {}
       const cross = !!row.agentInstanceId
       const messages = cross ? crossItems.all(threadId,row.childId,row.seq,limits.historyRows + 1) :
         items.all(threadId, row.instanceId || row.provider, row.childId, messageId, messageId, limits.historyRows + 1)
-      local = reply([{ name: row.title, status: row.status,
+      local = reply([{ name: row.title, status: row.status, ...avatarField,
         messages: messages.slice(0, limits.historyRows).reverse().map(item => JSON.parse(item.body)) }])
       if (messages.length > limits.historyRows) local.agents[0].truncated = true
       if (cross) return local
@@ -315,7 +323,7 @@ export function agentReader(db, runner, active, recovery) {
             const prompt = local.agents[0].messages[0]
             if (prompt?.role === 'user' && merged[0]?.role !== 'user') merged.unshift(prompt)
             if ((merged.length >= local.agents[0].messages.length && merged.length > 0) || remote.status !== local.agents[0].status) {
-              const out = reply([{ ...remote, name: row.title, messages: merged }])
+              const out = reply([{ ...remote, name: row.title, ...avatarField, messages: merged }])
               if (remote.truncated) out.agents[0].truncated = true
               return out
             }
@@ -342,6 +350,8 @@ export function agentReader(db, runner, active, recovery) {
     if (!current || current.sessionId !== original.sessionId || current.cwd !== original.cwd) return unavailable
     if (!local) return agents ? reply(agents) : unavailable
     const linked = agents?.find(a => a.id === row.childId)
-    return linked && linked.messages.length > local.agents[0].messages.length ? reply([linked]) : local
+    const agentAvatar = isFixedAgentAvatarId(row.agentAvatar) ? row.agentAvatar : ''
+    return linked && linked.messages.length > local.agents[0].messages.length
+      ? reply([{ ...linked, ...(agentAvatar && { agentAvatar }) }]) : local
   }
 }

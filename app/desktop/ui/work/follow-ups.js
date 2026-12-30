@@ -55,16 +55,26 @@ export function createFollowUpControls(workspace, composing, refresh, selection)
       : running ? t('composer.placeholder.running') : thread?.isDraft ? t('composer.placeholder.draft') : t('composer.placeholder.continue')
 
     const items = thread?.followUps || []
-    const key = JSON.stringify([currentLocale(), thread?.id, editing?.id, items.map(item => [item.id, item.state, item.receipt, item.text]), ready, busy, !!draft, active, thread?.canSteer])
+    const pending = view.pendingFollowUp
+    const rendered = pending ? [...items, { id: pending.id, text: pending.text, state: 'pending', pending: true }] : items
+    const key = JSON.stringify([currentLocale(), thread?.id, editing?.id,
+      pending?.id, pending?.text,
+      items.map(item => [item.id, item.state, item.receipt, item.text]), ready, busy, !!draft, active, thread?.canSteer])
     if (key === previous) return
     previous = key
-    panel.hidden = !items.length
-    panel.replaceChildren(...items.map(item => {
+    panel.hidden = !rendered.length
+    panel.replaceChildren(...rendered.map(item => {
       const row = element('div', '', 'follow-up')
       const displayState = item.receipt ?? item.state
       row.dataset.state = displayState
       const text = element('span', draftSummary(item.text), 'truncate')
       text.title = text.textContent
+      if (item.pending) {
+        row.dataset.pending = 'true'
+        row.setAttribute('aria-busy', 'true')
+        row.append(element('small', t('composer.sending')), text)
+        return row
+      }
       row.append(element('small', item === editing ? t('followUp.editing') : stateLabel(displayState)), text)
       function button(type, icon, title, disabled = false) {
         const node = element('button', '', 'tool-icon')

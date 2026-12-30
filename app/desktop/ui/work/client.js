@@ -17,6 +17,7 @@ import { createUsage } from './usage.jsx'
 import { createWorkSettings } from './settings.js'
 import { createFollowUpControls } from './follow-ups.js'
 import { createWorkspace } from './workspace.js'
+import { createBloodlustEffect } from './bloodlust.js'
 import { isSendStartLayoutOnly } from './algorithms/send-start-render.js'
 import { workLaunchState } from '../welcome/algorithms/choreography.js'
 import { createInspector } from './inspector.jsx'
@@ -34,6 +35,7 @@ const tones = { starting: 'is-accent', running: 'is-accent', waiting: 'is-warn',
 let lastSelection = window.initialWorkSelection
 let lastThread = null, lastApprovals = '', lastTimeline = null, composing = false
 const settledRetention = globalThis.__SETTLED_RETENTION__
+const bloodlust = createBloodlustEffect()
 const workspace = createWorkspace({
   post: message => bridge.postMessage(message),
   initialSelection: lastSelection,
@@ -42,6 +44,7 @@ const workspace = createWorkspace({
   maxTitleChars: __WORK_TITLE_CHARS__,
   settledRetention,
   changed: reason => render(reason, true),
+  onBloodlust: event => bloodlust.trigger(event.threadId),
 })
 const timeline = createTimeline(render, workspace.readStep, workspace.readAgent, inspector.close, workspace.history, {
   fork: id => workspace.action('forkThread', id),
@@ -168,8 +171,8 @@ function newSession(id) {
 }
 
 function renderDraft(view) {
-  const { thread, project, state, ready, busy } = view
-  const draft = !!thread?.isDraft
+  const { thread, project, state, ready, busy, pendingMessage } = view
+  const draft = !!thread?.isDraft && !pendingMessage
   document.body.classList.toggle('draft-mode', draft)
   get('draftHeading').hidden = !draft
   get('draftScratch').hidden = !draft || !!project?.scratch
@@ -290,8 +293,9 @@ function renderControls(view) {
   const status = composer.invalid ? t('composer.commentUnsaved') : sending ? t('composer.sending') : ''
   if (get('saveStatus').textContent !== status) get('saveStatus').textContent = status
   get('saveStatus').classList.toggle('problem', composer.invalid)
-  followUps.render(view)
-  composer.render(view)
+  const controls = view.editorDraft === view.draft ? view : { ...view, draft: view.editorDraft }
+  followUps.render(controls)
+  composer.render(controls)
   get('cancel').hidden = !running || !get('send').hidden
   get('cancel').disabled = !ready || busy || thread?.status === 'cancelling'
   get('cancel').onclick = () => workspace.action('cancel', { threadId: thread?.id, turnId: thread?.turnId })
@@ -300,7 +304,7 @@ function renderControls(view) {
 function render(reason, fromWorkspace = false) {
   const view = workspace.view()
   syncLocale(view.state)
-  const { ready, busy, project, thread, draft, disconnected } = view
+  const { ready, busy, project, thread, editorDraft, disconnected } = view
   if (reason === 'status') { renderControls(view); return }
   rememberSelection(view)
   timeline.capture()
@@ -361,8 +365,9 @@ function render(reason, fromWorkspace = false) {
   get('composer').hidden = !thread
   get('draftBox').hidden = !thread
   const editor = get('draft')
-  const text = composer.text(draft)
+  const text = composer.text(editorDraft)
   if (lastThread !== thread?.id || (!composing && editor.value !== text)) {
+    if (lastThread && lastThread !== thread?.id) bloodlust.clear(lastThread)
     lastThread = thread?.id
     editor.value = text
     editor.scrollTop = 0
@@ -380,6 +385,7 @@ function render(reason, fromWorkspace = false) {
     thread,
     threads: view.state.threads,
     messages: thread?.messages,
+    pendingMessage: view.pendingMessage,
     status: thread?.status,
     turnId: thread?.turnId,
     issues: view.state.issues,
@@ -390,7 +396,7 @@ function render(reason, fromWorkspace = false) {
     canRetry: view.canRetry,
   }
   const layoutOnly = isSendStartLayoutOnly(lastTimeline, nextTimeline)
-  timeline.show(thread, view.state, cwd, view.forking, view.canRetry, layoutOnly)
+  timeline.show(thread, view.state, cwd, view.forking, view.canRetry, layoutOnly, view.pendingMessage)
   lastTimeline = nextTimeline
   if (thread?.unread) markVisibleRead()
   const inIssue = !get('issuePage').hidden
@@ -453,7 +459,10 @@ bindComposerInteractions(get('draft'), {
 })
 get('send').addEventListener('click', event => composer.submit(event.metaKey))
 window.addEventListener('pagehide', event => {
-  if (!event.persisted) inspector.dispose()
+  if (!event.persisted) {
+    bloodlust.dispose()
+    inspector.dispose()
+  }
 })
 window.receiveWork = reply => workspace.receive(reply)
 window.flushWorkDrafts = () => Promise.resolve(true)

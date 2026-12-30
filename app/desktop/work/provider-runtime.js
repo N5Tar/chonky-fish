@@ -17,8 +17,8 @@ async function account(driver, runtime, config, signal) {
   }
   if (driver === 'grok') {
     const output = await providerCommand(driver, runtime, 'models', signal)
-    return { authenticated: !/not authenticated|not logged in/i.test(output) && !!grokModels(output).length,
-      models: grokModels(output), plan: 'Grok CLI' }
+    const models = grokModels(output)
+    return { authenticated: !/not authenticated|not logged in/i.test(output) && models.length > 0, models, plan: 'Grok CLI' }
   }
   if (driver === 'dsh') {
     const { hasDeepseekKey } = await import('./provider-credentials.js')

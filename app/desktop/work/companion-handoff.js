@@ -52,6 +52,11 @@ import {
 const limits = DESKTOP.work.companion
 const scheduledPrefix = DESKTOP.scheduledTasks.workInputPrefix + '%'
 const NOT_SCHEDULED_SQL = 'AND NOT EXISTS(SELECT 1 FROM visibleTurn WHERE viewId=t.id AND inputId LIKE ?)'
+const ASSISTANT_TURN_SQL = "SELECT seq,turnId,role,text,status,phase FROM visibleMessage WHERE viewId=? AND turnId=? AND role='assistant' ORDER BY seq ASC"
+const TURN_MESSAGES_SQL = "SELECT m.seq,m.turnId,m.role,m.text,m.status,m.phase FROM visibleMessage m WHERE m.viewId=? AND m.turnId=? AND m.role IN ('user','assistant') ORDER BY m.seq ASC"
+const ALREADY_SETTLED_MSG = '会话已处于收尾状态，无需重复收尾（幂等无变更）。'
+const IDEMPOTENCY_CONFLICT_MSG = '此交办项已绑定其他会话或需求内容，请先查询核实，不要重复发送。'
+const EMPTY_REPLY = { hasFinalReply: false, replyText: '', replyTruncated: false }
 
 export function applyThreadSettle(db, threadId, settled, time = now()) {
   return settled
@@ -74,9 +79,9 @@ function fail(requestId, code, message, extra = {}) {
   }
 }
 
-function ok(requestId, data, meta) {
+function ok(requestId, data, meta, type = 'companionHandoffResult') {
   return {
-    type: 'companionHandoffResult',
+    type,
     requestId,
     ok: true,
     data,
@@ -88,6 +93,22 @@ function rejectCode(code, message) {
   const error = new WorkError(message)
   error.code = code
   throw error
+}
+
+function requireOk(result) {
+  if (!result.ok) rejectCode(result.code, result.message)
+  return result
+}
+
+function projectOf(row) {
+  return {
+    id: row.projectId,
+    name: row.projectName,
+    path: row.projectPath,
+    device: row.projectDevice,
+    inode: row.projectInode,
+    scratch: row.projectScratch,
+  }
 }
 
 function assertAllowedKeys(args, allowed) {
@@ -162,51 +183,33 @@ export function createCompanionHandoff({
     }
   }
 
-  function issueProjectRef(projectId, fingerprint) {
-    const existing = projectById.get(projectId)
-    if (existing && existing.fingerprint === fingerprint) {
-      projectRefs.delete(existing.ref)
-      projectRefs.set(existing.ref, { projectId, fingerprint })
+  function issueRef(forward, reverse, prefix, keyField, entry, same) {
+    const existing = reverse.get(entry[keyField])
+    if (existing && same(existing)) {
+      forward.delete(existing.ref)
+      forward.set(existing.ref, entry)
       return existing.ref
     }
-    if (existing) projectRefs.delete(existing.ref)
-    const ref = 'p_' + randomBytes(8).toString('hex')
-    projectRefs.set(ref, { projectId, fingerprint })
-    projectById.set(projectId, { ref, fingerprint })
-    trimMap(projectRefs, projectById, value => value.projectId)
+    if (existing) forward.delete(existing.ref)
+    const ref = prefix + randomBytes(8).toString('hex')
+    forward.set(ref, entry)
+    reverse.set(entry[keyField], { ref, ...entry })
+    trimMap(forward, reverse, value => value[keyField])
     return ref
   }
 
-  function issueSessionRef(threadId, projectId, fingerprint) {
-    const existing = sessionById.get(threadId)
-    if (existing && existing.projectId === projectId && existing.fingerprint === fingerprint) {
-      sessionRefs.delete(existing.ref)
-      sessionRefs.set(existing.ref, { threadId, projectId, fingerprint })
-      return existing.ref
-    }
-    if (existing) sessionRefs.delete(existing.ref)
-    const ref = 's_' + randomBytes(8).toString('hex')
-    sessionRefs.set(ref, { threadId, projectId, fingerprint })
-    sessionById.set(threadId, { ref, projectId, fingerprint })
-    trimMap(sessionRefs, sessionById, value => value.threadId)
-    return ref
-  }
-
-  function issueTurnRef(turnId, threadId, projectId) {
-    if (!turnId) return null
-    const existing = turnById.get(turnId)
-    if (existing && existing.threadId === threadId && existing.projectId === projectId) {
-      turnRefs.delete(existing.ref)
-      turnRefs.set(existing.ref, { turnId, threadId, projectId })
-      return existing.ref
-    }
-    if (existing) turnRefs.delete(existing.ref)
-    const ref = 't_' + randomBytes(8).toString('hex')
-    turnRefs.set(ref, { turnId, threadId, projectId })
-    turnById.set(turnId, { ref, threadId, projectId })
-    trimMap(turnRefs, turnById, value => value.turnId)
-    return ref
-  }
+  const issueProjectRef = (projectId, fingerprint) => issueRef(
+    projectRefs, projectById, 'p_', 'projectId', { projectId, fingerprint },
+    entry => entry.fingerprint === fingerprint,
+  )
+  const issueSessionRef = (threadId, projectId, fingerprint) => issueRef(
+    sessionRefs, sessionById, 's_', 'threadId', { threadId, projectId, fingerprint },
+    entry => entry.projectId === projectId && entry.fingerprint === fingerprint,
+  )
+  const issueTurnRef = (turnId, threadId, projectId) => turnId ? issueRef(
+    turnRefs, turnById, 't_', 'turnId', { turnId, threadId, projectId },
+    entry => entry.threadId === threadId && entry.projectId === projectId,
+  ) : null
 
   function resolveProjectRef(ref) {
     if (!isOpaqueRef(ref, 'p_')) rejectCode('INVALID_REF', '项目引用无效，请先调用 work_project_list 获取。')
@@ -305,12 +308,9 @@ export function createCompanionHandoff({
 
   function projectList(args) {
     assertAllowedKeys(args, ['query', 'cursor', 'limit'])
-    const q = normalizeQuery(args.query, limits)
-    if (!q.ok) rejectCode(q.code, q.message)
-    const lim = normalizeLimit(args.limit, limits.pageSize, limits.maxPageSize)
-    if (!lim.ok) rejectCode(lim.code, lim.message)
-    const cur = decodeCursor(args.cursor, limits.maxCursorChars)
-    if (!cur.ok) rejectCode(cur.code, cur.message)
+    const q = requireOk(normalizeQuery(args.query, limits))
+    const lim = requireOk(normalizeLimit(args.limit, limits.pageSize, limits.maxPageSize))
+    const cur = requireOk(decodeCursor(args.cursor, limits.maxCursorChars))
     const offset = cur.cursor ? cur.cursor.offset : 0
     if (!Number.isInteger(offset) || offset < 0) rejectCode('INVALID_CURSOR', '分页游标无效。')
 
@@ -342,6 +342,15 @@ export function createCompanionHandoff({
     }
   }
 
+  function readBackground(threadId) {
+    const bg = turns.background(threadId)
+    return {
+      backgroundCount: Array.isArray(bg.background) ? bg.background.length : 0,
+      backgroundWaiting: bg.backgroundWaiting === true,
+      backgroundStopping: bg.backgroundStopping === true,
+    }
+  }
+
   function sessionStatsBatch(rows) {
     if (!rows.length) return []
     const pendingCounts = new Map(), followCounts = new Map()
@@ -364,13 +373,11 @@ export function createCompanionHandoff({
     return rows.map(row => {
       const pendingCount = row.turnId ? (pendingCounts.get(row.turnId) || 0) : 0
       const follow = followCounts.get(row.id)
-      const bg = turns.background(row.id)
-      const backgroundCount = Array.isArray(bg.background) ? bg.background.length : 0
-      const backgroundWaiting = bg.backgroundWaiting === true
+      const bg = readBackground(row.id)
       return {
-        pendingCount, backgroundCount, backgroundWaiting, backgroundStopping: bg.backgroundStopping === true,
+        pendingCount, ...bg,
         queuedCount: Number(follow?.queued || 0), heldCount: Number(follow?.held || 0), unconfirmedCount: Number(follow?.unconfirmed || 0),
-        ...deriveSessionStatus({ turnStatus: row.turnStatus, pendingCount, backgroundWaiting, backgroundCount }),
+        ...deriveSessionStatus({ turnStatus: row.turnStatus, pendingCount, ...bg }),
       }
     })
   }
@@ -389,41 +396,27 @@ export function createCompanionHandoff({
     const activeTurnStatuses = db.prepare(`SELECT DISTINCT status FROM turn
       WHERE threadId=? AND status IN ${locked}`).all(row.id).map(item => item.status)
     const runningJobsCount = hasRunningJobs(row.id) ? 1 : 0
-    const bg = turns.background(row.id)
-    const backgroundCount = Array.isArray(bg.background) ? bg.background.length : 0
-    const backgroundWaiting = bg.backgroundWaiting === true
-    const derived = deriveSessionStatus({
-      turnStatus: row.turnStatus,
-      pendingCount,
-      backgroundWaiting,
-      backgroundCount,
-    })
+    const bg = readBackground(row.id)
     return {
       pendingCount,
-      backgroundCount,
-      backgroundWaiting,
-      backgroundStopping: bg.backgroundStopping === true,
+      ...bg,
       runningJobsCount,
       queuedCount: Number(followCounts?.queued || 0),
       steeringCount: Number(followCounts?.steering || 0),
       heldCount: Number(followCounts?.held || 0),
       unconfirmedCount: Number(followCounts?.unconfirmed || 0),
       activeTurnStatuses,
-      ...derived,
+      ...deriveSessionStatus({ turnStatus: row.turnStatus, pendingCount, ...bg }),
     }
   }
 
   function sessionList(args) {
     assertAllowedKeys(args, ['projectRef', 'query', 'status', 'includeSettled', 'cursor', 'limit'])
     const projectId = args.projectRef !== undefined ? resolveProjectRef(args.projectRef).projectId : null
-    const q = normalizeQuery(args.query, limits)
-    if (!q.ok) rejectCode(q.code, q.message)
-    const st = normalizeStatusFilter(args.status)
-    if (!st.ok) rejectCode(st.code, st.message)
-    const lim = normalizeLimit(args.limit, limits.pageSize, limits.maxPageSize)
-    if (!lim.ok) rejectCode(lim.code, lim.message)
-    const cur = decodeCursor(args.cursor, limits.maxCursorChars)
-    if (!cur.ok) rejectCode(cur.code, cur.message)
+    const q = requireOk(normalizeQuery(args.query, limits))
+    const st = requireOk(normalizeStatusFilter(args.status))
+    const lim = requireOk(normalizeLimit(args.limit, limits.pageSize, limits.maxPageSize))
+    const cur = requireOk(decodeCursor(args.cursor, limits.maxCursorChars))
     if (args.includeSettled !== undefined && typeof args.includeSettled !== 'boolean') {
       rejectCode('INVALID_ARGUMENTS', 'includeSettled 必须是布尔值。')
     }
@@ -475,15 +468,7 @@ export function createCompanionHandoff({
     const projectStates = new Map()
     const getProjectFp = row => {
       if (!projectStates.has(row.projectId)) {
-        const proj = {
-          id: row.projectId,
-          name: row.projectName,
-          path: row.projectPath,
-          device: row.projectDevice,
-          inode: row.projectInode,
-          scratch: row.projectScratch,
-        }
-        projectStates.set(row.projectId, loadProjectState(proj).fingerprint)
+        projectStates.set(row.projectId, loadProjectState(projectOf(row)).fingerprint)
       }
       return projectStates.get(row.projectId)
     }
@@ -518,10 +503,8 @@ export function createCompanionHandoff({
   function sessionRead(args) {
     assertAllowedKeys(args, ['sessionRef', 'turnRef', 'cursor', 'limit'])
     const ref = resolveSessionRef(args.sessionRef)
-    const lim = normalizeLimit(args.limit, limits.maxReadMessages, limits.maxReadLimit)
-    if (!lim.ok) rejectCode(lim.code, lim.message)
-    const cur = decodeCursor(args.cursor, limits.maxCursorChars)
-    if (!cur.ok) rejectCode(cur.code, cur.message)
+    const lim = requireOk(normalizeLimit(args.limit, limits.maxReadMessages, limits.maxReadLimit))
+    const cur = requireOk(decodeCursor(args.cursor, limits.maxCursorChars))
     const beforeSeq = cur.cursor ? cur.cursor.beforeSeq : Number.MAX_SAFE_INTEGER
     if (!Number.isSafeInteger(beforeSeq) || beforeSeq < 1) rejectCode('INVALID_CURSOR', '分页游标无效。')
 
@@ -540,21 +523,14 @@ export function createCompanionHandoff({
     const pending = extractPendingSummary(pendingBodies)
 
     // Always compute latestTurn metadata independently of historical turnRef or pagination cursor.
-    const latestTurnRows = row.turnId
-      ? db.prepare(`SELECT m.seq,m.turnId,m.role,m.text,m.status,m.phase
-          FROM visibleMessage m
-          WHERE m.viewId=? AND m.turnId=? AND m.role IN ('user','assistant')
-          ORDER BY m.seq ASC`).all(row.id, row.turnId)
-      : []
+    const turnMessagesStmt = db.prepare(TURN_MESSAGES_SQL)
+    const latestTurnRows = row.turnId ? turnMessagesStmt.all(row.id, row.turnId) : []
     const latestTurnSummary = selectTurnReplies(mergeVisibleMessages(latestTurnRows))
 
     // Read only public user/assistant rows. Never touch step/diff/visual/agent/system/draft/approvals.
     const fetchLimit = (lim.limit + 4) * 3
     const rawRows = targetTurnId
-      ? db.prepare(`SELECT m.seq,m.turnId,m.role,m.text,m.status,m.phase
-          FROM visibleMessage m
-          WHERE m.viewId=? AND m.turnId=? AND m.role IN ('user','assistant')
-          ORDER BY m.seq ASC`).all(row.id, targetTurnId)
+      ? turnMessagesStmt.all(row.id, targetTurnId)
       : db.prepare(`SELECT m.seq,m.turnId,m.role,m.text,m.status,m.phase
           FROM visibleMessage m
           WHERE m.viewId=? AND m.seq<? AND m.role IN ('user','assistant')
@@ -606,7 +582,7 @@ export function createCompanionHandoff({
     const seenReadTurnIds = new Set()
     const returnedSeqSet = new Set(returnedSeqs)
     const turnMetaStmt = db.prepare('SELECT id,source,status FROM turn WHERE id=?')
-    const turnAssistantStmt = db.prepare("SELECT seq,turnId,role,text,status,phase FROM visibleMessage WHERE viewId=? AND turnId=? AND role='assistant' ORDER BY seq ASC")
+    const turnAssistantStmt = db.prepare(ASSISTANT_TURN_SQL)
     const recordReadTurn = (turnId) => {
       if (!turnId || seenReadTurnIds.has(turnId)) return
       seenReadTurnIds.add(turnId)
@@ -643,14 +619,7 @@ export function createCompanionHandoff({
     const nextCursor = hasMore && Number.isSafeInteger(cursorSeq) && cursorSeq < beforeSeq
       ? encodeCursor({ v: limits.version, k: 'm', beforeSeq: cursorSeq })
       : null
-    const currentProjectFp = loadProjectState({
-      id: row.projectId,
-      name: row.projectName,
-      path: row.projectPath,
-      device: row.projectDevice,
-      inode: row.projectInode,
-      scratch: row.projectScratch,
-    }).fingerprint
+    const currentProjectFp = loadProjectState(projectOf(row)).fingerprint
 
     const data = {
       untrustedData: true,
@@ -690,6 +659,23 @@ export function createCompanionHandoff({
     return { data, meta: readTurns.length ? { readTurns } : undefined }
   }
 
+  function handoffReceipt({
+    outcome, duplicate, threadId, projectId, sessionFp, projectFp,
+    projectName, title, turnId, status, extra,
+  }) {
+    return {
+      outcome,
+      duplicate,
+      sessionRef: issueSessionRef(threadId, projectId, sessionFp),
+      projectRef: issueProjectRef(projectId, projectFp),
+      projectName,
+      title,
+      turnRef: issueTurnRef(turnId, threadId, projectId),
+      status,
+      ...extra,
+    }
+  }
+
   function lookupCreateDuplicate(inputId, projectId, text) {
     const queued = db.prepare('SELECT id FROM followUp WHERE id=?').get(inputId)
     if (queued) rejectCode('IDEMPOTENCY_CONFLICT', '此交办项已用于现有会话追加，不能改作新建。')
@@ -707,21 +693,20 @@ export function createCompanionHandoff({
     const provider = prior.instanceId || prior.provider
     const info = inspect(provider, projectId)
     const sessionRow = loadSessionRow(prior.threadId, prior.projectId)
-    const projectFp = loadProjectState({
-      id: prior.projectId, name: prior.projectName, path: prior.projectPath,
-      device: prior.projectDevice, inode: prior.projectInode, scratch: prior.projectScratch,
-    }).fingerprint
-    return {
+    const project = projectOf(prior)
+    return handoffReceipt({
       outcome: 'accepted',
       duplicate: true,
-      sessionRef: issueSessionRef(prior.threadId, prior.projectId, sessionRow ? sessionFingerprint(sessionRow) : ''),
-      projectRef: issueProjectRef(prior.projectId, projectFp),
-      projectName: projectNameOf({ name: prior.projectName, scratch: prior.projectScratch }),
+      threadId: prior.threadId,
+      projectId: prior.projectId,
+      sessionFp: sessionRow ? sessionFingerprint(sessionRow) : '',
+      projectFp: loadProjectState(project).fingerprint,
+      projectName: projectNameOf(project),
       title: sessionTitleOf(prior),
-      turnRef: issueTurnRef(prior.turnId, prior.threadId, prior.projectId),
+      turnId: prior.turnId,
       status: deriveSessionStatus({ turnStatus: prior.turnStatus }).status,
-      providerLabel: providerDisplayLabel(provider, info),
-    }
+      extra: { providerLabel: providerDisplayLabel(provider, info) },
+    })
   }
 
   function insertThread(projectId, picked) {
@@ -754,9 +739,7 @@ export function createCompanionHandoff({
   function sessionCreate(args, origin) {
     assertAllowedKeys(args, ['projectRef', 'text'])
     const ref = resolveProjectRef(args.projectRef)
-    const textCheck = normalizePlainWorkText(args.text, limits)
-    if (!textCheck.ok) rejectCode(textCheck.code, textCheck.message)
-    const text = textCheck.text
+    const text = requireOk(normalizePlainWorkText(args.text, limits)).text
     const inputId = deriveHandoffInputId({ origin })
 
     let afterCommit
@@ -775,18 +758,19 @@ export function createCompanionHandoff({
       const started = turns.start({ threadId, inputId, draft: text }, true, undefined, 'companion')
       afterCommit = started.afterCommit
       const createdRow = loadSessionRow(threadId, ref.projectId)
-      const afterProjectFp = loadProjectState(project).fingerprint
-      return {
+      return handoffReceipt({
         outcome: 'accepted',
         duplicate: false,
-        sessionRef: issueSessionRef(threadId, ref.projectId, createdRow ? sessionFingerprint(createdRow) : ''),
-        projectRef: issueProjectRef(ref.projectId, afterProjectFp),
+        threadId,
+        projectId: ref.projectId,
+        sessionFp: createdRow ? sessionFingerprint(createdRow) : '',
+        projectFp: loadProjectState(project).fingerprint,
         projectName: projectNameOf(project),
         title: sessionTitleOf(createdRow || { title: '' }),
-        turnRef: issueTurnRef(started.turnId, threadId, ref.projectId),
+        turnId: started.turnId,
         status: 'starting',
-        providerLabel: picked.label,
-      }
+        extra: { providerLabel: picked.label },
+      })
     })
     if (afterCommit) {
       afterCommit()
@@ -799,7 +783,7 @@ export function createCompanionHandoff({
     const queued = db.prepare('SELECT id,threadId,turnId,text,state,source FROM followUp WHERE id=?').get(inputId)
     if (queued) {
       if (!isReportEligibleSource(queued.source) || queued.threadId !== threadId || queued.text !== text) {
-        rejectCode('IDEMPOTENCY_CONFLICT', '此交办项已绑定其他会话或需求内容，请先查询核实，不要重复发送。')
+        rejectCode('IDEMPOTENCY_CONFLICT', IDEMPOTENCY_CONFLICT_MSG)
       }
       const outcome = queued.state === 'held' ? 'held' : queued.state === 'unconfirmed' ? 'unconfirmed' : 'queued'
       return { outcome, duplicate: true, turnId: queued.turnId }
@@ -809,14 +793,14 @@ export function createCompanionHandoff({
       FROM turn t WHERE t.inputId=?`).get(inputId)
     if (turn) {
       if (!isReportEligibleSource(turn.source) || turn.threadId !== threadId || turn.userText !== text) {
-        rejectCode('IDEMPOTENCY_CONFLICT', '此交办项已绑定其他会话或需求内容，请先查询核实，不要重复发送。')
+        rejectCode('IDEMPOTENCY_CONFLICT', IDEMPOTENCY_CONFLICT_MSG)
       }
       return { outcome: 'accepted', duplicate: true, turnId: turn.turnId, turnStatus: turn.status }
     }
     const msg = db.prepare('SELECT m.threadId,m.turnId,m.text,m.role,t.source FROM message m LEFT JOIN turn t ON t.id=m.turnId WHERE m.id=?').get(inputId)
     if (msg) {
       if (msg.role !== 'user' || !isReportEligibleSource(msg.source) || msg.threadId !== threadId || msg.text !== text) {
-        rejectCode('IDEMPOTENCY_CONFLICT', '此交办项已绑定其他会话或需求内容，请先查询核实，不要重复发送。')
+        rejectCode('IDEMPOTENCY_CONFLICT', IDEMPOTENCY_CONFLICT_MSG)
       }
       return { outcome: 'accepted', duplicate: true, turnId: msg.turnId }
     }
@@ -826,9 +810,7 @@ export function createCompanionHandoff({
   function sessionSend(args, origin) {
     assertAllowedKeys(args, ['sessionRef', 'text'])
     const ref = resolveSessionRef(args.sessionRef)
-    const textCheck = normalizePlainWorkText(args.text, limits)
-    if (!textCheck.ok) rejectCode(textCheck.code, textCheck.message)
-    const text = textCheck.text
+    const text = requireOk(normalizePlainWorkText(args.text, limits)).text
     const inputId = deriveHandoffInputId({ origin })
 
     let afterCommit
@@ -836,38 +818,23 @@ export function createCompanionHandoff({
       const thread = loadSessionRow(ref.threadId, ref.projectId)
       if (!thread) rejectCode('STALE_TARGET', '会话已不存在或已变更，请重新查询。')
 
+      const project = projectOf(thread)
       const duplicate = lookupSendDuplicate(inputId, thread.id, text)
-      const projectName = projectNameOf({ name: thread.projectName, scratch: thread.projectScratch })
+      const projectName = projectNameOf(project)
       const title = sessionTitleOf(thread)
       const currentSessionFp = sessionFingerprint(thread)
-      const currentProjectFp = loadProjectState({
-        id: thread.projectId, name: thread.projectName, path: thread.projectPath,
-        device: thread.projectDevice, inode: thread.projectInode, scratch: thread.projectScratch,
-      }).fingerprint
+      const currentProjectFp = loadProjectState(project).fingerprint
+      const receipt = (outcome, isDuplicate, turnId, status, sessionFp = currentSessionFp, extra) => handoffReceipt({
+        outcome, duplicate: isDuplicate, threadId: thread.id, projectId: thread.projectId,
+        sessionFp, projectFp: currentProjectFp, projectName, title, turnId, status, extra,
+      })
       if (duplicate) {
-        return {
-          outcome: duplicate.outcome,
-          duplicate: true,
-          sessionRef: issueSessionRef(thread.id, thread.projectId, currentSessionFp),
-          projectRef: issueProjectRef(thread.projectId, currentProjectFp),
-          projectName,
-          title,
-          turnRef: issueTurnRef(duplicate.turnId, thread.id, thread.projectId),
-          status: duplicate.outcome === 'queued' ? 'queued' : duplicate.outcome === 'held' ? 'held' : duplicate.outcome === 'unconfirmed' ? 'unconfirmed' : (duplicate.turnStatus || thread.turnStatus),
-        }
+        const dupStatus = duplicate.outcome === 'accepted' ? (duplicate.turnStatus || thread.turnStatus) : duplicate.outcome
+        return receipt(duplicate.outcome, true, duplicate.turnId, dupStatus)
       }
 
       if (currentSessionFp !== ref.fingerprint) {
         rejectCode('STALE_TARGET', '会话的项目、执行器配置或工作区已变更，请重新调用 work_session_list 核实。')
-      }
-
-      const project = {
-        id: thread.projectId,
-        name: thread.projectName,
-        path: thread.projectPath,
-        device: thread.projectDevice,
-        inode: thread.projectInode,
-        scratch: thread.projectScratch,
       }
       if (!available(project)) rejectCode('PROJECT_UNAVAILABLE', '目标项目目录不可用，未发送需求。')
 
@@ -878,32 +845,20 @@ export function createCompanionHandoff({
       if (['starting', 'running', 'waiting'].includes(thread.turnStatus)) {
         const queued = turns.followUpExternal({ threadId: thread.id, turnId: thread.turnId, inputId, text, source: 'companion' })
         const waitingForUser = thread.turnStatus === 'waiting'
-        return {
-          outcome: queued.outcome,
-          duplicate: Boolean(queued.duplicate),
-          sessionRef: issueSessionRef(thread.id, thread.projectId, currentSessionFp),
-          projectRef: issueProjectRef(thread.projectId, currentProjectFp),
-          projectName,
-          title,
-          turnRef: issueTurnRef(queued.turnId, thread.id, thread.projectId),
-          status: waitingForUser ? 'waiting_user' : queued.outcome,
-          ...(waitingForUser ? { waitingForUser: true, note: '该会话正在等待你在工作台处理确认项，新需求已排队，不会替你批准。' } : {}),
-        }
+        return receipt(
+          queued.outcome,
+          Boolean(queued.duplicate),
+          queued.turnId,
+          waitingForUser ? 'waiting_user' : queued.outcome,
+          currentSessionFp,
+          waitingForUser ? { waitingForUser: true, note: '该会话正在等待你在工作台处理确认项，新需求已排队，不会替你批准。' } : undefined,
+        )
       }
 
       const started = turns.start({ threadId: thread.id, inputId, draft: text }, true, undefined, 'companion')
       afterCommit = started.afterCommit
       const updatedThread = loadSessionRow(thread.id, thread.projectId)
-      return {
-        outcome: 'accepted',
-        duplicate: false,
-        sessionRef: issueSessionRef(thread.id, thread.projectId, updatedThread ? sessionFingerprint(updatedThread) : currentSessionFp),
-        projectRef: issueProjectRef(thread.projectId, currentProjectFp),
-        projectName,
-        title,
-        turnRef: issueTurnRef(started.turnId, thread.id, thread.projectId),
-        status: 'starting',
-      }
+      return receipt('accepted', false, started.turnId, 'starting', updatedThread ? sessionFingerprint(updatedThread) : currentSessionFp)
     })
     if (afterCommit) afterCommit()
     if (afterCommit || !result.duplicate) push()
@@ -914,16 +869,11 @@ export function createCompanionHandoff({
     return db.prepare('SELECT settledRetentionDays FROM settings').get()?.settledRetentionDays
   }
 
-  function settleProjectRefOf(row) {
-    const projectFp = loadProjectState({
-      id: row.projectId,
-      name: row.projectName,
-      path: row.projectPath,
-      device: row.projectDevice,
-      inode: row.projectInode,
-      scratch: row.projectScratch,
-    }).fingerprint
-    return issueProjectRef(row.projectId, projectFp)
+  function parseSettleArgs(args) {
+    return {
+      refsCheck: requireOk(normalizeSessionRefs(args.sessionRefs, limits.settle)),
+      ruleCheck: requireOk(normalizeSettleRule(args.rule, args.inactiveDays, limits.settle)),
+    }
   }
 
   function lookupSettleExecution(executionKey, origin, requestHash) {
@@ -945,22 +895,21 @@ export function createCompanionHandoff({
 
   function sessionSettlePreview(args, origin) {
     assertAllowedKeys(args, ['sessionRefs', 'rule', 'inactiveDays'])
-    const refsCheck = normalizeSessionRefs(args.sessionRefs, limits.settle)
-    if (!refsCheck.ok) rejectCode(refsCheck.code, refsCheck.message)
-    const ruleCheck = normalizeSettleRule(args.rule, args.inactiveDays, limits.settle)
-    if (!ruleCheck.ok) rejectCode(ruleCheck.code, ruleCheck.message)
+    const { refsCheck, ruleCheck } = parseSettleArgs(args)
     const singleRef = refsCheck.sessionRefs.length === 1
-    const resolved = refsCheck.sessionRefs.map(ref => {
-      if (singleRef) return { sessionRef: ref, target: resolveSessionRef(ref) }
-      return { sessionRef: ref, target: sessionRefs.get(ref) || null }
-    })
+    const resolved = refsCheck.sessionRefs.map(ref => ({
+      sessionRef: ref,
+      target: singleRef ? resolveSessionRef(ref) : (sessionRefs.get(ref) || null),
+    }))
 
     const nowMs = Date.now()
     const retentionDays = readRetentionDays()
     const settledRetention = summarizeSettledRetention(retentionDays, DESKTOP.work.settledRetention)
     const projectRefCache = new Map()
     const cachedProjectRefOf = row => {
-      if (!projectRefCache.has(row.projectId)) projectRefCache.set(row.projectId, settleProjectRefOf(row))
+      if (!projectRefCache.has(row.projectId)) {
+        projectRefCache.set(row.projectId, issueProjectRef(row.projectId, loadProjectState(projectOf(row)).fingerprint))
+      }
       return projectRefCache.get(row.projectId)
     }
     const previewItems = []
@@ -969,36 +918,47 @@ export function createCompanionHandoff({
     let alreadySettled = 0
     let rejected = 0
 
+    const recordPreviewItem = (sessionRef, fields) => {
+      const {
+        threadId = null, projectId = null, projectRef = null, projectName = null, title = null,
+        eligible = false, alreadySettled: isAlready = false, outcome = 'rejected', code, message,
+        settledAt = null, fingerprint = '', status = 'unknown', hasUnread = false,
+        lastActivityAt = null, inactiveDays = null, counts = null,
+        withProject = false, withSettledAt = false,
+      } = fields
+      if (eligible) willSettle += 1
+      else if (isAlready) alreadySettled += 1
+      else rejected += 1
+      previewItems.push({
+        sessionRef, threadId, projectId, projectRef, projectName, title,
+        eligible, outcome, code, message, settledAt, fingerprint, status, lastActivityAt, inactiveDays,
+      })
+      results.push({
+        sessionRef,
+        ...(withProject ? { projectRef, projectName, title } : {}),
+        action: eligible ? 'settle' : isAlready ? 'noop' : 'reject',
+        eligible, outcome, code, message, status,
+        settled: settledAt !== null,
+        ...(withSettledAt && settledAt ? { settledAt } : {}),
+        hasUnread, lastActivityAt, inactiveDays, counts,
+      })
+    }
+
     for (const { sessionRef, target } of resolved) {
       if (!target) {
-        const message = '会话引用已失效（跨轮或未找到），请重新调用 work_session_list 核实。'
-        rejected += 1
-        previewItems.push({
-          sessionRef, threadId: null, projectId: null, projectRef: null, projectName: null, title: null,
-          eligible: false, outcome: 'rejected', code: 'STALE_TARGET', message,
-          settledAt: null, fingerprint: '', status: 'unknown', lastActivityAt: null, inactiveDays: null,
-        })
-        results.push({
-          sessionRef, action: 'reject', eligible: false, outcome: 'rejected',
-          code: 'STALE_TARGET', message,
-          status: 'unknown', settled: false, hasUnread: false,
-          lastActivityAt: null, inactiveDays: null, counts: null,
+        recordPreviewItem(sessionRef, {
+          code: 'STALE_TARGET',
+          message: '会话引用已失效（跨轮或未找到），请重新调用 work_session_list 核实。',
         })
         continue
       }
       const row = loadSessionRow(target.threadId, target.projectId)
       if (!row) {
-        rejected += 1
-        previewItems.push({
-          sessionRef, threadId: target.threadId, projectId: target.projectId, projectRef: null, projectName: null, title: null,
-          eligible: false, outcome: 'rejected', code: 'SESSION_NOT_FOUND', message: '会话不存在或已变更。',
-          settledAt: null, fingerprint: '', status: 'unknown', lastActivityAt: null, inactiveDays: null,
-        })
-        results.push({
-          sessionRef, action: 'reject', eligible: false, outcome: 'rejected',
-          code: 'SESSION_NOT_FOUND', message: '会话不存在或已变更。',
-          status: 'unknown', settled: false, hasUnread: false,
-          lastActivityAt: null, inactiveDays: null, counts: null,
+        recordPreviewItem(sessionRef, {
+          threadId: target.threadId,
+          projectId: target.projectId,
+          code: 'SESSION_NOT_FOUND',
+          message: '会话不存在或已变更。',
         })
         continue
       }
@@ -1017,64 +977,41 @@ export function createCompanionHandoff({
         held: stats.heldCount,
         unconfirmed: stats.unconfirmedCount,
       }
+      const itemMeta = {
+        threadId: row.id,
+        projectId: row.projectId,
+        projectRef,
+        projectName,
+        title,
+        settledAt: row.settledAt,
+        hasUnread: Boolean(row.unread),
+        counts,
+        withProject: true,
+      }
       if (sessionFingerprint(row) !== target.fingerprint) {
-        rejected += 1
-        previewItems.push({
-          sessionRef, threadId: row.id, projectId: row.projectId, projectRef, projectName, title,
-          eligible: false, outcome: 'rejected', code: 'STALE_TARGET',
+        recordPreviewItem(sessionRef, {
+          ...itemMeta,
+          code: 'STALE_TARGET',
           message: '会话状态、执行器配置或工作区已变更，请重新调用 work_session_list 核实。',
-          settledAt: row.settledAt, fingerprint: '', status: stats.status, lastActivityAt: null, inactiveDays: null,
-        })
-        results.push({
-          sessionRef, projectRef, projectName, title,
-          action: 'reject', eligible: false, outcome: 'rejected',
-          code: 'STALE_TARGET', message: '会话状态、执行器配置或工作区已变更，请重新调用 work_session_list 核实。',
-          status: stats.status, settled: row.settledAt !== null, hasUnread: Boolean(row.unread),
-          lastActivityAt: null, inactiveDays: null, counts,
+          status: stats.status,
         })
         continue
       }
       const admission = evaluateSettleAdmission({
         row, stats, rule: ruleCheck.rule, thresholdDays: ruleCheck.thresholdDays, nowMs,
       })
-      const fingerprint = settlePreviewItemFingerprint(row, stats)
-      if (admission.eligible) willSettle += 1
-      else if (admission.alreadySettled) alreadySettled += 1
-      else rejected += 1
-      previewItems.push({
-        sessionRef,
-        threadId: row.id,
-        projectId: row.projectId,
-        projectRef,
-        projectName,
-        title,
+      recordPreviewItem(sessionRef, {
+        ...itemMeta,
         eligible: admission.eligible,
+        alreadySettled: admission.alreadySettled,
         outcome: admission.outcome,
         code: admission.code,
         message: admission.message,
-        settledAt: row.settledAt,
-        fingerprint,
+        fingerprint: settlePreviewItemFingerprint(row, stats),
         status: admission.status,
         lastActivityAt: admission.lastActivityAt,
         inactiveDays: admission.inactiveDays,
-      })
-      results.push({
-        sessionRef,
-        projectRef,
-        projectName,
-        title,
-        action: admission.eligible ? 'settle' : admission.alreadySettled ? 'noop' : 'reject',
-        eligible: admission.eligible,
-        outcome: admission.outcome,
-        code: admission.code,
-        message: admission.message,
-        status: admission.status,
-        settled: row.settledAt !== null,
-        ...(row.settledAt ? { settledAt: row.settledAt } : {}),
-        hasUnread: Boolean(row.unread),
-        lastActivityAt: admission.lastActivityAt,
-        inactiveDays: admission.inactiveDays,
-        counts,
+        withSettledAt: true,
       })
     }
 
@@ -1121,10 +1058,7 @@ export function createCompanionHandoff({
     if (!isPreviewId(args.previewId)) {
       rejectCode('INVALID_PREVIEW', 'previewId 无效，请先调用 work_session_settle_preview 获取。')
     }
-    const refsCheck = normalizeSessionRefs(args.sessionRefs, limits.settle)
-    if (!refsCheck.ok) rejectCode(refsCheck.code, refsCheck.message)
-    const ruleCheck = normalizeSettleRule(args.rule, args.inactiveDays, limits.settle)
-    if (!ruleCheck.ok) rejectCode(ruleCheck.code, ruleCheck.message)
+    const { refsCheck, ruleCheck } = parseSettleArgs(args)
 
     const executionKey = deriveSettleExecutionKey({ origin })
     const requestHash = deriveSettleRequestHash({
@@ -1133,23 +1067,28 @@ export function createCompanionHandoff({
       rule: ruleCheck.rule,
       thresholdDays: ruleCheck.thresholdDays,
     })
+    const ensurePreviewUnused = () => {
+      if (db.prepare('SELECT executionKey FROM sessionSettleExecution WHERE previewId=?').get(args.previewId)) {
+        rejectCode('PREVIEW_ALREADY_USED', '该预览已执行过，请重新调用 work_session_settle_preview 生成新预览。')
+      }
+    }
     // Fast read-only idempotency check before taking a write lock or bumping settings.revision.
     const cachedReplay = lookupSettleExecution(executionKey, origin, requestHash)
     if (cachedReplay) return cachedReplay
-
-    const usedBy = db.prepare('SELECT executionKey FROM sessionSettleExecution WHERE previewId=?').get(args.previewId)
-    if (usedBy) {
-      rejectCode('PREVIEW_ALREADY_USED', '该预览已执行过，请重新调用 work_session_settle_preview 生成新预览。')
-    }
+    ensurePreviewUnused()
 
     const preview = settlePreviews.get(args.previewId)
     if (!preview || preview.scope !== scopeKey(origin)) {
       rejectCode('STALE_PREVIEW', '预览引用已失效或不属于当前消息，请重新调用 work_session_settle_preview。')
     }
-    if (Date.now() > preview.expiresAtMs) {
-      settlePreviews.delete(args.previewId)
-      rejectCode('STALE_PREVIEW', '预览已过期，请重新调用 work_session_settle_preview。')
+    const ensurePreviewFresh = (nowMs = Date.now()) => {
+      if (nowMs > preview.expiresAtMs) {
+        settlePreviews.delete(args.previewId)
+        rejectCode('STALE_PREVIEW', '预览已过期，请重新调用 work_session_settle_preview。')
+      }
+      return nowMs
     }
+    ensurePreviewFresh()
     if (preview.requestHash !== requestHash) {
       rejectCode('PREVIEW_MISMATCH', '执行参数（会话列表、规则或阈值）与预览不一致，已拒绝执行。')
     }
@@ -1159,22 +1098,15 @@ export function createCompanionHandoff({
     const response = transaction(() => {
       const replay = lookupSettleExecution(executionKey, origin, requestHash)
       if (replay) return replay
-      const existingPreview = db.prepare('SELECT executionKey FROM sessionSettleExecution WHERE previewId=?').get(args.previewId)
-      if (existingPreview) {
-        rejectCode('PREVIEW_ALREADY_USED', '该预览已执行过，请重新调用 work_session_settle_preview 生成新预览。')
-      }
+      ensurePreviewUnused()
       const retentionDays = readRetentionDays() ?? null
       if (retentionDays !== preview.retentionDays) {
         rejectCode('STALE_PREVIEW', '工作台「收尾会话清理」保留天数已变更，请重新预览并确认影响。')
       }
       const settledRetention = summarizeSettledRetention(retentionDays, DESKTOP.work.settledRetention)
-      const nowMs = Date.now()
       // Recheck preview expiry after acquiring the SQLite write lock so a lock wait
       // cannot commit a preview that expired before execution began.
-      if (nowMs > preview.expiresAtMs) {
-        settlePreviews.delete(args.previewId)
-        rejectCode('STALE_PREVIEW', '预览已过期，请重新调用 work_session_settle_preview。')
-      }
+      const nowMs = ensurePreviewFresh()
       const settledAtIso = new Date(nowMs).toISOString()
       const effectiveRetentionDays = retentionDays ?? DESKTOP.work.settledRetention.disabledValue
       // Insert the parent execution record first so child audit rows satisfy the
@@ -1207,10 +1139,27 @@ export function createCompanionHandoff({
       const results = []
       const persistedResults = []
 
-      const recordItem = (display, persisted) => {
-        results.push(display)
-        persistedResults.push(persisted)
+      const recordOutcome = (sessionRef, meta, {
+        ok: itemOk = false, outcome = 'rejected', changed = false, code, message,
+        settledAt = null, auditId = null, audit, status = 'unknown', lastActivityAt = null, inactiveDays = null,
+      }) => {
+        if (outcome === 'settled') settledCount += 1
+        else if (outcome === 'already_settled') alreadySettledCount += 1
+        else rejectedCount += 1
+        const base = {
+          sessionRef, ok: itemOk, outcome, changed, code, message, settledAt, auditId,
+          ...(audit ? { audit } : {}), status, lastActivityAt, inactiveDays,
+        }
+        results.push({ ...base, ...meta })
+        persistedResults.push(base)
       }
+      const rejectItem = (sessionRef, meta, code, message, extra) =>
+        recordOutcome(sessionRef, meta, { code, message, ...extra })
+      const alreadySettledItem = (sessionRef, meta, settledAt, extra) =>
+        recordOutcome(sessionRef, meta, {
+          ok: true, outcome: 'already_settled', code: 'ALREADY_SETTLED',
+          message: ALREADY_SETTLED_MSG, settledAt, ...extra,
+        })
 
       for (const pItem of preview.items) {
         const previewDisplay = {
@@ -1222,9 +1171,12 @@ export function createCompanionHandoff({
         // Rejected items from preview (including stale/missing refs) never re-resolve
         // or trigger database reads/writes during execution.
         if (!pItem.eligible && pItem.outcome !== 'already_settled') {
-          rejectedCount += 1
-          const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: pItem.code, message: pItem.message, settledAt: pItem.settledAt ?? null, auditId: null, status: pItem.status, lastActivityAt: pItem.lastActivityAt, inactiveDays: pItem.inactiveDays }
-          recordItem({ ...base, ...previewDisplay }, base)
+          rejectItem(pItem.sessionRef, previewDisplay, pItem.code, pItem.message, {
+            settledAt: pItem.settledAt ?? null,
+            status: pItem.status,
+            lastActivityAt: pItem.lastActivityAt,
+            inactiveDays: pItem.inactiveDays,
+          })
           continue
         }
 
@@ -1241,70 +1193,58 @@ export function createCompanionHandoff({
 
         if (pItem.outcome === 'already_settled') {
           if (!row) {
-            rejectedCount += 1
-            const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'SESSION_NOT_FOUND', message: '会话已不存在。', settledAt: null, auditId: null, status: 'unknown', lastActivityAt: null, inactiveDays: null }
-            recordItem({ ...base, ...displayMeta }, base)
+            rejectItem(pItem.sessionRef, displayMeta, 'SESSION_NOT_FOUND', '会话已不存在。')
             continue
           }
           const stats = sessionSettleStats(row)
           const admission = evaluateSettleAdmission({ row, stats, rule: ruleCheck.rule, thresholdDays: ruleCheck.thresholdDays, nowMs })
+          const timing = { lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
           if (!admission.alreadySettled && admission.outcome === 'rejected') {
-            rejectedCount += 1
-            const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: admission.code, message: admission.message, settledAt: row.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
-            recordItem({ ...base, ...displayMeta }, base)
+            rejectItem(pItem.sessionRef, displayMeta, admission.code, admission.message, {
+              settledAt: row.settledAt, status: admission.status, ...timing,
+            })
             continue
           }
           if (row.settledAt === null || row.settledAt !== pItem.settledAt) {
-            rejectedCount += 1
-            const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'STALE_TARGET', message: '会话收尾状态在预览后已变化（例如已被恢复），未执行收尾，请重新预览。', settledAt: row.settledAt, auditId: null, status: stats.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
-            recordItem({ ...base, ...displayMeta }, base)
+            rejectItem(pItem.sessionRef, displayMeta, 'STALE_TARGET', '会话收尾状态在预览后已变化（例如已被恢复），未执行收尾，请重新预览。', {
+              settledAt: row.settledAt, status: stats.status, ...timing,
+            })
             continue
           }
-          alreadySettledCount += 1
-          const base = { sessionRef: pItem.sessionRef, ok: true, outcome: 'already_settled', changed: false, code: 'ALREADY_SETTLED', message: '会话已处于收尾状态，无需重复收尾（幂等无变更）。', settledAt: row.settledAt, auditId: null, status: stats.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
-          recordItem({ ...base, ...displayMeta }, base)
+          alreadySettledItem(pItem.sessionRef, displayMeta, row.settledAt, { status: stats.status, ...timing })
           continue
         }
 
         if (!row) {
-          rejectedCount += 1
-          const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'SESSION_NOT_FOUND', message: '会话在预览后已不存在。', settledAt: null, auditId: null, status: 'unknown', lastActivityAt: null, inactiveDays: null }
-          recordItem({ ...base, ...displayMeta }, base)
+          rejectItem(pItem.sessionRef, displayMeta, 'SESSION_NOT_FOUND', '会话在预览后已不存在。')
           continue
         }
 
         const stats = sessionSettleStats(row)
         const liveFp = settlePreviewItemFingerprint(row, stats)
         const admission = evaluateSettleAdmission({ row, stats, rule: ruleCheck.rule, thresholdDays: ruleCheck.thresholdDays, nowMs })
+        const liveMeta = { status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
         if (admission.outcome === 'already_settled') {
-          alreadySettledCount += 1
-          const base = { sessionRef: pItem.sessionRef, ok: true, outcome: 'already_settled', changed: false, code: 'ALREADY_SETTLED', message: '会话已处于收尾状态，无需重复收尾（幂等无变更）。', settledAt: row.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
-          recordItem({ ...base, ...displayMeta }, base)
+          alreadySettledItem(pItem.sessionRef, displayMeta, row.settledAt, liveMeta)
           continue
         }
         if (!admission.eligible) {
-          rejectedCount += 1
-          const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: admission.code, message: admission.message, settledAt: row.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
-          recordItem({ ...base, ...displayMeta }, base)
+          rejectItem(pItem.sessionRef, displayMeta, admission.code, admission.message, { settledAt: row.settledAt, ...liveMeta })
           continue
         }
         if (liveFp !== pItem.fingerprint) {
-          rejectedCount += 1
-          const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'STALE_TARGET', message: '会话状态、轮次或配置在预览后已变化，已跳过收尾，请重新预览。', settledAt: row.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
-          recordItem({ ...base, ...displayMeta }, base)
+          rejectItem(pItem.sessionRef, displayMeta, 'STALE_TARGET', '会话状态、轮次或配置在预览后已变化，已跳过收尾，请重新预览。', {
+            settledAt: row.settledAt, ...liveMeta,
+          })
           continue
         }
 
         if (!applyThreadSettle(db, row.id, true, settledAtIso)) {
           const fresh = db.prepare('SELECT settledAt FROM thread WHERE id=?').get(row.id)
           if (fresh?.settledAt) {
-            alreadySettledCount += 1
-            const base = { sessionRef: pItem.sessionRef, ok: true, outcome: 'already_settled', changed: false, code: 'ALREADY_SETTLED', message: '会话已处于收尾状态，无需重复收尾（幂等无变更）。', settledAt: fresh.settledAt, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
-            recordItem({ ...base, ...displayMeta }, base)
+            alreadySettledItem(pItem.sessionRef, displayMeta, fresh.settledAt, liveMeta)
           } else {
-            rejectedCount += 1
-            const base = { sessionRef: pItem.sessionRef, ok: false, outcome: 'rejected', changed: false, code: 'STALE_TARGET', message: '会话收尾状态并发变更，请重新预览。', settledAt: null, auditId: null, status: admission.status, lastActivityAt: admission.lastActivityAt, inactiveDays: admission.inactiveDays }
-            recordItem({ ...base, ...displayMeta }, base)
+            rejectItem(pItem.sessionRef, displayMeta, 'STALE_TARGET', '会话收尾状态并发变更，请重新预览。', liveMeta)
           }
           continue
         }
@@ -1326,17 +1266,7 @@ export function createCompanionHandoff({
           settledAtIso,
         )
         changedIds.push(row.id)
-        settledCount += 1
-        const audit = {
-          auditId,
-          actor: 'companion',
-          settledAt: settledAtIso,
-          rule: ruleCheck.rule,
-          thresholdDays: ruleCheck.thresholdDays,
-          retentionDays,
-        }
-        const base = {
-          sessionRef: pItem.sessionRef,
+        recordOutcome(pItem.sessionRef, displayMeta, {
           ok: true,
           outcome: 'settled',
           changed: true,
@@ -1344,12 +1274,16 @@ export function createCompanionHandoff({
           message: '已收尾（不删数据，到期清理前可在工作台侧栏「已收尾」→「恢复会话」恢复）。',
           settledAt: settledAtIso,
           auditId,
-          audit,
-          status: admission.status,
-          lastActivityAt: admission.lastActivityAt,
-          inactiveDays: admission.inactiveDays,
-        }
-        recordItem({ ...base, ...displayMeta }, base)
+          audit: {
+            auditId,
+            actor: 'companion',
+            settledAt: settledAtIso,
+            rule: ruleCheck.rule,
+            thresholdDays: ruleCheck.thresholdDays,
+            retentionDays,
+          },
+          ...liveMeta,
+        })
       }
 
       const summary = {
@@ -1453,6 +1387,11 @@ export function createCompanionHandoff({
     }
     const checked = validateReportReadEnvelope(request, limits)
     if (!checked.ok) return failReport(checked.code, checked.message)
+    const okReport = data => ok(checked.requestId, data, undefined, 'companionReportReadResult')
+    const skipReport = reason => {
+      reportEvents.delete(checked.reportRef)
+      return okReport({ deliver: false, reason })
+    }
     const entry = reportEvents.get(checked.reportRef)
     if (entry && scheduled(entry.threadId)) return failReport('STALE_REPORT', '请在工作台核对。')
     if (!entry) return failReport('STALE_REPORT', '汇报引用已失效。')
@@ -1461,12 +1400,7 @@ export function createCompanionHandoff({
         p.name projectName,p.scratch projectScratch
         FROM thread t JOIN project p ON p.id=t.projectId
         WHERE t.id=? AND t.projectId=?`).get(entry.threadId, entry.projectId)
-      if (!thread) {
-        reportEvents.delete(checked.reportRef)
-        return { type: 'companionReportReadResult', requestId: checked.requestId, ok: true, data: { deliver: false, reason: 'target_missing' } }
-      }
-      const projectName = projectNameOf({ name: thread.projectName, scratch: thread.projectScratch })
-      const title = sessionTitleOf(thread)
+      if (!thread) return skipReport('target_missing')
       const base = {
         deliver: true,
         untrustedData: true,
@@ -1476,143 +1410,85 @@ export function createCompanionHandoff({
         itemKey: entry.itemKey,
         eventKind: entry.eventKind,
         version: entry.version,
-        projectName,
-        title,
+        projectName: projectNameOf({ name: thread.projectName, scratch: thread.projectScratch }),
+        title: sessionTitleOf(thread),
       }
       if (entry.eventKind === 'held') {
         const followRow = db.prepare('SELECT id,text,state,source FROM followUp WHERE id=? AND threadId=?').get(entry.followUpId, entry.threadId)
         if (!followRow || !isReportEligibleSource(followRow.source) || followRow.state !== 'held') {
-          reportEvents.delete(checked.reportRef)
-          return { type: 'companionReportReadResult', requestId: checked.requestId, ok: true, data: { deliver: false, reason: 'superseded' } }
+          return skipReport('superseded')
         }
-        const preview = redactCompanionText(publicUserText(followRow.text), limits.maxReportPreviewChars).text
-        return {
-          type: 'companionReportReadResult',
-          requestId: checked.requestId,
-          ok: true,
-          data: {
-            ...base,
-            status: 'held',
-            reason: normalizeHeldReason(entry.reason),
-            queuedRequestPreview: preview,
-            hasFinalReply: false,
-            replyText: '',
-            replyTruncated: false,
-          },
-        }
+        return okReport({
+          ...base,
+          status: 'held',
+          reason: normalizeHeldReason(entry.reason),
+          queuedRequestPreview: redactCompanionText(publicUserText(followRow.text), limits.maxReportPreviewChars).text,
+          ...EMPTY_REPLY,
+        })
       }
       const turn = db.prepare('SELECT id,status,error,source,coalesce(instanceId,provider) provider FROM turn WHERE id=? AND threadId=?').get(entry.turnId, entry.threadId)
-      if (!turn || !isReportEligibleSource(turn.source)) {
-        reportEvents.delete(checked.reportRef)
-        return { type: 'companionReportReadResult', requestId: checked.requestId, ok: true, data: { deliver: false, reason: 'source_changed' } }
-      }
-      const info = inspect(turn.provider, thread.projectId)
-      const providerLabel = providerDisplayLabel(turn.provider, info)
-      const bg = turns.background(thread.id)
-      const backgroundWaiting = bg.backgroundWaiting === true
+      if (!turn || !isReportEligibleSource(turn.source)) return skipReport('source_changed')
+      const providerLabel = providerDisplayLabel(turn.provider, inspect(turn.provider, thread.projectId))
+      const { backgroundWaiting } = readBackground(thread.id)
+      const readReply = () => extractReportReply({
+        assistantRows: db.prepare(ASSISTANT_TURN_SQL).all(thread.id, entry.turnId),
+        redact: redactCompanionText,
+        maxChars: limits.maxReportReplyChars,
+      })
+      const errorField = () => (turn.error ? { error: redactCompanionText(turn.error, limits.maxErrorChars).text } : {})
       if (entry.eventKind === 'needs_attention') {
         const pendingRow = db.prepare('SELECT body FROM pending WHERE id=? AND turnId=?').get(entry.pendingId, entry.turnId)
-        if (!pendingRow || turn.status !== 'waiting') {
-          reportEvents.delete(checked.reportRef)
-          return { type: 'companionReportReadResult', requestId: checked.requestId, ok: true, data: { deliver: false, reason: 'resolved' } }
-        }
+        if (!pendingRow || turn.status !== 'waiting') return skipReport('resolved')
         const pending = extractPendingSummary([pendingRow.body])
-        return {
-          type: 'companionReportReadResult',
-          requestId: checked.requestId,
-          ok: true,
-          data: {
-            ...base,
-            providerLabel,
-            status: 'waiting_user',
-            pendingCount: pending.count,
-            pendingKinds: pending.kinds,
-            hasFinalReply: false,
-            replyText: '',
-            replyTruncated: false,
-          },
-        }
+        return okReport({
+          ...base,
+          providerLabel,
+          status: 'waiting_user',
+          pendingCount: pending.count,
+          pendingKinds: pending.kinds,
+          ...EMPTY_REPLY,
+        })
       }
       if (entry.eventKind === 'completed') {
         if (backgroundWaiting || (turn.status !== 'completed' && turn.status !== 'background')) {
-          reportEvents.delete(checked.reportRef)
-          return { type: 'companionReportReadResult', requestId: checked.requestId, ok: true, data: { deliver: false, reason: 'superseded' } }
+          return skipReport('superseded')
         }
-        const assistantRows = db.prepare(`SELECT seq,turnId,role,text,status,phase
-          FROM visibleMessage WHERE viewId=? AND turnId=? AND role='assistant' ORDER BY seq ASC`).all(thread.id, entry.turnId)
-        const reply = extractReportReply({
-          assistantRows,
-          redact: redactCompanionText,
-          maxChars: limits.maxReportReplyChars,
-        })
         const followCounts = db.prepare(`SELECT
           sum(CASE WHEN state='queued' THEN 1 ELSE 0 END) queued,
           sum(CASE WHEN state='held' THEN 1 ELSE 0 END) held
           FROM followUp WHERE threadId=? AND source='companion'`).get(thread.id)
-        return {
-          type: 'companionReportReadResult',
-          requestId: checked.requestId,
-          ok: true,
-          data: {
-            ...base,
-            providerLabel,
-            status: 'completed',
-            ...reply,
-            queuedCount: Number(followCounts?.queued || 0),
-            heldCount: Number(followCounts?.held || 0),
-          },
-        }
+        return okReport({
+          ...base,
+          providerLabel,
+          status: 'completed',
+          ...readReply(),
+          queuedCount: Number(followCounts?.queued || 0),
+          heldCount: Number(followCounts?.held || 0),
+        })
       }
       if (entry.eventKind === 'failed') {
-        if (turn.status !== 'failed' && entry.reason !== 'wake_failed') {
-          reportEvents.delete(checked.reportRef)
-          return { type: 'companionReportReadResult', requestId: checked.requestId, ok: true, data: { deliver: false, reason: 'superseded' } }
-        }
-        const assistantRows = db.prepare(`SELECT seq,turnId,role,text,status,phase
-          FROM visibleMessage WHERE viewId=? AND turnId=? AND role='assistant' ORDER BY seq ASC`).all(thread.id, entry.turnId)
-        const reply = extractReportReply({
-          assistantRows,
-          redact: redactCompanionText,
-          maxChars: limits.maxReportReplyChars,
-        })
-        const errorText = turn.error ? redactCompanionText(turn.error, limits.maxErrorChars).text : ''
+        if (turn.status !== 'failed' && entry.reason !== 'wake_failed') return skipReport('superseded')
         const heldCount = Number(db.prepare("SELECT count(*) count FROM followUp WHERE threadId=? AND state='held' AND source='companion'").get(thread.id)?.count || 0)
-        return {
-          type: 'companionReportReadResult',
-          requestId: checked.requestId,
-          ok: true,
-          data: {
-            ...base,
-            providerLabel,
-            status: 'failed',
-            reason: normalizeFailedReason(entry.reason),
-            ...(errorText ? { error: errorText } : {}),
-            ...reply,
-            heldCount,
-          },
-        }
+        return okReport({
+          ...base,
+          providerLabel,
+          status: 'failed',
+          reason: normalizeFailedReason(entry.reason),
+          ...errorField(),
+          ...readReply(),
+          heldCount,
+        })
       }
       if (entry.eventKind === 'unknown') {
-        if (turn.status !== 'unknown') {
-          reportEvents.delete(checked.reportRef)
-          return { type: 'companionReportReadResult', requestId: checked.requestId, ok: true, data: { deliver: false, reason: 'superseded' } }
-        }
-        const errorText = turn.error ? redactCompanionText(turn.error, limits.maxErrorChars).text : ''
-        return {
-          type: 'companionReportReadResult',
-          requestId: checked.requestId,
-          ok: true,
-          data: {
-            ...base,
-            providerLabel,
-            status: 'unknown',
-            reason: 'turn_unknown',
-            ...(errorText ? { error: errorText } : {}),
-            hasFinalReply: false,
-            replyText: '',
-            replyTruncated: false,
-          },
-        }
+        if (turn.status !== 'unknown') return skipReport('superseded')
+        return okReport({
+          ...base,
+          providerLabel,
+          status: 'unknown',
+          reason: 'turn_unknown',
+          ...errorField(),
+          ...EMPTY_REPLY,
+        })
       }
       return failReport('INVALID_EVENT', '不支持的汇报事件类型。')
     } catch {

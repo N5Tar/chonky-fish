@@ -57,7 +57,7 @@ export function handoffText(messages, budget, read = row => row.text) {
     const row = messages[index]
     if (row.bytes > remaining) return
     const text = row.parts ? read(row) + row.parts.map(read).join('') : read(row)
-    const line = JSON.stringify({ provider: row.provider, role: row.role, text: row.role === 'user' ? promptText(text) : text })
+    const line = JSON.stringify({ provider: row.provider, role: row.role, text: row.role === 'user' ? promptText(text, undefined, { expandCommands: false }) : text })
     const bytes = jsonBytes('\n' + line)
     if (bytes > remaining) return
     selected.set(index, line)

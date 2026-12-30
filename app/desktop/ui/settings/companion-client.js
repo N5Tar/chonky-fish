@@ -2,19 +2,17 @@ import { DESKTOP, LIMITS, ROUTES } from '../../../../core/contracts/spec.js'
 import { companionSettingsRoutes } from '../../modules/companion-settings-routes.js'
 import { cuaRoutes } from '../../modules/cua-routes.js'
 import { mcpRoutes } from '../../modules/mcp-routes.js'
-import { mountCuaPanel, petCuaRequest } from '../cua-panel.js'
+import { petCuaRequest } from '../cua-panel.js'
 import cuaCss from '../cua-panel.css'
 import { syncLocale, t } from '../i18n.js'
-import { mountMcpPanel, petMcpRequest } from '../mcp-panel.js'
+import { petMcpRequest } from '../mcp-panel.js'
 import mcpCss from '../mcp-panel.css'
 import {
-  mountCompanionFeatures,
   mountCompanionLocaleCard,
   mountCompanionStorage,
-  mountCompanionTransfer,
-  mountCompanionVoice,
   mountKeepAwakeCard,
 } from './companion-panels.js'
+import { createCompanionSections } from './companion-sections.js'
 import panelsCss from './companion-panels.css'
 import storageCss from '../work/storage-settings.css'
 import { createSettingsShell } from './shell.js'
@@ -359,49 +357,12 @@ function start() {
     dialog.append(storagePane)
   }
 
-  const featureKeys = ['proactive', 'diary', 'skills', 'perception', 'memory']
-  let featuresCtrl = null
-  if (featureKeys.some(key => active[key])) {
-    const featuresPane = document.createElement('section')
-    featuresPane.dataset.panel = 'companionFeatures'
-    featuresPane.dataset.available = 'true'
-    featuresCtrl = mountCompanionFeatures(featuresPane, api, { active })
-    dialog.append(featuresPane)
-  }
-
-  let voiceCtrl = null
-  if (active.voice) {
-    const voicePane = document.createElement('section')
-    voicePane.dataset.panel = 'companionVoice'
-    voicePane.dataset.available = 'true'
-    voiceCtrl = mountCompanionVoice(voicePane, api)
-    dialog.append(voicePane)
-  }
-
-  let transferCtrl = null
-  if (active.migration) {
-    const transferPane = document.createElement('section')
-    transferPane.dataset.panel = 'companionTransfer'
-    transferPane.dataset.available = 'true'
-    transferCtrl = mountCompanionTransfer(transferPane, api)
-    dialog.append(transferPane)
-  }
-
-  if (active.mcp) {
-    const mcpPane = document.createElement('section')
-    mcpPane.dataset.panel = 'companionMcp'
-    mcpPane.dataset.available = 'true'
-    dialog.append(mcpPane)
-    mcpPane.addEventListener('settings-selected', mountMcpPanel(mcpPane, petMcpRequest(mcpRoutes)))
-  }
-
-  if (active.cua) {
-    const cuaPane = document.createElement('section')
-    cuaPane.dataset.panel = 'companionCua'
-    cuaPane.dataset.available = 'true'
-    dialog.append(cuaPane)
-    cuaPane.addEventListener('settings-selected', mountCuaPanel(cuaPane, petCuaRequest(cuaRoutes)))
-  }
+  const companionSections = createCompanionSections(dialog, api, {
+    mcpRequest: petMcpRequest(mcpRoutes),
+    cuaRequest: petCuaRequest(cuaRoutes),
+    createMissing: true,
+  })
+  companionSections.sync(active)
 
   document.body.append(dialog)
   const shell = createSettingsShell({
@@ -423,9 +384,7 @@ function start() {
       if (id === 'storage') storageCtrl?.load()
       else storageCtrl?.hide?.()
       if (id === 'general') { localeCard.load(); keepAwake?.load() }
-      else if (id === 'companionFeatures') featuresCtrl?.load()
-      else if (id === 'companionVoice') voiceCtrl?.load()
-      else if (id === 'companionTransfer') transferCtrl?.load()
+      else companionSections.select(id)
     },
   })
   dialog.addEventListener('close', () => { models?.show(false); storageCtrl?.hide?.() })

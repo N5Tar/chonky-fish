@@ -4,8 +4,27 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DESKTOP } from '../../core/contracts/spec.js'
 
+const commonFlags = ['-Wall', '-Wextra', '-Werror', '-mmacosx-version-min=14.0']
+const cFlags = ['-std=c11', '-D_DARWIN_C_SOURCE', ...commonFlags]
+
+function compileHelper(directory, filename, source, flags) {
+  const output = join(directory, filename)
+  execFileSync('clang', [
+    ...flags,
+    '-o', output, fileURLToPath(new URL(source, import.meta.url)),
+  ], { stdio: 'inherit' })
+  return output
+}
+
+export function buildWorkFiles(directory) {
+  return compileHelper(directory, DESKTOP.files.workFiles, './Sources/WorkFiles/main.c', cFlags)
+}
+
+export function buildWorkShell(directory) {
+  return compileHelper(directory, DESKTOP.files.workShell, './Sources/WorkShell/main.c', cFlags)
+}
+
 export function buildWorkVisual(directory) {
-  const output = join(directory, DESKTOP.files.workVisual)
   const theme = readFileSync(new URL('../desktop/ui/work/markdown/' + DESKTOP.files.visualTheme, import.meta.url), 'utf8')
   const preview = DESKTOP.work.visualPreview
   const settings = {
@@ -16,10 +35,8 @@ export function buildWorkVisual(directory) {
     ORIGIN: DESKTOP.work.visualScheme + '://preview/',
     THEME: theme,
   }
-  execFileSync('clang', [
-    '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-mmacosx-version-min=14.0', '-framework', 'Cocoa', '-framework', 'WebKit',
+  return compileHelper(directory, DESKTOP.files.workVisual, './Sources/WorkVisual/main.m', [
+    '-fobjc-arc', ...commonFlags, '-framework', 'Cocoa', '-framework', 'WebKit',
     ...Object.entries(settings).map(([name, value]) => '-DCHONKYFISH_VISUAL_' + name + '=' + JSON.stringify(value)),
-    '-o', output, fileURLToPath(new URL('./Sources/WorkVisual/main.m', import.meta.url)),
-  ], { stdio: 'inherit' })
-  return output
+  ])
 }

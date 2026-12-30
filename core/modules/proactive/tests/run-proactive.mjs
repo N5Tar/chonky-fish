@@ -20,20 +20,13 @@ import { platform } from '../../../../app/shared/platform/index.js'
 import { dateKey } from '../store.js'
 
 const results = []
-function test(name, fn) {
+async function test(name, fn) {
   try {
-    const value = fn()
-    if (value && typeof value.then === 'function') {
-      return value.then(
-        () => results.push({ name, ok: true }),
-        (error) => results.push({ name, ok: false, error }),
-      )
-    }
+    await fn()
     results.push({ name, ok: true })
   } catch (error) {
     results.push({ name, ok: false, error })
   }
-  return Promise.resolve()
 }
 
 /** 本地时间构造：月份从 1 开始，避免手写 monthIndex 出错。 */
@@ -66,25 +59,17 @@ test('免打扰之外原样返回', () => {
 })
 
 test('quietStart === quietEnd → 视为无免打扰', () => {
-  assert.equal(
-    clampToActiveWindow(localTime(2026, 10, 26, 2, 0), { quietStart: '22:00', quietEnd: '22:00' }),
-    localTime(2026, 10, 26, 2, 0),
-  )
-  assert.equal(
-    clampToActiveWindow(localTime(2026, 10, 26, 2, 0), { quietStart: '08:30', quietEnd: '08:30' }),
-    localTime(2026, 10, 26, 2, 0),
-  )
+  const at0200 = localTime(2026, 10, 26, 2, 0)
+  for (const quiet of [{ quietStart: '22:00', quietEnd: '22:00' }, { quietStart: '08:30', quietEnd: '08:30' }]) {
+    assert.equal(clampToActiveWindow(at0200, quiet), at0200)
+  }
 })
 
 test('非法 quiet 配置 / 非法 dueAt → 原样返回', () => {
-  assert.equal(
-    clampToActiveWindow(localTime(2026, 10, 26, 2, 0), { quietStart: '25:00', quietEnd: '08:30' }),
-    localTime(2026, 10, 26, 2, 0),
-  )
-  assert.equal(
-    clampToActiveWindow(localTime(2026, 10, 26, 2, 0), { quietStart: 'abc', quietEnd: '08:30' }),
-    localTime(2026, 10, 26, 2, 0),
-  )
+  const at0200 = localTime(2026, 10, 26, 2, 0)
+  for (const quiet of [{ quietStart: '25:00', quietEnd: '08:30' }, { quietStart: 'abc', quietEnd: '08:30' }]) {
+    assert.equal(clampToActiveWindow(at0200, quiet), at0200)
+  }
   assert.equal(clampToActiveWindow(null), null)
   assert.equal(clampToActiveWindow('not-a-number'), 'not-a-number')
   assert.ok(Number.isNaN(clampToActiveWindow(Number.NaN)))
@@ -146,6 +131,26 @@ function makeService({ home, storePath }, { enabled = true, now, error } = {}) {
   return { service, calls }
 }
 
+async function withHome(fn) {
+  const workspace = makeHome()
+  try {
+    return await fn(workspace)
+  } finally {
+    workspace.cleanup()
+  }
+}
+
+function withService(options, fn) {
+  return withHome(async (workspace) => {
+    const context = makeService(workspace, options)
+    try {
+      return await fn(context)
+    } finally {
+      context.service.dispose()
+    }
+  })
+}
+
 /* ------------------------------------------------------------ identity */
 
 await test('identity: 小鱼塘里的 chonkyfish 会话是鱼鱼会话', () => {
@@ -187,131 +192,90 @@ await test('narration: 主动消息来源与主人发言分离', () => {
 
 /* --------------------------------------------------------------- store */
 
-await test('store: 面板会话 id 落盘，重启后还能读到', () => {
-  const workspace = makeHome()
-  try {
-    const store = createProactiveStore({ file: workspace.storePath })
-    assert.equal(store.setActiveSession('session-abc'), true)
-    assert.equal(store.activeSessionId(), 'session-abc')
-    const reopened = createProactiveStore({ file: workspace.storePath })
-    assert.equal(reopened.activeSessionId(), 'session-abc')
-    const raw = JSON.parse(readFileSync(workspace.storePath, 'utf8'))
-    assert.equal(raw.version, 2)
-    assert.equal(raw.activeSessionId, 'session-abc')
-  } finally {
-    workspace.cleanup()
-  }
-})
+await test('store: 面板会话 id 落盘，重启后还能读到', () => withHome((workspace) => {
+  const store = createProactiveStore({ file: workspace.storePath })
+  assert.equal(store.setActiveSession('session-abc'), true)
+  assert.equal(store.activeSessionId(), 'session-abc')
+  const reopened = createProactiveStore({ file: workspace.storePath })
+  assert.equal(reopened.activeSessionId(), 'session-abc')
+  const raw = JSON.parse(readFileSync(workspace.storePath, 'utf8'))
+  assert.equal(raw.version, 2)
+  assert.equal(raw.activeSessionId, 'session-abc')
+}))
 
-await test('store: 非法会话 id 不会覆盖已有值', () => {
-  const workspace = makeHome()
-  try {
-    const store = createProactiveStore({ file: workspace.storePath })
-    store.setActiveSession('session-abc')
-    assert.equal(store.setActiveSession(''), false)
-    assert.equal(store.setActiveSession(null), false)
-    assert.equal(store.setActiveSession('   '), false)
-    assert.equal(store.activeSessionId(), 'session-abc')
-  } finally {
-    workspace.cleanup()
-  }
-})
+await test('store: 非法会话 id 不会覆盖已有值', () => withHome((workspace) => {
+  const store = createProactiveStore({ file: workspace.storePath })
+  store.setActiveSession('session-abc')
+  assert.equal(store.setActiveSession(''), false)
+  assert.equal(store.setActiveSession(null), false)
+  assert.equal(store.setActiveSession('   '), false)
+  assert.equal(store.activeSessionId(), 'session-abc')
+}))
 
-await test('store: 发送计数/最近记录按本地日期累加', () => {
-  const workspace = makeHome()
-  try {
-    const now = new Date(2026, 9, 28, 15, 0).getTime()
-    const store = createProactiveStore({ file: workspace.storePath, now: () => now })
-    store.noteSend({ at: now, kind: 'manual', sessionId: 's1', messageId: 'm1' })
-    store.noteSend({ at: now + 1000, kind: 'manual', sessionId: 's1', messageId: 'm2' })
-    assert.equal(store.countFor(now), 2)
-    assert.equal(store.lastSentAt(), now + 1000)
-    const snapshot = store.snapshot()
-    assert.equal(snapshot.recent.length, 2)
-    assert.equal(snapshot.recent[1].kind, 'manual')
-    assert.equal(snapshot.counts[dateKey(now)], 2)
-  } finally {
-    workspace.cleanup()
-  }
-})
+await test('store: 发送计数/最近记录按本地日期累加', () => withHome((workspace) => {
+  const now = new Date(2026, 9, 28, 15, 0).getTime()
+  const store = createProactiveStore({ file: workspace.storePath, now: () => now })
+  store.noteSend({ at: now, kind: 'manual', sessionId: 's1', messageId: 'm1' })
+  store.noteSend({ at: now + 1000, kind: 'manual', sessionId: 's1', messageId: 'm2' })
+  assert.equal(store.countFor(now), 2)
+  assert.equal(store.lastSentAt(), now + 1000)
+  const snapshot = store.snapshot()
+  assert.equal(snapshot.recent.length, 2)
+  assert.equal(snapshot.recent[1].kind, 'manual')
+  assert.equal(snapshot.counts[dateKey(now)], 2)
+}))
 
-await test('store: 坏文件/旧版本回落到空状态，不抛错', () => {
-  const workspace = makeHome()
-  try {
-    writeFileSync(workspace.storePath, '{"version":1,"lastSessionId":"old"}', 'utf8')
-    const store = createProactiveStore({ file: workspace.storePath })
-    assert.equal(store.activeSessionId(), null)
-    assert.equal(store.lastSentAt(), null)
-    assert.equal(store.snapshot().version, 2)
-  } finally {
-    workspace.cleanup()
-  }
-})
+await test('store: 坏文件/旧版本回落到空状态，不抛错', () => withHome((workspace) => {
+  writeFileSync(workspace.storePath, '{"version":1,"lastSessionId":"old"}', 'utf8')
+  const store = createProactiveStore({ file: workspace.storePath })
+  assert.equal(store.activeSessionId(), null)
+  assert.equal(store.lastSentAt(), null)
+  assert.equal(store.snapshot().version, 2)
+}))
 
-await test('store: unreadCount 落盘；panelFocused 仅内存；缺字段默认 0/false', () => {
-  const workspace = makeHome()
-  try {
-    const store = createProactiveStore({ file: workspace.storePath })
-    assert.equal(store.unreadCount(), 0)
-    assert.equal(store.panelFocused(), false)
-    store.bumpUnread()
-    store.bumpUnread()
-    assert.equal(store.unreadCount(), 2)
-    store.setPanelFocused(true)
-    assert.equal(store.panelFocused(), true)
-    const raw = JSON.parse(readFileSync(workspace.storePath, 'utf8'))
-    assert.equal(raw.unreadCount, 2)
-    assert.equal('panelFocused' in raw, false)
-    const reopened = createProactiveStore({ file: workspace.storePath })
-    assert.equal(reopened.unreadCount(), 2)
-    assert.equal(reopened.panelFocused(), false)
-    reopened.clearUnread()
-    assert.equal(reopened.unreadCount(), 0)
-    for (let i = 0; i < 1005; i += 1) reopened.bumpUnread()
-    assert.equal(reopened.unreadCount(), 999)
-  } finally {
-    workspace.cleanup()
-  }
-})
+await test('store: unreadCount 落盘；panelFocused 仅内存；缺字段默认 0/false', () => withHome((workspace) => {
+  const store = createProactiveStore({ file: workspace.storePath })
+  assert.equal(store.unreadCount(), 0)
+  assert.equal(store.panelFocused(), false)
+  store.bumpUnread()
+  store.bumpUnread()
+  assert.equal(store.unreadCount(), 2)
+  store.setPanelFocused(true)
+  assert.equal(store.panelFocused(), true)
+  const raw = JSON.parse(readFileSync(workspace.storePath, 'utf8'))
+  assert.equal(raw.unreadCount, 2)
+  assert.equal('panelFocused' in raw, false)
+  const reopened = createProactiveStore({ file: workspace.storePath })
+  assert.equal(reopened.unreadCount(), 2)
+  assert.equal(reopened.panelFocused(), false)
+  reopened.clearUnread()
+  assert.equal(reopened.unreadCount(), 0)
+  for (let i = 0; i < 1005; i += 1) reopened.bumpUnread()
+  assert.equal(reopened.unreadCount(), 999)
+}))
 
 /* ------------------------------------------------------------ service */
 
-await test('service: 没有面板会话时拒绝发送，绝不猜一条会话', async () => {
-  const workspace = makeHome()
-  try {
-    const { service, calls } = makeService(workspace)
-    const result = await service.send({})
-    assert.equal(result.ok, false)
-    assert.equal(result.error, 'no-panel-session')
-    assert.deepEqual(calls, [])
-    assert.equal(service.inspect().automatic, false)
-    service.dispose()
-  } finally {
-    workspace.cleanup()
-  }
-})
+await test('service: 没有面板会话时拒绝发送，绝不猜一条会话', () => withService({}, async ({ service, calls }) => {
+  const result = await service.send({})
+  assert.equal(result.ok, false)
+  assert.equal(result.error, 'no-panel-session')
+  assert.deepEqual(calls, [])
+  assert.equal(service.inspect().automatic, false)
+}))
 
-await test('service: 配置里关掉主动消息时拒绝发送', async () => {
-  const workspace = makeHome()
-  try {
-    const { service, calls } = makeService(workspace, { enabled: false })
-    service.registerActiveSession('session-panel')
-    const result = await service.send({})
-    assert.equal(result.ok, false)
-    assert.equal(result.error, 'proactive-disabled')
-    assert.deepEqual(calls, [])
-    service.dispose()
-  } finally {
-    workspace.cleanup()
-  }
-})
+await test('service: 配置里关掉主动消息时拒绝发送', () => withService({ enabled: false }, async ({ service, calls }) => {
+  service.registerActiveSession('session-panel')
+  const result = await service.send({})
+  assert.equal(result.ok, false)
+  assert.equal(result.error, 'proactive-disabled')
+  assert.deepEqual(calls, [])
+}))
 
-await test('service: 只投面板当前会话，成功后才计数', async () => {
-  const workspace = makeHome()
-  try {
-    const now = new Date(2026, 9, 28, 15, 0).getTime()
-    const panelSession = 'session-panel'
-    const { service, calls } = makeService(workspace, { now: () => now })
+await test('service: 只投面板当前会话，成功后才计数', () => {
+  const now = new Date(2026, 9, 28, 15, 0).getTime()
+  const panelSession = 'session-panel'
+  return withService({ now: () => now }, async ({ service, calls }) => {
     service.registerActiveSession(panelSession)
     const result = await service.send({})
     assert.equal(result.ok, true)
@@ -321,102 +285,68 @@ await test('service: 只投面板当前会话，成功后才计数', async () =>
     assert.equal(service.inspect().store.recent.length, 1)
     assert.equal(service.inspect().store.recent[0].kind, 'manual')
     assert.equal(service.inspect().activeSessionId, panelSession)
-    service.dispose()
-  } finally {
-    workspace.cleanup()
-  }
+  })
 })
 
-await test('service: 显式 sessionId 可以覆盖面板会话', async () => {
-  const workspace = makeHome()
-  try {
-    const { service, calls } = makeService(workspace)
+await test('service: 显式 sessionId 可以覆盖面板会话', () => withService({}, async ({ service, calls }) => {
+  service.registerActiveSession('session-panel')
+  const result = await service.send({ sessionId: 'session-explicit', narration: '自定义旁白' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(calls, [{ sessionId: 'session-explicit', text: '自定义旁白' }])
+  assert.equal(service.inspect().activeSessionId, 'session-panel')
+}))
+
+await test('service: 投递失败透传原因，不另选会话，不记发送和未读', () => withHome(async (workspace) => {
+  for (const error of ['resolve-refused', 'identity-mismatch', 'agent-busy', 'delivery-unconfirmed']) {
+    const { service, calls } = makeService(workspace, { error })
     service.registerActiveSession('session-panel')
-    const result = await service.send({ sessionId: 'session-explicit', narration: '自定义旁白' })
-    assert.equal(result.ok, true)
-    assert.deepEqual(calls, [{ sessionId: 'session-explicit', text: '自定义旁白' }])
-    assert.equal(service.inspect().activeSessionId, 'session-panel')
-    service.dispose()
-  } finally {
-    workspace.cleanup()
-  }
-})
-
-await test('service: 投递失败透传原因，不另选会话，不记发送和未读', async () => {
-  const workspace = makeHome()
-  try {
-    for (const error of ['resolve-refused', 'identity-mismatch', 'agent-busy', 'delivery-unconfirmed']) {
-      const { service, calls } = makeService(workspace, { error })
-      service.registerActiveSession('session-panel')
-      assert.deepEqual(await service.send({ narration: 'hi' }), { ok: false, error })
-      assert.deepEqual(calls, [{ sessionId: 'session-panel', text: 'hi' }])
-      assert.equal(service.inspect().store.recent.length, 0)
-      assert.equal(service.inspect().unreadCount, 0)
-      service.dispose()
-    }
-  } finally {
-    workspace.cleanup()
-  }
-})
-
-await test('service: 面板会话 id 跨服务实例保留（Host 重启后仍能投）', async () => {
-  const workspace = makeHome()
-  try {
-    const { service: first } = makeService(workspace)
-    first.registerActiveSession('session-panel')
-    first.dispose()
-
-    const { service: second, calls } = makeService(workspace)
-    assert.equal(second.inspect().activeSessionId, 'session-panel')
-    assert.equal((await second.send({ narration: 'hi' })).ok, true)
+    assert.deepEqual(await service.send({ narration: 'hi' }), { ok: false, error })
     assert.deepEqual(calls, [{ sessionId: 'session-panel', text: 'hi' }])
-    second.dispose()
-  } finally {
-    workspace.cleanup()
-  }
-})
-
-await test('service: 只保留能力，不再暴露任何定时器入口', () => {
-  const workspace = makeHome()
-  try {
-    const { service } = makeService(workspace)
-    assert.equal(typeof service.start, 'undefined')
-    assert.equal(typeof service.tick, 'undefined')
-    assert.equal(typeof service.forceNudge, 'undefined')
-    assert.equal(typeof service.send, 'function')
-    assert.equal(typeof service.registerActiveSession, 'function')
-    service.dispose()
-  } finally {
-    workspace.cleanup()
-  }
-})
-
-await test('service: send 成功且未 focus 时 unread+1；focused 时不加；focus true 清零', async () => {
-  const workspace = makeHome()
-  try {
-    const { service } = makeService(workspace)
-    const bound = service.registerActiveSession('session-panel')
-    assert.equal(bound.ok, true)
+    assert.equal(service.inspect().store.recent.length, 0)
     assert.equal(service.inspect().unreadCount, 0)
-    assert.equal(service.inspect().panelFocused, false)
-    assert.equal((await service.send({ narration: 'hi' })).ok, true)
-    assert.equal(service.inspect().unreadCount, 1)
-    const focused = service.registerActiveSession('session-panel', { panelFocused: true })
-    assert.equal(focused.unreadCount, 0)
-    assert.equal(focused.panelFocused, true)
-    assert.equal((await service.send({ narration: 'again' })).ok, true)
-    assert.equal(service.inspect().unreadCount, 0)
-    service.registerActiveSession('session-panel', { panelFocused: false })
-    assert.equal((await service.send({ narration: 'later' })).ok, true)
-    assert.equal(service.inspect().unreadCount, 1)
-    const cleared = service.clearUnread()
-    assert.equal(cleared.unreadCount, 0)
-    assert.equal(cleared.panelFocused, true)
     service.dispose()
-  } finally {
-    workspace.cleanup()
   }
-})
+}))
+
+await test('service: 面板会话 id 跨服务实例保留（Host 重启后仍能投）', () => withHome(async (workspace) => {
+  const { service: first } = makeService(workspace)
+  first.registerActiveSession('session-panel')
+  first.dispose()
+
+  const { service: second, calls } = makeService(workspace)
+  assert.equal(second.inspect().activeSessionId, 'session-panel')
+  assert.equal((await second.send({ narration: 'hi' })).ok, true)
+  assert.deepEqual(calls, [{ sessionId: 'session-panel', text: 'hi' }])
+  second.dispose()
+}))
+
+await test('service: 只保留能力，不再暴露任何定时器入口', () => withService({}, ({ service }) => {
+  assert.equal(typeof service.start, 'undefined')
+  assert.equal(typeof service.tick, 'undefined')
+  assert.equal(typeof service.forceNudge, 'undefined')
+  assert.equal(typeof service.send, 'function')
+  assert.equal(typeof service.registerActiveSession, 'function')
+}))
+
+await test('service: send 成功且未 focus 时 unread+1；focused 时不加；focus true 清零', () => withService({}, async ({ service }) => {
+  const bound = service.registerActiveSession('session-panel')
+  assert.equal(bound.ok, true)
+  assert.equal(service.inspect().unreadCount, 0)
+  assert.equal(service.inspect().panelFocused, false)
+  assert.equal((await service.send({ narration: 'hi' })).ok, true)
+  assert.equal(service.inspect().unreadCount, 1)
+  const focused = service.registerActiveSession('session-panel', { panelFocused: true })
+  assert.equal(focused.unreadCount, 0)
+  assert.equal(focused.panelFocused, true)
+  assert.equal((await service.send({ narration: 'again' })).ok, true)
+  assert.equal(service.inspect().unreadCount, 0)
+  service.registerActiveSession('session-panel', { panelFocused: false })
+  assert.equal((await service.send({ narration: 'later' })).ok, true)
+  assert.equal(service.inspect().unreadCount, 1)
+  const cleared = service.clearUnread()
+  assert.equal(cleared.unreadCount, 0)
+  assert.equal(cleared.panelFocused, true)
+}))
 
 /* -------------------------------------------------------------- report */
 

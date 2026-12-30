@@ -1,12 +1,14 @@
 import React from 'react'
 import { createRoot } from 'react-dom/client'
-import catalog from '../../../../assets/themes/catalog.json'
+import { defaultAvatarLayerCss, sanitizeAvatarManifest } from './algorithms/avatars.js'
 import { readSnapshot, resolveTheme, variables } from './algorithms/theme.js'
 import { Settings } from './settings.jsx'
 import panel from './panel.css'
 import controls from './settings.css'
 
 const spec = __APPEARANCE__
+const catalog = __APPEARANCE_CATALOG__
+const avatarManifest = sanitizeAvatarManifest(__APPEARANCE_AVATARS__)
 const system = matchMedia('(prefers-color-scheme: dark)')
 const root = document.documentElement
 const request = (action, data = {}) => window.webkit.messageHandlers.fishAppearance.postMessage({ action, ...data })
@@ -32,9 +34,18 @@ function paint(state) {
     document.dispatchEvent(new Event('fish-appearance-change'))
   }
   root.style.colorScheme = mode
-  for (const [name, value] of Object.entries(variables(state, result, asset && image(asset)))) {
+  const vars = variables(state, result, asset && image(asset), {
+    avatars: avatarManifest,
+    scheme: spec.scheme,
+    omitDefaultAvatars: true,
+  })
+  for (const [name, value] of Object.entries(vars)) {
     const property = '--' + name
-    if (root.style.getPropertyValue(property) !== String(value)) root.style.setProperty(property, value)
+    if (value == null || value === '') {
+      if (root.style.getPropertyValue(property)) root.style.removeProperty(property)
+    } else if (root.style.getPropertyValue(property) !== String(value)) {
+      root.style.setProperty(property, value)
+    }
   }
   const chrome = state.mode + mode
   if (lastChrome !== chrome) {
@@ -85,7 +96,8 @@ function change(state, continuous = false) {
 function applyStyles() {
   if (stylesApplied) return
   stylesApplied = true
-  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet(panel)]
+  const defaultsCss = defaultAvatarLayerCss(spec.scheme)
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet(defaultsCss ? defaultsCss + '\n' + panel : panel)]
 }
 
 function bindDialog(targetDialog, targetPane) {

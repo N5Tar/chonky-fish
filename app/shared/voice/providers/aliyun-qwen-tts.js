@@ -176,5 +176,3 @@ export function createAliyunQwenTts({ env = process.env, getCredential, fetcher 
     },
   }
 }
-
-export const ALIYUN_QWEN_EMOTION_TAGS = EMOTION_TAGS

@@ -134,3 +134,27 @@ test('FishAgent roles rejects invalid and restricted writes without changing Set
   const after = f.workspace.handle({ requestId: 'after', type: 'agentRoles', input: { action: 'read' } })
   assert.deepEqual(after.data.roles, before.data.roles)
 })
+
+test('FishAgent roles preserves Settings avatarId when omitted and never returns avatarId to the model', async t => {
+  const f = fixture(t)
+  const saved = f.workspace.handle({ requestId: 'avatar-save', type: 'agentRoles', input: {
+    action: 'save',
+    role: { id: 'ui', title: 'UI', providerId: '', model: '', effort: '', whenToUse: 'UI tasks', avatarId: 'whale' },
+  } })
+  assert.equal(saved.ok, true, saved.error)
+  assert.equal(saved.data.roles.find(role => role.id === 'ui').avatarId, 'whale')
+
+  const cliSave = await run(f.agent, f.bridge, 'roles', { action: 'save', role: {
+    id: 'ui', title: 'UI updated', providerId: '', model: '', effort: '', whenToUse: 'Updated UI tasks',
+  } })
+  assert.equal(cliSave.code, 0, cliSave.stderr)
+  const after = f.workspace.handle({ requestId: 'avatar-after', type: 'agentRoles', input: { action: 'read' } })
+  assert.equal(after.data.roles.find(role => role.id === 'ui').title, 'UI updated')
+  assert.equal(after.data.roles.find(role => role.id === 'ui').avatarId, 'whale')
+
+  const badAvatar = await run(f.agent, f.bridge, 'roles', { action: 'save', role: {
+    id: 'ui', title: 'UI', providerId: '', model: '', effort: '', whenToUse: '', avatarId: 'invalid',
+  } })
+  assert.equal(badAvatar.code, 1)
+  assert.match(JSON.parse(badAvatar.stderr).error, /分工配置无效/)
+})

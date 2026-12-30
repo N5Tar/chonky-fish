@@ -86,9 +86,12 @@ static BOOL ValidAgentRolesInput(NSDictionary *input) {
     if ([action isEqual:@"delete"]) return input.count == 2 && ValidIdentifier(input[@"id"]);
     if (![action isEqual:@"save"] || input.count != 2 || ![input[@"role"] isKindOfClass:NSDictionary.class]) return NO;
     NSDictionary *role = input[@"role"];
-    if (role.count != 6) return NO;
-    NSSet *allowed = [NSSet setWithArray:@[@"id", @"title", @"providerId", @"model", @"effort", @"whenToUse"]];
+    if (role.count != 6 && role.count != 7) return NO;
+    NSSet *allowed = [NSSet setWithArray:@[@"id", @"title", @"providerId", @"model", @"effort", @"whenToUse", @"avatarId"]];
     for (id key in role) if (![allowed containsObject:key]) return NO;
+    id avatarId = role[@"avatarId"];
+    NSSet *avatars = [NSSet setWithArray:@[@"", @"starfish", @"headphones", @"whale", @"shell", @"shark", @"puffer"]];
+    BOOL validAvatar = !avatarId || ([avatarId isKindOfClass:NSString.class] && [avatars containsObject:avatarId]);
     NSString *identifier = role[@"id"], *title = role[@"title"], *effort = role[@"effort"], *whenToUse = role[@"whenToUse"];
     id provider = role[@"providerId"];
     BOOL validProvider = [provider isEqual:@""] || ValidProviderID(provider);
@@ -97,7 +100,7 @@ static BOOL ValidAgentRolesInput(NSDictionary *input) {
     return [identifier isKindOfClass:NSString.class] && [identifier length] <= 32 &&
         [identifier rangeOfString:@"\\A[a-z0-9][a-z0-9_-]{0,31}\\z" options:NSRegularExpressionSearch].location == 0 &&
         [title isKindOfClass:NSString.class] && [title length] > 0 && [title length] <= CHONKYFISH_WORK_MAX_TITLE &&
-        validProvider && ValidModelID(role[@"model"]) && validEffort &&
+        validProvider && ValidModelID(role[@"model"]) && validEffort && validAvatar &&
         [whenToUse isKindOfClass:NSString.class] && [whenToUse length] <= 500;
 }
 

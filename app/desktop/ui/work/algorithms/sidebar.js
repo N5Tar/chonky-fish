@@ -43,16 +43,16 @@ export function sidebarFilter(query) {
 // Prioritize time-sensitive work above idle history:
 // drafts -> attention (waiting / unread / failed / unknown) -> running -> active -> settled.
 export function sidebarSections(view, scope, query) {
-  const { state, drafts } = view
+  const { state, drafts, pendingSettlements } = view
   const projects = new Map(state.projects.map(p => [p.id, p]))
   const match = sidebarFilter(query)
   const sections = { drafts: [], attention: [], running: [], active: [], settled: [] }
-  const add = (item, section) => {
+  const add = (item, section, timeOverride, pendingSettle) => {
     const project = projects.get(item.projectId)
     if (!project || (scope.size && !scope.has(project.id))) return
     if (!match([item.title, project.name, project.path, state.deviceName, item.branch, item.worktreePath, item.provider])) return
-    const time = section === 'running' ? (item.startedAt || item.updatedAt) : section === 'settled' ? item.settledAt : item.updatedAt
-    sections[section].push({ item, project, time, section })
+    const time = timeOverride ?? (section === 'running' ? (item.startedAt || item.updatedAt) : section === 'settled' ? item.settledAt : item.updatedAt)
+    sections[section].push(pendingSettle ? { item, project, time, section, pendingSettle } : { item, project, time, section })
   }
   for (const draft of drafts) add(draft, 'drafts')
   for (const thread of state.threads) {
@@ -60,8 +60,20 @@ export function sidebarSections(view, scope, query) {
     const working = ['starting', 'running', 'cancelling'].includes(thread.status) || (thread.status !== 'waiting' && !!thread.backgroundWaiting)
     const needsAttention = thread.status === 'waiting' || (thread.status === 'completed' && !!thread.unread) ||
       ['failed', 'unknown'].includes(thread.status)
-    const section = working ? 'running' : thread.settledAt ? 'settled' : needsAttention ? 'attention' : 'active'
-    add(thread, section)
+    const pending = pendingSettlements?.size ? pendingSettlements.get(thread.id) : undefined
+    let section = working ? 'running' : thread.settledAt ? 'settled' : needsAttention ? 'attention' : 'active'
+    let timeOverride, pendingSettle
+    if (!working && pending) {
+      pendingSettle = pending.settled ? 'settling' : 'restoring'
+      if (pending.settled && !thread.settledAt) {
+        section = 'settled'
+        timeOverride = pending.startedAt || thread.updatedAt
+      } else if (!pending.settled && thread.settledAt) {
+        section = needsAttention ? 'attention' : 'active'
+        timeOverride = thread.updatedAt
+      }
+    }
+    add(thread, section, timeOverride, pendingSettle)
   }
   for (const list of [sections.running, sections.settled]) {
     list.sort((a,b) => (Date.parse(b.time) || 0) - (Date.parse(a.time) || 0))

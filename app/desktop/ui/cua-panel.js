@@ -35,6 +35,27 @@ export function mountCuaPanel(root, request) {
     return node
   }
 
+  const button = (text, onClick, { kind = 'is-ghost', disabled = Boolean(state.busyAction) } = {}) => el('button', {
+    type: 'button',
+    class: `cf-btn ${kind} is-sm`,
+    text,
+    disabled,
+    onClick,
+  })
+
+  const card = (title, sub, action, body) => el('section', { class: 'cua-card' }, [
+    el('div', { class: 'cua-card-head' }, [
+      el('div', {}, [el('h2', { text: title }), el('p', { class: 'cua-sub', text: sub })]),
+      action,
+    ]),
+    body,
+  ])
+
+  const row = (title, desc, control, { tag = 'label', cls = 'cua-row' } = {}) => el(tag, { class: cls }, [
+    el('span', {}, [el('strong', { text: title }), el('small', { text: desc })]),
+    control,
+  ])
+
   const state = {
     loading: false,
     busyAction: '',
@@ -255,27 +276,16 @@ export function mountCuaPanel(root, request) {
       ]))
     }
 
-    return el('section', { class: 'cua-card' }, [
-      el('div', { class: 'cua-card-head' }, [
-        el('div', {}, [
-          el('h2', { text: state.scope === 'work' ? '工作台可用工具' : '陪伴端可用工具' }),
-          el('p', {
-            class: 'cua-sub',
-            text: state.tools
-              ? `已从本机 cua-driver 拉取 ${state.tools.length} 个工具，可按需关闭高风险项。`
-              : '默认列出常见工具；安装驱动后可点击「加载工具列表」同步实际工具。',
-          }),
-        ]),
-        el('button', {
-          type: 'button',
-          class: 'cf-btn is-ghost is-sm',
-          text: state.busyAction === 'tools' ? '拉取中…' : '加载工具列表',
-          disabled: Boolean(state.busyAction) || !(state.doctor?.installed || state.binary?.found),
-          onClick: loadTools,
-        }),
-      ]),
+    return card(
+      state.scope === 'work' ? '工作台可用工具' : '陪伴端可用工具',
+      state.tools
+        ? `已从本机 cua-driver 拉取 ${state.tools.length} 个工具，可按需关闭高风险项。`
+        : '默认列出常见工具；安装驱动后可点击「加载工具列表」同步实际工具。',
+      button(state.busyAction === 'tools' ? '拉取中…' : '加载工具列表', loadTools, {
+        disabled: Boolean(state.busyAction) || !(state.doctor?.installed || state.binary?.found),
+      }),
       el('div', { class: 'cua-tool-groups' }, groupsEl),
-    ])
+    )
   }
 
   function render() {
@@ -309,45 +319,24 @@ export function mountCuaPanel(root, request) {
     }
 
     const installed = state.doctor ? state.doctor.installed : Boolean(state.binary?.found)
-    const driverCard = el('section', { class: 'cua-card' }, [
-      el('div', { class: 'cua-card-head' }, [
-        el('div', {}, [
-          el('h2', { text: '本机驱动与权限状态' }),
-          el('p', {
-            class: 'cua-sub',
-            text: state.binary?.path ? `当前路径：${state.binary.path}` : state.windows ? '未检测到本机 cua-driver.exe。安装后请重新检测，或指定驱动路径。' : '未检测到本机 cua-driver，请按下方命令安装。',
-          }),
-        ]),
-        el('div', { class: 'cua-actions' }, [
-          el('button', {
-            type: 'button',
-            class: 'cf-btn is-ghost is-sm',
-            text: state.busyAction === 'doctor' ? '检测中…' : '重新检测',
-            disabled: Boolean(state.busyAction),
-            onClick: runDoctor,
-          }),
-          el('button', {
-            type: 'button',
-            class: 'cf-btn is-primary is-sm',
-            text: state.busyAction === 'grant' ? '唤醒中…' : '权限授权引导',
-            disabled: Boolean(state.busyAction) || !installed,
-            onClick: runGrant,
-          }),
-        ]),
+    const driverCard = card(
+      '本机驱动与权限状态',
+      state.binary?.path ? `当前路径：${state.binary.path}` : state.windows ? '未检测到本机 cua-driver.exe。安装后请重新检测，或指定驱动路径。' : '未检测到本机 cua-driver，请按下方命令安装。',
+      el('div', { class: 'cua-actions' }, [
+        button(state.busyAction === 'doctor' ? '检测中…' : '重新检测', runDoctor),
+        button(state.busyAction === 'grant' ? '唤醒中…' : '权限授权引导', runGrant, {
+          kind: 'is-primary',
+          disabled: Boolean(state.busyAction) || !installed,
+        }),
       ]),
       renderStatusGrid(),
-    ])
+    )
 
     if (state.installCommand) {
       driverCard.append(el('div', { class: 'cua-install' }, [
         el('div', { class: 'cua-install-head' }, [
           el('span', { text: state.windows ? '官方安装脚本地址' : installed ? '官方安装 / 更新命令' : '官方安装命令（需在终端运行，大肥鱼不静默安装）' }),
-          el('button', {
-            type: 'button',
-            class: 'cf-btn is-ghost is-sm',
-            text: state.windows ? '复制地址' : '复制命令',
-            onClick: copyInstallCommand,
-          }),
+          button(state.windows ? '复制地址' : '复制命令', copyInstallCommand, { disabled: false }),
         ]),
         el('code', { class: 'cua-cmd', text: state.installCommand }),
       ]))
@@ -378,24 +367,14 @@ export function mountCuaPanel(root, request) {
       deliverySelect.value = state.config.deliveryMode || 'background'
 
       const rows = [
-        el('label', { class: 'cua-row' }, [
-          el('span', {}, [
-            el('strong', { text: state.scope === 'work' ? '允许工作台 CLI 使用桌面操控' : '允许大肥鱼陪伴对话使用桌面操控' }),
-            el('small', {
-              text: state.scope === 'work'
-                ? '为工作台内的执行器注入受控 chonkyfish_cua 桥接；与陪伴端开关相互独立。'
-                : '向陪伴对话注册 cua__* 工具，优先读取无障碍树并自动剥离超大截图字节。',
-            }),
-          ]),
+        row(
+          state.scope === 'work' ? '允许工作台 CLI 使用桌面操控' : '允许大肥鱼陪伴对话使用桌面操控',
+          state.scope === 'work'
+            ? '为工作台内的执行器注入受控 chonkyfish_cua 桥接；与陪伴端开关相互独立。'
+            : '向陪伴对话注册 cua__* 工具，优先读取无障碍树并自动剥离超大截图字节。',
           scopeToggle,
-        ]),
-        el('label', { class: 'cua-row' }, [
-          el('span', {}, [
-            el('strong', { text: '默认操控模式' }),
-            el('small', { text: '后台模式通过无障碍与后台投递交互，避免抢夺光标或打断桌宠。' }),
-          ]),
-          deliverySelect,
-        ]),
+        ),
+        row('默认操控模式', '后台模式通过无障碍与后台投递交互，避免抢夺光标或打断桌宠。', deliverySelect),
       ]
 
       if (state.scope === 'work') {
@@ -408,13 +387,7 @@ export function mountCuaPanel(root, request) {
           el('option', { value: 'prefer_cua', text: '始终注入 Cua（用于后台无焦点操控）' }),
         ])
         codexSelect.value = state.config.codexPolicy || 'auto'
-        rows.push(el('label', { class: 'cua-row' }, [
-          el('span', {}, [
-            el('strong', { text: 'Codex 防冲突策略' }),
-            el('small', { text: '避免 Codex 同时看到原生 Computer Use 与 Cua 两套桌面工具。' }),
-          ]),
-          codexSelect,
-        ]))
+        rows.push(row('Codex 防冲突策略', '避免 Codex 同时看到原生 Computer Use 与 Cua 两套桌面工具。', codexSelect))
       }
 
       const pathInput = el('input', {
@@ -425,32 +398,22 @@ export function mountCuaPanel(root, request) {
         disabled: Boolean(state.busyAction),
         'aria-label': '自定义 cua-driver 路径',
       })
-      rows.push(el('div', { class: 'cua-row cua-row-stack' }, [
-        el('span', {}, [
-          el('strong', { text: '自定义驱动路径（可选）' }),
-          el('small', { text: '仅支持可执行文件的绝对路径；留空时自动搜索 PATH 与常见安装目录。' }),
-        ]),
+      rows.push(row(
+        '自定义驱动路径（可选）',
+        '仅支持可执行文件的绝对路径；留空时自动搜索 PATH 与常见安装目录。',
         el('div', { class: 'cua-path-bar' }, [
           pathInput,
-          el('button', {
-            type: 'button',
-            class: 'cf-btn is-ghost is-sm',
-            text: '保存路径',
-            disabled: Boolean(state.busyAction),
-            onClick: () => savePatch({ binaryPath: pathInput.value.trim() }, '已更新驱动路径'),
-          }),
+          button('保存路径', () => savePatch({ binaryPath: pathInput.value.trim() }, '已更新驱动路径')),
         ]),
-      ]))
+        { tag: 'div', cls: 'cua-row cua-row-stack' },
+      ))
 
-      wrap.append(el('section', { class: 'cua-card' }, [
-        el('div', { class: 'cua-card-head' }, [
-          el('div', {}, [
-            el('h2', { text: '作用域与运行策略' }),
-            el('p', { class: 'cua-sub', text: '当前后端：cua-driver（本机桌面）；隔离虚拟机沙箱（cua-sandbox）规划在二期接入。' }),
-          ]),
-        ]),
+      wrap.append(card(
+        '作用域与运行策略',
+        '当前后端：cua-driver（本机桌面）；隔离虚拟机沙箱（cua-sandbox）规划在二期接入。',
+        null,
         el('div', { class: 'cua-rows' }, rows),
-      ]))
+      ))
 
       const toolsSection = renderToolsSection()
       if (toolsSection) wrap.append(toolsSection)

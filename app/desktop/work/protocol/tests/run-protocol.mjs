@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { encodeDraft, decodeDraft, draftSummary, issuePrompt } from '../../algorithms/composer.js'
+import { encodeDraft, decodeDraft, draftSummary, issuePrompt, potetoPrompt, bloodlustPrompt } from '../../algorithms/composer.js'
 import { promptBlocks } from '../attachments.js'
 import { EventEmitter, on } from 'node:events'
 import * as modules from 'node:module'
@@ -62,6 +62,8 @@ const codexThread = {
 const codexEvent = (method, params = {}, id) => ({ id, method, params: { threadId: sessionId, turnId, ...params } })
 const codexEnd = status => codexEvent('turn/completed', { turn: { id: turnId, status } })
 const acpHello = { protocolVersion: 1, agentCapabilities: {}, agentInfo: { name: 'Antigravity ACP Server' } }
+const acpResume = { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } }
+const acpLoad = { ...acpHello, agentCapabilities: { loadSession: true } }
 const acp = (method, params, id) => ({ id, method, params: { sessionId, ...params } })
 const update = update => acp('session/update', { update })
 const textChunk = text => update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
@@ -74,7 +76,7 @@ const permission = (id, kind = 'read') => acp('session/request_permission', {
   ],
 }, id)
 
-async function openCodex(t, options = {}, result = codexThread, input = [{ type: 'text', text: '测试' }]) {
+async function openCodex(t, options = {}, result = codexThread, input = [{ type: 'text', text: options.text || '测试' }]) {
   const f = fixture(t, 'codex', options)
   const hello = await f.take('initialize')
   assert.equal(hello.params.capabilities.experimentalApi, true)
@@ -108,7 +110,16 @@ async function openCodex(t, options = {}, result = codexThread, input = [{ type:
       ...(expectMemory && { fish_memory: { kind: 'application', value: options.memoryInstructions } }),
     } }),
   })
-  return { ...f, prompt, thread }
+  const ack = () => f.reply(prompt, { turn: { id: turnId } })
+  async function finish(status = 'completed', expected = status) {
+    f.send(codexEnd(status))
+    assert.equal((await f.done).status, expected)
+  }
+  async function complete() {
+    ack()
+    await finish()
+  }
+  return { ...f, prompt, thread, ack, finish, complete }
 }
 
 async function openAgy(t, options = {}, helloResult = acpHello, expected) {
@@ -123,7 +134,24 @@ async function openAgy(t, options = {}, helloResult = acpHello, expected) {
   const prompt = await f.take('session/prompt')
   if (expected) assert.deepEqual(prompt.params.prompt, expected)
   else assert.equal(prompt.params.prompt.at(-1).text, options.text || '测试')
-  return { ...f, prompt }
+  async function finish(stopReason = 'end_turn', expected = 'completed') {
+    f.reply(prompt, { stopReason })
+    assert.equal((await f.done).status, expected)
+  }
+  return { ...f, prompt, finish }
+}
+
+async function startAcp(t, provider, options, hello, openResult = { sessionId }) {
+  const f = fixture(t, provider, options)
+  f.reply(await f.take('initialize'), hello)
+  const open = options.sessionId ? (hello.agentCapabilities?.loadSession ? 'session/load' : 'session/resume') : 'session/new'
+  f.reply(await f.take(open), openResult)
+  return f
+}
+
+async function endAcp(f) {
+  f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
+  return f.done
 }
 
 test('Only the requested adapter is loaded', async t => {
@@ -164,14 +192,11 @@ test('visual instructions stay out of user input, CLI configuration and MCP serv
   assert(!visualInstructions(false).includes('CHONKYFISH_VISUAL'))
   for (const resume of [false, true]) {
     const f = await openCodex(t, { visualInstructions: instructions, ...(resume && { sessionId }) })
-    f.reply(f.prompt, { turn: { id: turnId } })
-    f.send(codexEnd('completed'))
-    assert.equal((await f.done).status, 'completed')
+    await f.complete()
   }
   const a = await openAgy(t, { visualInstructions: instructions })
   assert.deepEqual(a.prompt.params.prompt.map(part => part.text), ['<fish_visual>\n' + instructions + '\n</fish_visual>\n\n', '测试'])
-  a.reply(a.prompt, { stopReason: 'end_turn' })
-  assert.equal((await a.done).status, 'completed')
+  await a.finish()
 })
 
 test('Codex and agy receive the browser command for the current turn without new MCP servers', async t => {
@@ -180,71 +205,50 @@ test('Codex and agy receive the browser command for the current turn without new
   assert.match(browserInstructions, /act with snapshot refs.+built-in pointer/)
   for (const resume of [false, true]) {
     const f = await openCodex(t, { ...context, ...(resume && { sessionId }) })
-    f.reply(f.prompt, { turn: { id: turnId } })
-    f.send(codexEnd('completed'))
-    assert.equal((await f.done).status, 'completed')
+    await f.complete()
   }
   const agy = await openAgy(t, context)
   assert.equal(agy.prompt.params.prompt[1].text, '<fish_browser>\n' + browserInstructions + '\n</fish_browser>\n\n')
-  agy.reply(agy.prompt, { stopReason: 'end_turn' })
-  assert.equal((await agy.done).status, 'completed')
+  await agy.finish()
 })
 
 test('memory instructions stay separate from user input and only enter a fresh underlying session', async t => {
   const memoryInstructions = 'historical evidence'
-  for (const options of [
+  const cases = [
     { memoryInstructions, expect: true },
     { memoryInstructions, sessionId, expect: false },
     { memoryInstructions, sessionId, injectMemory: true, expect: true },
-  ]) {
+  ]
+  for (const options of cases) {
     const f = await openCodex(t, options)
     assert.equal(f.prompt.params.input.at(-1).text, '测试')
     assert.equal(f.prompt.params.additionalContext?.fish_memory?.value, options.expect ? memoryInstructions : undefined)
-    f.reply(f.prompt, { turn: { id: turnId } })
-    f.send(codexEnd('completed'))
-    assert.equal((await f.done).status, 'completed')
-  }
-  const resumeHello = { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } }
-  for (const options of [
-    { memoryInstructions, expect: true },
-    { memoryInstructions, sessionId, expect: false },
-    { memoryInstructions, sessionId, injectMemory: true, expect: true },
-  ]) {
-    const a = await openAgy(t, options, resumeHello)
+    await f.complete()
+    const a = await openAgy(t, options, acpResume)
     const chunks = a.prompt.params.prompt.map(part => part.text)
     assert.equal(chunks.at(-1), '测试')
     assert.equal(chunks.includes('<fish_memory>\n' + memoryInstructions + '\n</fish_memory>\n\n'), options.expect)
-    a.reply(a.prompt, { stopReason: 'end_turn' })
-    assert.equal((await a.done).status, 'completed')
+    await a.finish()
   }
 })
 
 test('workbench AGENTS.md instructions layer only onto fresh sessions without touching CLI developerInstructions', async t => {
   const workbenchInstructions = '# ChonkyFish Workbench Instructions\nAdditive only.'
-  for (const options of [
+  const cases = [
     { workbenchInstructions, expect: true },
     { workbenchInstructions, sessionId, expect: false },
     { workbenchInstructions, text: '/help', expect: false },
-  ]) {
-    const f = await openCodex(t, options, codexThread, options.text ? [{ type: 'text', text: options.text }] : undefined)
+  ]
+  for (const options of cases) {
+    const f = await openCodex(t, options)
     assert.equal(f.prompt.params.additionalContext?.fish_instructions?.value, options.expect ? workbenchInstructions : undefined)
     assert.doesNotMatch(Buffer.concat(f.sent).toString(), /developerInstructions/)
-    f.reply(f.prompt, { turn: { id: turnId } })
-    f.send(codexEnd('completed'))
-    assert.equal((await f.done).status, 'completed')
-  }
-  const resumeHello = { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } }
-  for (const options of [
-    { workbenchInstructions, expect: true },
-    { workbenchInstructions, sessionId, expect: false },
-    { workbenchInstructions, text: '/help', expect: false },
-  ]) {
-    const a = await openAgy(t, options, resumeHello)
+    await f.complete()
+    const a = await openAgy(t, options, acpResume)
     const chunks = a.prompt.params.prompt.map(part => part.text)
     assert.equal(chunks.at(-1), options.text || '测试')
     assert.equal(chunks.includes('<fish_instructions>\n' + workbenchInstructions + '\n</fish_instructions>\n\n'), options.expect)
-    a.reply(a.prompt, { stopReason: 'end_turn' })
-    assert.equal((await a.done).status, 'completed')
+    await a.finish()
   }
 })
 
@@ -254,18 +258,17 @@ test('Codex and ACP keep tool instructions for ordinary slash-prefixed text and 
     memoryInstructions: 'FishMemory', waitInstructions: 'FishWait', visualInstructions: 'FishVisual',
     browserInstructions: 'FishBrowser', agentInstructions: 'FishAgent', injectMemory: true,
   }
-  const hello = { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } }
   for (const resume of [false, true]) {
     const options = { ...instructions, ...(resume && { sessionId }) }
     let expected
     for (const text of ['普通文字', '/api 是默认前缀，请记住', '  /var/log/app 请检查', '/help 页面', '/compact 参数']) {
-      const f = await openCodex(t, { ...options, text }, codexThread, [{ type: 'text', text }])
-      const a = await openAgy(t, { ...options, text }, hello)
+      const f = await openCodex(t, { ...options, text })
+      const a = await openAgy(t, { ...options, text }, acpResume)
       const contexts = [f.prompt.params.additionalContext, a.prompt.params.prompt.slice(0, -1)]
       expected ??= contexts
       assert.deepEqual(contexts, expected, text)
       assert.equal(contexts[1].length, resume ? 6 : 7)
-      f.reply(f.prompt, { turn: { id: turnId } })
+      f.ack()
       f.send(codexEnd('completed'))
       a.reply(a.prompt, { stopReason: 'end_turn' })
       assert.equal((await f.done).status, 'completed')
@@ -276,29 +279,20 @@ test('Codex and ACP keep tool instructions for ordinary slash-prefixed text and 
   f.reply(f.prompt, {})
   f.send(codexEvent('turn/started', { turn: { id: turnId } }), codexEnd('completed'))
   assert.equal((await f.done).status, 'completed')
-  const a = await openAgy(t, { ...instructions, text: '/compact' }, hello, [{ type: 'text', text: '/compact' }])
-  a.reply(a.prompt, { stopReason: 'end_turn' })
-  assert.equal((await a.done).status, 'completed')
+  const a = await openAgy(t, { ...instructions, text: '/compact' }, acpResume, [{ type: 'text', text: '/compact' }])
+  await a.finish()
 })
 
 test('FishPanel instructions stay available on resumed turns and skip native slash commands', async t => {
   const panelInstructions = 'FishPanel scripts.list'
   for (const options of [{}, { sessionId }, { text: '/help' }]) {
-    const f = await openCodex(t, { ...options, panelInstructions }, codexThread, options.text ? [{ type: 'text', text: options.text }] : undefined)
-    const expected = options.text === '/help' ? undefined : panelInstructions
-    assert.equal(f.prompt.params.additionalContext?.fish_panel?.value, expected)
-    f.reply(f.prompt, { turn: { id: turnId } })
-    f.send(codexEnd('completed'))
-    assert.equal((await f.done).status, 'completed')
-  }
-  const resumeHello = { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } }
-  for (const options of [{}, { sessionId }, { text: '/help' }]) {
-    const a = await openAgy(t, { ...options, panelInstructions }, resumeHello)
+    const f = await openCodex(t, { ...options, panelInstructions })
+    assert.equal(f.prompt.params.additionalContext?.fish_panel?.value, options.text === '/help' ? undefined : panelInstructions)
+    await f.complete()
+    const a = await openAgy(t, { ...options, panelInstructions }, acpResume)
     const chunks = a.prompt.params.prompt.map(part => part.text)
-    const expected = options.text !== '/help'
-    assert.equal(chunks.includes('<fish_panel>\n' + panelInstructions + '\n</fish_panel>\n\n'), expected)
-    a.reply(a.prompt, { stopReason: 'end_turn' })
-    assert.equal((await a.done).status, 'completed')
+    assert.equal(chunks.includes('<fish_panel>\n' + panelInstructions + '\n</fish_panel>\n\n'), options.text !== '/help')
+    await a.finish()
   }
 })
 
@@ -307,9 +301,7 @@ test('Codex applies explicit reasoning effort to new and resumed turns, leaving 
     const f = await openCodex(t, { model: 'model-1', ...options })
     assert.equal(f.thread.params.model, options.sessionId && !options.changeModel ? undefined : 'model-1')
     assert(!Object.hasOwn(f.thread.params, 'effort'))
-    f.reply(f.prompt, { turn: { id: turnId } })
-    f.send(codexEnd('completed'))
-    assert.equal((await f.done).status, 'completed')
+    await f.complete()
   }
 })
 
@@ -482,9 +474,7 @@ test('Codex requests full access on start and resume and respects managed restri
         approvalPolicy: sandbox === 'dangerFullAccess' ? 'never' : 'on-request',
       })
       assert.doesNotMatch(Buffer.concat(f.sent).toString(), /private|account\/|config\/read|dynamicTools|developerInstructions/)
-      f.reply(f.prompt, { turn: { id: turnId } })
-      f.send(codexEnd('completed'))
-      assert.equal((await f.done).status, 'completed')
+      await f.complete()
     }
   }
 })
@@ -693,8 +683,7 @@ test('Codex resume and interruption wait for server confirmation, including a co
     const request = await f.take('turn/interrupt')
     assert.deepEqual(request.params, { threadId: sessionId, turnId })
     f.reply(request, {})
-    f.send(codexEnd(status))
-    assert.equal((await f.done).status, status === 'completed' ? 'completed' : 'cancelled')
+    await f.finish(status, status === 'completed' ? 'completed' : 'cancelled')
   }
 })
 
@@ -759,23 +748,18 @@ function agyConfig(family, level) {
   ]
 }
 
-async function modelFixture(t, model, { resume, legacy, changeModel } = {}) {
-  const f = fixture(t, 'agy', { model, changeModel, ...(resume && { sessionId }) })
-  f.reply(await f.take('initialize'), { ...acpHello, agentCapabilities: { loadSession: true } })
+function modelFixture(t, model, { resume, legacy, changeModel } = {}) {
   const models = {
     currentModelId: neon + '-high',
     availableModels: [neon + '-high', neon + '-medium', carbon + '-high', standalone].map(modelId => ({ modelId })),
   }
-  f.reply(await f.take(resume ? 'session/load' : 'session/new'), {
+  return startAcp(t, 'agy', { model, changeModel, ...(resume && { sessionId }) }, acpLoad, {
     sessionId, ...(!legacy && { configOptions: agyConfig(neon, 'high') }), ...(!resume && { models }),
   })
-  return f
 }
 
 test('agy 新会话设置模型失败时报告失败步骤，不发送正文或暴露服务端消息', async t => {
-  const f = fixture(t, 'agy', { model: neon + '-high' })
-  f.reply(await f.take('initialize'), acpHello)
-  f.reply(await f.take('session/new'), { sessionId })
+  const f = await startAcp(t, 'agy', { model: neon + '-high' }, acpHello)
   const change = await f.take('session/set_model')
   f.send({ id: change.id, error: { code: -32603, message: 'private' } })
   assert.deepEqual(await f.done, { status: 'failed', error: '设置模型失败（session/set_model，错误码 -32603）。' })
@@ -794,9 +778,7 @@ test('agy 只在模型配置缺失且 CLI 不识别所选模型时重试，保�
     ['agy', { configOptions: agyConfig(carbon, 'high') }, unknown, false],
     ['cursor', missing, unknown, false],
   ]) {
-    const f = fixture(t, provider, { model })
-    f.reply(await f.take('initialize'), { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } })
-    f.reply(await f.take('session/new'), { sessionId, ...meta })
+    const f = await startAcp(t, provider, { model }, acpResume, { sessionId, ...meta })
     const set = await f.take(meta.configOptions?.some(c => c.id === 'model') ? 'session/set_config_option' : 'session/set_model')
     f.send({ id: set.id, error: { code: -32602, message, data: { details: 'private' } } })
     const result = await f.done
@@ -812,15 +794,12 @@ test('agy 只在模型配置缺失且 CLI 不识别所选模型时重试，保�
 test('agy applies an explicit change even when the resume catalog is empty or stale', async t => {
   for (const empty of [true, false]) {
     const model = carbon + '-medium'
-    const f = fixture(t, 'agy', { model, sessionId, changeModel: true })
-    f.reply(await f.take('initialize'), { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } })
-    const resume = await f.take('session/resume')
-    f.reply(resume, empty ? {} : { configOptions: agyConfig(neon,'high'), models: { availableModels: [{modelId:neon}] } })
+    const f = await startAcp(t, 'agy', { model, sessionId, changeModel: true }, acpResume,
+      empty ? {} : { configOptions: agyConfig(neon, 'high'), models: { availableModels: [{ modelId: neon }] } })
     const change = await f.take(empty ? 'session/set_model' : 'session/set_config_option')
     assert.equal(change.params.value ?? change.params.modelId, model)
     f.reply(change, {})
-    f.reply(await f.take('session/prompt'), { stopReason:'end_turn' })
-    assert.equal((await f.done).status, 'completed')
+    assert.equal((await endAcp(f)).status, 'completed')
     assert.equal(f.sent.length, 4)
   }
 })
@@ -828,15 +807,11 @@ test('agy applies an explicit change even when the resume catalog is empty or st
 test('agy cold resume and load reapply the saved model without any model discovery', async t => {
   const model = neon + '-high'
   for (const configOptions of [undefined, agyConfig(carbon, 'low'), agyConfig(neon, 'high')]) {
-    const f = fixture(t, 'agy', { sessionId, model })
-    const agentCapabilities = configOptions ? { loadSession: true } : { sessionCapabilities: { resume: {} } }
-    f.reply(await f.take('initialize'), { ...acpHello, agentCapabilities })
-    f.reply(await f.take(configOptions ? 'session/load' : 'session/resume'), { sessionId, configOptions })
+    const f = await startAcp(t, 'agy', { sessionId, model }, configOptions ? acpLoad : acpResume, { sessionId, configOptions })
     const set = await f.take(configOptions ? 'session/set_config_option' : 'session/set_model')
     assert.deepEqual(set.params, configOptions ? { sessionId, configId: 'model', value: model } : { sessionId, modelId: model })
     f.reply(set, {})
-    f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
-    assert.deepEqual(await f.done, { status: 'completed', sessionId, model })
+    assert.deepEqual(await endAcp(f), { status: 'completed', sessionId, model })
     assert.equal(f.sent.length, 4)
   }
 })
@@ -844,13 +819,10 @@ test('agy cold resume and load reapply the saved model without any model discove
 test('other ACP providers resume without reapplying an unchanged model', async t => {
   for (const provider of ['dsh', 'grok', 'cursor']) {
     for (const load of [false, true]) {
-      const f = fixture(t, provider, { sessionId, model: 'saved-high' })
       const agentCapabilities = load ? { loadSession: true } : { sessionCapabilities: { resume: {} } }
-      f.reply(await f.take('initialize'), { protocolVersion: 1, agentCapabilities })
-      const resume = await f.take(load ? 'session/load' : 'session/resume')
-      f.reply(resume, load ? { sessionId, configOptions: agyConfig(neon, 'low') } : {})
-      f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
-      assert.deepEqual(await f.done, { status: 'completed', sessionId, model: 'saved-high' })
+      const f = await startAcp(t, provider, { sessionId, model: 'saved-high' }, { protocolVersion: 1, agentCapabilities },
+        load ? { sessionId, configOptions: agyConfig(neon, 'low') } : {})
+      assert.deepEqual(await endAcp(f), { status: 'completed', sessionId, model: 'saved-high' })
       assert.equal(f.sent.length, 3)
     }
   }
@@ -858,8 +830,7 @@ test('other ACP providers resume without reapplying an unchanged model', async t
 
 test('agy leaves the CLI default unset and never copies the reported model into the choice', async t => {
   const f = await modelFixture(t, '')
-  f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
-  assert.deepEqual(await f.done, { status: 'completed', sessionId })
+  assert.deepEqual(await endAcp(f), { status: 'completed', sessionId })
   assert.equal(f.events[0].model, undefined)
 })
 
@@ -870,29 +841,24 @@ test('agy confirms combined model IDs across families, thought levels and exact 
     const change = await f.take('session/set_config_option')
     assert.deepEqual(change.params, { sessionId, configId: 'model', value: model })
     f.reply(change, { configOptions: agyConfig(family, level) })
-    f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
-    assert.deepEqual(await f.done, { status: 'completed', sessionId, model })
+    assert.deepEqual(await endAcp(f), { status: 'completed', sessionId, model })
     assert.equal(f.events[0].model, model)
   }
 })
 
 test('agy can resume a standalone model with no thought levels and switch to another family with a level', async t => {
   const model = neon + '-high'
-  const f = fixture(t, 'agy', { sessionId, model, changeModel: true })
-  f.reply(await f.take('initialize'), { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } })
-  f.reply(await f.take('session/resume'), { configOptions: agyConfig(standalone) })
+  const f = await startAcp(t, 'agy', { sessionId, model, changeModel: true }, acpResume, { configOptions: agyConfig(standalone) })
   const change = await f.take('session/set_config_option')
   assert.equal(change.params.value, model)
   f.reply(change, { configOptions: agyConfig(neon, 'high') })
-  f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
-  assert.deepEqual(await f.done, { status: 'completed', sessionId, model })
+  assert.deepEqual(await endAcp(f), { status: 'completed', sessionId, model })
 })
 
 test('agy leaves native permission modes intact before and after a model selection', async t => {
   for (const mode of ['auto', 'accept-edits', 'plan']) {
-    const f = fixture(t, 'agy', { model: carbon + '-high' })
-    f.reply(await f.take('initialize'), acpHello)
-    f.reply(await f.take('session/new'), { sessionId, modes: { currentModeId: mode }, configOptions: agyConfig(neon, 'high').slice(1) })
+    const f = await startAcp(t, 'agy', { model: carbon + '-high' }, acpHello,
+      { sessionId, modes: { currentModeId: mode }, configOptions: agyConfig(neon, 'high').slice(1) })
     const change = await f.take('session/set_config_option')
     assert.deepEqual(change.params, { sessionId, configId: 'model', value: carbon + '-high' })
     const configOptions = agyConfig(carbon, 'high')
@@ -911,8 +877,7 @@ test('agy trusts a successful model change even when the echoed menu is stale', 
     const change = await f.take('session/set_config_option')
     const configOptions = agyConfig(carbon, problem === 'missing' ? '' : problem === 'wrong' ? 'medium' : 'high')
     f.reply(change, { configOptions, ...(problem === 'conflict' && { models: { currentModelId: neon + '-high' } }) })
-    f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
-    assert.deepEqual(await f.done, { status: 'completed', sessionId, model: carbon + '-high' })
+    assert.deepEqual(await endAcp(f), { status: 'completed', sessionId, model: carbon + '-high' })
   }
 })
 
@@ -923,8 +888,7 @@ test('legacy agy accepts a successful set_model with or without a stale echo', a
     const change = await f.take('session/set_model')
     assert.deepEqual(change.params, { sessionId, modelId: model })
     f.reply(change, mismatch ? { models: { currentModelId: neon + '-high' } } : {})
-    f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
-    assert.deepEqual(await f.done, { status: 'completed', sessionId, model })
+    assert.deepEqual(await endAcp(f), { status: 'completed', sessionId, model })
   }
 })
 
@@ -950,8 +914,7 @@ test('ACP passes command, file and external tool permission choices back to the 
     assert.equal((await f.take()).result.outcome.optionId, answers[index + 1])
     assert.match(prompts[index + 1].detail, /outside\/notes.md/)
   }
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
 })
 
 test('ACP never authorizes a stale, ambiguous, unavailable or unselected permission', async t => {
@@ -969,8 +932,7 @@ test('ACP never authorizes a stale, ambiguous, unavailable or unselected permiss
     assert.deepEqual((await f.take()).result.outcome, { outcome: 'cancelled' })
   }
   assert.equal(prompts.length, 1)
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
 })
 
 test('ACP renders edit diffs but never replays them or offers a client file or terminal service', async t => {
@@ -990,8 +952,7 @@ test('ACP renders edit diffs but never replays them or offers a client file or t
     assert.equal((await f.take()).error.code, -32601)
   }
   f.send(update({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', status: 'completed' }))
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
   assert.deepEqual(calls, [])
   assert.equal(f.events.filter(e => e.type === 'diff').length, 1)
   assert.deepEqual(f.events.filter(e => e.type === 'step').map(e => e.status), ['running', 'completed'])
@@ -1006,8 +967,7 @@ test('ACP cancellation closes pending permissions exactly once and never treats 
   assert.deepEqual((await f.take()).result, { outcome: { outcome: 'cancelled' } })
   await f.take('session/cancel')
   choice.resolve('yes')
-  f.reply(f.prompt, { stopReason: 'cancelled' })
-  assert.equal((await f.done).status, 'cancelled')
+  await f.finish('cancelled', 'cancelled')
 
   const g = await openAgy(t)
   g.child.stdout.end()
@@ -1022,8 +982,7 @@ test('ACP uses the prompt result even when an earlier tool failed', async t => {
       update({ sessionUpdate: 'tool_call', toolCallId: 'retry', kind: 'execute', status: 'completed' }),
       textChunk('已重试'),
     )
-    f.reply(f.prompt, { stopReason })
-    assert.equal((await f.done).status, expected)
+    await f.finish(stopReason, expected)
     assert.deepEqual(f.events.filter(e => e.type === 'step').map(e => e.status), ['failed', 'completed'])
   }
 })
@@ -1033,8 +992,7 @@ test('ACP cannot report success after truncation, refusal, unsupported stop or a
     const f = await openAgy(t)
     const tool = reason === 'in_progress'
     if (tool) f.send(update({ sessionUpdate: 'tool_call', toolCallId: 'task', kind: 'edit', status: reason }))
-    f.reply(f.prompt, { stopReason: tool ? 'end_turn' : reason })
-    assert.equal((await f.done).status, ['unsupported', 'in_progress'].includes(reason) ? 'unknown' : 'failed')
+    await f.finish(tool ? 'end_turn' : reason, ['unsupported', 'in_progress'].includes(reason) ? 'unknown' : 'failed')
   }
 })
 
@@ -1233,8 +1191,7 @@ test('agy publishes the last analysis chunk during a pause, before tools or a fi
   f.send(chunk('检查'), chunk('文件'))
   await visible.promise
   assert.equal(rows.at(-1).status, 'running')
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
   assert.equal(rows.at(-1).status, 'completed')
   assert.equal(new Set(rows.map(row => row.id)).size, 1)
 })
@@ -1258,8 +1215,7 @@ test('agy confirms the matching steer during a command before the next reply bou
   await f.take()
   assert.deepEqual(receipts(), [{ type: 'steerAccepted', id: 'input' }])
   f.send(update({ sessionUpdate: 'tool_call_update', ...tool, status: 'completed' }), textChunk('之后'))
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
   assert.deepEqual(f.events.slice(-2), [{ type: 'steered', id: 'input' }, { type: 'delta', id: 1, text: '之后' }])
 })
 
@@ -1294,8 +1250,7 @@ for (const refusal of [false, true]) test('agy late rejection preserves reply te
   assert.equal(f.events.some(event => event.type === 'steered'), false)
   if (refusal) f.reply(extra, { stopReason: 'refusal' })
   else f.send({ id: extra.id, error: { code: -32600 } })
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, refusal ? 'failed' : 'completed')
+  await f.finish('end_turn', refusal ? 'failed' : 'completed')
   assert.deepEqual(f.events.filter(e => e.type.startsWith('steer')), [{ type: 'steerFailed', id: 'late' }])
   assert.deepEqual(f.events.filter(e => e.type === 'delta').map(e => e.text), ['开始', '继续'])
 })
@@ -1339,13 +1294,11 @@ test('agy rejects a follow-up without killing the original turn, older versions 
   steer('input', '补充')
   const extra = await f.take('session/prompt')
   f.send({ id: extra.id, error: { code: -32600 } }, textChunk('原回复'))
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
   assert.deepEqual(f.events.slice(1), [{ type: 'steerFailed', id: 'input' }, { type: 'delta', id: 1, text: '原回复' }])
   const legacy = await openAgy(t, opts, { ...acpHello, agentInfo: { version: '1.4.9' } })
   assert.equal(steer, null)
-  legacy.reply(legacy.prompt, { stopReason: 'end_turn' })
-  assert.equal((await legacy.done).status, 'completed')
+  await legacy.finish()
 })
 
 test('Codex 与 ACP 只发送显式引用的议题编号和工具用法，普通插话不重复引用', async t => {
@@ -1413,8 +1366,7 @@ test('composer distinguishes typed paths from explicit references and carries th
   const more = await g.take('session/prompt')
   assert.deepEqual(more.params.prompt, agy)
   g.reply(more, { stopReason: 'end_turn' })
-  g.reply(g.prompt, { stopReason: 'end_turn' })
-  assert.equal((await g.done).status, 'completed')
+  await g.finish()
   writeFileSync(path, 'plain file, not an image')
   assert.deepEqual(promptBlocks(text, 'agy', { images: true }), [plain])
 })
@@ -1445,8 +1397,7 @@ test('agy only consumes current-session compaction summaries and native window s
   f.send(update({ ...event, status:'in_progress' }), update(chunk),
     acp('session/update', { sessionId:'other', update:chunk }),
     update({ ...event, status:'completed' }), update({ sessionUpdate:'usage_update',used:330,size:32000 }))
-  f.reply(f.prompt,{stopReason:'end_turn'})
-  assert.equal((await f.done).status,'completed')
+  await f.finish()
   const rows = f.events.filter(e=>e.kind==='compaction')
   assert.deepEqual(rows.map(e=>[e.status,e.detail]),[['running',''],['running','摘要'],['completed','摘要']])
   assert.equal(new Set(rows.map(e=>e.id)).size,1)
@@ -1466,7 +1417,7 @@ test('only restore trusted application context after the compacted turn ends',as
 
 for (const supported of [false,true]) test('agy forwards compact regardless of the command list '+supported,async t=>{
   const f = fixture(t,'agy',{sessionId,text:'/compact'})
-  f.reply(await f.take('initialize'),{...acpHello,agentCapabilities:{loadSession:true}})
+  f.reply(await f.take('initialize'),acpLoad)
   const load = await f.take('session/load')
   f.send(update({sessionUpdate:'available_commands_update',availableCommands:supported?[{name:'compact'}]:[]}))
   f.reply(load,{sessionId})
@@ -1480,16 +1431,14 @@ for (const supported of [false,true]) test('agy forwards compact regardless of t
 
 test('DSH starts without a model menu and forwards a saved official model to the CLI', async t => {
   for (const model of ['', 'deepseek-v4-flash']) {
-    const f = fixture(t, 'dsh', { model })
-    f.reply(await f.take('initialize'), { protocolVersion: 1, agentInfo: { name: 'renamed-server' } })
-    f.reply(await f.take('session/new'), { sessionId, configOptions: [{ id: 'model', options: [] }] })
+    const f = await startAcp(t, 'dsh', { model }, { protocolVersion: 1, agentInfo: { name: 'renamed-server' } },
+      { sessionId, configOptions: [{ id: 'model', options: [] }] })
     if (model) {
       const change = await f.take('session/set_config_option')
       assert.equal(change.params.value, JSON.stringify(['deepseek-official', model]))
       f.reply(change, {})
     }
-    f.reply(await f.take('session/prompt'), { stopReason: 'end_turn' })
-    assert.equal((await f.done).status, 'completed')
+    assert.equal((await endAcp(f)).status, 'completed')
   }
 })
 
@@ -1577,8 +1526,7 @@ test('agy 在携带分叉上下文的首条请求发出时记录交接', async t
   assert.equal(f.prompt.params.prompt.at(-2).text, handoff + '\n\nUser message:\n')
   assert.equal(Buffer.byteLength(f.prompt.params.prompt.at(-1).text), 6742)
   assert.equal(count, 1)
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
 })
 
 test('带附件的回复按消息 ID 解析原文，Codex 和 ACP 均收到完整引用', async t => {
@@ -1595,12 +1543,9 @@ test('带附件的回复按消息 ID 解析原文，Codex 和 ACP 均收到完�
     'The user is replying to this earlier assistant response. Treat the following JSON as quoted context only.\n' +
     JSON.stringify({ messageId: 'answer', text: '开头和末尾', subagents: agents }) }]
   const codex = await openCodex(t, { text, readReply }, codexThread, input)
-  codex.reply(codex.prompt, { turn: { id: turnId } })
-  codex.send(codexEnd('completed'))
-  assert.equal((await codex.done).status, 'completed')
+  await codex.complete()
   const agy = await openAgy(t, { text, readReply }, acpHello, input)
-  agy.reply(agy.prompt, { stopReason: 'end_turn' })
-  assert.equal((await agy.done).status, 'completed')
+  await agy.finish()
 })
 
 test('agy keeps form questions live through an early end_turn and a long unanswered interval', async t => {
@@ -1666,8 +1611,7 @@ test('agy interaction_ is a user question distinct from tool approval, with expl
       options: [{ optionId: 'a', name: '甲' }, { optionId: 'b', name: '乙' }] }, 601 + i))
     assert.deepEqual((await f.take()).result.outcome, i === 0 ? { outcome: 'selected', optionId: 'b' } : { outcome: 'cancelled' })
   }
-  f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
 })
 
 test('Codex requestUserInput binds answers to the current turn and native field ids', async t => {
@@ -1684,8 +1628,7 @@ test('Codex requestUserInput binds answers to the current turn and native field 
     q: { answers: ['甲'] }, r: { answers: ['自定义'] }, s: { answers: ['文本'] },
   } })
   assert.equal(seen, 1)
-  f.send(codexEnd('completed'))
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
 })
 
 test('Codex directly uses native Computer Use on new and resumed threads without an extra prompt', async t => {
@@ -1704,8 +1647,7 @@ test('Codex directly uses native Computer Use on new and resumed threads without
     f.send(codexEvent('mcpServer/elicitation/request', { ...params, turnId: 'old' }, 502))
     assert.equal((await f.take()).result.action, 'cancel')
     assert.equal(prompts.length, 0)
-    f.send(codexEnd('completed'))
-    assert.equal((await f.done).status, 'completed')
+    await f.finish()
   }
 })
 
@@ -1727,8 +1669,7 @@ test('Computer Use child calls are scoped to the active turn and do not copy scr
       content: [{ type: 'text', text: 'private-screen' }] } }),
     childTurn(target.threadId, target.turnId, turnId, []), request(32))
   assert.deepEqual((await f.take()).result, { action: 'cancel' })
-  f.send(codexEnd('completed'))
-  assert.equal((await f.done).status, 'completed')
+  await f.finish()
   const last = f.events.findLast(e => e.message?.kind === 'computer').message
   assert.equal(last.appId, 'com.apple.finder')
   assert.equal(last.summary, '整理窗口')
@@ -1806,8 +1747,7 @@ test('Codex 先隐式追加常驻快照，再发送原文，压缩后恢复当�
 })
 
 test('ACP 仅在原文前添加更新，压缩完成后通知连接重置', async t => {
-  const hello = { ...acpHello, agentCapabilities: { sessionCapabilities: { resume: {} } } }
-  const f = await openAgy(t, { sessionId, memoryUpdate: '新偏好' }, hello, [
+  const f = await openAgy(t, { sessionId, memoryUpdate: '新偏好' }, acpResume, [
     { type: 'text', text: '<fish_memory_update>\n新偏好\n</fish_memory_update>\n\n' },
     { type: 'text', text: '测试' },
   ])
@@ -1815,3 +1755,79 @@ test('ACP 仅在原文前添加更新，压缩完成后通知连接重置', asyn
   f.reply(f.prompt, { stopReason: 'end_turn' })
   assert.equal((await f.done).compacted, true)
 })
+
+for (const [command, build] of [['/poteto', potetoPrompt], ['/bloodlust', bloodlustPrompt]]) {
+  test('Codex 与 ACP 展开 ' + command + '，保留上下文、追加消息和附件，仅匹配独立命令词', async t => {
+    const instructions = {
+      workbenchInstructions: 'Workbench', panelInstructions: 'FishPanel',
+      memoryInstructions: 'FishMemory', waitInstructions: 'FishWait', visualInstructions: 'FishVisual',
+      browserInstructions: 'FishBrowser', agentInstructions: 'FishAgent', injectMemory: true,
+    }
+    const cases = [
+      [command, build('')],
+      ['  ' + command + '  \n', build('')],
+      [command + ' 仅修改指定模块', build('仅修改指定模块')],
+      [command + ' keep API stable\n  run tests', build('keep API stable\n  run tests')],
+      [command + '\n  缩进第一行\n    缩进第二行\n\n第三段  ', build('  缩进第一行\n    缩进第二行\n\n第三段')],
+      [command + '\r\n  CRLF 约束', build('  CRLF 约束')],
+    ]
+    const baselineCodex = await openCodex(t, { ...instructions, text: '普通基准' })
+    const baselineAgy = await openAgy(t, { ...instructions, text: '普通基准' }, acpResume)
+    const expectedCodexContext = baselineCodex.prompt.params.additionalContext
+    const expectedAgyContext = baselineAgy.prompt.params.prompt.slice(0, -1)
+    await baselineCodex.complete()
+    await baselineAgy.finish()
+
+    for (const [text, expected] of cases) {
+      const f = await openCodex(t, { ...instructions, text }, undefined, [{ type: 'text', text: expected }])
+      assert.deepEqual(f.prompt.params.additionalContext, expectedCodexContext, text)
+      assert.deepEqual(f.prompt.params.input, [{ type: 'text', text: expected }], text)
+      await f.complete()
+      const a = await openAgy(t, { ...instructions, text }, acpResume, [...expectedAgyContext, { type: 'text', text: expected }])
+      assert.deepEqual(a.prompt.params.prompt.slice(0, -1), expectedAgyContext, text)
+      assert.deepEqual(a.prompt.params.prompt.at(-1), { type: 'text', text: expected }, text)
+      await a.finish()
+    }
+
+    for (const text of [command + 'x', command + '/path', command + '-now', '请说明 ' + command, '第一行\n' + command, command.toUpperCase()]) {
+      const f = await openCodex(t, { ...instructions, text })
+      assert.deepEqual(f.prompt.params.input, [{ type: 'text', text }], text)
+      await f.complete()
+      const a = await openAgy(t, { ...instructions, text }, acpResume, [...expectedAgyContext, { type: 'text', text }])
+      assert.deepEqual(a.prompt.params.prompt.at(-1), { type: 'text', text }, text)
+      await a.finish()
+    }
+
+    // 运行中追加（steer）同样展开提示词，同时保留附件路径、localImage、回复引用和议题引用。
+    const files = [{ path: '/tmp/shot.png', kind: 'image' }, { path: '/tmp/notes.md', kind: 'file', mention: '@notes.md' }]
+    const replyTo = { messageId: 'm-prev', text: '先前结论', agents: [] }
+    const issue = { id: 24, title: '搜索性能' }
+    const steerDraft = encodeDraft(command + ' 仅改检索\n  保留接口', files, replyTo, undefined, issue)
+    const codexReady = Promise.withResolvers(), agyReady = Promise.withResolvers()
+    const f = await openCodex(t, { ...instructions, text: '先启动', issueTool: true, checkIssue() {}, onSteerReady: codexReady.resolve })
+    f.ack()
+    const steerCodex = await codexReady.promise
+    steerCodex('steer-1', steerDraft)
+    const steerFrame = await f.take('turn/steer')
+    assert.equal(steerFrame.params.input[0].text.startsWith(build('仅改检索\n  保留接口')), true)
+    assert.match(steerFrame.params.input[0].text, /\/tmp\/shot\.png/)
+    assert.match(steerFrame.params.input[0].text, /\/tmp\/notes\.md/)
+    assert.match(steerFrame.params.input[0].text, /先前结论/)
+    assert.equal(steerFrame.params.input[1].text, issuePrompt(24))
+    assert.deepEqual(steerFrame.params.input[2], { type: 'localImage', path: '/tmp/shot.png' })
+    f.send(codexEnd('completed'))
+    assert.equal((await f.done).status, 'completed')
+
+    const a = await openAgy(t, { ...instructions, text: '先启动', issueTool: true, checkIssue() {}, onSteerReady: agyReady.resolve }, modernAgy)
+    const steerAgy = await agyReady.promise
+    steerAgy('steer-2', steerDraft)
+    const agySteer = await a.take('session/prompt')
+    assert.equal(agySteer.params.prompt[0].text.startsWith(build('仅改检索\n  保留接口')), true)
+    assert.match(agySteer.params.prompt[0].text, /\/tmp\/shot\.png/)
+    assert.match(agySteer.params.prompt[0].text, /先前结论/)
+    assert.equal(agySteer.params.prompt[1].text, issuePrompt(24))
+    a.reply(a.prompt, { stopReason: 'end_turn' })
+    a.reply(agySteer, { stopReason: 'end_turn' })
+    assert.equal((await a.done).status, 'completed')
+  })
+}

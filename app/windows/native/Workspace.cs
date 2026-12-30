@@ -610,10 +610,16 @@ internal sealed partial class Workspace : Grid, IDisposable
             concurrency.ValueKind == JsonValueKind.Number && concurrency.TryGetInt32(out _);
         if (action == "delete") return count == 2 && input.TryGetProperty("id", out var id) && ValidRoleId(id);
         if (action != "save" || count != 2 || !input.TryGetProperty("role", out var role) || role.ValueKind != JsonValueKind.Object) return false;
-        var allowed = new HashSet<string>(StringComparer.Ordinal) { "id", "title", "providerId", "model", "effort", "whenToUse" };
-        if (role.EnumerateObject().Any(property => !allowed.Contains(property.Name)) || role.EnumerateObject().Count() != 6) return false;
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "id", "title", "providerId", "model", "effort", "whenToUse", "avatarId" };
+        int roleCount = role.EnumerateObject().Count();
+        if (role.EnumerateObject().Any(property => !allowed.Contains(property.Name)) || (roleCount != 6 && roleCount != 7)) return false;
         bool Text(string name, int max, bool required = false) => role.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String &&
             value.GetString()!.Length <= max && (!required || value.GetString()!.Length > 0);
+        if (role.TryGetProperty("avatarId", out var avatarId))
+        {
+            var avatars = new HashSet<string>(StringComparer.Ordinal) { "", "starfish", "headphones", "whale", "shell", "shark", "puffer" };
+            if (avatarId.ValueKind != JsonValueKind.String || !avatars.Contains(avatarId.GetString()!)) return false;
+        }
         if (!role.TryGetProperty("id", out var roleId) || !ValidRoleId(roleId) || !Text("title", 240, true) ||
             !Text("providerId", 128) || !Text("model", 512) || !Text("effort", 32) || !Text("whenToUse", 500)) return false;
         string provider = role.GetProperty("providerId").GetString()!;

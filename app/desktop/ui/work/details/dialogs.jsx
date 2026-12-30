@@ -95,15 +95,20 @@ function Changes({modal,info,request,dismiss}) {
   const [error,fail] = useState('')
   const [loading,wait] = useState(false)
   const node = useRef()
+  const seq = useRef(0)
+  const alive = useRef(true)
+  useEffect(()=>()=>{ alive.current=false; seq.current++ },[])
   async function compare(ref) {
+    const id = ++seq.current
     wait(true)
     try {
       const data = await request({action:'info',ref})
+      if (!alive.current || seq.current!==id) return
       update(data.git)
       select(data.git.files[0])
       fail('')
-    } catch (e) { fail(e.message) }
-    finally { wait(false) }
+    } catch (e) { if (alive.current && seq.current===id) fail(e.message) }
+    finally { if (alive.current && seq.current===id) wait(false) }
   }
   useEffect(()=>{
     if (!file) return

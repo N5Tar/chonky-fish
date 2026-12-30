@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { now, reject } from './database.js'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { stepContent } from './algorithms/step.js'
+import { isFixedAgentAvatarId } from './algorithms/agent-avatars.js'
 import {
   holdsCompletion,
   continuation,
@@ -35,13 +36,14 @@ export function backgroundGroup(changed, options = {}) {
     get waiting() { return [...items.values()].some(holdsCompletion) || results.length > 0 },
     accepts(event) { return !closed && items.has(keyOf(event)) },
     snapshot() {
-      return [...items.values()].map(({ id, kind, label, startedAt, progress, updatedAt, awaited }) =>
-        ({ id, kind, label, startedAt, progress, updatedAt, awaited }))
+      return [...items.values()].map(({ id, kind, label, startedAt, progress, updatedAt, awaited, agentAvatar }) =>
+        ({ id, kind, label, startedAt, progress, updatedAt, awaited, ...(agentAvatar && { agentAvatar }) }))
     },
     observe(event, id, fields) {
       if (closed) return
       const key = keyOf(event)
       const ts = nowMs()
+      const avatar = event.type === 'agent' && isFixedAgentAvatarId(event.agentAvatar) ? event.agentAvatar : ''
       let item = items.get(key)
       let created = false
       if (!item) {
@@ -55,7 +57,8 @@ export function backgroundGroup(changed, options = {}) {
           stallNotifiedSeq: -1, lastRealProgress: '', progressSignal: '', outputSeq: 0,
           awaited: !!event.awaited, processId: event.processId,
           native: !event.helper, nativeId: event.agentId ?? event.id,
-          ...(event.type === 'agent' && { agentId:event.agentId, provider:event.instanceId, model:event.model }) }
+          ...(event.type === 'agent' && { agentId:event.agentId, provider:event.instanceId, model:event.model,
+            ...(avatar && { agentAvatar: avatar }) }) }
         items.set(key, item)
       }
       const prevOutput = item.output ?? ''
@@ -68,6 +71,7 @@ export function backgroundGroup(changed, options = {}) {
         item.agentId = event.agentId || item.agentId
         item.provider = event.instanceId || item.provider
         item.model = event.model || item.model
+        if (!item.agentAvatar && avatar) item.agentAvatar = avatar
         const message = event.message
         if (event.truncated || message?.truncated) item.truncated = true
         item.label = preview(stepContent({ title: event.name || item.label || '子智能体' }, DESKTOP.work).title)

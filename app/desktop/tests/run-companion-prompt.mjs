@@ -5,9 +5,7 @@
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -17,12 +15,7 @@ import { turnWorkHandoff, workHandoffInstructions } from '../chat-work.js'
 import { buildCompanionPrompt, COMPANION_COORDINATION_SECTION, loadCompanionGuide } from '../companion/prompt.js'
 import { createFishRuntime } from '../fish-runtime.js'
 import { createPiHost } from '../pi-host.js'
-
-function tempDir(t, prefix = 'cf-prompt-') {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  return dir
-}
+import { makeTempDir, sendSse, startFakeOpenAi } from './test-helpers.mjs'
 
 function count(haystack, needle) {
   return haystack.split(needle).length - 1
@@ -33,27 +26,6 @@ function writeState(path, prompt, extra = {}, bumpMs = 0) {
   if (bumpMs) {
     const next = new Date(Date.now() + bumpMs)
     utimesSync(path, next, next)
-  }
-}
-
-async function fakeOpenAi(replyText = '收到啦') {
-  const requests = []
-  const server = createServer((req, res) => {
-    const chunks = []
-    req.on('data', chunk => chunks.push(chunk))
-    req.on('end', () => {
-      requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
-      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: replyText } }] })}\n\n`)
-      res.write('data: [DONE]\n\n')
-      res.end()
-    })
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  return {
-    requests,
-    baseUrl: `http://127.0.0.1:${server.address().port}`,
-    close: () => new Promise(resolve => server.close(resolve)),
   }
 }
 
@@ -86,13 +58,13 @@ rl.on('line', line => {
   return script
 }
 
-test('正式行为指南与预览稿分工明确，不依赖 cwd，且保留预览参考', t => {
+test('正式行为指南与预览稿分工明确，不依赖 cwd，且保留预览参考', () => {
   const previewPath = fileURLToPath(new URL('../../../docs/desktop-companion-preview/AGENTS.md', import.meta.url))
   const guidePath = fileURLToPath(new URL('../companion/' + DESKTOP.files.companionGuide, import.meta.url))
   assert.equal(existsSync(previewPath), true, '预览参考稿必须保留')
   assert.equal(existsSync(guidePath), true, '正式指南必须落位')
   const guide = loadCompanionGuide()
-  const cwd = tempDir(t, 'cf-cwd-')
+  const cwd = makeTempDir('cf-cwd-', true)
   const promptModuleUrl = pathToFileURL(fileURLToPath(new URL('../companion/prompt.js', import.meta.url))).href
   const fromOtherCwd = execFileSync(process.execPath, [
     '--input-type=module',
@@ -133,14 +105,14 @@ test('正式行为指南与预览稿分工明确，不依赖 cwd，且保留预�
   }
 
   // createPanelSupplement 默认语义不受影响（DEFAULT_PANEL_PROMPT 仍返回空串）
-  const dshDir = tempDir(t, 'cf-dsh-supp-')
+  const dshDir = makeTempDir('cf-dsh-supp-', true)
   const dshState = join(dshDir, 'state.json')
   writeState(dshState, DEFAULT_PANEL_PROMPT)
   assert.equal(createPanelSupplement({ statePath: dshState }).read(), '')
 })
 
 test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定义人格原文、热更新无重复、停用语义与工具缺席/提取隔离', async t => {
-  const dir = tempDir(t, 'cf-shared-prompt-')
+  const dir = makeTempDir('cf-shared-prompt-', true)
   const statePath = join(dir, 'state.json')
   const profileDir = join(dir, 'profile')
   mkdirSync(profileDir, { recursive: true })
@@ -154,7 +126,7 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
     isActive: id => !disabled.has(id),
   }
 
-  const fakeModel = await fakeOpenAi()
+  const fakeModel = await startFakeOpenAi((_body, res) => sendSse(res, '收到啦'))
   t.after(() => fakeModel.close())
   const fakePi = writeFakePi(dir)
   const piSpawns = []
@@ -230,19 +202,20 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
 
   // 1) 默认人格原文（含 DEFAULT_PANEL_PROMPT）+ 工作台工具可用
   await runtime.send('第一轮测试')
-  assertOrderedAndUnique(fakeModel.requests[0].messages[0].content, { persona: DEFAULT_PANEL_PROMPT, hasWork: true })
-  assert.match(fakeModel.requests[0].messages[0].content, /TestOS 桌面版/)
+  assertOrderedAndUnique(fakeModel.requests[0].body.messages[0].content, { persona: DEFAULT_PANEL_PROMPT, hasWork: true })
+  assert.match(fakeModel.requests[0].body.messages[0].content, /TestOS 桌面版/)
 
   const abort = new AbortController()
   const piTurn1 = turnWorkHandoff({
     bridge, origin: { sessionId: 'desktop', epoch: 'e1', messageId: 'p1' }, signal: abort.signal, enabled: () => handoffAllowed,
   })
-  await pi.send('第一轮 Pi 测试', {
+  const piOpts = {
     sessionId: 'pi-ep-1',
     desktopName: 'TestOS',
     memory: { definitions: [], residentSummary: { text: '常驻记忆标记_RESIDENT', fingerprint: 'fp-1' } },
     workHandoff: piTurn1,
-  })
+  }
+  await pi.send('第一轮 Pi 测试', piOpts)
   const piSys1 = piSpawns[0].args[piSpawns[0].args.indexOf('--append-system-prompt') + 1]
   assertOrderedAndUnique(piSys1, { persona: DEFAULT_PANEL_PROMPT, hasWork: true })
   assert.match(piSys1, /TestOS 桌面版/)
@@ -252,16 +225,11 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
   const customPersona = '你是名叫星灯的蓝色伙伴，平时说话简洁但办正事从不敷衍。'
   writeState(statePath, customPersona, {}, 2000)
   await runtime.send('第二轮看新人格')
-  const directSys2 = fakeModel.requests[1].messages[0].content
+  const directSys2 = fakeModel.requests[1].body.messages[0].content
   assertOrderedAndUnique(directSys2, { persona: customPersona, hasWork: true })
   assert.equal(directSys2.includes(DEFAULT_PANEL_PROMPT), false)
 
-  await pi.send('第二轮 Pi 看新人格', {
-    sessionId: 'pi-ep-1',
-    desktopName: 'TestOS',
-    memory: { definitions: [], residentSummary: { text: '常驻记忆标记_RESIDENT', fingerprint: 'fp-1' } },
-    workHandoff: piTurn1,
-  })
+  await pi.send('第二轮 Pi 看新人格', piOpts)
   const piSys2 = piSpawns[1].args[piSpawns[1].args.indexOf('--append-system-prompt') + 1]
   assertOrderedAndUnique(piSys2, { persona: customPersona, hasWork: true })
   assert.equal(piSys2.includes(DEFAULT_PANEL_PROMPT), false)
@@ -269,7 +237,7 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
   // 3) 工具缺席隔离（即便 mock 强行塞入 instructions，definitions 为空时也不得注入）
   fakeToolsOverride = { definitions: [], instructions: 'SHOULD_NOT_LEAK_WORK_INSTRUCTIONS', owns: () => false, execute: async () => ({ ok: false }), persistent: m => m }
   await runtime.send('无工作台工具')
-  const directNoTools = fakeModel.requests[2].messages[0].content
+  const directNoTools = fakeModel.requests[2].body.messages[0].content
   assertOrderedAndUnique(directNoTools, { persona: customPersona, hasWork: false })
   assert.equal(directNoTools.includes('SHOULD_NOT_LEAK_WORK_INSTRUCTIONS'), false)
   assert.equal(directNoTools.includes('work_project_list'), false)
@@ -292,7 +260,7 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
   disabled.add('companion.schedule')
   handoffAllowed = false
   await runtime.send('停用插件后')
-  const directDisabled = fakeModel.requests[3].messages[0].content
+  const directDisabled = fakeModel.requests[3].body.messages[0].content
   assertOrderedAndUnique(directDisabled, { persona: '', hasWork: false, hasOverview: false, hasSkills: false, hasSchedule: false })
   assert.equal(directDisabled.includes(customPersona), false)
   assert.match(directDisabled, /### 日记/)
@@ -302,7 +270,7 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
     disabled.add(id)
   }
   await runtime.send('全部能力停用后')
-  const directAllOff = fakeModel.requests[4].messages[0].content
+  const directAllOff = fakeModel.requests[4].body.messages[0].content
   assertOrderedAndUnique(directAllOff, { persona: '', hasWork: false, hasOverview: false, hasSkills: false, hasSchedule: false, hasCapabilities: false })
 
   // 5) Pi 提取请求完全隔离
@@ -315,12 +283,9 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
   })
   const extractArgs = piSpawns[3].args
   const extractEnv = piSpawns[3].env || {}
-  assert.equal(extractArgs.includes('--no-session'), true)
-  assert.equal(extractArgs.includes('--no-tools'), true)
-  assert.equal(extractArgs.includes('--no-extensions'), true)
-  assert.equal(extractArgs.includes('--no-skills'), true)
-  assert.equal(extractArgs.includes('--no-context-files'), true)
-  assert.equal(extractArgs.includes('--no-prompt-templates'), true)
+  for (const flag of ['--no-session', '--no-tools', '--no-extensions', '--no-skills', '--no-context-files', '--no-prompt-templates']) {
+    assert.equal(extractArgs.includes(flag), true, flag)
+  }
   assert.equal(extractArgs.includes('--append-system-prompt'), false)
   assert.equal(extractArgs[extractArgs.indexOf('--system-prompt') + 1], '仅用于提取记忆')
   assert.equal(extractEnv.CHONKYFISH_WORK_HANDOFF_TOOLS, undefined)

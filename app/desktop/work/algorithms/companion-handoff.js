@@ -162,13 +162,15 @@ export function decodeCursor(raw, maxChars = DESKTOP.work.companion.maxCursorCha
   }
 }
 
+export const HANDOFF_INPUT_PREFIX = 'cfh-'
+
 export function deriveHandoffInputId({ origin }) {
   const item = origin.itemId || '1'
   const digest = createHash('sha256')
     .update(JSON.stringify(['companion-handoff-v1', origin.sessionId, origin.epoch, origin.messageId, item]))
     .digest('hex')
     .slice(0, 32)
-  return 'cfh-' + digest
+  return HANDOFF_INPUT_PREFIX + digest
 }
 
 export function projectFingerprint(project, selection) {

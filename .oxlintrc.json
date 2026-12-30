@@ -54,6 +54,10 @@
       }
     },
     {
+      "files": ["app/desktop/ui/scheduled-tasks/client.js"],
+      "globals": { "__SCHEDULED_TASKS_CSS__": "readonly" }
+    },
+    {
       "files": ["app/desktop/ui/welcome/client.js", "app/desktop/ui/appearance/client.js"],
       "globals": { "__WELCOME_FRAMES__": "readonly", "__WELCOME__": "readonly", "__APPEARANCE__": "readonly" }
     },

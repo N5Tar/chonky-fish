@@ -18,7 +18,6 @@ export function sessionKey(platform, connectionId, target) {
   const ref = conversation(target)
   return JSON.stringify([platform, connectionId, ref.type, ref.guildId ?? '', ref.id])
 }
-export function targetEqual(a, b) { return JSON.stringify(conversation(a)) === JSON.stringify(conversation(b)) }
 export function digest(value) { return createHash('sha256').update(value).digest('hex') }
 export function serial(maxPending = 128) {
   let chain = Promise.resolve(), pending = 0

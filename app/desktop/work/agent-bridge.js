@@ -9,9 +9,27 @@ import { driverOf } from './algorithms/provider-settings.js'
 import { requiresNewTurn } from './algorithms/follow-up.js'
 import { stepContent } from './algorithms/step.js'
 import { redactSecrets } from '../../shared/adapters/memory/algorithms/redact.js'
+import { AGENT_AVATAR_IDS, isFixedAgentAvatarId, pickNextAgentAvatar } from './algorithms/agent-avatars.js'
 import { isEffort } from './models.js'
 
 const limits = DESKTOP.work.crossAgents
+const RECENT_AVATAR_LIMIT = 64
+
+function readRecentAvatars(db, threadId) {
+  const own = db.prepare(`SELECT a.avatar FROM message m JOIN agentThread a ON a.messageId=m.id
+    WHERE m.threadId=? AND m.role='agent' AND a.avatar<>''
+    ORDER BY m.seq DESC LIMIT ?`).all(threadId, RECENT_AVATAR_LIMIT).map(row => row.avatar)
+  if (own.length >= RECENT_AVATAR_LIMIT || new Set(own.filter(isFixedAgentAvatarId)).size >= AGENT_AVATAR_IDS.length) {
+    return own
+  }
+  if (!db.prepare('SELECT 1 FROM threadFork WHERE threadId=?').get(threadId)) return own
+  const inherited = db.prepare(`SELECT a.avatar FROM forkHistory h
+    JOIN message m ON m.turnId=h.turnId AND m.role='agent'
+    JOIN agentThread a ON a.messageId=m.id
+    WHERE h.threadId=? AND a.avatar<>''
+    ORDER BY m.seq DESC LIMIT ?`).all(threadId, RECENT_AVATAR_LIMIT - own.length).map(row => row.avatar)
+  return own.concat(inherited)
+}
 const clean = value => redactSecrets(String(value ?? '')).slice(0, limits.maxReadChars).toWellFormed()
 const codingSubagentInstructions = [
   'Coding subtask (never overrides repo rules):',
@@ -177,7 +195,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
   }
   const quotaFor = id => { try { const value=runner.status(id)?.quota; return Array.isArray(value) ? value : undefined } catch { return undefined } }
   function roster() {
-    return db.prepare('SELECT id,title,providerId,model,effort,whenToUse FROM agentRole ORDER BY id').all().flatMap(role => {
+    return db.prepare('SELECT id,title,providerId,model,effort,whenToUse,avatarId FROM agentRole ORDER BY id').all().flatMap(role => {
       if (!role.providerId) return []
       try { const p = available(role.providerId); return [{ ...role, provider: role.providerId, driver: driverOf(role.providerId),
         model: p.models?.some(item=>item.id===role.model) ? role.model : p.model || '', effort: role.effort || '', quota: quotaFor(role.providerId) }] }
@@ -216,7 +234,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
   }
 
   function getLatest(agentId) {
-    return db.prepare(`SELECT m.id,m.threadId,m.status,a.instanceId,a.model,a.nativeSessionId,a.roleId,m.title
+    return db.prepare(`SELECT m.id,m.threadId,m.status,a.instanceId,a.model,a.nativeSessionId,a.roleId,a.avatar,m.title
       FROM visibleMessage m JOIN agentThread a ON a.messageId=m.id
       WHERE m.viewId=? AND a.childId=? AND a.instanceId<>'' ORDER BY m.seq DESC LIMIT 1`).get(threadId, agentId)
   }
@@ -252,6 +270,15 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     const agentId = existingId || 'agt_' + randomUUID().replaceAll('-', '')
     const invocationId = randomUUID()
     const roleId = role?.id || continuation?.roleId || null
+    let agentAvatar = ''
+    if (continuation) {
+      agentAvatar = isFixedAgentAvatarId(continuation.avatar) ? continuation.avatar : ''
+    } else if (isFixedAgentAvatarId(role?.avatarId)) {
+      agentAvatar = role.avatarId
+    } else {
+      const recent = batch ? (batch.recentAvatars ??= readRecentAvatars(db, threadId)) : readRecentAvatars(db, threadId)
+      agentAvatar = pickNextAgentAvatar(recent)
+    }
     let memoryInstructions
     if (roleId && (role || db.prepare('SELECT 1 FROM agentRole WHERE id=?').get(roleId))) {
       if (batch?.handbooks.has(roleId)) {
@@ -283,7 +310,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     let persistenceFailed = false, stepSeq = 0
     const notify = event => {
       if (persistenceFailed) return false
-      try { emitInvocation({ ...event, ...(roleId && { roleId }) }); return true }
+      try { emitInvocation({ ...event, ...(roleId && { roleId }), ...(agentAvatar && { agentAvatar }) }); return true }
       catch { persistenceFailed=true; controller.abort(); return false }
     }
     const flushStep = stepKey => {
@@ -306,6 +333,10 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       status:'running', helper:true, awaited:true,
       message:{ id:invocationId + ':prompt', role:'user', text:redactSecrets(task.prompt).slice(0,limits.maxPromptChars).toWellFormed() } })
     ) { outputs.delete(invocationId); active.delete(agentId); controllers.delete(agentId); unregister(); throw new Error('无法保存子智能体状态。') }
+    if (batch?.recentAvatars && agentAvatar) {
+      batch.recentAvatars.unshift(agentAvatar)
+      if (batch.recentAvatars.length > RECENT_AVATAR_LIMIT) batch.recentAvatars.length = RECENT_AVATAR_LIMIT
+    }
     const parentItem = turn.background.items.get('agent:' + agentId)
     if (!parentItem) { controller.abort(); outputs.delete(invocationId); active.delete(agentId); controllers.delete(agentId); unregister(); throw new Error('父轮次已结束。') }
     parentItem.stop = () => controller.abort()
@@ -632,7 +663,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
     if (payload.prompt.length + handoff.length > limits.maxPromptChars) throw new Error('子任务参数无效。')
     const sessionId=!forked ? latest.nativeSessionId : ''
     return spawnOne({ provider:latest.instanceId, model:latest.model, title:latest.title, prompt:payload.prompt }, payload.agentId,
-      { roleId:latest.roleId, sessionId:sessionId || undefined, handoff })
+      { roleId:latest.roleId, avatar:latest.avatar, sessionId:sessionId || undefined, handoff })
   }
   return { environment:{ CHONKYFISH_AGENT:agentPath, CHONKYFISH_AGENT_SOCKET:endpoint },
     instructions,

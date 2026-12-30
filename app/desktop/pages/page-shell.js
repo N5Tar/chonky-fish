@@ -2,25 +2,12 @@
  * 桌面独立页面公共外壳、基础样式与通用前端脚本。
  */
 import { FULL_ACCESS_NOTICE } from '../pi-host.js'
-import { hostI18n, hostLocale } from '../nav.js'
-import { desktopUiHeadTags, renderDesktopWindow } from '../ui/shell.js'
+import { hostI18n } from '../nav.js'
+import { escapeHtml, renderDesktopDocument, safeJsonScript } from '../ui/shell.js'
 
-export function escapeHtml(text) {
-  return String(text || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-}
+export { escapeHtml, safeJsonScript }
 
-export function safeJsonScript(value) {
-  return JSON.stringify(value)
-    .replace(/</g, '\\u003c')
-    .replace(/>/g, '\\u003e')
-    .replace(/&/g, '\\u0026')
-}
-
-const BASE_CSS = `
+export const SHARED_PAGE_CSS = `
   @keyframes riseIn { from { opacity: 0; transform: translateY(var(--rise, 7px)); } to { opacity: 1; transform: translateY(0); } }
 
   main {
@@ -48,7 +35,6 @@ const BASE_CSS = `
     line-height: 1.15; letter-spacing: -0.025em;
   }
   h2 { margin: 0; font-size: 16px; font-weight: 660; letter-spacing: -0.015em; }
-  h3 { margin: 0; font-size: 14px; font-weight: 640; }
   .lead {
     margin: 6px 0 0; font-size: 13.5px; color: var(--ink-secondary); line-height: 1.5;
   }
@@ -69,24 +55,13 @@ const BASE_CSS = `
     box-shadow: 0 1px 2px rgba(23, 43, 70, 0.12), inset 0 1px 0 rgba(255,255,255,0.18);
   }
   .btn-ghost { background: #ffffff; color: var(--ink-secondary); border-color: var(--ring-strong); }
-  .btn-danger { background: #fff5f6; color: var(--danger); border-color: rgba(180, 60, 68, 0.25); }
   .btn-compact { height: 29px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
 
-  .error-banner, .warning-banner, .info-banner {
-    padding: 12px 15px; border-radius: 14px;
-    font-size: 13px; font-weight: 560; line-height: 1.55;
-  }
   .error-banner {
+    padding: 12px 15px; border-radius: 14px;
+    font-size: 13px; font-weight: 560;
     background: var(--danger-bg); color: var(--danger);
     box-shadow: inset 0 0 0 1px rgba(180, 60, 68, 0.20);
-  }
-  .warning-banner {
-    background: var(--warn-bg); color: var(--warn);
-    box-shadow: inset 0 0 0 1px rgba(173, 123, 38, 0.22);
-  }
-  .info-banner {
-    background: rgba(44, 109, 178, 0.08); color: #244b78;
-    box-shadow: inset 0 0 0 1px rgba(44, 109, 178, 0.16);
   }
 
   .card {
@@ -95,9 +70,6 @@ const BASE_CSS = `
     box-shadow: var(--cf-specular), var(--cf-shadow-card);
     padding: 20px 22px;
   }
-  .section-main { --rise: 5px; animation: riseIn 200ms var(--ease-out) 35ms both; }
-  .section-sub { --rise: 4px; animation: riseIn 200ms var(--ease-out) 65ms both; }
-
   .card-head {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     margin-bottom: 14px;
@@ -109,7 +81,6 @@ const BASE_CSS = `
   }
   .pill.is-ok { background: var(--success-bg); color: var(--success); }
   .pill.is-warn { background: var(--warn-bg); color: var(--warn); }
-  .pill.is-muted { background: rgba(23, 43, 70, 0.06); color: var(--ink-tertiary); }
   .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
   .summary-strip {
@@ -125,9 +96,8 @@ const BASE_CSS = `
 
   .empty-state {
     padding: 28px 18px; text-align: center; border-radius: 14px;
-    background: var(--surface-subtle); color: var(--ink-tertiary); font-size: 13px; line-height: 1.6;
+    background: var(--surface-subtle); color: var(--ink-tertiary); font-size: 13px;
   }
-  .empty-state strong { display: block; color: var(--ink-secondary); font-size: 14px; margin-bottom: 4px; }
 
   .tabs-seg {
     display: inline-flex; padding: 3px; gap: 3px; border-radius: 11px;
@@ -144,6 +114,47 @@ const BASE_CSS = `
     box-shadow: 0 1px 2px rgba(23, 43, 70, 0.08), 0 0 0 1px rgba(23, 43, 70, 0.04);
   }
   .tab-btn:active { transform: scale(0.97); }
+
+  input:focus, select:focus, textarea:focus {
+    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring-focus);
+  }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 24px; z-index: 130;
+    padding: 10px 16px; border-radius: 999px;
+    background: rgba(23, 43, 70, 0.92); color: #fff;
+    font-size: 12.5px; font-weight: 560; pointer-events: none;
+    box-shadow: 0 12px 32px -8px rgba(15, 30, 52, 0.34);
+    opacity: 0; transform: translate(-50%, 100%);
+    transition: opacity 320ms var(--ease-out), transform 320ms var(--ease-out);
+  }
+  .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
+`
+
+const BASE_CSS = `${SHARED_PAGE_CSS}
+  h3 { margin: 0; font-size: 14px; font-weight: 640; }
+  .btn-danger { background: #fff5f6; color: var(--danger); border-color: rgba(180, 60, 68, 0.25); }
+
+  .error-banner, .warning-banner, .info-banner { line-height: 1.55; }
+  .warning-banner, .info-banner {
+    padding: 12px 15px; border-radius: 14px;
+    font-size: 13px; font-weight: 560;
+  }
+  .warning-banner {
+    background: var(--warn-bg); color: var(--warn);
+    box-shadow: inset 0 0 0 1px rgba(173, 123, 38, 0.22);
+  }
+  .info-banner {
+    background: rgba(44, 109, 178, 0.08); color: #244b78;
+    box-shadow: inset 0 0 0 1px rgba(44, 109, 178, 0.16);
+  }
+
+  .section-main { --rise: 5px; animation: riseIn 200ms var(--ease-out) 35ms both; }
+  .section-sub { --rise: 4px; animation: riseIn 200ms var(--ease-out) 65ms both; }
+  .pill.is-muted { background: rgba(23, 43, 70, 0.06); color: var(--ink-tertiary); }
+
+  .empty-state { line-height: 1.6; }
+  .empty-state strong { display: block; color: var(--ink-secondary); font-size: 14px; margin-bottom: 4px; }
   .tab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
   input[type="text"], input[type="search"], input[type="number"], select, textarea {
@@ -153,9 +164,6 @@ const BASE_CSS = `
     transition: border-color 150ms ease, box-shadow 150ms ease;
   }
   textarea { min-height: 76px; resize: vertical; line-height: 1.55; }
-  input:focus, select:focus, textarea:focus {
-    outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring-focus);
-  }
 
   .schedule-list { display: grid; gap: 12px; list-style: none; margin: 0; padding: 0; }
   .schedule-item {
@@ -179,17 +187,6 @@ const BASE_CSS = `
     white-space: pre-wrap; word-break: break-word;
   }
 
-  .toast {
-    position: fixed; left: 50%; bottom: 24px; z-index: 130;
-    padding: 10px 16px; border-radius: 999px;
-    background: rgba(23, 43, 70, 0.92); color: #fff;
-    font-size: 12.5px; font-weight: 560; pointer-events: none;
-    box-shadow: 0 12px 32px -8px rgba(15, 30, 52, 0.34);
-    opacity: 0; transform: translate(-50%, 100%);
-    transition: opacity 320ms var(--ease-out), transform 320ms var(--ease-out);
-  }
-  .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
-
   @media (hover: hover) and (pointer: fine) {
     .btn-primary:hover:not(:disabled) { background: var(--cf-accent-hover); }
     .btn-ghost:hover:not(:disabled) { background: #f4f8fd; color: var(--ink); }
@@ -208,7 +205,7 @@ const BASE_CSS = `
   }
 `
 
-const SHARED_CLIENT_JS = `
+export const SHARED_CLIENT_CORE_JS = `
   var TIME_FMT = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -226,9 +223,6 @@ const SHARED_CLIENT_JS = `
     TIME_FMT.formatToParts(d).forEach(function (part) { p[part.type] = part.value })
     return p.year + '-' + p.month + '-' + p.day + ' ' + p.hour + ':' + p.minute + ':' + p.second
   }
-  function fmtDate(value) {
-    return typeof value === 'string' && value.length >= 10 ? value.slice(0, 10) : (value || '—')
-  }
   function showToast(text, kind) {
     if (!text) return
     if (window.ChonkyFishUI && typeof window.ChonkyFishUI.toast === 'function') {
@@ -242,11 +236,17 @@ const SHARED_CLIENT_JS = `
     clearTimeout(toastTimer)
     toastTimer = setTimeout(function () { el.classList.remove('is-visible') }, 2400)
   }
-  function setGlobalError(msg) {
-    var box = document.getElementById('page-error')
+  function setGlobalError(msg, id) {
+    var box = document.getElementById(id || 'page-error')
     if (!box) return
     box.textContent = msg || ''
     box.hidden = !msg
+  }
+`
+
+const SHARED_CLIENT_JS = `${SHARED_CLIENT_CORE_JS}
+  function fmtDate(value) {
+    return typeof value === 'string' && value.length >= 10 ? value.slice(0, 10) : (value || '—')
   }
   function extractErrorCode(payload) {
     if (!payload) return ''
@@ -324,7 +324,6 @@ export function renderPageShell({
   hostContext,
 }) {
   const { t } = hostI18n(hostContext)
-  const locale = hostLocale(hostContext)
   const httpErrors = {
     e404: t('companion.shell.err404'),
     e503: t('companion.shell.err503'),
@@ -351,28 +350,14 @@ export function renderPageShell({
 
   ${bodyHtml}
 </main>`
-  return `<!doctype html>
-<html lang="${locale}">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>${escapeHtml(t('companion.pageTitle', { title }))}</title>
-${desktopUiHeadTags()}
-<style>
-${BASE_CSS}
-${extraCss}
-</style>
-</head>
-<body class="cf-app-body">
-${renderDesktopWindow({
-  activeId: activeNav,
-  title,
-  notice: notice || FULL_ACCESS_NOTICE,
-  hostContext,
-  bodyHtml: mainBlock,
-})}
-
-<div id="toast" class="toast" role="status" aria-live="polite"></div>
+  return renderDesktopDocument({
+    activeId: activeNav,
+    title,
+    notice: notice || FULL_ACCESS_NOTICE,
+    hostContext,
+    headExtra: `<style>\n${BASE_CSS}\n${extraCss}\n</style>`,
+    bodyHtml: mainBlock,
+    tailHtml: `<div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script>
 (function () {
@@ -380,7 +365,6 @@ ${renderDesktopWindow({
   ${SHARED_CLIENT_JS}
   ${inlineScript}
 })()
-</script>
-</body>
-</html>`
+</script>`,
+  })
 }

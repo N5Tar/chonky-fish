@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { buildSync } from 'esbuild'
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { DESKTOP } from '../../../../../core/contracts/spec.js'
 import { homePageHtml } from '../../../home-page.js'
 import { workWindow } from '../../../work/manifest.js'
@@ -13,6 +18,9 @@ import { memoryView, normalizeWorkTopicFilter, workTopicFilterValue, workTopicIn
 import { projectIdentity, sidebarSections, sidebarTime } from '../algorithms/sidebar.js'
 import { buildWorkPage } from '../build.mjs'
 import { createWorkspace } from '../workspace.js'
+import { createComposerMenu } from '../composer-menu.js'
+import { encodeDraft } from '../../../work/algorithms/composer.js'
+import { BLOODLUST_NORMAL_MS, BLOODLUST_REDUCED_MOTION_MS, BLOODLUST_TEXT, createBloodlustEffect } from '../bloodlust.js'
 import { createFollowUpControls } from '../follow-ups.js'
 import { createIntake } from '../composer-files.js'
 import { localImagePath } from '../../../work/algorithms/image-path.js'
@@ -29,10 +37,11 @@ import { foldTurns } from '../algorithms/turn-fold.js'
 import { isValidSettledRetentionDays } from '../../../work/algorithms/settled-retention.js'
 import { normalizeSettledRetentionDays, parseSettledRetentionDaysInput } from '../algorithms/settled-retention.js'
 import { mountSettledRetentionSettings } from '../settled-retention-settings.js'
-import { AGENT_AVATAR_IDS, resolveAgentGroupRoster, resolveAgentPersona, resolveThreadAvatar } from '../algorithms/agent-persona.js'
+import { AGENT_AVATAR_IDS, normalizeAgentAvatarId, resolveAgentGroupRoster, resolveAgentPersona, resolveThreadAvatar } from '../algorithms/agent-persona.js'
 import { messageSpeaker, messageSpeakerSignature, resolveMessageAvatarLayout, resolveMessageSpeakers } from '../algorithms/message-speaker.js'
 import { syncLocale } from '../../i18n.js'
 import { cachedWorktreeMatches, isReusableWorktreeThread, normalizeThreadMenuRequest, resolveThreadWorktreeTarget, threadContextMenuSpec } from '../algorithms/worktree-session.js'
+import '../details/tests/run-cache-props.mjs'
 
 test('记忆列表按项目、会话、来源和证据筛选，分页保留编号，未标注记录不猜发言者', () => {
   const user = { projectId: 'p', project: 'Fish', threadId: 't', thread: '设置', topic: '颜色',
@@ -116,17 +125,96 @@ test('读取图片按组去重，失败不展示，运行中不加载，摘要�
 
 const project = { id: 'p', name: '项目', path: '/project' }
 const thread = (id, provider = 'codex') => ({ id, projectId: 'p', provider, title: id, draft: '', messages: [] })
-const fixture = (state = { projects: [project], threads: [thread('a'), thread('b', 'agy')] }, initialSelection) => {
+const fixture = (state = { projects: [project], threads: [thread('a'), thread('b', 'agy')] }, initialSelection, options = {}) => {
   const sent = []
+  const post = options.post ? command => options.post(command, sent) : command => sent.push(command)
   const model = createWorkspace({
-    post: command => sent.push(command), prefix: 'page', changed() {}, initialSelection,
+    post, prefix: options.prefix ?? 'page', changed: options.changed ?? (() => {}), initialSelection,
     maxDraftChars: DESKTOP.work.maxDraftChars, maxRequestBytes: DESKTOP.work.maxRequestBytes,
     maxRequestIdChars: DESKTOP.work.maxRequestIdChars, settledRetention: DESKTOP.work.settledRetention,
+    onBloodlust: options.onBloodlust,
   })
   const reply = (command, fields) => model.receive({ requestId: command.requestId, ok: true, state: structuredClone(state), ...fields })
   model.action('snapshot')
   reply(sent.shift())
   return { model, sent, reply, state }
+}
+function take(sent, type, expected) {
+  const cmd = sent.shift()
+  assert.ok(cmd, `expected ${type}`)
+  assert.equal(cmd.type, type)
+  if (expected) {
+    for (const [key, value] of Object.entries(expected)) assert.deepEqual(cmd[key], value, `${type}.${key}`)
+  }
+  return cmd
+}
+function expectSaveThen(ctx, { saveType = 'saveDraft', save = {}, apply, nextType = 'startTurn', next = {} }) {
+  const saved = take(ctx.sent, saveType, save)
+  apply?.(saved)
+  ctx.reply(saved)
+  return { saved, next: take(ctx.sent, nextType, next) }
+}
+const updateState = (ctx, mutate) => {
+  mutate?.()
+  ctx.state.revision++
+  ctx.model.receive({ type: 'update', state: structuredClone(ctx.state) })
+}
+const addDraft = (state, command) => {
+  const row = savedDraft(command)
+  state.threads.unshift(row)
+  return row
+}
+function loadMemoryRecords(pageSize, includeLocale = false) {
+  const exports = includeLocale
+    ? "export { MemoryList, MemoryRecords } from './memory-list.jsx'\nexport { syncLocale } from '../i18n.js'\n"
+    : "export { MemoryRecords } from './memory-list.jsx'\n"
+  const bundle = buildSync({
+    stdin: { contents: exports, resolveDir: fileURLToPath(new URL('../', import.meta.url)), sourcefile: 'memory-list-test.js' },
+    platform: 'node', packages: 'external', format: 'cjs', bundle: true, write: false,
+    define: { __MEMORY_PAGE_SIZE__: String(pageSize) },
+  }).outputFiles[0].text
+  const mod = { exports: {} }
+  vm.runInNewContext(bundle, { module: mod, exports: mod.exports, require: createRequire(import.meta.url) })
+  return mod.exports
+}
+function followUpEdit(ctx, row, id = 'f-1') {
+  ctx.model.action('manageFollowUp', { id, action: 'edit' })
+  const cmd = take(ctx.sent, 'manageFollowUp', { inputId: id, action: 'edit' })
+  const item = row.followUps.find(f => f.id === id)
+  item.savedDraft = row.draft
+  row.draft = item.text
+  ctx.reply(cmd)
+}
+function expectView(model, expected) {
+  const view = model.view()
+  const fields = {
+    thread: view.thread?.id, project: view.project?.id, isDraft: view.thread?.isDraft,
+    model: view.thread?.model, effort: view.thread?.effort, provider: view.thread?.provider,
+    worktree: view.thread?.worktreePath, threadDraft: view.thread?.draft,
+    draft: view.draft, error: view.error, canSend: view.canSend, busy: view.busy,
+    persisted: view.persisted, drafts: view.drafts, conflict: view.conflict,
+  }
+  for (const [k, v] of Object.entries(expected)) {
+    if (v instanceof RegExp) assert.match(fields[k], v, `view.${k}`)
+    else assert.deepEqual(fields[k], v, `view.${k}`)
+  }
+}
+function followUpFinish(ctx, row, action, nextText, id = 'f-1') {
+  const item = row.followUps.find(f => f.id === id)
+  if (action === 'update') {
+    ctx.model.editDraft(nextText)
+    ctx.model.action('manageFollowUp', { id, action })
+    const saveEdit = take(ctx.sent, 'saveDraft', { draft: nextText })
+    row.draft = nextText
+    ctx.reply(saveEdit)
+  } else {
+    ctx.model.action('manageFollowUp', { id, action })
+  }
+  const cmd = take(ctx.sent, 'manageFollowUp', { action })
+  row.draft = item.savedDraft
+  item.savedDraft = null
+  if (action === 'update') item.text = nextText
+  ctx.reply(cmd)
 }
 
 test('主页仅在工作台已加载时展示双入口，切换页面的消息不携带数据', () => {
@@ -178,6 +266,7 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     const path = join(dir, 'work.html')
     buildWorkPage(path)
     const html = readFileSync(path, 'utf8')
+    assert.ok(html.includes('.bloodlust-overlay') && html.includes('嗜血已开启'))
     const notices = readFileSync(join(dir, DESKTOP.files.workNotices), 'utf8')
     for (const name of ['T3 Tools Inc.', '@pierre/words@', '@pierre/highlights@', '@pierre/trees@', 'lucide-react@', '@dnd-kit/core@', 'react-dom@', 'pele@', 'katex@']) {
       assert.ok(notices.includes(name), 'missing license for ' + name)
@@ -200,8 +289,11 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.doesNotMatch(html, /\.msg-avatar-art/)
     assert.match(html, /id="companion"[\s\S]*?<img src="data:image\/(?:webp|png);base64,[A-Za-z0-9+/=]+"/)
     for (const avatarId of AGENT_AVATAR_IDS) {
-      assert.match(html, new RegExp(`--agent-avatar-${avatarId}:url\\("data:image/webp;base64,[A-Za-z0-9+/=]+"\\)`), 'missing embedded avatar ' + avatarId)
+      assert.match(html, new RegExp(`--agent-avatar-${avatarId}\\s*:`), 'missing theme avatar variable ' + avatarId)
     }
+    assert.match(html, /--fish-avatar-surface/)
+    const roleSettingsSource = readFileSync(new URL('../agent-roles-settings.js', import.meta.url), 'utf8')
+    assert.doesNotMatch(roleSettingsSource, /assets\/agent-avatars|\.webp|\.png|data:image\//i)
     assert.match(html, /\.message\.user\s*>\s*\.body,\s*\.message\.user\s*>\s*\.msg-main\s*>\s*\.body/)
     assert.match(html, /\.msg-avatar\.is-owner/)
     assert.match(html, /\.msg-avatar\.is-owner\s+img\s*\{[^}]*object-fit:\s*cover/)
@@ -325,16 +417,14 @@ test('收尾和恢复以点击的会话为准，保留当前选择及内存输�
   assert.deepEqual(sent, [])
   model.editDraft('继续写当前问题')
   model.action('setSettled', { threadId: 'b', settled: true })
-  const settle = sent.shift()
+  const settle = take(sent, 'setSettled')
   assert.deepEqual(settle, { type: 'setSettled', threadId: 'b', settled: true, requestId: 'page-2' })
   b.settledAt = '2026-12-14T01:00:00Z'
   reply(settle)
-  assert.equal(model.view().thread.id, 'a')
-  assert.equal(model.view().draft, '继续写当前问题')
+  expectView(model, { thread: 'a', draft: '继续写当前问题' })
   assert.equal(sidebarSections(model.view(), new Set(), '').settled[0].item.id, 'b')
   model.action('setSettled', { threadId: 'b', settled: false })
-  const restore = sent.shift()
-  assert.equal(restore.settled, false)
+  const restore = take(sent, 'setSettled', { settled: false })
   b.settledAt = null
   reply(restore)
   assert.deepEqual(sidebarSections(model.view(), new Set(), '').settled, [])
@@ -346,9 +436,7 @@ test('收尾不触发草稿保存，旧草稿不回填到 Composer 也不进入�
   const formal = { ...thread('a'), status: 'completed', draft: '正式会话旧草稿' }
   const state = { projects: [project, secondProject], threads: [formal, legacy], providers, supportsSettlement: true }
   const { model, sent, reply } = fixture(state, { projectId: 'q', threadId: 'd' })
-  assert.equal(model.view().thread.id, 'd')
-  assert.equal(model.view().draft, '')
-  assert.deepEqual(model.view().drafts, [])
+  expectView(model, { thread: 'd', draft: '', drafts: [] })
   model.select('p', 'a')
   assert.equal(model.view().draft, '')
   model.editDraft('当前输入不落盘')
@@ -365,29 +453,23 @@ test('首次快照不自动恢复旧草稿内容，未传位置时优先进入�
   const draft = { ...thread('d'), projectId: 'q', isDraft: true, draft: '稍后再写' }
   const state = { projects: [project, secondProject], threads: [draft, thread('a')], providers }
   const { model, sent, reply } = fixture(state)
-  assert.equal(model.view().thread.id, 'a')
-  assert.equal(model.view().draft, '')
-  assert.deepEqual(model.view().drafts, [])
+  expectView(model, { thread: 'a', draft: '', drafts: [] })
   model.select('q', 'd')
-  assert.equal(model.view().thread.id, 'd')
-  assert.equal(model.view().draft, '')
+  expectView(model, { thread: 'd', draft: '' })
   model.select('p', 'a')
   model.receive({ type: 'disconnected' })
   model.action('snapshot')
   const snapshot = sent.shift()
   assert.equal(snapshot.type, 'snapshot')
   reply(snapshot)
-  assert.equal(model.view().thread.id, 'a')
-  assert.equal(model.view().draft, '')
+  expectView(model, { thread: 'a', draft: '' })
   assert.deepEqual(sent, [])
 })
 
 test('可恢复空白输入页，缓存指向已删除或其他项目的会话时回退到可用记录', () => {
   const state = { projects: [project, secondProject], threads: [thread('a'), { ...thread('b'), projectId: 'q' }], providers }
   const { model, sent } = fixture(state, { projectId: 'q', threadId: null })
-  assert.equal(model.view().project.id, 'q')
-  assert.equal(model.view().thread.isDraft, true)
-  assert.equal(model.view().persisted, false)
+  expectView(model, { project: 'q', isDraft: true, persisted: false })
   assert.deepEqual(sent, [])
   for (const threadId of ['missing', 'a']) {
     assert.equal(fixture(state, { projectId: 'q', threadId }).model.view().thread.id, 'b')
@@ -397,22 +479,16 @@ test('可恢复空白输入页，缓存指向已删除或其他项目的会话�
 
 test('AGY 权限选择在发送前仅保存权限元数据，不把输入保存为草稿', () => {
   const item = { ...thread('a', 'agy'), status: 'idle', agyPermission: 'full' }
-  const { model, sent, reply } = fixture({ projects: [project], threads: [item], providers })
-  model.action('setAgyPermission', 'ask')
-  model.editDraft('hello')
-  assert.equal(model.view().thread.agyPermission, 'ask')
-  model.action('startTurn')
-  const save = sent.shift()
-  assert.equal(save.type, 'saveDraft')
-  assert.equal(save.draft, '')
-  assert.equal(save.agyPermission, 'ask')
-  assert.equal(sent.length, 0)
-  Object.assign(item, { agyPermission: 'ask' })
-  reply(save)
-  const start = sent.shift()
-  assert.equal(start.type, 'startTurn')
-  assert.equal(start.draft, 'hello')
-  assert.equal(start.expectedDraft, '')
+  const ctx = fixture({ projects: [project], threads: [item], providers })
+  ctx.model.action('setAgyPermission', 'ask')
+  ctx.model.editDraft('hello')
+  assert.equal(ctx.model.view().thread.agyPermission, 'ask')
+  ctx.model.action('startTurn')
+  const save = take(ctx.sent, 'saveDraft', { draft: '', agyPermission: 'ask' })
+  assert.equal(ctx.sent.length, 0)
+  item.agyPermission = 'ask'
+  ctx.reply(save)
+  take(ctx.sent, 'startTurn', { draft: 'hello', expectedDraft: '' })
 })
 
 test('添加项目即进入空白输入，可切换执行器，切换或反复新建不写入草稿也不回填旧内容', () => {
@@ -424,37 +500,30 @@ test('添加项目即进入空白输入，可切换执行器，切换或反复�
   state.projects.push(project)
   reply(choose, { projectId: project.id })
   const id = model.view().thread.id
-  assert.equal(model.view().thread.isDraft, true)
-  assert.equal(model.view().persisted, false)
+  expectView(model, { isDraft: true, persisted: false })
   model.action('setModel', { provider: 'arbitrary', model: '' })
   model.action('execute')
   assert.equal(model.view().thread.provider, 'codex')
   model.action('setModel', { provider: 'agy', model: '' })
   model.action('newSession')
-  assert.equal(model.view().thread.id, id)
-  assert.equal(model.view().thread.provider, 'agy')
+  expectView(model, { thread: id, provider: 'agy' })
   assert.equal(sent.length, 0)
   model.editDraft('整理报告\n范围待定')
   model.action('newSession', project.id)
   assert.equal(sent.length, 0)
   const next = model.view().thread.id
   assert.notEqual(next, id)
-  assert.equal(model.view().thread.provider, 'agy')
-  assert.equal(model.view().draft, '')
-  assert.deepEqual(model.view().drafts, [])
+  expectView(model, { provider: 'agy', draft: '', drafts: [] })
   model.action('startTurn')
   assert.equal(sent.length, 0)
   model.editDraft('首发内容')
   model.action('startTurn')
-  const save = sent.shift()
+  const save = take(sent, 'saveSessionDraft')
   assert.deepEqual(save, { type: 'saveSessionDraft', requestId: 'page-3', threadId: next,
     projectId: project.id, provider: 'agy', draft: '' })
-  state.threads.unshift(savedDraft(save))
+  addDraft(state, save)
   reply(save)
-  const start = sent.shift()
-  assert.equal(start.type, 'startTurn')
-  assert.equal(start.draft, '首发内容')
-  assert.equal(start.expectedDraft, '')
+  take(sent, 'startTurn', { draft: '首发内容', expectedDraft: '' })
 })
 
 test('新建会话不再提供单会话记忆模式开关，直接沿用全局记忆设置', () => {
@@ -476,20 +545,15 @@ test('从标题切换项目保留当前本地输入，从侧栏重选已有项�
   model.action('setModel', { provider: 'agy', model: '' })
   const original = model.view().thread.id
   model.action('moveSessionDraft', 'q')
-  assert.equal(model.view().thread.id, original)
-  assert.equal(model.view().project.id, 'q')
-  assert.equal(model.view().thread.provider, 'agy')
+  expectView(model, { thread: original, project: 'q', provider: 'agy' })
   assert.equal(sent.length, 0)
   model.editDraft('换个项目')
   model.action('moveSessionDraft', 'p')
   assert.equal(sent.length, 0)
-  assert.equal(model.view().thread.id, original)
-  assert.equal(model.view().project.id, 'p')
-  assert.equal(model.view().draft, '换个项目')
+  expectView(model, { thread: original, project: 'p', draft: '换个项目' })
   model.action('chooseProject')
   reply(sent.shift(), { projectId: 'p' })
-  assert.equal(model.view().thread.id, 'a')
-  assert.equal(model.view().draft, '')
+  expectView(model, { thread: 'a', draft: '' })
   model.action('setModel', { provider: 'agy', model: '' })
   assert.equal(model.view().thread.provider, 'agy')
   assert.equal(sent.length, 0)
@@ -511,17 +575,13 @@ test('可用的本机执行器无需额外准备，切换到未启用的执行�
   model.action('setModel', { provider: 'agy', model: '' })
   assert.equal(model.view().canSend, true)
   model.action('startTurn')
-  const save = sent.shift()
-  assert.equal(save.type, 'saveSessionDraft')
-  assert.equal(save.provider, 'agy')
-  assert.equal(save.draft, '')
-  state.threads.push(savedDraft(save))
-  reply(save)
-  const start = sent.shift()
-  assert.equal(start.type, 'startTurn')
-  assert.equal(start.threadId, save.threadId)
-  assert.equal(start.draft, '写周报')
-  assert.equal(start.expectedDraft, '')
+  expectSaveThen({ model, sent, state, reply }, {
+    saveType: 'saveSessionDraft',
+    save: { provider: 'agy', draft: '' },
+    apply: save => state.threads.push(savedDraft(save)),
+    next: { draft: '写周报', expectedDraft: '' },
+  })
+  assert.ok(state.threads[0].id)
 })
 
 test('模型和 CLI 仅在发送前随空白元数据落库，切换分组不能串用同名 ID，未确认时阻止发送并保留输入', () => {
@@ -535,28 +595,18 @@ test('模型和 CLI 仅在发送前随空白元数据落库，切换分组不能
   assert.equal(sent.length, 0)
   model.editDraft('处理文档，补充摘要')
   model.action('startTurn')
-  const first = sent.shift()
-  assert.equal(first.type, 'saveSessionDraft')
-  assert.equal(first.provider, 'agy')
-  assert.equal(first.model, 'pro')
-  assert.equal(first.draft, '')
+  const first = take(sent, 'saveSessionDraft', { provider: 'agy', model: 'pro', draft: '' })
   state.threads = [{ ...savedDraft(first), model: 'fast' }]
   reply(first)
   assert.equal(sent.length, 0)
-  assert.equal(model.view().thread.model, 'pro')
-  assert.equal(model.view().draft, '处理文档，补充摘要')
-  assert.match(model.view().error, /未能确认会话设置已保存/)
+  expectView(model, { model: 'pro', draft: '处理文档，补充摘要', error: /未能确认会话设置已保存/ })
   model.action('startTurn')
-  const retry = sent.shift()
-  assert.equal(retry.type, 'saveSessionDraft')
-  assert.equal(retry.model, 'pro')
-  assert.equal(retry.draft, '')
-  state.threads = [savedDraft(retry)]
-  reply(retry)
-  const start = sent.shift()
-  assert.equal(start.type, 'startTurn')
-  assert.equal(start.draft, '处理文档，补充摘要')
-  assert.equal(start.expectedDraft, '')
+  expectSaveThen({ model, sent, state, reply }, {
+    saveType: 'saveSessionDraft',
+    save: { model: 'pro', draft: '' },
+    apply: retry => { state.threads = [savedDraft(retry)] },
+    next: { draft: '处理文档，补充摘要', expectedDraft: '' },
+  })
 })
 
 test('快速调整强度时保留最新选择，旧回执不能覆盖，发送后新建会话继承原档位', () => {
@@ -573,21 +623,17 @@ test('快速调整强度时保留最新选择，旧回执不能覆盖，发送�
   model.editDraft('起草')
   assert.equal(sent.length, 0)
   model.action('startTurn')
-  const first = sent.shift()
-  assert.equal(first.model, 'pro')
-  assert.equal(first.effort, 'high')
-  assert.equal(first.draft, '')
-  state.threads = [savedDraft(first)]
-  reply(first)
-  const start = sent.shift()
-  assert.equal(start.type, 'startTurn')
-  assert.equal(start.draft, '起草')
+  const { next: start } = expectSaveThen({ model, sent, state, reply }, {
+    saveType: 'saveSessionDraft',
+    save: { model: 'pro', effort: 'high', draft: '' },
+    apply: first => { state.threads = [savedDraft(first)] },
+    next: { draft: '起草' },
+  })
   Object.assign(state.threads[0], { isDraft: false, status: 'completed', turnId: 't-1' })
   reply(start)
   pick('high', 'other')
   model.action('newSession')
-  assert.equal(model.view().thread.effort, 'high')
-  assert.equal(model.view().thread.model, 'other')
+  expectView(model, { effort: 'high', model: 'other' })
 })
 
 test('缓存里缺少所选档位且有遗留旧草稿时，打开为空不回填，新输入发送前仅保存强度元数据', () => {
@@ -595,23 +641,16 @@ test('缓存里缺少所选档位且有遗留旧草稿时，打开为空不回�
   const { model, sent, state, reply } = fixture({ projects: [project], threads: [row], providers: {
     codex: { available: true, modelsStatus: 'ready', models: [{ id: 'pro', efforts: ['medium'] }] },
   } })
-  assert.equal(model.view().draft, '')
-  assert.equal(model.view().canSend, false)
-  assert.equal(model.view().thread.effort, 'high')
+  expectView(model, { draft: '', canSend: false, effort: 'high' })
   model.editDraft('新指令')
   assert.equal(model.view().canSend, true)
   model.action('setModel', { provider: 'codex', model: 'pro', effort: 'medium' })
   model.action('startTurn')
-  const save = sent.shift()
-  assert.equal(save.type, 'saveDraft')
-  assert.equal(save.effort, 'medium')
-  assert.equal(save.draft, '继续')
-  state.threads[0].effort = save.effort
-  reply(save)
-  const start = sent.shift()
-  assert.equal(start.type, 'startTurn')
-  assert.equal(start.draft, '新指令')
-  assert.equal(start.expectedDraft, '继续')
+  expectSaveThen({ model, sent, state, reply }, {
+    save: { effort: 'medium', draft: '继续' },
+    apply: save => { state.threads[0].effort = save.effort },
+    next: { draft: '新指令', expectedDraft: '继续' },
+  })
 })
 
 test('可重选现有会话的模型，刷新发现模型下线时保留文字并禁止静默替换', () => {
@@ -627,23 +666,18 @@ test('可重选现有会话的模型，刷新发现模型下线时保留文字�
   assert.equal(model.view().busy, false)
   state.providers.codex = { available: true, modelsStatus: 'ready', models: [{ id: 'new' }] }
   reply(sent.shift())
-  assert.equal(model.view().canSend, true)
-  assert.equal(model.view().thread.model, 'old')
+  expectView(model, { canSend: true, model: 'old' })
   model.action('setModel', { provider: 'agy', model: 'fast' })
   assert.equal(model.view().thread.provider, 'agy')
   assert.equal(sent.length, 0)
   model.action('setModel', { provider: 'codex', model: 'new' })
   assert.equal(model.view().draft, '继续写')
   model.action('startTurn')
-  const save = sent.shift()
-  assert.equal(save.type, 'saveDraft')
-  assert.equal(save.model, 'new')
-  assert.equal(save.draft, '')
-  Object.assign(row, { model: save.model })
-  reply(save)
-  const start = sent.shift()
-  assert.equal(start.type, 'startTurn')
-  assert.equal(start.draft, '继续写')
+  expectSaveThen({ model, sent, state, reply }, {
+    save: { model: 'new', draft: '' },
+    apply: save => { row.model = save.model },
+    next: { draft: '继续写' },
+  })
 })
 
 test('首发取消保留当前内存输入且不写入草稿，重试沿用新会话 ID，受理期间的新输入仅保留在当前会话', () => {
@@ -651,18 +685,13 @@ test('首发取消保留当前内存输入且不写入草稿，重试沿用新�
   model.editDraft('第一条')
   model.action('startTurn')
   model.action('startTurn')
-  const save = sent.shift()
-  assert.equal(save.type, 'saveSessionDraft')
-  assert.equal(save.draft, '')
+  const save = take(sent, 'saveSessionDraft', { draft: '' })
   assert.equal(sent.length, 0)
   state.threads.push(savedDraft(save))
   reply(save)
-  const cancelled = sent.shift()
-  assert.equal(cancelled.type, 'startTurn')
-  assert.equal(cancelled.draft, '第一条')
+  const cancelled = take(sent, 'startTurn', { draft: '第一条' })
   reply(cancelled, { ok: false, cancelled: true })
-  assert.equal(model.view().draft, '第一条')
-  assert.equal(model.view().thread.isDraft, true)
+  expectView(model, { draft: '第一条', isDraft: true })
   model.action('startTurn')
   const retry = sent.shift()
   assert.equal(retry.threadId, save.threadId)
@@ -670,9 +699,7 @@ test('首发取消保留当前内存输入且不写入草稿，重试沿用新�
   model.editDraft('下一条')
   Object.assign(state.threads[0], { isDraft: false, draft: '', status: 'running', turnId: 'accepted' })
   reply(retry)
-  assert.equal(model.view().thread.isDraft, false)
-  assert.equal(model.view().draft, '下一条')
-  assert.deepEqual(model.view().drafts, [])
+  expectView(model, { isDraft: false, draft: '下一条', drafts: [] })
   assert.equal(sent.length, 0)
 })
 
@@ -680,15 +707,12 @@ test('切换线程不串入输入、切回不自动恢复，且无后台保存�
   const { model, sent } = fixture()
   model.editDraft('会话 A 未发内容')
   model.select('p', 'b')
-  assert.equal(model.view().thread.id, 'b')
-  assert.equal(model.view().draft, '')
+  expectView(model, { thread: 'b', draft: '' })
   model.editDraft('会话 B 未发内容')
   model.select('p', 'a')
-  assert.equal(model.view().thread.id, 'a')
-  assert.equal(model.view().draft, '')
+  expectView(model, { thread: 'a', draft: '' })
   model.select('p', 'b')
-  assert.equal(model.view().thread.id, 'b')
-  assert.equal(model.view().draft, '')
+  expectView(model, { thread: 'b', draft: '' })
   assert.deepEqual(sent, [])
 })
 
@@ -699,8 +723,7 @@ test('失效目录仍允许查看现有线程并编辑当前输入，不触发�
   model.editDraft('保留在内存')
   await new Promise(resolve => setTimeout(resolve, 350))
   assert.equal(sent.length, 0)
-  assert.equal(model.view().draft, '保留在内存')
-  assert.equal(model.view().canSend, false)
+  expectView(model, { draft: '保留在内存', canSend: false })
 })
 
 test('新增回执不抢走当前选择，取消删除不移除线程', () => {
@@ -714,8 +737,7 @@ test('新增回执不抢走当前选择，取消删除不移除线程', () => {
   const remove = sent.shift()
   assert.equal(remove.threadId, 'b')
   reply(remove, { ok: false, cancelled: true, error: '已取消选择' })
-  assert.equal(model.view().thread.id, 'b')
-  assert.equal(model.view().error, '')
+  expectView(model, { thread: 'b', error: '' })
   model.select('p')
   model.action('removeProject')
   assert.deepEqual(sent.shift(), { type: 'removeProject', requestId: 'page-4', projectId: 'p' })
@@ -1038,34 +1060,26 @@ test('索引按可见轮次高亮，长回答沿用提问位置，窄边栏不�
   assert.deepEqual(resolveTimelineMinimapHitStrip(23), { left: 0, width: 8 })
   assert.deepEqual(resolveTimelineMinimapHitStrip(70), { left: 32, width: 38 })
   // 外置头像（51px）与左侧索引避让边界：60/85/100px 保留外置并退回 compact 非常显索引；>=107px（1280px）恢复常显。
-  for (const gap of [60, 85, 100]) {
-    assert.equal(resolveMessageAvatarLayout(gap, gap, 51), 'outside')
+  for (const [gap, avail, persistent, strip, interactive] of [
+    [60, 8, false, { left: 0, width: 8 }, false],
+    [85, 8, false, { left: 0, width: 8 }, false],
+    [100, 8, false, { left: 0, width: 8 }, false],
+    [107, 56, true, { left: 32, width: 24 }, true],
+    [125, 74, true, { left: 32, width: 40 }, true],
+  ]) {
+    assert.equal(resolveMessageAvatarLayout(gap, gap === 125 ? 108 : gap, 51), 'outside')
     const available = resolveTimelineMinimapAvailableGutter(gap, 51)
-    assert.equal(available, 8)
-    assert.equal(resolveTimelineMinimapHasPersistentGutter(available), false)
-    const strip = resolveTimelineMinimapHitStrip(available)
-    assert.deepEqual(strip, { left: 0, width: 8 })
-    assert.equal(resolveTimelineMinimapNavigationInteractive(strip.width), false)
+    assert.equal(available, avail)
+    assert.equal(resolveTimelineMinimapHasPersistentGutter(available), persistent)
+    const hit = resolveTimelineMinimapHitStrip(available)
+    assert.deepEqual(hit, strip)
+    assert.equal(resolveTimelineMinimapNavigationInteractive(hit.width), interactive)
   }
   assert.equal(resolveMessageAvatarLayout(51, 51, 51), 'outside')
   assert.deepEqual(resolveTimelineMinimapHitStrip(resolveTimelineMinimapAvailableGutter(51, 51)), { left: 0, width: 0 })
-  assert.equal(resolveMessageAvatarLayout(50.9, 60, 51), 'header')
-  assert.equal(resolveMessageAvatarLayout(60, 50.9, 51), 'header')
-  assert.equal(resolveMessageAvatarLayout(16, 16, 51), 'header')
-  assert.equal(resolveMessageAvatarLayout(85, 85, 0), 'header')
-  assert.equal(resolveMessageAvatarLayout(NaN, 85, 51), 'header')
-  // 107px（剩余 56px = 32 起点 + 24 悬停条）及 1280px（125px / 滚动条后右侧 108px）保留常显交互索引。
-  const boundary = resolveTimelineMinimapAvailableGutter(107, 51)
-  assert.equal(boundary, 56)
-  assert.equal(resolveTimelineMinimapHasPersistentGutter(boundary), true)
-  assert.deepEqual(resolveTimelineMinimapHitStrip(boundary), { left: 32, width: 24 })
-  assert.equal(resolveTimelineMinimapNavigationInteractive(24), true)
-  assert.equal(resolveMessageAvatarLayout(125, 108, 51), 'outside')
-  const desktop = resolveTimelineMinimapAvailableGutter(125, 51)
-  assert.equal(desktop, 74)
-  assert.equal(resolveTimelineMinimapHasPersistentGutter(desktop), true)
-  assert.deepEqual(resolveTimelineMinimapHitStrip(desktop), { left: 32, width: 40 })
-  assert.equal(resolveTimelineMinimapNavigationInteractive(40), true)
+  for (const [left, right, gutter] of [[50.9, 60, 51], [60, 50.9, 51], [16, 16, 51], [85, 85, 0], [NaN, 85, 51]]) {
+    assert.equal(resolveMessageAvatarLayout(left, right, gutter), 'header')
+  }
   // 非外置状态保持原索引边距算法不变。
   assert.equal(resolveTimelineMinimapAvailableGutter(50, 0), 50)
   assert.equal(resolveTimelineMinimapHasPersistentGutter(50), true)
@@ -1198,12 +1212,10 @@ test('跨平台快捷键与文件管理器文案在 macOS 和 Windows 上均正�
   const { shortcutLabel, fileManagerLabel, isWindowsPlatform } = await import('../algorithms/shortcut.js')
   assert.equal(isWindowsPlatform({ platform: 'Win32' }), true)
   assert.equal(isWindowsPlatform({ platform: 'MacIntel' }), false)
-  assert.equal(shortcutLabel('⌘⇧G', false), '⌘⇧G')
-  assert.equal(shortcutLabel('⌘⇧G', true), 'Ctrl+Shift+G')
-  assert.equal(shortcutLabel('⌘O', true), 'Ctrl+O')
-  assert.equal(shortcutLabel('⌘点击', true), 'Ctrl+点击')
-  assert.equal(shortcutLabel('⌘Enter', true), 'Alt+Enter')
-  assert.equal(shortcutLabel('⇧Enter', true), 'Shift+Enter')
+  for (const [label, isWin, expected] of [
+    ['⌘⇧G', false, '⌘⇧G'], ['⌘⇧G', true, 'Ctrl+Shift+G'], ['⌘O', true, 'Ctrl+O'],
+    ['⌘点击', true, 'Ctrl+点击'], ['⌘Enter', true, 'Alt+Enter'], ['⇧Enter', true, 'Shift+Enter'],
+  ]) assert.equal(shortcutLabel(label, isWin), expected)
   assert.equal(fileManagerLabel(false), '在访达中显示')
   assert.equal(fileManagerLabel(true), '在资源管理器中显示')
 })
@@ -1275,10 +1287,9 @@ test('记忆列表支持四区分区筛选、常驻项无会话兼容、证据�
   assert.deepEqual(threaded.rows.map(r => r.item.id), ['ep-legacy'])
 
   // Search matches mistake, fix, steps, and evidence.quote.
-  assert.deepEqual(memoryView(items, { query: 'CSP' }, 0, 10).rows.map(r => r.item.id), ['pit-1'])
-  assert.deepEqual(memoryView(items, { query: '安全 DOM' }, 0, 10).rows.map(r => r.item.id), ['pit-1'])
-  assert.deepEqual(memoryView(items, { query: 'test:work-ui' }, 0, 10).rows.map(r => r.item.id), ['wf-1'])
-  assert.deepEqual(memoryView(items, { query: '不要加额外库' }, 0, 10).rows.map(r => r.item.id), ['pref-1'])
+  for (const [query, expected] of [
+    ['CSP', ['pit-1']], ['安全 DOM', ['pit-1']], ['test:work-ui', ['wf-1']], ['不要加额外库', ['pref-1']],
+  ]) assert.deepEqual(memoryView(items, { query }, 0, 10).rows.map(r => r.item.id), expected)
   assert.deepEqual(memoryView(items, { zone: 'workflows', query: '#3' }, 0, 10).rows.map(r => r.item.id), ['wf-1'])
 })
 
@@ -1301,32 +1312,14 @@ test('上下文注入监控汇总常驻容量预算、项目名映射与注入�
       ],
       projects: [
         {
-          projectId: 'proj-alpha',
-          residentChars: 4320,
-          budgetChars: 4000,
-          truncated: true,
-          zones: {
-            preferences: { count: 3, chars: 1200 },
-            pitfalls: { count: 4, chars: 1820 },
-            workflows: { count: 2, chars: 1300 },
-            episodes: { count: 15 },
-          },
-          turns: 6,
-          injectedResidentChars: 24000,
+          projectId: 'proj-alpha', residentChars: 4320, budgetChars: 4000, truncated: true,
+          zones: { preferences: { count: 3, chars: 1200 }, pitfalls: { count: 4, chars: 1820 }, workflows: { count: 2, chars: 1300 }, episodes: { count: 15 } },
+          turns: 6, injectedResidentChars: 24000,
         },
         {
-          projectId: 'unmapped-project-identifier-9999',
-          residentChars: 1000,
-          budgetChars: 4000,
-          truncated: false,
-          zones: {
-            preferences: { count: 2, chars: 600 },
-            pitfalls: { count: 1, chars: 400 },
-            workflows: { count: 0, chars: 0 },
-            episodes: { count: 4 },
-          },
-          turns: 4,
-          injectedResidentChars: 4000,
+          projectId: 'unmapped-project-identifier-9999', residentChars: 1000, budgetChars: 4000, truncated: false,
+          zones: { preferences: { count: 2, chars: 600 }, pitfalls: { count: 1, chars: 400 }, workflows: { count: 0, chars: 0 }, episodes: { count: 4 } },
+          turns: 4, injectedResidentChars: 4000,
         },
       ],
     },
@@ -1372,14 +1365,11 @@ test('上下文注入监控汇总常驻容量预算、项目名映射与注入�
 
 test('收尾保留天数校验与规范化直接消费 DESKTOP.work.settledRetention，接受 0 和 1..3650 整数并拒绝非法输入', () => {
   const policy = DESKTOP.work.settledRetention
-  assert.equal(normalizeSettledRetentionDays(undefined, policy), policy.defaultDays)
-  assert.equal(normalizeSettledRetentionDays(null, policy), policy.defaultDays)
-  assert.equal(normalizeSettledRetentionDays(-1, policy), policy.defaultDays)
-  assert.equal(normalizeSettledRetentionDays(policy.maxDays + 1, policy), policy.defaultDays)
-  assert.equal(normalizeSettledRetentionDays(String(policy.defaultDays), policy), policy.defaultDays)
-  assert.equal(normalizeSettledRetentionDays(policy.disabledValue, policy), policy.disabledValue)
-  assert.equal(normalizeSettledRetentionDays(policy.minDays, policy), policy.minDays)
-  assert.equal(normalizeSettledRetentionDays(policy.maxDays, policy), policy.maxDays)
+  for (const [input, expected] of [
+    [undefined, policy.defaultDays], [null, policy.defaultDays], [-1, policy.defaultDays],
+    [policy.maxDays + 1, policy.defaultDays], [String(policy.defaultDays), policy.defaultDays],
+    [policy.disabledValue, policy.disabledValue], [policy.minDays, policy.minDays], [policy.maxDays, policy.maxDays],
+  ]) assert.equal(normalizeSettledRetentionDays(input, policy), expected)
 
   for (const valid of [policy.disabledValue, policy.minDays, policy.defaultDays, policy.maxDays]) {
     assert.equal(isValidSettledRetentionDays(valid, policy), true)
@@ -1388,16 +1378,17 @@ test('收尾保留天数校验与规范化直接消费 DESKTOP.work.settledReten
     assert.equal(isValidSettledRetentionDays(invalid, policy), false)
   }
 
-  assert.deepEqual(parseSettledRetentionDaysInput(String(policy.disabledValue), policy), { ok: true, days: policy.disabledValue })
-  assert.deepEqual(parseSettledRetentionDaysInput(` ${policy.minDays} `, policy), { ok: true, days: policy.minDays })
-  assert.deepEqual(parseSettledRetentionDaysInput(String(policy.maxDays), policy), { ok: true, days: policy.maxDays })
-  assert.deepEqual(parseSettledRetentionDaysInput('', policy), { ok: false, code: 'empty' })
-  assert.deepEqual(parseSettledRetentionDaysInput('   ', policy), { ok: false, code: 'empty' })
+  const rangeErr = { ok: false, code: 'range', min: policy.minDays, max: policy.maxDays }
+  for (const [input, expected] of [
+    [String(policy.disabledValue), { ok: true, days: policy.disabledValue }],
+    [` ${policy.minDays} `, { ok: true, days: policy.minDays }],
+    [String(policy.maxDays), { ok: true, days: policy.maxDays }],
+    ['', { ok: false, code: 'empty' }], ['   ', { ok: false, code: 'empty' }],
+    [String(policy.maxDays + 1), rangeErr], ['999999999999999999', rangeErr],
+  ]) assert.deepEqual(parseSettledRetentionDaysInput(input, policy), expected)
   for (const bad of ['-1', '3.5', '1e2', '30d', '+7', '1 0']) {
     assert.deepEqual(parseSettledRetentionDaysInput(bad, policy), { ok: false, code: 'invalid' })
   }
-  assert.deepEqual(parseSettledRetentionDaysInput(String(policy.maxDays + 1), policy), { ok: false, code: 'range', min: policy.minDays, max: policy.maxDays })
-  assert.deepEqual(parseSettledRetentionDaysInput('999999999999999999', policy), { ok: false, code: 'range', min: policy.minDays, max: policy.maxDays })
 
   // Custom policy bounds propagate without hardcoded fallbacks.
   const custom = { defaultDays: 14, disabledValue: 0, minDays: 2, maxDays: 60 }
@@ -1418,41 +1409,38 @@ test('工作台命令 setSettledRetentionDays 发送精确数字参数，保存�
     threads: [thread('a'), expired],
   })
 
-  await assert.rejects(() => model.setSettledRetentionDays(-1), new RegExp(`${policy.disabledValue}.*${policy.minDays}.*${policy.maxDays}`))
-  await assert.rejects(() => model.setSettledRetentionDays(policy.maxDays + 1), new RegExp(`${policy.disabledValue}.*${policy.minDays}.*${policy.maxDays}`))
-  await assert.rejects(() => model.setSettledRetentionDays('7'), new RegExp(`${policy.disabledValue}.*${policy.minDays}.*${policy.maxDays}`))
+  const rangePattern = new RegExp(`${policy.disabledValue}.*${policy.minDays}.*${policy.maxDays}`)
+  for (const bad of [-1, policy.maxDays + 1, '7']) await assert.rejects(() => model.setSettledRetentionDays(bad), rangePattern)
   assert.equal(sent.length, 0)
+  const ackWith = (cmd, days, threads) => {
+    state.revision++
+    state.settledRetentionDays = days
+    if (threads) state.threads = threads
+    model.receive({ requestId: cmd.requestId, ok: true, state: structuredClone(state) })
+  }
 
   // Save with snapshot refresh removes expired settled threads and updates top-level settledRetentionDays.
   const saving = model.setSettledRetentionDays(7)
-  const command = sent.shift()
+  const command = take(sent, 'setSettledRetentionDays')
   assert.deepEqual(command, { type: 'setSettledRetentionDays', days: 7, requestId: 'page-2' })
   assert.equal(typeof command.days, 'number')
-  state.revision = 2
-  state.settledRetentionDays = 7
-  state.threads = [thread('a')]
-  model.receive({ requestId: command.requestId, ok: true, state: structuredClone(state) })
+  ackWith(command, 7, [thread('a')])
   assert.equal(await saving, 7)
   assert.equal(model.view().state.settledRetentionDays, 7)
   assert.deepEqual(model.view().state.threads.map(item => item.id), ['a'])
 
   // If backend responds ok without state, workspace triggers a snapshot refresh.
   const fallback = model.setSettledRetentionDays(policy.disabledValue)
-  const disableCmd = sent.shift()
+  const disableCmd = take(sent, 'setSettledRetentionDays')
   assert.deepEqual(disableCmd, { type: 'setSettledRetentionDays', days: policy.disabledValue, requestId: 'page-3' })
   model.receive({ requestId: disableCmd.requestId, ok: true })
   assert.equal(await fallback, policy.disabledValue)
-  const refreshCmd = sent.shift()
-  assert.equal(refreshCmd.type, 'snapshot')
-  state.revision = 3
-  state.settledRetentionDays = policy.disabledValue
-  model.receive({ requestId: refreshCmd.requestId, ok: true, state: structuredClone(state) })
+  ackWith(take(sent, 'snapshot'), policy.disabledValue)
   assert.equal(model.view().state.settledRetentionDays, policy.disabledValue)
 
   // Backend error propagates without mutating snapshot.
   const failing = model.setSettledRetentionDays(14)
-  const failCmd = sent.shift()
-  model.receive({ requestId: failCmd.requestId, ok: false, error: '写入设置失败' })
+  model.receive({ requestId: sent.shift().requestId, ok: false, error: '写入设置失败' })
   await assert.rejects(() => failing, /写入设置失败/)
   assert.equal(model.view().state.settledRetentionDays, policy.disabledValue)
 
@@ -1460,11 +1448,9 @@ test('工作台命令 setSettledRetentionDays 发送精确数字参数，保存�
   model.action('setSettledRetentionDays', policy.maxDays + 1)
   assert.equal(sent.length, 0)
   model.action('setSettledRetentionDays', 90)
-  const actionCmd = sent.shift()
+  const actionCmd = take(sent, 'setSettledRetentionDays')
   assert.deepEqual(actionCmd, { type: 'setSettledRetentionDays', days: 90, requestId: 'page-6' })
-  state.revision = 4
-  state.settledRetentionDays = 90
-  model.receive({ requestId: actionCmd.requestId, ok: true, state: structuredClone(state) })
+  ackWith(actionCmd, 90)
   assert.equal(model.view().state.settledRetentionDays, 90)
 
   // Disconnect settles pending save with failure instead of hanging.
@@ -1516,6 +1502,11 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
 
   const control = mountSettledRetentionSettings(group, workspace, policy)
   t.after(() => control.dispose())
+  const typeDays = value => {
+    nodes.settledRetentionDays.value = value
+    nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+  }
+  const flush = async () => { await Promise.resolve(); await Promise.resolve() }
 
   // Default from policy when snapshot omits settledRetentionDays; label and risk notice match requirements.
   control.sync({ ready: true, busy: false, state: { supportsSettlement: true } })
@@ -1531,13 +1522,10 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
 
   // Invalid inputs fail validation client-side without calling workspace.
   for (const [bad, pattern] of [
-    ['', /请输入保留天数/],
-    ['3.5', /有效整数/],
-    ['-2', /有效整数/],
+    ['', /请输入保留天数/], ['3.5', /有效整数/], ['-2', /有效整数/],
     [String(policy.maxDays + 1), new RegExp(`${policy.minDays} 至 ${policy.maxDays}`)],
   ]) {
-    nodes.settledRetentionDays.value = bad
-    nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+    typeDays(bad)
     assert.equal(nodes.saveSettledRetention.disabled, false)
     nodes.saveSettledRetention.dispatchEvent(new Event('click'))
     assert.equal(calls.length, 0)
@@ -1548,13 +1536,10 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
   }
 
   // Valid input clears validation error, submits via Enter, disables controls while saving, then refreshes on resolve.
-  nodes.settledRetentionDays.value = '7'
-  nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+  typeDays('7')
   assert.equal(nodes.settledRetentionFeedback.hidden, true)
   assert.equal(nodes.settledRetentionDays.getAttribute('aria-invalid'), null)
-  const enter = new Event('keydown', { cancelable: true })
-  enter.key = 'Enter'
-  enter.isComposing = false
+  const enter = Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', isComposing: false })
   nodes.settledRetentionDays.dispatchEvent(enter)
   assert.equal(enter.defaultPrevented, true)
   assert.deepEqual(calls, [7])
@@ -1562,8 +1547,7 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
   assert.equal(nodes.saveSettledRetention.disabled, true)
   assert.match(nodes.saveSettledRetention.textContent, /保存中/)
   resolver.resolve(7)
-  await Promise.resolve()
-  await Promise.resolve()
+  await flush()
   assert.equal(nodes.settledRetentionDays.disabled, false)
   assert.equal(nodes.settledRetentionDays.value, '7')
   assert.equal(nodes.saveSettledRetention.disabled, true)
@@ -1571,16 +1555,14 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
   assert.match(nodes.settledRetentionFeedback.textContent, /7 天/)
 
   // Failed save keeps user draft, displays backend error, and allows immediate retry.
-  nodes.settledRetentionDays.value = String(policy.disabledValue)
-  nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+  typeDays(String(policy.disabledValue))
   // Background snapshot push must not overwrite user's unsaved draft.
   control.sync({ ready: true, busy: false, state: { supportsSettlement: true, settledRetentionDays: 7 } })
   assert.equal(nodes.settledRetentionDays.value, String(policy.disabledValue))
   nodes.saveSettledRetention.dispatchEvent(new Event('click'))
   assert.deepEqual(calls, [7, policy.disabledValue])
   resolver.reject(new Error('磁盘只读，保存失败'))
-  await Promise.resolve()
-  await Promise.resolve()
+  await flush()
   assert.equal(nodes.settledRetentionDays.value, String(policy.disabledValue))
   assert.equal(nodes.settledRetentionDays.getAttribute('aria-invalid'), null)
   assert.equal(nodes.saveSettledRetention.disabled, false)
@@ -1591,8 +1573,7 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
   nodes.saveSettledRetention.dispatchEvent(new Event('click'))
   assert.deepEqual(calls, [7, policy.disabledValue, policy.disabledValue])
   resolver.resolve(policy.disabledValue)
-  await Promise.resolve()
-  await Promise.resolve()
+  await flush()
   assert.equal(nodes.settledRetentionStatus.textContent, '已关闭')
   assert.match(nodes.settledRetentionFeedback.textContent, /已关闭/)
 
@@ -1605,8 +1586,7 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
   assert.equal(nodes.settledRetentionStatus.textContent, 'Disabled')
 
   // Unsaved draft resets when settings dialog closes; supportsSettlement=false hides group.
-  nodes.settledRetentionDays.value = '15'
-  nodes.settledRetentionDays.dispatchEvent(new Event('input'))
+  typeDays('15')
   control.reset()
   assert.equal(nodes.settledRetentionDays.value, String(policy.disabledValue))
   assert.equal(nodes.settledRetentionFeedback.hidden, true)
@@ -1614,68 +1594,44 @@ test('收尾会话清理设置面板支持校验、风险提示、保存刷新�
   assert.equal(group.hidden, true)
 })
 
-import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
-import { buildSync } from 'esbuild'
-import { renderToStaticMarkup } from 'react-dom/server'
-import React from 'react'
+const fishItem = (id, zone, topic, extra) => ({ id, zone, projectId: 'p1', project: 'ChonkyFish', topic, ...extra })
 
 test('记忆归属算法支持通用、多工作主题、未归属旧记录、去重计数、边界及异常值隔离', () => {
-  assert.deepEqual(workTopicInfoOf(null), { scope: 'unassigned', topics: [], invalid: false })
-  assert.deepEqual(workTopicInfoOf({}), { scope: 'unassigned', topics: [], invalid: false })
-  assert.deepEqual(workTopicInfoOf({ workTopics: null }), { scope: 'unassigned', topics: [], invalid: false })
-  assert.deepEqual(workTopicInfoOf({ workTopics: [] }), { scope: 'general', topics: [], invalid: false })
-  assert.deepEqual(workTopicInfoOf({ workTopics: ['记忆系统'] }), { scope: 'topics', topics: ['记忆系统'], invalid: false })
-  assert.deepEqual(workTopicInfoOf({ workTopics: [' 记忆系统 ', '记忆系统', '智能体编排'] }), {
-    scope: 'topics', topics: ['记忆系统', '智能体编排'], invalid: false,
-  })
-  // Non-array or blank/corrupt entries must fall back to unassigned, never masquerade as general.
-  for (const bad of ['记忆系统', {}, 42, true]) {
-    assert.deepEqual(workTopicInfoOf({ workTopics: bad }), { scope: 'unassigned', topics: [], invalid: true })
-  }
-  for (const badList of [['', '   '], [null, undefined, 123]]) {
-    assert.deepEqual(workTopicInfoOf({ workTopics: badList }), { scope: 'unassigned', topics: [], invalid: true })
-  }
-  assert.deepEqual(workTopicInfoOf({ workTopics: [null, 42, '', '记忆系统', '  ', '智能体编排'] }), {
-    scope: 'topics', topics: ['记忆系统', '智能体编排'], invalid: true,
-  })
+  for (const [input, expected] of [
+    [null, { scope: 'unassigned', topics: [], invalid: false }],
+    [{}, { scope: 'unassigned', topics: [], invalid: false }],
+    [{ workTopics: null }, { scope: 'unassigned', topics: [], invalid: false }],
+    [{ workTopics: [] }, { scope: 'general', topics: [], invalid: false }],
+    [{ workTopics: ['记忆系统'] }, { scope: 'topics', topics: ['记忆系统'], invalid: false }],
+    [{ workTopics: [' 记忆系统 ', '记忆系统', '智能体编排'] }, { scope: 'topics', topics: ['记忆系统', '智能体编排'], invalid: false }],
+    // Non-array or blank/corrupt entries must fall back to unassigned, never masquerade as general.
+    ...['记忆系统', {}, 42, true, ['', '   '], [null, undefined, 123]].map(workTopics => [
+      { workTopics }, { scope: 'unassigned', topics: [], invalid: true },
+    ]),
+    [{ workTopics: [null, 42, '', '记忆系统', '  ', '智能体编排'] }, { scope: 'topics', topics: ['记忆系统', '智能体编排'], invalid: true }],
+  ]) assert.deepEqual(workTopicInfoOf(input), expected)
 
   // Prefixed topic keys avoid collisions with reserved scopes.
-  assert.equal(workTopicFilterValue('general'), 'topic:general')
-  assert.equal(workTopicFilterValue(' 记忆系统 '), 'topic:记忆系统')
-  assert.equal(workTopicFilterValue('   '), 'all')
-  assert.equal(normalizeWorkTopicFilter('general'), 'general')
-  assert.equal(normalizeWorkTopicFilter('unassigned'), 'unassigned')
-  assert.equal(normalizeWorkTopicFilter('topic:general'), 'topic:general')
-  assert.equal(normalizeWorkTopicFilter('topic: 记忆系统 '), 'topic:记忆系统')
-  assert.equal(normalizeWorkTopicFilter('topic:'), 'all')
-  assert.equal(normalizeWorkTopicFilter('unknown'), 'all')
-  assert.equal(normalizeWorkTopicFilter(null), 'all')
+  for (const [input, expected] of [['general', 'topic:general'], [' 记忆系统 ', 'topic:记忆系统'], ['   ', 'all']]) {
+    assert.equal(workTopicFilterValue(input), expected)
+  }
+  for (const [input, expected] of [
+    ['general', 'general'], ['unassigned', 'unassigned'], ['topic:general', 'topic:general'],
+    ['topic: 记忆系统 ', 'topic:记忆系统'], ['topic:', 'all'], ['unknown', 'all'], [null, 'all'],
+  ]) assert.equal(normalizeWorkTopicFilter(input), expected)
 
   const items = [
-    { id: 'g1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '先复述对齐需求',
-      body: '先复述再动手', workTopics: [], evidence: [{ quote: '每次先复述', role: 'user' }] },
-    { id: 'm1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '全局记忆开关策略',
-      body: '统一跟随全局设置', workTopics: ['记忆系统'] },
-    { id: 'm2', zone: 'pitfalls', projectId: 'p1', project: 'ChonkyFish', topic: '记忆保存错误提示',
-      mistake: '吞掉错误', fix: '提示重试', workTopics: ['记忆系统', '记忆系统'] },
-    { id: 'a1', zone: 'workflows', projectId: 'p1', project: 'ChonkyFish', topic: '智能体分工与角色头像',
-      steps: ['按角色分配头像'], workTopics: ['智能体编排'] },
-    { id: 'ma1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '跨模块协作约定',
-      body: '编排读取记忆前先检查开关', workTopics: ['记忆系统', '智能体编排'],
-      evidence: [{ quote: '保持职责正交', role: 'user' }] },
-    { id: 'legacy-pref', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '旧常驻偏好',
-      body: '没有 workTopics 字段' },
-    { id: 'ep1', projectId: 'p1', project: 'ChonkyFish', threadId: 't1', thread: '调试会话',
-      topic: '历史事件', body: '旧事件可无归属', sourceRole: 'user' },
+    fishItem('g1', 'preferences', '先复述对齐需求', { body: '先复述再动手', workTopics: [], evidence: [{ quote: '每次先复述', role: 'user' }] }),
+    fishItem('m1', 'preferences', '全局记忆开关策略', { body: '统一跟随全局设置', workTopics: ['记忆系统'] }),
+    fishItem('m2', 'pitfalls', '记忆保存错误提示', { mistake: '吞掉错误', fix: '提示重试', workTopics: ['记忆系统', '记忆系统'] }),
+    fishItem('a1', 'workflows', '智能体分工与角色头像', { steps: ['按角色分配头像'], workTopics: ['智能体编排'] }),
+    fishItem('ma1', 'preferences', '跨模块协作约定', { body: '编排读取记忆前先检查开关', workTopics: ['记忆系统', '智能体编排'], evidence: [{ quote: '保持职责正交', role: 'user' }] }),
+    fishItem('legacy-pref', 'preferences', '旧常驻偏好', { body: '没有 workTopics 字段' }),
+    fishItem('ep1', undefined, '历史事件', { threadId: 't1', thread: '调试会话', body: '旧事件可无归属', sourceRole: 'user' }),
   ]
   const options = {
     locale: 'zh-CN',
-    scopeTerms: {
-      general: ['通用'],
-      residentUnassigned: ['待整理', '未归属', '旧记录'],
-      episodeUnassigned: ['未归属'],
-    },
+    scopeTerms: { general: ['通用'], residentUnassigned: ['待整理', '未归属', '旧记录'], episodeUnassigned: ['未归属'] },
   }
 
   // Multi-topic entry counts once in unique totals and once under each topic.
@@ -1702,9 +1658,7 @@ test('记忆归属算法支持通用、多工作主题、未归属旧记录、�
   const memPage2 = memoryView(items, { workTopic: 'topic:记忆系统' }, 1, 2, options)
   assert.deepEqual(memPage2.rows.map(r => [r.item.id, r.number]), [['ma1', 5]])
   assert.equal(memPage2.rows[0].item.evidence[0].quote, '保持职责正交')
-
-  const orchTopic = memoryView(items, { workTopic: 'topic:智能体编排' }, 0, 10, options)
-  assert.deepEqual(orchTopic.rows.map(r => r.item.id), ['a1', 'ma1'])
+  assert.deepEqual(memoryView(items, { workTopic: 'topic:智能体编排' }, 0, 10, options).rows.map(r => r.item.id), ['a1', 'ma1'])
 
   // General preferences can be viewed independently; facet counts stay consistent.
   const generalPref = memoryView(items, { zone: 'preferences', workTopic: 'general' }, 0, 10, options)
@@ -1717,16 +1671,13 @@ test('记忆归属算法支持通用、多工作主题、未归属旧记录、�
   assert.deepEqual([...generalPref.workTopics.topics.entries()], [['记忆系统', 2], ['智能体编排', 1]])
 
   // Unassigned filter locates both legacy resident and episode entries.
-  const unassigned = memoryView(items, { workTopic: 'unassigned' }, 0, 10, options)
-  assert.deepEqual(unassigned.rows.map(r => [r.item.id, r.number]), [['legacy-pref', 6], ['ep1', 7]])
+  assert.deepEqual(memoryView(items, { workTopic: 'unassigned' }, 0, 10, options).rows.map(r => [r.item.id, r.number]), [['legacy-pref', 6], ['ep1', 7]])
 
   // Search matches work topics and localized scope terms without corrupting reference lookup.
-  assert.deepEqual(memoryView(items, { query: '记忆系统' }, 0, 10, options).rows.map(r => r.item.id), ['m1', 'm2', 'ma1'])
-  assert.deepEqual(memoryView(items, { query: '记忆系统 智能体编排' }, 0, 10, options).rows.map(r => r.item.id), ['ma1'])
-  assert.deepEqual(memoryView(items, { query: '通用' }, 0, 10, options).rows.map(r => r.item.id), ['g1'])
-  assert.deepEqual(memoryView(items, { query: '待整理' }, 0, 10, options).rows.map(r => r.item.id), ['legacy-pref'])
-  assert.deepEqual(memoryView(items, { query: '未归属' }, 0, 10, options).rows.map(r => r.item.id), ['legacy-pref', 'ep1'])
-  assert.deepEqual(memoryView(items, { query: '#5' }, 0, 10, options).rows.map(r => r.item.id), ['ma1'])
+  for (const [query, expected] of [
+    ['记忆系统', ['m1', 'm2', 'ma1']], ['记忆系统 智能体编排', ['ma1']], ['通用', ['g1']],
+    ['待整理', ['legacy-pref']], ['未归属', ['legacy-pref', 'ep1']], ['#5', ['ma1']],
+  ]) assert.deepEqual(memoryView(items, { query }, 0, 10, options).rows.map(r => r.item.id), expected)
   assert.equal(memoryView(items, { workTopic: 'general', query: '#5' }, 0, 10, options).total, 0)
 
   // Reserved / prototype topic names do not collide with scopes or Object.prototype.
@@ -1773,109 +1724,57 @@ test('记忆归属算法支持通用、多工作主题、未归属旧记录、�
 
 test('记忆列表组件渲染通用、多工作主题、未归属旧记录、转义防护、溢出下拉与中英文切换', t => {
   t.after(() => syncLocale({ resolvedLocale: 'zh-CN' }))
-  const bundle = buildSync({
-    stdin: {
-      contents: "export { MemoryList, MemoryRecords } from './memory-list.jsx'\nexport { syncLocale } from '../i18n.js'\n",
-      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
-      sourcefile: 'memory-list-test-entry.js',
-    },
-    platform: 'node',
-    packages: 'external',
-    format: 'cjs',
-    bundle: true,
-    write: false,
-    define: { __MEMORY_PAGE_SIZE__: '2' },
-  }).outputFiles[0].text
-  const mod = { exports: {} }
-  vm.runInNewContext(bundle, {
-    module: mod,
-    exports: mod.exports,
-    require: createRequire(import.meta.url),
-  })
-  const { MemoryList, MemoryRecords, syncLocale: syncBundleLocale } = mod.exports
-
+  const { MemoryList, MemoryRecords, syncLocale: syncBundleLocale } = loadMemoryRecords(2, true)
   const items = [
-    { id: 'g1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '先复述对齐需求',
-      body: '通用协作规则', workTopics: [], evidence: [{ quote: '先复述再执行', role: 'user' }] },
-    { id: 'm1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '跨模块约定',
-      body: '共享状态约束', workTopics: ['记忆系统', '智能体编排'] },
-    { id: 'm2', zone: 'pitfalls', projectId: 'p1', project: 'ChonkyFish', topic: '记忆保存错误提示',
-      mistake: '未提示错误', fix: '展示重试提示', workTopics: ['记忆系统', '<b>注入</b>'] },
-    { id: 'legacy', zone: 'workflows', projectId: 'p1', project: 'ChonkyFish', topic: '旧发布流程',
-      steps: ['先跑测试'] },
-    { id: 'ep1', projectId: 'p1', project: 'ChonkyFish', threadId: 't1', thread: '调试会话',
-      topic: '历史事件', body: '事件正文', sourceRole: 'user' },
-    { id: 'x1', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题三', workTopics: ['主题C'] },
-    { id: 'x2', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题四', workTopics: ['主题D'] },
-    { id: 'x3', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题五', workTopics: ['主题E'] },
-    { id: 'x4', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题六', workTopics: ['主题F'] },
-    { id: 'x5', zone: 'preferences', projectId: 'p1', project: 'ChonkyFish', topic: '主题七', workTopics: ['主题G'] },
+    fishItem('g1', 'preferences', '先复述对齐需求', { body: '通用协作规则', workTopics: [], evidence: [{ quote: '先复述再执行', role: 'user' }] }),
+    fishItem('m1', 'preferences', '跨模块约定', { body: '共享状态约束', workTopics: ['记忆系统', '智能体编排'] }),
+    fishItem('m2', 'pitfalls', '记忆保存错误提示', { mistake: '未提示错误', fix: '展示重试提示', workTopics: ['记忆系统', '<b>注入</b>'] }),
+    fishItem('legacy', 'workflows', '旧发布流程', { steps: ['先跑测试'] }),
+    fishItem('ep1', undefined, '历史事件', { threadId: 't1', thread: '调试会话', body: '事件正文', sourceRole: 'user' }),
+    ...['C', 'D', 'E', 'F', 'G'].map((ch, i) => fishItem(`x${i + 1}`, 'preferences', `主题${'三四五六七'[i]}`, { workTopics: [`主题${ch}`] })),
   ]
+  const render = initialFilters => renderToStaticMarkup(React.createElement(MemoryRecords, { items, initialFilters }))
 
   // Loading state on initial mount.
-  const loadingHtml = renderToStaticMarkup(React.createElement(MemoryList, { workspace: {}, back() {} }))
-  assert.match(loadingHtml, /正在读取记忆…/)
+  assert.match(renderToStaticMarkup(React.createElement(MemoryList, { workspace: {}, back() {} })), /正在读取记忆…/)
 
   // Default page shows unique total (10), capped quick strip (6 topics + 2 more), full dropdown optgroup, pagination.
-  const fullHtml = renderToStaticMarkup(React.createElement(MemoryRecords, { items }))
-  assert.match(fullHtml, /aria-label="记忆归属"/)
-  assert.match(fullHtml, /data-work-scope="all"[^>]*><span>全部归属<\/span><b>10<\/b>/)
-  assert.match(fullHtml, /data-work-scope="general"[^>]*><span>通用<\/span><b>1<\/b>/)
-  assert.match(fullHtml, /data-work-scope="unassigned"[^>]*><span>未归属<\/span><b>2<\/b>/)
-  assert.match(fullHtml, /另有 2 个主题/)
-  assert.match(fullHtml, /<optgroup label="工作主题">/)
-  assert.match(fullHtml, /value="topic:主题g"/)
-  assert.match(fullHtml, /<strong>先复述对齐需求<\/strong>/)
-  assert.match(fullHtml, /data-work-scope="general"[^>]*>通用<\/button>/)
-  assert.match(fullHtml, /data-work-scope="topic"[^>]*>记忆系统<\/button>/)
-  assert.match(fullHtml, /data-work-scope="topic"[^>]*>智能体编排<\/button>/)
-  assert.match(fullHtml, /先复述再执行/)
-  assert.match(fullHtml, /1 \/ 5/)
+  const fullHtml = render()
+  for (const pattern of [
+    /aria-label="记忆归属"/, /data-work-scope="all"[^>]*><span>全部归属<\/span><b>10<\/b>/,
+    /data-work-scope="general"[^>]*><span>通用<\/span><b>1<\/b>/, /data-work-scope="unassigned"[^>]*><span>未归属<\/span><b>2<\/b>/,
+    /另有 2 个主题/, /<optgroup label="工作主题">/, /value="topic:主题g"/, /<strong>先复述对齐需求<\/strong>/,
+    /data-work-scope="general"[^>]*>通用<\/button>/, /data-work-scope="topic"[^>]*>记忆系统<\/button>/,
+    /data-work-scope="topic"[^>]*>智能体编排<\/button>/, /先复述再执行/, /1 \/ 5/,
+  ]) assert.match(fullHtml, pattern)
 
   // Escaping and legacy resident vs episode badges.
-  const pitfallHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
-    items, initialFilters: { zone: 'pitfalls' },
-  }))
+  const pitfallHtml = render({ zone: 'pitfalls' })
   assert.match(pitfallHtml, /&lt;b&gt;注入&lt;\/b&gt;/)
   assert.doesNotMatch(pitfallHtml, /<b>注入<\/b>/)
 
-  const unassignedHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
-    items, initialFilters: { workTopic: 'unassigned' },
-  }))
-  assert.match(unassignedHtml, /待整理/)
-  assert.match(unassignedHtml, /待整理（旧记录）/)
-  assert.match(unassignedHtml, /未归属/)
-  assert.match(unassignedHtml, /共 2 条/)
+  const unassignedHtml = render({ workTopic: 'unassigned' })
+  for (const pattern of [/待整理/, /待整理（旧记录）/, /未归属/, /共 2 条/]) assert.match(unassignedHtml, pattern)
 
   // General preferences view & invalid filter fallback.
-  const generalPrefHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
-    items, initialFilters: { zone: 'preferences', workTopic: 'general' },
-  }))
+  const generalPrefHtml = render({ zone: 'preferences', workTopic: 'general' })
   assert.match(generalPrefHtml, /<strong>先复述对齐需求<\/strong>/)
   assert.doesNotMatch(generalPrefHtml, /<strong>跨模块约定<\/strong>/)
   assert.match(generalPrefHtml, /共 1 条/)
-
-  const invalidFilterHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
-    items, initialFilters: { workTopic: 'bogus-scope' },
-  }))
-  assert.match(invalidFilterHtml, /共 10 条/)
+  assert.match(render({ workTopic: 'bogus-scope' }), /共 10 条/)
 
   // Empty match state offers clear filters.
-  const emptyMatchHtml = renderToStaticMarkup(React.createElement(MemoryRecords, {
-    items, initialFilters: { zone: 'episodes', workTopic: 'general' },
-  }))
+  const emptyMatchHtml = render({ zone: 'episodes', workTopic: 'general' })
   assert.match(emptyMatchHtml, /没有符合条件的记忆/)
   assert.match(emptyMatchHtml, /清除筛选/)
 
   // English locale updates scope labels and overflow text.
   syncBundleLocale({ resolvedLocale: 'en' })
-  const enHtml = renderToStaticMarkup(React.createElement(MemoryRecords, { items }))
-  assert.match(enHtml, /aria-label="Memory scope"/)
-  assert.match(enHtml, /<span>All scopes<\/span><b>10<\/b>/)
-  assert.match(enHtml, /<span>General<\/span><b>1<\/b>/)
-  assert.match(enHtml, /Unassigned \/ Legacy/)
-  assert.match(enHtml, /2 more topics/)
-  assert.match(enHtml, /<dt>Scope<\/dt><dd>General<\/dd>/)
+  const enHtml = render()
+  for (const pattern of [
+    /aria-label="Memory scope"/, /<span>All scopes<\/span><b>10<\/b>/, /<span>General<\/span><b>1<\/b>/,
+    /Unassigned \/ Legacy/, /2 more topics/, /<dt>Scope<\/dt><dd>General<\/dd>/,
+  ]) assert.match(enHtml, pattern)
 })
 
 test('工作主题按 NFKC、trim、toLowerCase 与服务统一身份，保留可读显示名并避免同条目/跨条目重复分组', t => {
@@ -1925,26 +1824,8 @@ test('工作主题按 NFKC、trim、toLowerCase 与服务统一身份，保留�
   assert.deepEqual(missingInEpisodes.workTopics.quickTopics, [['macOS', 0]])
 
   // UI renders one chip group, one dropdown option, consistent labels and pressed state for any variant filter.
-  const bundle = buildSync({
-    stdin: {
-      contents: "export { MemoryRecords } from './memory-list.jsx'\n",
-      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
-      sourcefile: 'memory-list-variant-test.js',
-    },
-    platform: 'node',
-    packages: 'external',
-    format: 'cjs',
-    bundle: true,
-    write: false,
-    define: { __MEMORY_PAGE_SIZE__: '20' },
-  }).outputFiles[0].text
-  const mod = { exports: {} }
-  vm.runInNewContext(bundle, {
-    module: mod,
-    exports: mod.exports,
-    require: createRequire(import.meta.url),
-  })
-  const html = renderToStaticMarkup(React.createElement(mod.exports.MemoryRecords, {
+  const { MemoryRecords } = loadMemoryRecords(20)
+  const html = renderToStaticMarkup(React.createElement(MemoryRecords, {
     items: variants,
     initialFilters: { workTopic: 'topic:ｍａｃＯＳ' },
   }))
@@ -1993,42 +1874,24 @@ test('子智能体形象算法优先按真实角色选独立形象，无已知�
     assert.equal(persona.model, 'gemini-2.5-pro', agentRole)
   }
 
-  // 无已知角色时按模型/提供方识别，不凭任务描述关键词猜分工导致角色徽标错误或换脸。
-  const dshTask = resolveAgentPersona({ provider: 'dsh', title: '梳理历史记忆索引与检索性能报告' })
-  assert.equal(dshTask.character, 'whale')
-  assert.equal(dshTask.role, null)
-  const claudeTask = resolveAgentPersona({ provider: 'agy', agentInstanceId: 'agy', agentModel: 'claude-sonnet-4-5', title: 'UI 与前端重构' })
-  assert.equal(claudeTask.character, 'shell')
-  assert.equal(claudeTask.source, 'model')
-  assert.equal(claudeTask.role, null)
-  const grokTask = resolveAgentPersona({ provider: 'grok', title: '独立审查 · 核对并发边界回归' })
-  assert.equal(grokTask.character, 'shark')
-  assert.equal(grokTask.role, null)
-  assert.equal(resolveAgentPersona({ provider: 'codex.lab', agentModel: 'gpt-5.4' }).character, 'headphones')
-  assert.equal(resolveAgentPersona({ provider: 'cursor', title: '微调' }).character, 'puffer')
-  const fallback = resolveAgentPersona({ provider: 'unknown-local', title: '实验任务' })
-  assert.equal(fallback.character, 'puffer')
-  assert.equal(fallback.source, 'fallback')
-
-  // agentInstanceId 未识别时回落到 provider 与 fallbackProvider。
-  const instanceFallback = resolveAgentPersona({
-    provider: 'agy', agentInstanceId: 'custom-proxy', title: '常规任务',
-  })
-  assert.equal(instanceFallback.character, 'starfish')
-  assert.equal(instanceFallback.source, 'provider')
-  const fallbackProviderHit = resolveAgentPersona(
-    { agentInstanceId: 'custom-proxy', name: '子任务' },
-    { fallbackProvider: 'dsh' },
-  )
-  assert.equal(fallbackProviderHit.character, 'whale')
-  assert.equal(fallbackProviderHit.source, 'provider')
-
-  // item.name 直接生效，且兼顾历史明确 /root/<角色名>，非已知角色 /root/helper 不误判。
-  assert.equal(resolveAgentPersona({ name: '/root/review' }, { fallbackProvider: 'agy' }).character, 'shark')
-  assert.equal(resolveAgentPersona({ name: '/root/review' }, { fallbackProvider: 'agy' }).role, 'review')
-  assert.equal(resolveAgentPersona({ name: '/root/coding' }, { fallbackProvider: 'agy' }).character, 'headphones')
-  assert.equal(resolveAgentPersona({ name: '/root/helper' }, { fallbackProvider: 'codex' }).character, 'headphones')
-  assert.equal(resolveAgentPersona({ name: '/root/helper' }, { fallbackProvider: 'codex' }).role, null)
+  // 无已知角色时按模型/提供方识别，agentInstanceId 未识别时回落到 provider 与 fallbackProvider，
+  // item.name 直接生效且兼顾历史明确 /root/<角色名>，非已知角色 /root/helper 不误判。
+  for (const [input, opts, expected] of [
+    [{ provider: 'dsh', title: '梳理历史记忆索引与检索性能报告' }, undefined, { character: 'whale', role: null }],
+    [{ provider: 'agy', agentInstanceId: 'agy', agentModel: 'claude-sonnet-4-5', title: 'UI 与前端重构' }, undefined, { character: 'shell', source: 'model', role: null }],
+    [{ provider: 'grok', title: '独立审查 · 核对并发边界回归' }, undefined, { character: 'shark', role: null }],
+    [{ provider: 'codex.lab', agentModel: 'gpt-5.4' }, undefined, { character: 'headphones' }],
+    [{ provider: 'cursor', title: '微调' }, undefined, { character: 'puffer' }],
+    [{ provider: 'unknown-local', title: '实验任务' }, undefined, { character: 'puffer', source: 'fallback' }],
+    [{ provider: 'agy', agentInstanceId: 'custom-proxy', title: '常规任务' }, undefined, { character: 'starfish', source: 'provider' }],
+    [{ agentInstanceId: 'custom-proxy', name: '子任务' }, { fallbackProvider: 'dsh' }, { character: 'whale', source: 'provider' }],
+    [{ name: '/root/review' }, { fallbackProvider: 'agy' }, { character: 'shark', role: 'review' }],
+    [{ name: '/root/coding' }, { fallbackProvider: 'agy' }, { character: 'headphones' }],
+    [{ name: '/root/helper' }, { fallbackProvider: 'codex' }, { character: 'headphones', role: null }],
+  ]) {
+    const persona = resolveAgentPersona(input, opts)
+    for (const [key, value] of Object.entries(expected)) assert.equal(persona[key], value)
+  }
 
   // 历史多子项列表（known）与侧栏详情（resolved）解析完全一致，不泄漏父项 summary。
   const legacyParent = {
@@ -2060,6 +1923,76 @@ test('子智能体形象算法优先按真实角色选独立形象，无已知�
   assert.equal(sameProviderRoles.sameCharacter, false)
   assert.equal(sameProviderRoles.overflow, 1)
   assert.deepEqual(sameProviderRoles.stack.map(item => item.persona.character), ['starfish', 'headphones', 'shark'])
+
+  // 共享头像池校验与快照优先级：合法 resolved.agentAvatar > item.agentAvatar > 旧规则回退。
+  assert.deepEqual([...AGENT_AVATAR_IDS], ['starfish', 'headphones', 'whale', 'shell', 'shark', 'puffer'])
+  for (const id of AGENT_AVATAR_IDS) {
+    assert.equal(normalizeAgentAvatarId(id), id)
+    assert.equal(normalizeAgentAvatarId(' ' + id.toUpperCase() + ' '), id)
+  }
+  for (const bad of ['', '   ', 'unknown', '__proto__', null, undefined, 42]) {
+    assert.equal(normalizeAgentAvatarId(bad), '')
+  }
+
+  const snapItem = resolveAgentPersona({
+    id: 'snap-1', provider: 'agy', agentInstanceId: 'agy', agentModel: 'gemini-2.5-pro',
+    agentRole: 'coding', agentAvatar: 'whale', title: '编码任务', status: 'running',
+  })
+  assert.equal(snapItem.character, 'whale')
+  assert.equal(snapItem.source, 'avatar')
+  assert.equal(snapItem.role, 'coding')
+  assert.equal(snapItem.provider, 'agy')
+  assert.equal(snapItem.model, 'gemini-2.5-pro')
+
+  const snapResolved = resolveAgentPersona(
+    { id: 'snap-2', provider: 'agy', agentRole: 'coding', agentAvatar: 'whale', title: '编码任务' },
+    { resolved: { id: 'snap-2', name: '/root/review', agentAvatar: 'puffer', status: 'completed' } },
+  )
+  assert.equal(snapResolved.character, 'puffer')
+  assert.equal(snapResolved.source, 'avatar')
+  assert.equal(snapResolved.role, 'coding')
+  assert.equal(snapResolved.status, 'completed')
+
+  const snapResolvedLegacyRole = resolveAgentPersona(
+    { id: 'snap-2b', provider: 'codex', agentHistory: true, agentAvatar: 'whale' },
+    { resolved: { id: 'snap-2b', name: '/root/review', agentAvatar: 'puffer', status: 'completed' } },
+  )
+  assert.equal(snapResolvedLegacyRole.character, 'puffer')
+  assert.equal(snapResolvedLegacyRole.source, 'avatar')
+  assert.equal(snapResolvedLegacyRole.role, 'review')
+
+  const invalidResolvedFallsBackToItem = resolveAgentPersona(
+    { id: 'snap-3', provider: 'agy', agentRole: 'coding', agentAvatar: 'shell' },
+    { resolved: { agentAvatar: 'not-an-avatar' } },
+  )
+  assert.equal(invalidResolvedFallsBackToItem.character, 'shell')
+  assert.equal(invalidResolvedFallsBackToItem.source, 'avatar')
+
+  const invalidBothFallsBackLegacy = resolveAgentPersona(
+    { id: 'snap-4', provider: 'codex', agentRole: 'review', agentAvatar: 'invalid' },
+    { resolved: { agentAvatar: '' } },
+  )
+  assert.equal(invalidBothFallsBackLegacy.character, 'shark')
+  assert.equal(invalidBothFallsBackLegacy.source, 'role')
+  assert.equal(invalidBothFallsBackLegacy.role, 'review')
+
+  const autoAssignedRoster = resolveAgentGroupRoster([
+    { id: 'd1', provider: 'agy', agentModel: 'gemini-2.5-pro', agentRole: 'coding', agentAvatar: 'starfish', status: 'running' },
+    { id: 'd2', provider: 'agy', agentModel: 'gemini-2.5-pro', agentRole: 'coding', agentAvatar: 'whale', status: 'running' },
+    { id: 'd3', provider: 'agy', agentModel: 'gemini-2.5-pro', agentRole: 'coding', agentAvatar: 'shell', status: 'running' },
+    { id: 'd4', provider: 'agy', agentModel: 'gemini-2.5-pro', agentRole: 'coding', agentAvatar: 'shark', status: 'completed' },
+  ])
+  assert.equal(autoAssignedRoster.sameCharacter, false)
+  assert.deepEqual(autoAssignedRoster.stack.map(item => item.persona.character), ['starfish', 'whale', 'shell'])
+  assert.equal(autoAssignedRoster.members[3].persona.character, 'shark')
+
+  const agentsSource = readFileSync(new URL('../agents.js', import.meta.url), 'utf8')
+  assert.match(agentsSource, /item\.agentAvatar \|\| ''/)
+  assert.match(agentsSource, /next\.agentAvatar !== active\.item\.agentAvatar/)
+  assert.match(agentsSource, /view\.item\.agentAvatar !== item\.agentAvatar/)
+  assert.doesNotMatch(agentsSource, /first\?\.agentAvatar/)
+  const panelSource = readFileSync(new URL('../details/panel.jsx', import.meta.url), 'utf8')
+  assert.match(panelSource, /m\.agentRole,m\.agentAvatar\]/)
 })
 
 test('对话消息头像按真实协议区分主人、会话绑定主智能体与子智能体，连续同发言人合并且复用既有角色解析', t => {
@@ -2086,239 +2019,127 @@ test('对话消息头像按真实协议区分主人、会话绑定主智能体�
 
   // 主时间线：主人与主智能体各自连续发言仅首条展示头像；主智能体使用所属会话绑定头像，不随消息/模型变动。
   const threadAvatar = resolveThreadAvatar('33333333-3333-4333-8333-333333333333')
+  const shape = (list, withChar = true) => list.map(s => (
+    s ? (withChar ? [s.kind, s.character, s.showAvatar, s.continued] : [s.kind, s.showAvatar, s.continued]) : null
+  ))
+  const u = (id, text, extra) => ({ id, role: 'user', text, ...extra })
+  const a = (id, text, extra) => ({ id, role: 'assistant', provider: 'agy', text, ...extra })
+  const act = (id, turnId) => ({ id, ...(turnId ? { turnId } : {}), role: 'activity', steps: [] })
+  const fold = (id, text, extra) => ({ id, role: 'turn-fold', text, ...extra })
+  const work = (id, text) => ({ id, role: 'working', text })
+  const owner = (show = true) => ['owner', '', show, !show]
+  const main = (show = true, ch = threadAvatar) => ['main', ch, show, !show]
+
   const mainRows = [
-    { id: 'u1', role: 'user', text: '第一条' },
-    { id: 'u2', role: 'user', text: '连续第二条' },
-    { id: 'a1', role: 'assistant', provider: 'agy', model: 'gemini-2.5-pro', text: '主回复 1' },
-    { id: 'a2', role: 'assistant', provider: 'agy', model: 'claude-sonnet-4-5', text: '主回复 2' },
-    { id: 'act1', role: 'activity', steps: [] },
-    { id: 'a3', role: 'assistant', provider: 'agy', text: '工具后回复' },
-    { id: 'ag1', role: 'agents', agents: [] },
-    { id: 'a4', role: 'assistant', provider: 'agy', text: '分派后回复' },
-    { id: 'a5', role: 'assistant', provider: 'codex', text: '切换执行器后回复' },
-    { id: 'fold1', role: 'turn-fold', text: '工作了 2 秒' },
-    { id: 'a6', role: 'assistant', provider: 'codex', text: '折叠后回复' },
-    { id: 'sys1', role: 'system', text: '提示' },
-    { id: 'u3', role: 'user', text: '提示后追问' },
+    u('u1', '第一条'), u('u2', '连续第二条'),
+    a('a1', '主回复 1', { model: 'gemini-2.5-pro' }),
+    a('a2', '主回复 2', { model: 'claude-sonnet-4-5' }),
+    act('act1'), a('a3', '工具后回复'),
+    { id: 'ag1', role: 'agents', agents: [] }, a('a4', '分派后回复'),
+    a('a5', '切换执行器后回复', { provider: 'codex' }),
+    fold('fold1', '工作了 2 秒'),
+    a('a6', '折叠后回复', { provider: 'codex' }),
+    { id: 'sys1', role: 'system', text: '提示' }, u('u3', '提示后追问'),
   ]
   const mainSpeakers = speakersOf(mainRows, { threadAvatar })
-  assert.deepEqual(mainSpeakers.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['owner', '', true, false],
-    ['owner', '', false, true],
-    ['main', threadAvatar, true, false],
-    ['main', threadAvatar, false, true],
-    null,
-    ['main', threadAvatar, true, false],
-    null,
-    ['main', threadAvatar, true, false],
-    ['main', threadAvatar, true, false],
-    ['main', threadAvatar, true, false],
-    ['main', threadAvatar, false, true],
-    null,
-    ['owner', '', true, false],
+  assert.deepEqual(shape(mainSpeakers), [
+    owner(), owner(false), main(), main(false), null, main(), null, main(), main(), main(), main(false), null, owner(),
   ])
 
   // turn-fold 收起/展开（前面有若干步骤或过程行）、继续工作、跨 user/turn-fold/轮次、流式切换与孤立行。
   const collapsedTurn = speakersOf([
-    { id: 'turn-fold/t1', role: 'turn-fold', expanded: false, text: '工作了 28 秒' },
-    { id: 'tf-r1', turnId: 't1', role: 'assistant', provider: 'agy', text: '最终回复' },
-    { id: 'tf-r2', turnId: 't1', role: 'assistant', provider: 'agy', text: '紧跟连续回复' },
+    fold('turn-fold/t1', '工作了 28 秒', { expanded: false }),
+    a('tf-r1', '最终回复', { turnId: 't1' }), a('tf-r2', '紧跟连续回复', { turnId: 't1' }),
   ], { threadAvatar })
-  assert.deepEqual(collapsedTurn.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['main', threadAvatar, true, false],
-    ['main', threadAvatar, false, true],
-    ['main', threadAvatar, false, true],
-  ])
+  assert.deepEqual(shape(collapsedTurn), [main(), main(false), main(false)])
   const expandedActivityFirst = speakersOf([
-    { id: 'turn-fold/t1', role: 'turn-fold', expanded: true, text: '工作了 28 秒' },
-    { id: 'tf-act1', turnId: 't1', role: 'activity', steps: [] },
-    { id: 'tf-diff', turnId: 't1', role: 'diff', text: '' },
-    { id: 'tf-r1', turnId: 't1', role: 'assistant', provider: 'agy', text: '最终回复' },
-    { id: 'tf-r2', turnId: 't1', role: 'assistant', provider: 'agy', text: '紧跟连续回复' },
+    fold('turn-fold/t1', '工作了 28 秒', { expanded: true }),
+    act('tf-act1', 't1'), { id: 'tf-diff', turnId: 't1', role: 'diff', text: '' },
+    a('tf-r1', '最终回复', { turnId: 't1' }), a('tf-r2', '紧跟连续回复', { turnId: 't1' }),
   ], { threadAvatar })
-  assert.deepEqual(expandedActivityFirst.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['main', threadAvatar, true, false],
-    null,
-    null,
-    ['main', threadAvatar, false, true],
-    ['main', threadAvatar, false, true],
-  ])
+  assert.deepEqual(shape(expandedActivityFirst), [main(), null, null, main(false), main(false)])
   assert.equal(messageSpeakerSignature(collapsedTurn[0]), messageSpeakerSignature(expandedActivityFirst[0]))
   assert.equal(messageSpeakerSignature(collapsedTurn[1]), messageSpeakerSignature(expandedActivityFirst[3]))
 
   const expandedReplyFirst = speakersOf([
-    { id: 'turn-fold/t2/u2', role: 'turn-fold', expanded: true, text: '继续工作了 12 秒' },
-    { id: 'tf-eact0', turnId: 't2', role: 'activity', steps: [] },
-    { id: 'tf-e1', turnId: 't2', role: 'assistant', provider: 'agy', text: '中间回复' },
-    { id: 'tf-e1b', turnId: 't2', role: 'assistant', provider: 'agy', text: '中间连续回复' },
-    { id: 'tf-eact', turnId: 't2', role: 'activity', steps: [] },
-    { id: 'tf-e2', turnId: 't2', role: 'assistant', provider: 'agy', text: '最终回复' },
+    fold('turn-fold/t2/u2', '继续工作了 12 秒', { expanded: true }), act('tf-eact0', 't2'),
+    a('tf-e1', '中间回复', { turnId: 't2' }), a('tf-e1b', '中间连续回复', { turnId: 't2' }),
+    act('tf-eact', 't2'), a('tf-e2', '最终回复', { turnId: 't2' }),
   ], { threadAvatar })
-  assert.deepEqual(expandedReplyFirst.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['main', threadAvatar, true, false],
-    null,
-    ['main', threadAvatar, false, true],
-    ['main', threadAvatar, false, true],
-    null,
-    ['main', threadAvatar, true, false],
-  ])
+  assert.deepEqual(shape(expandedReplyFirst), [main(), null, main(false), main(false), null, main()])
 
   // 跨 user、下一段 turn-fold、不同 turnId 均断开归属，孤立时长不显示头像。
   const crossBoundaries = speakersOf([
-    { id: 'turn-fold/t1', role: 'turn-fold', text: '工作了 5 秒' },
-    { id: 'cb-act1', turnId: 't1', role: 'activity', steps: [] },
-    { id: 'cb-u', turnId: 't2', role: 'user', text: '下一问' },
-    { id: 'turn-fold/t2', role: 'turn-fold', text: '工作了 6 秒' },
-    { id: 'cb-act2', turnId: 't2', role: 'activity', steps: [] },
-    { id: 'turn-fold/t2/u2', role: 'turn-fold', text: '继续工作了 3 秒' },
-    { id: 'cb-act3', turnId: 't2', role: 'activity', steps: [] },
-    { id: 'cb-a3', turnId: 't3', role: 'assistant', provider: 'agy', text: '跨轮回复' },
-    { id: 'cb-a4', turnId: 't4', role: 'assistant', provider: 'agy', text: '不同轮次连续回复' },
+    fold('turn-fold/t1', '工作了 5 秒'), act('cb-act1', 't1'), u('cb-u', '下一问', { turnId: 't2' }),
+    fold('turn-fold/t2', '工作了 6 秒'), act('cb-act2', 't2'),
+    fold('turn-fold/t2/u2', '继续工作了 3 秒'), act('cb-act3', 't2'),
+    a('cb-a3', '跨轮回复', { turnId: 't3' }), a('cb-a4', '不同轮次连续回复', { turnId: 't4' }),
   ], { threadAvatar })
-  assert.deepEqual(crossBoundaries.map(s => s ? [s.kind, s.showAvatar, s.continued] : null), [
-    null,
-    null,
-    ['owner', true, false],
-    null,
-    null,
-    null,
-    null,
-    ['main', true, false],
-    ['main', true, false],
+  assert.deepEqual(shape(crossBoundaries, false), [
+    null, null, ['owner', true, false], null, null, null, null, ['main', true, false], ['main', true, false],
   ])
+  assert.deepEqual(speakersOf([fold('iso-1', '工作过程')], { threadAvatar }), [null])
+  assert.deepEqual(speakersOf([fold('iso-2', '继续工作'), u('iso-u', '下一条')], { threadAvatar })
+    .map(s => (s ? [s.kind, s.showAvatar] : null)), [null, ['owner', true]])
 
-  assert.deepEqual(speakersOf([
-    { id: 'iso-1', role: 'turn-fold', text: '工作过程' },
-  ], { threadAvatar }), [null])
-  assert.deepEqual(speakersOf([
-    { id: 'iso-2', role: 'turn-fold', text: '继续工作' },
-    { id: 'iso-u', role: 'user', text: '下一条' },
-  ], { threadAvatar }).map(s => s ? [s.kind, s.showAvatar] : null), [
-    null,
-    ['owner', true],
-  ])
   // 运行中 working 计时行：立即携带主会话绑定头像，思考/分析/工具期间不消失不重复，同段流式与连续回复不重复。
-  const workOnly = speakersOf([
-    { id: 'w-u', turnId: 'tw', role: 'user', text: '帮我分析' },
-    { id: 'working/tw', role: 'working', text: '正在准备工作树…' },
-  ], { threadAvatar })
-  assert.deepEqual(workOnly.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['owner', '', true, false],
-    ['main', threadAvatar, true, false],
-  ])
-
-  const workThinkingRows = activityRows([
-    { id: 'wt-u', turnId: 'tw2', role: 'user', text: '检查问题' },
+  assert.deepEqual(shape(speakersOf([u('w-u', '帮我分析', { turnId: 'tw' }), work('working/tw', '正在准备工作树…')], { threadAvatar })),
+    [owner(), main()])
+  const runningTurn = (turnId, msgs) => activityRows(msgs, { turnId, status: 'running', startedAt: '2026-12-29T00:00:00Z' })
+  const workThinkingRows = runningTurn('tw2', [
+    u('wt-u', '检查问题', { turnId: 'tw2' }),
     { id: 'wt-r', turnId: 'tw2', role: 'step', kind: 'reasoning', status: 'running', text: '先看日志' },
     { id: 'wt-c', turnId: 'tw2', role: 'step', kind: 'command', status: 'running', summary: 'npm test', text: '' },
-  ], { turnId: 'tw2', status: 'running', startedAt: '2026-12-29T00:00:00Z' })
-  assert.deepEqual(speakersOf(workThinkingRows, { threadAvatar }).map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['owner', '', true, false],
-    ['main', threadAvatar, true, false],
-    null,
   ])
-
-  const workOnlyThinking = activityRows([
-    { id: 'wo-u', turnId: 'tw3', role: 'user', text: '思考一下' },
-  ], { turnId: 'tw3', status: 'running', startedAt: '2026-12-29T00:00:00Z' })
+  assert.deepEqual(shape(speakersOf(workThinkingRows, { threadAvatar })), [owner(), main(), null])
+  const workOnlyThinking = runningTurn('tw3', [u('wo-u', '思考一下', { turnId: 'tw3' })])
   assert.deepEqual(workOnlyThinking.map(r => r.role), ['user', 'working', 'thinking'])
-  assert.deepEqual(speakersOf(workOnlyThinking, { threadAvatar }).map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['owner', '', true, false],
-    ['main', threadAvatar, true, false],
-    null,
-  ])
-
-  const workAgents = activityRows([
-    { id: 'wa-u', turnId: 'tw4', role: 'user', text: '并行排查' },
+  assert.deepEqual(shape(speakersOf(workOnlyThinking, { threadAvatar })), [owner(), main(), null])
+  const workAgents = runningTurn('tw4', [
+    u('wa-u', '并行排查', { turnId: 'tw4' }),
     { id: 'wa-a', turnId: 'tw4', role: 'agent', status: 'running', title: '子任务' },
-  ], { turnId: 'tw4', status: 'running', startedAt: '2026-12-29T00:00:00Z' })
-  assert.deepEqual(workAgents.map(r => r.role), ['user', 'working', 'agents', 'thinking'])
-  assert.deepEqual(speakersOf(workAgents, { threadAvatar }).map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['owner', '', true, false],
-    ['main', threadAvatar, true, false],
-    null,
-    null,
   ])
+  assert.deepEqual(workAgents.map(r => r.role), ['user', 'working', 'agents', 'thinking'])
+  assert.deepEqual(shape(speakersOf(workAgents, { threadAvatar })), [owner(), main(), null, null])
 
   const liveStream = speakersOf([
-    { id: 'st-u', turnId: 'ts', role: 'user', text: '提问' },
-    { id: 'working/ts', role: 'working', text: '已工作 2 秒' },
-    { id: 'st-act', turnId: 'ts', role: 'activity', steps: [] },
-    { id: 'st-a1', turnId: 'ts', role: 'assistant', provider: 'agy', text: '流式回复' },
-    { id: 'st-a2', turnId: 'ts', role: 'assistant', provider: 'agy', text: '连续回复' },
+    u('st-u', '提问', { turnId: 'ts' }), work('working/ts', '已工作 2 秒'), act('st-act', 'ts'),
+    a('st-a1', '流式回复', { turnId: 'ts' }), a('st-a2', '连续回复', { turnId: 'ts' }),
   ], { threadAvatar })
-  assert.deepEqual(liveStream.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['owner', '', true, false],
-    ['main', threadAvatar, true, false],
-    null,
-    ['main', threadAvatar, false, true],
-    ['main', threadAvatar, false, true],
-  ])
-
+  assert.deepEqual(shape(liveStream), [owner(), main(), null, main(false), main(false)])
   const liveDirect = speakersOf([
-    { id: 'sd-u', turnId: 'td', role: 'user', text: '提问' },
-    { id: 'working/td', role: 'working', text: '已工作 2 秒' },
-    { id: 'sd-a', turnId: 'td', role: 'assistant', provider: 'agy', text: '流式回复' },
+    u('sd-u', '提问', { turnId: 'td' }), work('working/td', '已工作 2 秒'), a('sd-a', '流式回复', { turnId: 'td' }),
   ], { threadAvatar })
-  assert.deepEqual(liveDirect.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['owner', '', true, false],
-    ['main', threadAvatar, true, false],
-    ['main', threadAvatar, false, true],
-  ])
+  assert.deepEqual(shape(liveDirect), [owner(), main(), main(false)])
 
   // 运行中中间回复 -> 工具 -> 最终回复，与完成后 turn-fold 展开规则一致。
   const liveCommentaryThenFinal = speakersOf([
-    { id: 'working/tc', role: 'working', text: '已工作 8 秒' },
-    { id: 'tc-act1', turnId: 'tc', role: 'activity', steps: [] },
-    { id: 'tc-a1', turnId: 'tc', role: 'assistant', provider: 'agy', text: '中间回复' },
-    { id: 'tc-act2', turnId: 'tc', role: 'activity', steps: [] },
-    { id: 'tc-a2', turnId: 'tc', role: 'assistant', provider: 'agy', text: '最终回复' },
+    work('working/tc', '已工作 8 秒'), act('tc-act1', 'tc'), a('tc-a1', '中间回复', { turnId: 'tc' }),
+    act('tc-act2', 'tc'), a('tc-a2', '最终回复', { turnId: 'tc' }),
   ], { threadAvatar })
-  assert.deepEqual(liveCommentaryThenFinal.map(s => s ? [s.kind, s.showAvatar, s.continued] : null), [
-    ['main', true, false],
-    null,
-    ['main', false, true],
-    null,
-    ['main', true, false],
+  assert.deepEqual(shape(liveCommentaryThenFinal, false), [
+    ['main', true, false], null, ['main', false, true], null, ['main', true, false],
   ])
 
   // 插话（steer）与跨轮边界：working 仅吸附同轮同段首条回复，不吞下一轮回复。
   const steeredAndCross = speakersOf([
-    { id: 'sc-u1', turnId: 't1', role: 'user', text: '问题' },
-    { id: 'sc-a1', turnId: 't1', role: 'assistant', provider: 'agy', text: '先说一句' },
-    { id: 'sc-u2', turnId: 't1', role: 'user', steeredAt: '2026-12-29T00:00:05Z', text: '补充约束' },
-    { id: 'working/t1', role: 'working', text: '已工作 10 秒' },
-    { id: 'sc-act', turnId: 't1', role: 'activity', steps: [] },
-    { id: 'sc-a2', turnId: 't1', role: 'assistant', provider: 'agy', text: '插话后回复' },
-    { id: 'working/t2', role: 'working', text: '已工作 1 秒' },
-    { id: 'sc-a3', turnId: 't3', role: 'assistant', provider: 'agy', text: '跨轮回复' },
+    u('sc-u1', '问题', { turnId: 't1' }), a('sc-a1', '先说一句', { turnId: 't1' }),
+    u('sc-u2', '补充约束', { turnId: 't1', steeredAt: '2026-12-29T00:00:05Z' }),
+    work('working/t1', '已工作 10 秒'), act('sc-act', 't1'), a('sc-a2', '插话后回复', { turnId: 't1' }),
+    work('working/t2', '已工作 1 秒'), a('sc-a3', '跨轮回复', { turnId: 't3' }),
   ], { threadAvatar })
-  assert.deepEqual(steeredAndCross.map(s => s ? [s.kind, s.showAvatar, s.continued] : null), [
-    ['owner', true, false],
-    ['main', true, false],
-    ['owner', true, false],
-    ['main', true, false],
-    null,
-    ['main', false, true],
-    ['main', true, false],
-    ['main', true, false],
+  assert.deepEqual(shape(steeredAndCross, false), [
+    ['owner', true, false], ['main', true, false], ['owner', true, false],
+    ['main', true, false], null, ['main', false, true], ['main', true, false], ['main', true, false],
   ])
 
   // 完成态切换：有折叠时回复签名保持 continued；无折叠普通回复时签名变为独立首条显示头像。
   const doneFolded = speakersOf([
-    { id: 'df-u', turnId: 'ts', role: 'user', text: '提问' },
-    { id: 'turn-fold/ts', role: 'turn-fold', expanded: false, text: '工作了 2 秒' },
-    { id: 'st-a1', turnId: 'ts', role: 'assistant', provider: 'agy', text: '流式回复' },
+    u('df-u', '提问', { turnId: 'ts' }), fold('turn-fold/ts', '工作了 2 秒', { expanded: false }), a('st-a1', '流式回复', { turnId: 'ts' }),
   ], { threadAvatar })
   assert.equal(messageSpeakerSignature(liveStream[3]), messageSpeakerSignature(doneFolded[2]))
-  const donePlain = speakersOf([
-    { id: 'dp-u', turnId: 'td', role: 'user', text: '提问' },
-    { id: 'sd-a', turnId: 'td', role: 'assistant', provider: 'agy', text: '流式回复' },
-  ], { threadAvatar })
-  assert.deepEqual(donePlain.map(s => s ? [s.kind, s.character, s.showAvatar, s.continued] : null), [
-    ['owner', '', true, false],
-    ['main', threadAvatar, true, false],
-  ])
+  const donePlain = speakersOf([u('dp-u', '提问', { turnId: 'td' }), a('sd-a', '流式回复', { turnId: 'td' })], { threadAvatar })
+  assert.deepEqual(shape(donePlain), [owner(), main()])
   assert.notEqual(messageSpeakerSignature(liveDirect[2]), messageSpeakerSignature(donePlain[1]))
 
   // 切换到另一会话时主智能体头像随会话 UUID 改变，切回原会话恢复同一款。
@@ -2337,45 +2158,28 @@ test('对话消息头像按真实协议区分主人、会话绑定主智能体�
   assert.notEqual(messageSpeakerSignature(mainSpeakers[3]), messageSpeakerSignature(afterFold[1]))
 
   // 子智能体侧栏（单子对话协议）：委派任务使用所属主会话绑定头像，子回复沿用真实角色 persona。
-  const roleExpect = [
-    ['ui', 'starfish'],
-    ['coding', 'headphones'],
-    ['review', 'shark'],
-    ['research', 'whale'],
-    ['test', 'puffer'],
-    ['ops', 'shell'],
+  const subRows = [
+    u('d1', '委派 1'), u('d2', '委派 2'),
+    { id: 'r1', role: 'assistant', text: '回复 1' }, { id: 'r2', role: 'assistant', text: '回复 2' },
+    act('s1'), { id: 'r3', role: 'assistant', text: '步骤后回复' },
   ]
-  for (const [agentRole, expectedChar] of roleExpect) {
+  for (const [agentRole, expectedChar] of [
+    ['ui', 'starfish'], ['coding', 'headphones'], ['review', 'shark'],
+    ['research', 'whale'], ['test', 'puffer'], ['ops', 'shell'],
+  ]) {
     const persona = resolveAgentPersona({
       id: 'parent-' + agentRole, role: 'agent', provider: 'agy',
       agentInstanceId: 'agy', agentModel: 'gemini-2.5-pro', agentRole, title: '任务',
     }, { fallbackProvider: 'agy' })
-    const subRows = [
-      { id: 'd1', role: 'user', text: '委派 1' },
-      { id: 'd2', role: 'user', text: '委派 2' },
-      { id: 'r1', role: 'assistant', text: '回复 1' },
-      { id: 'r2', role: 'assistant', text: '回复 2' },
-      { id: 's1', role: 'activity', steps: [] },
-      { id: 'r3', role: 'assistant', text: '步骤后回复' },
-    ]
     const subSpeakers = speakersOf(subRows, { persona, threadAvatar })
-    assert.deepEqual(subSpeakers.map(s => s ? [s.kind, s.character, s.persona?.character ?? null, s.showAvatar, s.continued] : null), [
-      ['main', threadAvatar, null, true, false],
-      ['main', threadAvatar, null, false, true],
-      ['agent', expectedChar, expectedChar, true, false],
-      ['agent', expectedChar, expectedChar, false, true],
-      null,
-      ['agent', expectedChar, expectedChar, true, false],
+    assert.deepEqual(subSpeakers.map(s => (s ? [s.kind, s.character, s.persona?.character ?? null, s.showAvatar, s.continued] : null)), [
+      ['main', threadAvatar, null, true, false], ['main', threadAvatar, null, false, true],
+      ['agent', expectedChar, expectedChar, true, false], ['agent', expectedChar, expectedChar, false, true],
+      null, ['agent', expectedChar, expectedChar, true, false],
     ])
     assert.deepEqual(speakersOf([
-      { id: 'sub-tf', role: 'turn-fold', text: '工作了 3 秒' },
-      { id: 'sub-w', role: 'working', text: '已工作 2 秒' },
-      { id: 'sub-r', role: 'assistant', text: '回复' },
-    ], { persona, threadAvatar }).map(s => s ? [s.kind, s.showAvatar] : null), [
-      null,
-      null,
-      ['agent', true],
-    ])
+      fold('sub-tf', '工作了 3 秒'), work('sub-w', '已工作 2 秒'), { id: 'sub-r', role: 'assistant', text: '回复' },
+    ], { persona, threadAvatar }).map(s => (s ? [s.kind, s.showAvatar] : null)), [null, null, ['agent', true]])
   }
 
   // 历史子智能体通过既有 resolveAgentPersona 解析 /root/review，传入后与侧栏头部头像及签名更新保持一致。
@@ -2422,17 +2226,18 @@ test('插话仅回执变化也刷新跟进条，中英文均保留原文且不�
 })
 
 test('已有线程仅改正文时单请求直发 startTurn 与 followUp，不启动自动保存定时器', async () => {
-  const sent = [], events = []
+  const events = []
   const current = { ...thread('a'), status: 'idle', draft: '' }
-  const state = { projects: [project], threads: [current], providers, followUpMode: 'steer', revision: 1 }
-  const model = createWorkspace({
-    post: command => sent.push(command), prefix: 'fast', changed: kind => events.push(kind),
-    maxDraftChars: DESKTOP.work.maxDraftChars, maxRequestBytes: DESKTOP.work.maxRequestBytes,
-    maxRequestIdChars: DESKTOP.work.maxRequestIdChars, settledRetention: DESKTOP.work.settledRetention,
-  })
-  const reply = (command, fields) => model.receive({ requestId: command.requestId, ok: true, state: structuredClone(state), ...fields })
-  model.action('snapshot')
-  reply(sent.shift())
+  const { model, sent, state, reply } = fixture(
+    { projects: [project], threads: [current], providers, followUpMode: 'steer', revision: 1 },
+    undefined,
+    { prefix: 'fast', changed: kind => events.push(kind) },
+  )
+  const commit = (cmd, fields) => {
+    Object.assign(current, fields)
+    state.revision++
+    reply(cmd)
+  }
 
   events.length = 0
   model.editDraft('立即发送')
@@ -2443,18 +2248,13 @@ test('已有线程仅改正文时单请求直发 startTurn 与 followUp，不启
   model.action('startTurn')
   assert.equal(sent.length, 1)
   assert.deepEqual(events, ['status', undefined])
-  const first = sent.shift()
-  assert.equal(first.type, 'startTurn')
-  assert.equal(first.draft, '立即发送')
-  assert.equal(first.expectedDraft, '')
+  const first = take(sent, 'startTurn', { draft: '立即发送', expectedDraft: '' })
   assert.match(first.inputId, /^[a-f0-9]{8}-[a-f0-9-]{27}$/)
   assert.equal(model.view().sending, true)
   assert.equal(model.save, undefined)
   assert.equal(model.flush, undefined)
-  Object.assign(current, { draft: '', status: 'running', turnId: 't-1' })
-  state.revision++
   events.length = 0
-  reply(first)
+  commit(first, { draft: '', status: 'running', turnId: 't-1' })
   assert.deepEqual(events, ['focus'])
   assert.equal(model.view().draft, '')
 
@@ -2462,56 +2262,33 @@ test('已有线程仅改正文时单请求直发 startTurn 与 followUp，不启
   model.action('followUp', 'steer')
   model.action('followUp', 'steer')
   assert.equal(sent.length, 1)
-  const steer = sent.shift()
-  assert.equal(steer.type, 'followUp')
-  assert.equal(steer.turnId, 't-1')
-  assert.equal(steer.mode, 'steer')
-  assert.equal(steer.draft, '补充一条')
-  assert.equal(steer.expectedDraft, '')
-  Object.assign(current, { draft: '', followUps: [{ id: steer.inputId, text: steer.draft, state: 'steering' }] })
-  state.revision++
-  reply(steer)
+  const steer = take(sent, 'followUp', { turnId: 't-1', mode: 'steer', draft: '补充一条', expectedDraft: '' })
+  commit(steer, { draft: '', followUps: [{ id: steer.inputId, text: steer.draft, state: 'steering' }] })
   assert.equal(model.view().draft, '')
 
   // 遗留旧草稿不回填，但直发携带原库 expectedDraft 一次性受理且不先保存新输入。
-  current.draft = '旧追问'
-  state.revision++
-  model.receive({ type: 'update', state: structuredClone(state) })
+  updateState({ model, state }, () => { current.draft = '旧追问' })
   assert.equal(model.view().draft, '')
   model.editDraft('新追问')
   model.action('followUp', 'queue')
   assert.equal(sent.length, 1)
-  const queued = sent.shift()
-  assert.equal(queued.type, 'followUp')
-  assert.equal(queued.mode, 'queue')
-  assert.equal(queued.draft, '新追问')
-  assert.equal(queued.expectedDraft, '旧追问')
-  Object.assign(current, { draft: '', followUps: [...current.followUps, { id: queued.inputId, text: queued.draft, state: 'queued' }] })
-  state.revision++
-  reply(queued)
+  const queued = take(sent, 'followUp', { mode: 'queue', draft: '新追问', expectedDraft: '旧追问' })
+  commit(queued, { draft: '', followUps: [...current.followUps, { id: queued.inputId, text: queued.draft, state: 'queued' }] })
   assert.equal(model.view().draft, '')
 })
 
 test('未建档、改模型或权限、已有在途请求、超请求大小时均不把 Composer 新正文写入草稿', () => {
   // 1. 本地未落库会话 -> saveSessionDraft(draft: '') + startTurn(expectedDraft: '')
   {
-    const { model, sent, state, reply } = fixture({ projects: [project], threads: [], providers })
-    model.editDraft('首发')
-    model.action('startTurn')
-    const save = sent.shift()
-    assert.equal(save.type, 'saveSessionDraft')
-    assert.equal(save.draft, '')
-    state.threads.push(savedDraft(save))
-    reply(save)
-    const start = sent.shift()
-    assert.equal(start.type, 'startTurn')
-    assert.equal(start.draft, '首发')
-    assert.equal(start.expectedDraft, '')
+    const ctx = fixture({ projects: [project], threads: [], providers })
+    ctx.model.editDraft('首发')
+    ctx.model.action('startTurn')
+    expectSaveThen(ctx, { saveType: 'saveSessionDraft', save: { draft: '' }, apply: s => ctx.state.threads.push(savedDraft(s)), next: { draft: '首发', expectedDraft: '' } })
   }
   // 2. 已落库但仍为 isDraft 的会话 -> 启动不自动打开旧草稿；显式选中后输入空开、不写新正文
   {
     const draftRow = { ...thread('d'), isDraft: true, status: 'idle', draft: '旧' }
-    const { model, sent, reply } = fixture({ projects: [project], threads: [draftRow], providers })
+    const { model, sent } = fixture({ projects: [project], threads: [draftRow], providers })
     assert.notEqual(model.view().thread.id, 'd')
     assert.equal(model.view().draft, '')
     model.select('p', 'd')
@@ -2519,85 +2296,55 @@ test('未建档、改模型或权限、已有在途请求、超请求大小时�
     assert.equal(model.view().draft, '')
     model.editDraft('改后首发')
     model.action('startTurn')
-    const start = sent.shift()
-    assert.equal(start.type, 'startTurn')
-    assert.equal(start.draft, '改后首发')
-    assert.equal(start.expectedDraft, '旧')
+    take(sent, 'startTurn', { draft: '改后首发', expectedDraft: '旧' })
     assert.equal(sent.length, 0)
   }
   // 3. 同会话已有在途 renameThread -> 先发送空元数据 saveDraft，再 startTurn
   {
-    const { model, sent, reply } = execution()
-    model.action('renameThread', { threadId: 'a', title: '新标题' })
-    const rename = sent.shift()
-    model.editDraft('并行发送')
-    model.action('startTurn')
-    assert.equal(sent.length, 0)
-    reply(rename)
-    const save = sent.shift()
-    assert.equal(save.type, 'saveDraft')
-    assert.equal(save.draft, '')
-    reply(save)
-    const start = sent.shift()
-    assert.equal(start.type, 'startTurn')
-    assert.equal(start.draft, '并行发送')
-    assert.equal(start.expectedDraft, '')
+    const ctx = execution()
+    ctx.model.action('renameThread', { threadId: 'a', title: '新标题' })
+    const rename = ctx.sent.shift()
+    ctx.model.editDraft('并行发送')
+    ctx.model.action('startTurn')
+    assert.equal(ctx.sent.length, 0)
+    ctx.reply(rename)
+    expectSaveThen(ctx, { save: { draft: '' }, next: { draft: '并行发送', expectedDraft: '' } })
   }
   // 4. 变更 AGY 权限 -> 仅保存权限元数据，不写正文
   {
     const item = { ...thread('a', 'agy'), status: 'idle', agyPermission: 'full' }
-    const { model, sent, reply } = fixture({ projects: [project], threads: [item], providers })
-    model.action('setAgyPermission', 'ask')
-    model.editDraft('需确认')
-    model.action('startTurn')
-    const save = sent.shift()
-    assert.equal(save.type, 'saveDraft')
-    assert.equal(save.draft, '')
-    assert.equal(save.agyPermission, 'ask')
-    Object.assign(item, { agyPermission: 'ask' })
-    reply(save)
-    const start = sent.shift()
-    assert.equal(start.type, 'startTurn')
-    assert.equal(start.draft, '需确认')
-    assert.equal(start.expectedDraft, '')
+    const ctx = fixture({ projects: [project], threads: [item], providers })
+    ctx.model.action('setAgyPermission', 'ask')
+    ctx.model.editDraft('需确认')
+    ctx.model.action('startTurn')
+    expectSaveThen(ctx, { save: { draft: '', agyPermission: 'ask' }, apply: () => { item.agyPermission = 'ask' }, next: { draft: '需确认', expectedDraft: '' } })
   }
   // 5. 运行中变更模型 -> 仅保存模型元数据，不写正文
   {
     const row = { ...thread('a'), status: 'running', turnId: 't-1', model: 'm1', draft: '' }
-    const { model, sent, state, reply } = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
-    model.action('setModel', { provider: 'codex', model: 'm2' })
-    model.editDraft('下轮用新模型')
-    model.action('followUp', 'queue')
-    const save = sent.shift()
-    assert.equal(save.type, 'saveDraft')
-    assert.equal(save.draft, '')
-    assert.equal(save.model, 'm2')
-    Object.assign(row, { model: 'm2' })
-    state.threads[0] = row
-    reply(save)
-    const follow = sent.shift()
-    assert.equal(follow.type, 'followUp')
-    assert.equal(follow.draft, '下轮用新模型')
-    assert.equal(follow.expectedDraft, '')
+    const ctx = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
+    ctx.model.action('setModel', { provider: 'codex', model: 'm2' })
+    ctx.model.editDraft('下轮用新模型')
+    ctx.model.action('followUp', 'queue')
+    expectSaveThen(ctx, {
+      save: { draft: '', model: 'm2' },
+      apply: () => { row.model = 'm2'; ctx.state.threads[0] = row },
+      nextType: 'followUp',
+      next: { draft: '下轮用新模型', expectedDraft: '' },
+    })
   }
   // 6. 超请求大小风险（遗留草稿含大量控制字符）-> saveDraft 仅重置为空串，不写新正文
   {
-    const hugeOld = '\x1e'.repeat(25000)
-    const hugeNew = '\x1e'.repeat(24000)
-    const { model, sent, push, state, reply } = execution()
-    push({ draft: hugeOld })
-    model.editDraft(hugeNew)
-    model.action('startTurn')
-    const save = sent.shift()
-    assert.equal(save.type, 'saveDraft')
-    assert.equal(save.draft, '')
-    state.threads[0].draft = ''
-    state.revision++
-    reply(save)
-    const start = sent.shift()
-    assert.equal(start.type, 'startTurn')
-    assert.equal(start.draft, hugeNew)
-    assert.equal(start.expectedDraft, '')
+    const hugeOld = '\x1e'.repeat(25000), hugeNew = '\x1e'.repeat(24000)
+    const ctx = execution()
+    ctx.push({ draft: hugeOld })
+    ctx.model.editDraft(hugeNew)
+    ctx.model.action('startTurn')
+    expectSaveThen(ctx, {
+      save: { draft: '' },
+      apply: () => { ctx.state.threads[0].draft = ''; ctx.state.revision++ },
+      next: { draft: hugeNew, expectedDraft: '' },
+    })
   }
 })
 
@@ -2612,9 +2359,7 @@ test('发送失败、取消、STALE_DRAFT 与外部更新不锁定输入框也�
     reply(first, { ok: false, error: '草稿已变化，请核对后重新发送。', code: 'STALE_DRAFT' })
     await new Promise(resolve => setTimeout(resolve, 350))
     assert.equal(sent.length, 0)
-    assert.equal(model.view().draft, '新正文')
-    assert.equal(model.view().conflict, undefined)
-    assert.match(model.view().error, /草稿已变化/)
+    expectView(model, { draft: '新正文', conflict: undefined, error: /草稿已变化/ })
     push({ draft: '远端旧稿' })
     assert.equal(model.view().draft, '新正文')
     model.action('startTurn')
@@ -2624,8 +2369,7 @@ test('发送失败、取消、STALE_DRAFT 与外部更新不锁定输入框也�
     assert.equal(second.draft, '新正文')
     assert.equal(second.expectedDraft, '远端旧稿')
     reply(second, { ok: false, cancelled: true })
-    assert.equal(model.view().draft, '新正文')
-    assert.equal(model.view().error, '')
+    expectView(model, { draft: '新正文', error: '' })
     assert.equal(current.draft, '远端旧稿')
   }
   // 2. 在途继续输入：第一条成功或失败都保留第二条，失败时在错误中附带第一条供恢复。
@@ -2652,41 +2396,22 @@ test('发送失败、取消、STALE_DRAFT 与外部更新不锁定输入框也�
   {
     const row = { ...thread('a'), status: 'running', turnId: 't-1', draft: '旧草稿',
       followUps: [{ id: 'f-1', text: '排队原文', state: 'queued', savedDraft: null }] }
-    const { model, sent, reply } = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
+    const ctx = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
+    const { model, sent, reply } = ctx
     assert.equal(model.view().draft, '')
-    model.action('manageFollowUp', { id: 'f-1', action: 'edit' })
-    const edit = sent.shift()
-    row.followUps[0].savedDraft = '旧草稿'
-    row.draft = '排队原文'
-    reply(edit)
+    followUpEdit(ctx, row)
     assert.equal(model.view().draft, '排队原文')
-    model.editDraft('排队修改稿')
-    model.action('manageFollowUp', { id: 'f-1', action: 'update' })
-    const saveEdit = sent.shift()
-    assert.equal(saveEdit.type, 'saveDraft')
-    assert.equal(saveEdit.draft, '排队修改稿')
-    row.draft = '排队修改稿'
-    reply(saveEdit)
-    const update = sent.shift()
-    assert.equal(update.type, 'manageFollowUp')
-    assert.equal(update.action, 'update')
-    row.followUps[0].savedDraft = null
-    row.followUps[0].text = '排队修改稿'
-    row.draft = '旧草稿'
-    reply(update)
+    followUpFinish(ctx, row, 'update', '排队修改稿')
     assert.equal(model.view().draft, '')
     // 暂停待发取回编辑（不写 thread.draft，改走 remove）
     row.followUps = [{ id: 'f-2', text: '待取回消息', state: 'held', savedDraft: null }]
     row.draft = '不可见历史草稿'
     model.receive({ type: 'update', state: { projects: [project], threads: [structuredClone(row)], providers, followUpMode: 'steer', revision: 9 } })
     model.action('manageFollowUp', { id: 'f-2', action: 'edit' })
-    const retrieve = sent.shift()
-    assert.equal(retrieve.type, 'manageFollowUp')
-    assert.equal(retrieve.action, 'remove')
+    const retrieve = take(sent, 'manageFollowUp', { action: 'remove' })
     row.followUps = []
     reply(retrieve)
-    assert.equal(model.view().draft, '待取回消息')
-    assert.equal(model.view().thread.draft, '不可见历史草稿')
+    expectView(model, { draft: '待取回消息', threadDraft: '不可见历史草稿' })
     model.select('p', 'a')
     assert.equal(model.view().draft, '待取回消息')
     model.action('newSession')
@@ -2698,25 +2423,20 @@ test('发送失败、取消、STALE_DRAFT 与外部更新不锁定输入框也�
     const { model, sent, reply } = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
     model.editDraft('追加失败')
     model.action('followUp', 'steer')
-    const follow = sent.shift()
-    assert.equal(follow.type, 'followUp')
-    assert.equal(follow.expectedDraft, '')
+    const follow = take(sent, 'followUp', { expectedDraft: '' })
     reply(follow, { ok: false, error: '本轮或待发消息已变化，请核对后再操作。' })
     assert.equal(sent.length, 0)
-    assert.equal(model.view().draft, '追加失败')
-    assert.match(model.view().error, /已变化/)
+    expectView(model, { draft: '追加失败', error: /已变化/ })
   }
   // 5. 显式「纠错」操作创建分叉后一次性填入待修改的原消息，切走切回不再回填。
   {
     const row = { ...thread('a'), status: 'completed', turnId: 't-1', messages: [{ id: 'u1', role: 'user', text: '原问题' }] }
     const { model, sent, state, reply } = fixture({ projects: [project], threads: [row], providers })
     model.action('correctMessage', 'u1')
-    const req = sent.shift()
-    assert.equal(req.type, 'correctMessage')
+    const req = take(sent, 'correctMessage')
     state.threads.unshift({ ...thread('c'), status: 'idle', draft: '原问题', forkedFrom: { threadId: 'a', turnId: 't-0' } })
     reply(req, { threadId: 'c', projectId: 'p' })
-    assert.equal(model.view().thread.id, 'c')
-    assert.equal(model.view().draft, '原问题')
+    expectView(model, { thread: 'c', draft: '原问题' })
     model.select('p', 'a')
     assert.equal(model.view().draft, '')
     model.select('p', 'c')
@@ -2729,85 +2449,45 @@ test('编辑排队消息暂存并恢复内存输入（含空串），切换会�
   {
     const row = { ...thread('a'), status: 'running', turnId: 't-1', draft: '旧历史草稿',
       followUps: [{ id: 'f-1', text: '排队原文', state: 'queued', savedDraft: null }] }
-    const { model, sent, reply } = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
-    model.editDraft('临时输入')
-    model.action('manageFollowUp', { id: 'f-1', action: 'edit' })
-    const edit = sent.shift()
-    row.followUps[0].savedDraft = '旧历史草稿'
-    row.draft = '排队原文'
-    reply(edit)
-    assert.equal(model.view().draft, '排队原文')
-    model.editDraft('已改队列')
-    model.action('manageFollowUp', { id: 'f-1', action: 'update' })
-    const saveEdit = sent.shift()
-    assert.equal(saveEdit.type, 'saveDraft')
-    assert.equal(saveEdit.draft, '已改队列')
-    row.draft = '已改队列'
-    reply(saveEdit)
-    const update = sent.shift()
-    row.followUps[0].savedDraft = null
-    row.followUps[0].text = '已改队列'
-    row.draft = '旧历史草稿'
-    reply(update)
-    assert.equal(model.view().draft, '临时输入')
-
+    const ctx = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
+    ctx.model.editDraft('临时输入')
+    followUpEdit(ctx, row)
+    assert.equal(ctx.model.view().draft, '排队原文')
+    followUpFinish(ctx, row, 'update', '已改队列')
+    assert.equal(ctx.model.view().draft, '临时输入')
     // 取消编辑同样恢复临时输入
-    model.action('manageFollowUp', { id: 'f-1', action: 'edit' })
-    const edit2 = sent.shift()
-    row.followUps[0].savedDraft = '旧历史草稿'
-    row.draft = '已改队列'
-    reply(edit2)
-    assert.equal(model.view().draft, '已改队列')
-    model.action('manageFollowUp', { id: 'f-1', action: 'discard' })
-    const discard = sent.shift()
-    row.followUps[0].savedDraft = null
-    row.draft = '旧历史草稿'
-    reply(discard)
-    assert.equal(model.view().draft, '临时输入')
+    followUpEdit(ctx, row)
+    assert.equal(ctx.model.view().draft, '已改队列')
+    followUpFinish(ctx, row, 'discard')
+    assert.equal(ctx.model.view().draft, '临时输入')
   }
   // 2. 清空后为空串（composer.draft === ''）时编辑排队消息：显示原文，取消后恢复为空串。
   {
     const row = { ...thread('a'), status: 'running', turnId: 't-1', draft: '',
       followUps: [{ id: 'f-1', text: '排队原文', state: 'queued', savedDraft: null }] }
-    const { model, sent, reply } = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
-    model.editDraft('先写点')
-    model.editDraft('')
-    assert.equal(model.view().draft, '')
-    model.action('manageFollowUp', { id: 'f-1', action: 'edit' })
-    const edit = sent.shift()
-    row.followUps[0].savedDraft = ''
-    row.draft = '排队原文'
-    reply(edit)
-    assert.equal(model.view().draft, '排队原文')
-    model.action('manageFollowUp', { id: 'f-1', action: 'discard' })
-    const discard = sent.shift()
-    row.followUps[0].savedDraft = null
-    row.draft = ''
-    reply(discard)
-    assert.equal(model.view().draft, '')
+    const ctx = fixture({ projects: [project], threads: [row], providers, followUpMode: 'steer' })
+    ctx.model.editDraft('先写点')
+    ctx.model.editDraft('')
+    assert.equal(ctx.model.view().draft, '')
+    followUpEdit(ctx, row)
+    assert.equal(ctx.model.view().draft, '排队原文')
+    followUpFinish(ctx, row, 'discard')
+    assert.equal(ctx.model.view().draft, '')
   }
   // 3. 编辑排队消息期间切换会话，丢弃暂存的临时输入。
   {
     const a = { ...thread('a'), status: 'running', turnId: 't-1', draft: '',
       followUps: [{ id: 'f-1', text: '排队原文', state: 'queued', savedDraft: null }] }
     const b = { ...thread('b'), status: 'completed', turnId: 't-2', draft: '' }
-    const { model, sent, reply } = fixture({ projects: [project], threads: [a, b], providers, followUpMode: 'steer' })
-    model.editDraft('仅属A的临时输入')
-    model.action('manageFollowUp', { id: 'f-1', action: 'edit' })
-    const edit = sent.shift()
-    a.followUps[0].savedDraft = ''
-    a.draft = '排队原文'
-    reply(edit)
-    model.select('p', 'b')
-    assert.equal(model.view().draft, '')
-    model.select('p', 'a')
-    assert.equal(model.view().draft, '排队原文')
-    model.action('manageFollowUp', { id: 'f-1', action: 'discard' })
-    const discard = sent.shift()
-    a.followUps[0].savedDraft = null
-    a.draft = ''
-    reply(discard)
-    assert.equal(model.view().draft, '')
+    const ctx = fixture({ projects: [project], threads: [a, b], providers, followUpMode: 'steer' })
+    ctx.model.editDraft('仅属A的临时输入')
+    followUpEdit(ctx, a)
+    ctx.model.select('p', 'b')
+    assert.equal(ctx.model.view().draft, '')
+    ctx.model.select('p', 'a')
+    assert.equal(ctx.model.view().draft, '排队原文')
+    followUpFinish(ctx, a, 'discard')
+    assert.equal(ctx.model.view().draft, '')
   }
   // 4. 取回 held/unconfirmed 不因历史 draft 阻塞，取回后可携带 expectedDraft 发送；已有输入拒绝覆盖；在途输入不覆盖且提示保留原文。
   {
@@ -2857,38 +2537,30 @@ test('切换模型或权限后 retryTurn 先同步元数据再重试；失败不
   {
     const row = { ...thread('a'), provider: 'agy', model: '', agyPermission: 'full', status: 'failed',
       turnId: 't-1', canRetry: true, draft: '遗留草稿' }
-    const { model, sent, reply } = fixture({ projects: [project], threads: [row], providers })
-    model.editDraft('不要写入 retry 元数据')
-    model.action('setAgyPermission', 'ask')
-    model.action('retryTurn', { threadId: 'a', turnId: 't-1' })
-    const save = sent.shift()
-    assert.equal(save.type, 'saveDraft')
-    assert.equal(save.agyPermission, 'ask')
-    assert.equal(save.draft, '遗留草稿')
-    row.agyPermission = 'ask'
-    reply(save)
-    const retry = sent.shift()
-    assert.equal(retry.type, 'retryTurn')
-    assert.equal(sent.length, 0)
+    const ctx = fixture({ projects: [project], threads: [row], providers })
+    ctx.model.editDraft('不要写入 retry 元数据')
+    ctx.model.action('setAgyPermission', 'ask')
+    ctx.model.action('retryTurn', { threadId: 'a', turnId: 't-1' })
+    const { next: retry } = expectSaveThen(ctx, {
+      save: { agyPermission: 'ask', draft: '遗留草稿' },
+      apply: () => { row.agyPermission = 'ask' },
+      nextType: 'retryTurn',
+    })
+    assert.equal(ctx.sent.length, 0)
     // retryTurn 失败时保留输入，不误拼 undefined
-    reply(retry, { ok: false, error: '重试失败' })
-    assert.equal(model.view().draft, '不要写入 retry 元数据')
-    assert.equal(model.view().error, '重试失败')
+    ctx.reply(retry, { ok: false, error: '重试失败' })
+    assert.equal(ctx.model.view().draft, '不要写入 retry 元数据')
+    assert.equal(ctx.model.view().error, '重试失败')
     // retryTurn 成功时也不清空输入框
-    model.action('setModel', { provider: 'codex', model: 'pro', effort: 'high' })
-    model.action('retryTurn', { threadId: 'a', turnId: 't-1' })
-    const saveModel = sent.shift()
-    assert.equal(saveModel.type, 'saveDraft')
-    assert.equal(saveModel.provider, 'codex')
-    assert.equal(saveModel.model, 'pro')
-    assert.equal(saveModel.effort, 'high')
-    assert.equal(saveModel.draft, '遗留草稿')
-    Object.assign(row, { provider: 'codex', model: 'pro', effort: 'high' })
-    reply(saveModel)
-    const retry2 = sent.shift()
-    assert.equal(retry2.type, 'retryTurn')
-    reply(retry2)
-    assert.equal(model.view().draft, '不要写入 retry 元数据')
+    ctx.model.action('setModel', { provider: 'codex', model: 'pro', effort: 'high' })
+    ctx.model.action('retryTurn', { threadId: 'a', turnId: 't-1' })
+    const { next: retry2 } = expectSaveThen(ctx, {
+      save: { provider: 'codex', model: 'pro', effort: 'high', draft: '遗留草稿' },
+      apply: () => { Object.assign(row, { provider: 'codex', model: 'pro', effort: 'high' }) },
+      nextType: 'retryTurn',
+    })
+    ctx.reply(retry2)
+    assert.equal(ctx.model.view().draft, '不要写入 retry 元数据')
   }
   // 2. 发送在途期间改写后回到相同文本，或重新输入相同文本，回执成功不误清空。
   {
@@ -2930,27 +2602,12 @@ test('工作台窄栏与陪伴侧一致，反复切换定时任务和陪伴或�
   assert.match(narrow, /#sidebar > \.sidebar-pane \{ display: none; \}/)
   assert.doesNotMatch(narrow, /#sidebar \{ display: none; \}/)
 
-  const state = {
-    projects: [project],
-    threads: [{ ...thread('a'), status: 'running', turnId: 't-1', draft: '' }],
-    providers,
-  }
   let shouldThrow = false
-  const posted = []
-  const model = createWorkspace({
-    post(command) {
-      if (shouldThrow) throw new Error('bridge unavailable')
-      posted.push(command)
-    },
-    prefix: 'nav',
-    changed() {},
-    maxDraftChars: DESKTOP.work.maxDraftChars,
-    maxRequestBytes: DESKTOP.work.maxRequestBytes,
-    maxRequestIdChars: DESKTOP.work.maxRequestIdChars,
-    settledRetention: DESKTOP.work.settledRetention,
-  })
-  model.action('snapshot')
-  model.receive({ requestId: posted.shift().requestId, ok: true, state: structuredClone(state) })
+  const { model, sent: posted } = fixture(
+    { projects: [project], threads: [{ ...thread('a'), status: 'running', turnId: 't-1', draft: '' }], providers },
+    undefined,
+    { prefix: 'nav', post(command, sent) { if (shouldThrow) throw new Error('bridge unavailable'); sent.push(command) } },
+  )
   model.editDraft('正在写的草稿')
   for (const type of ['openScheduledTasks', 'openScheduledTasks', 'openCompanion']) {
     model.action(type)
@@ -2984,32 +2641,33 @@ test('工作台窄栏与陪伴侧一致，反复切换定时任务和陪伴或�
 })
 
 test('worktree-session 纯算法覆盖可用性、菜单 allowlist、本地化与缓存匹配', () => {
-  assert.equal(isReusableWorktreeThread({ worktreePath: '/wt/1' }), true)
-  assert.equal(isReusableWorktreeThread({ worktreePath: '/wt/1', worktreeUnavailable: true }), false)
-  assert.equal(isReusableWorktreeThread({ worktreePath: '/wt/1', worktreeCleaned: true }), false)
-  assert.equal(isReusableWorktreeThread({ worktreePath: '/wt/1', preparingWorktree: true }), false)
-  assert.equal(isReusableWorktreeThread({ worktreePath: '' }), false)
+  for (const [input, expected] of [
+    [{ worktreePath: '/wt/1' }, true],
+    [{ worktreePath: '/wt/1', worktreeUnavailable: true }, false],
+    [{ worktreePath: '/wt/1', worktreeCleaned: true }, false],
+    [{ worktreePath: '/wt/1', preparingWorktree: true }, false],
+    [{ worktreePath: '' }, false],
+  ]) assert.equal(isReusableWorktreeThread(input), expected)
 
   const repo = { id: 'p', name: 'Repo', path: '/repo' }
   const scratch = { id: 's', name: '无项目', path: '/scratch', scratch: true }
   const offline = { id: 'o', name: 'Offline', path: '/off', unavailable: true }
   const baseState = { supportsWorktrees: true, projects: [repo, scratch, offline], threads: [] }
+  const noWt = { ...baseState, supportsWorktrees: false }
 
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, null, repo), { ok: false, reason: 'missing', showInMenu: false })
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'd', projectId: 'p', isDraft: true }, repo), { ok: false, reason: 'missing', showInMenu: false })
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'sc', projectId: 's' }, scratch), { ok: false, reason: 'scratch', showInMenu: false })
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'off', projectId: 'o' }, offline), { ok: false, reason: 'projectUnavailable', showInMenu: true })
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'prep', projectId: 'p', preparingWorktree: true }, repo), { ok: false, reason: 'preparingWorktree', showInMenu: true })
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'pend', projectId: 'p', envMode: 'worktree', worktreePath: '' }, repo), { ok: false, reason: 'preparingWorktree', showInMenu: true })
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'bad', projectId: 'p', worktreePath: '/wt/1', worktreeUnavailable: true }, repo), { ok: false, reason: 'worktreeUnavailable', showInMenu: true })
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'cln', projectId: 'p', worktreePath: '/wt/1', worktreeCleaned: true }, repo), { ok: false, reason: 'worktreeCleaned', showInMenu: true })
-  assert.deepEqual(resolveThreadWorktreeTarget({ ...baseState, supportsWorktrees: false }, { id: 'wt', projectId: 'p', worktreePath: '/wt/1' }, repo), { ok: false, reason: 'worktreesUnsupported', showInMenu: true })
-  assert.deepEqual(resolveThreadWorktreeTarget(baseState, { id: 'wt', projectId: 'p', worktreePath: '/wt/1' }, repo), {
-    ok: true, kind: 'worktree', projectId: 'p', previousThreadId: 'wt', worktreePath: '/wt/1',
-  })
-  assert.deepEqual(resolveThreadWorktreeTarget({ ...baseState, supportsWorktrees: false }, { id: 'loc', projectId: 'p' }, repo), {
-    ok: true, kind: 'local', projectId: 'p', worktreePath: '',
-  })
+  for (const [state, row, proj, expected] of [
+    [baseState, null, repo, { ok: false, reason: 'missing', showInMenu: false }],
+    [baseState, { id: 'd', projectId: 'p', isDraft: true }, repo, { ok: false, reason: 'missing', showInMenu: false }],
+    [baseState, { id: 'sc', projectId: 's' }, scratch, { ok: false, reason: 'scratch', showInMenu: false }],
+    [baseState, { id: 'off', projectId: 'o' }, offline, { ok: false, reason: 'projectUnavailable', showInMenu: true }],
+    [baseState, { id: 'prep', projectId: 'p', preparingWorktree: true }, repo, { ok: false, reason: 'preparingWorktree', showInMenu: true }],
+    [baseState, { id: 'pend', projectId: 'p', envMode: 'worktree', worktreePath: '' }, repo, { ok: false, reason: 'preparingWorktree', showInMenu: true }],
+    [baseState, { id: 'bad', projectId: 'p', worktreePath: '/wt/1', worktreeUnavailable: true }, repo, { ok: false, reason: 'worktreeUnavailable', showInMenu: true }],
+    [baseState, { id: 'cln', projectId: 'p', worktreePath: '/wt/1', worktreeCleaned: true }, repo, { ok: false, reason: 'worktreeCleaned', showInMenu: true }],
+    [noWt, { id: 'wt', projectId: 'p', worktreePath: '/wt/1' }, repo, { ok: false, reason: 'worktreesUnsupported', showInMenu: true }],
+    [baseState, { id: 'wt', projectId: 'p', worktreePath: '/wt/1' }, repo, { ok: true, kind: 'worktree', projectId: 'p', previousThreadId: 'wt', worktreePath: '/wt/1' }],
+    [noWt, { id: 'loc', projectId: 'p' }, repo, { ok: true, kind: 'local', projectId: 'p', worktreePath: '' }],
+  ]) assert.deepEqual(resolveThreadWorktreeTarget(state, row, proj), expected)
 
   const menuState = {
     ...baseState,
@@ -3026,48 +2684,52 @@ test('worktree-session 纯算法覆盖可用性、菜单 allowlist、本地化�
   assert.deepEqual(threadContextMenuSpec({ ready: true, state: menuState }, 't-bad').disabled, ['newWorktreeSession'])
   assert.deepEqual(threadContextMenuSpec({ ready: true, state: menuState }, 't-sc').items, ['rename'])
   assert.deepEqual(threadContextMenuSpec({ ready: true, state: menuState }, 't-draft'), {
-    items: ['rename'],
-    disabled: ['rename'],
-    target: { ok: false, reason: 'missing', showInMenu: false },
+    items: ['rename'], disabled: ['rename'], target: { ok: false, reason: 'missing', showInMenu: false },
   })
 
-  assert.equal(cachedWorktreeMatches({ isRepo: true, worktrees: [{ path: '/wt/1', branch: 'feat/a' }] }, '/wt/1', 'feat/a'), true)
-  assert.equal(cachedWorktreeMatches({ isRepo: true, worktrees: [{ path: '/wt/1', branch: 'feat/b' }] }, '/wt/1', 'feat/a'), false)
-  assert.equal(cachedWorktreeMatches({ isRepo: true, error: 'boom', worktrees: [{ path: '/wt/1', branch: 'feat/a' }] }, '/wt/1', 'feat/a'), false)
-  assert.equal(cachedWorktreeMatches({ isRepo: true, worktrees: [{ path: '/wt/1', branch: null }] }, '/wt/1', ''), true)
+  for (const [cache, path, branch, expected] of [
+    [{ isRepo: true, worktrees: [{ path: '/wt/1', branch: 'feat/a' }] }, '/wt/1', 'feat/a', true],
+    [{ isRepo: true, worktrees: [{ path: '/wt/1', branch: 'feat/b' }] }, '/wt/1', 'feat/a', false],
+    [{ isRepo: true, error: 'boom', worktrees: [{ path: '/wt/1', branch: 'feat/a' }] }, '/wt/1', 'feat/a', false],
+    [{ isRepo: true, worktrees: [{ path: '/wt/1', branch: null }] }, '/wt/1', '', true],
+  ]) assert.equal(cachedWorktreeMatches(cache, path, branch), expected)
 
   assert.deepEqual(normalizeThreadMenuRequest({ items: ['copy', 'rename', 'rename', 'newWorktreeSession', 'close'], disabled: ['close', 'newWorktreeSession'] }, false), {
-    items: ['rename', 'newWorktreeSession'],
-    disabled: ['newWorktreeSession'],
+    items: ['rename', 'newWorktreeSession'], disabled: ['newWorktreeSession'],
     labels: { rename: '重命名', newWorktreeSession: '在当前工作树新建会话' },
   })
   assert.deepEqual(normalizeThreadMenuRequest({ items: ['invalid'], labels: { rename: 'Custom Rename' } }, true), {
-    items: ['rename'],
-    disabled: [],
+    items: ['rename'], disabled: [],
     labels: { rename: 'Custom Rename', newWorktreeSession: 'New conversation in this worktree' },
   })
 })
 
 test('在当前工作树新建会话支持跨项目、多工作树隔离、空白草稿复用与缓存刷新', () => {
-  const projA = { id: 'p', name: '项目A', path: '/repo-a' }
-  const projB = { id: 'q', name: '项目B', path: '/repo-b' }
   const wt1 = { ...thread('wt1'), projectId: 'p', status: 'completed', turnId: 'turn-1', worktreePath: '/wt/a1', branch: 'feat/a1' }
   const wt2 = { ...thread('wt2'), projectId: 'p', status: 'settled', turnId: 'turn-2', settledAt: '2026-01-01T00:00:00Z', worktreePath: '/wt/a2', branch: 'feat/a2' }
   const wtB = { ...thread('wtB'), projectId: 'q', status: 'running', turnId: 'turn-3', worktreePath: '/wt/b1', branch: 'feat/b1' }
   const waitB = { ...thread('waitB'), projectId: 'q', status: 'waiting', turnId: 'turn-4', worktreePath: '/wt/b2', branch: 'feat/b2' }
   const bgB = { ...thread('bgB'), projectId: 'q', status: 'completed', turnId: 'turn-5', background: [{ id: 'bg-1' }], worktreePath: '/wt/b3', branch: 'feat/b3' }
   const localB = { ...thread('locB'), projectId: 'q', status: 'completed', turnId: 'turn-6' }
-  const { model, sent, state, reply } = fixture({
-    revision: 1,
-    supportsWorktrees: true,
-    projects: [projA, projB],
-    threads: [wt1, wt2, wtB, waitB, bgB, localB],
-    providers,
+  const ctx = fixture({
+    revision: 1, supportsWorktrees: true, projects: [project, secondProject],
+    threads: [wt1, wt2, wtB, waitB, bgB, localB], providers,
   })
-  const draftOf = cmd => {
-    const row = savedDraft(cmd)
-    state.threads.unshift(row)
-    return row
+  const { model, sent, state, reply } = ctx
+  const spawnFrom = target => {
+    model.action('newSession', { fromThreadId: target.id, expectedWorktreePath: target.worktreePath })
+    const save = take(sent, 'saveSessionDraft')
+    const created = addDraft(state, save)
+    reply(save)
+    const set = take(sent, 'setWorkspace', { previousThreadId: target.id, projectId: target.projectId })
+    created.worktreePath = target.worktreePath
+    created.branch = target.branch
+    reply(set)
+    return created
+  }
+  const replyRefs = (projectId, worktrees) => {
+    const req = take(sent, 'loadRefs', projectId ? { projectId } : undefined)
+    model.receive({ requestId: req.requestId, ok: true, git: { isRepo: true, currentBranch: 'main', refs: [], worktrees } })
   }
 
   // 1. 当前在 wt1，对同项目非选中且已收尾的 wt2 发起新建；确认前不切走当前会话
@@ -3076,34 +2738,20 @@ test('在当前工作树新建会话支持跨项目、多工作树隔离、空�
   model.action('newSession', { fromThreadId: 'wt2', expectedWorktreePath: '/wt/a2' })
   assert.equal(model.view().thread.id, 'wt1')
   assert.equal(model.view().draft, '保留的输入')
-  const save1 = sent.shift()
-  assert.equal(save1.type, 'saveSessionDraft')
-  assert.equal(save1.projectId, 'p')
-  assert.equal(save1.draft, '')
-  const d1 = draftOf(save1)
+  const save1 = take(sent, 'saveSessionDraft', { projectId: 'p', draft: '' })
+  const d1 = addDraft(state, save1)
   reply(save1)
-  const set1 = sent.shift()
-  assert.equal(set1.type, 'setWorkspace')
-  assert.deepEqual(
-    Object.keys(set1).sort(),
-    ['branch', 'envMode', 'isRemote', 'previousThreadId', 'projectId', 'requestId', 'startFromOrigin', 'threadId', 'type'],
-  )
-  assert.equal(set1.projectId, 'p')
-  assert.equal(set1.threadId, d1.id)
-  assert.equal(set1.envMode, 'local')
-  assert.equal(set1.branch, '')
-  assert.equal(set1.isRemote, false)
-  assert.equal(set1.startFromOrigin, false)
-  assert.equal(set1.previousThreadId, 'wt2')
+  const set1 = take(sent, 'setWorkspace', {
+    projectId: 'p', threadId: d1.id, envMode: 'local', branch: '', isRemote: false, startFromOrigin: false, previousThreadId: 'wt2',
+  })
+  assert.deepEqual(Object.keys(set1).sort(),
+    ['branch', 'envMode', 'isRemote', 'previousThreadId', 'projectId', 'requestId', 'startFromOrigin', 'threadId', 'type'])
   // 确认前仍停留在 wt1
   assert.equal(model.view().thread.id, 'wt1')
   d1.worktreePath = '/wt/a2'
   d1.branch = 'feat/a2'
   reply(set1)
-  assert.equal(model.view().thread.id, d1.id)
-  assert.equal(model.view().project.id, 'p')
-  assert.equal(model.view().thread.worktreePath, '/wt/a2')
-  assert.equal(model.view().draft, '')
+  expectView(model, { thread: d1.id, project: 'p', worktree: '/wt/a2', draft: '' })
   assert.equal(sent.length, 0)
 
   // 2. 再次点击相同工作树且当前空白草稿未编辑 -> 0 IPC 直接复用
@@ -3113,47 +2761,27 @@ test('在当前工作树新建会话支持跨项目、多工作树隔离、空�
 
   // 3. 普通新建不会误复用工作树草稿
   model.action('newSession', 'p')
-  const mainDraftId = model.view().thread.id
-  assert.notEqual(mainDraftId, d1.id)
+  assert.notEqual(model.view().thread.id, d1.id)
   assert.equal(model.view().thread.worktreePath, undefined)
   assert.equal(sent.length, 0)
 
   // 4. 在主工作副本目标上右键新建 -> 复用主工作副本空白草稿且 0 IPC
   model.select('p', 'wt1')
   model.action('newSession', { fromThreadId: 'locB', expectedWorktreePath: '' })
-  assert.equal(model.view().project.id, 'q')
-  assert.equal(model.view().thread.worktreePath, undefined)
+  expectView(model, { project: 'q', worktree: undefined })
   assert.equal(sent.length, 0)
 
   // 5. 给 wt2 草稿输入内容后再新建 -> 不再复用 d1，而是创建新草稿
   model.select('p', d1.id)
   model.editDraft('已编辑')
-  model.action('newSession', { fromThreadId: 'wt2', expectedWorktreePath: '/wt/a2' })
-  const save2 = sent.shift()
-  const d2 = draftOf(save2)
-  reply(save2)
-  const set2 = sent.shift()
-  d2.worktreePath = '/wt/a2'
-  d2.branch = 'feat/a2'
-  reply(set2)
+  const d2 = spawnFrom(wt2)
   assert.notEqual(model.view().thread.id, d1.id)
-  assert.equal(model.view().thread.id, d2.id)
-  assert.equal(model.view().draft, '')
+  expectView(model, { thread: d2.id, draft: '' })
 
   // 6. 对 wt1（不同工作树）新建不会误复用 wt2 草稿，且运行/等待/后台目标均可复用有效工作树
   for (const target of [wt1, wtB, waitB, bgB]) {
-    model.action('newSession', { fromThreadId: target.id, expectedWorktreePath: target.worktreePath })
-    const save = sent.shift()
-    const created = draftOf(save)
-    reply(save)
-    const set = sent.shift()
-    assert.equal(set.previousThreadId, target.id)
-    assert.equal(set.projectId, target.projectId)
-    created.worktreePath = target.worktreePath
-    created.branch = target.branch
-    reply(set)
-    assert.equal(model.view().thread.id, created.id)
-    assert.equal(model.view().thread.worktreePath, target.worktreePath)
+    const created = spawnFrom(target)
+    expectView(model, { thread: created.id, worktree: target.worktreePath })
   }
 
   // 7. 跨项目冷缓存：setWorkspace 之前 0 次 loadRefs
@@ -3163,44 +2791,22 @@ test('在当前工作树新建会话支持跨项目、多工作树隔离、空�
   // 8. 跨项目热缓存复用与过期刷新 + 非活动项目缓存驱逐
   model.select('q', 'locB')
   model.loadRefs()
-  const refQ = sent.shift()
-  assert.equal(refQ.type, 'loadRefs')
-  model.receive({
-    requestId: refQ.requestId,
-    ok: true,
-    git: { isRepo: true, currentBranch: 'main', refs: [], worktrees: [{ path: '/wt/b1', branch: 'feat/b1' }] },
-  })
-  // 切回 p，并预热 p 的缓存
+  replyRefs(undefined, [{ path: '/wt/b1', branch: 'feat/b1' }])
   model.select('p', 'wt1')
   model.loadRefs()
-  const refP = sent.shift()
-  model.receive({
-    requestId: refP.requestId,
-    ok: true,
-    git: { isRepo: true, currentBranch: 'main', refs: [], worktrees: [{ path: '/wt/a1', branch: 'feat/a1' }] },
-  })
+  replyRefs(undefined, [{ path: '/wt/a1', branch: 'feat/a1' }])
   // 跨项目新建到 wtB（q 的缓存已命中且路径+分支匹配 -> 不发 loadRefs）
   model.action('newSession', { fromThreadId: 'wtB', expectedWorktreePath: '/wt/b1' })
   assert.equal(sent.length, 0)
-  assert.equal(model.view().project.id, 'q')
-  assert.equal(model.view().thread.worktreePath, '/wt/b1')
+  expectView(model, { project: 'q', worktree: '/wt/b1' })
 
   // 切回 p，对 wtB 之外的 waitB（/wt/b2 不在 q 的缓存里）触发新建 -> 命中缓存缺失 -> 发 1 次 loadRefs(true)
   model.select('p', 'wt1')
   model.action('newSession', { fromThreadId: 'waitB', expectedWorktreePath: '/wt/b2' })
-  const refQ2 = sent.shift()
-  assert.equal(refQ2.type, 'loadRefs')
-  assert.equal(refQ2.projectId, 'q')
-  model.receive({
-    requestId: refQ2.requestId,
-    ok: true,
-    git: { isRepo: true, currentBranch: 'main', refs: [], worktrees: [{ path: '/wt/b2', branch: 'feat/b2' }] },
-  })
+  replyRefs('q', [{ path: '/wt/b2', branch: 'feat/b2' }])
 
   // 非活动项目 p 的工作树被清理 -> 仅驱逐 p 的缓存，不影响当前项目 q
-  state.revision++
-  state.threads.find(item => item.id === 'wt1').worktreeCleaned = true
-  model.receive({ type: 'update', state: structuredClone(state) })
+  updateState(ctx, () => { state.threads.find(item => item.id === 'wt1').worktreeCleaned = true })
   assert.equal(sent.length, 0)
   model.loadRefs()
   assert.equal(sent.length, 0) // q 缓存仍保留
@@ -3210,8 +2816,6 @@ test('在当前工作树新建会话支持跨项目、多工作树隔离、空�
 })
 
 test('在当前工作树新建会话处理不可用状态、并发去重、竞态与失败回滚（零静默回退）', () => {
-  const projA = { id: 'p', name: '项目A', path: '/repo-a' }
-  const projB = { id: 'q', name: '项目B', path: '/repo-b' }
   const projOff = { id: 'off', name: '离线', path: '/off', unavailable: true }
   const scratch = { id: 's', name: '无项目', path: '/scratch', scratch: true }
   const current = { ...thread('cur'), projectId: 'p', status: 'completed', turnId: 't-cur' }
@@ -3224,42 +2828,30 @@ test('在当前工作树新建会话处理不可用状态、并发去重、竞�
     { ...thread('o'), projectId: 'off' },
     { ...thread('sc'), projectId: 's' },
   ]
-  const { model, sent, state, reply } = fixture({
-    revision: 1,
-    supportsWorktrees: true,
-    projects: [projA, projB, projOff, scratch],
+  const ctx = fixture({
+    revision: 1, supportsWorktrees: true, projects: [project, secondProject, projOff, scratch],
     threads: [current, src, ...cases],
-    providers: {
-      codex: { available: true, generation: 'gen-new' },
-      agy: { available: true, generation: 'gen-agy' },
-    },
+    providers: { codex: { available: true, generation: 'gen-new' }, agy: { available: true, generation: 'gen-agy' } },
   })
+  const { model, sent, state, reply } = ctx
   // 当前选中线程带有旧 generation + reconfirm，跨项目新建应选择干净 provider/generation
-  current.reconfirm = true
-  current.modelGeneration = 'gen-old'
-  state.revision++
-  model.receive({ type: 'update', state: structuredClone(state) })
+  updateState(ctx, () => { current.reconfirm = true; current.modelGeneration = 'gen-old' })
   model.select('p', 'cur')
   model.editDraft('不要丢失')
 
   for (const item of cases) {
     model.action('newSession', { fromThreadId: item.id, expectedWorktreePath: item.worktreePath || '' })
     assert.equal(sent.length, 0, item.id)
-    assert.equal(model.view().thread.id, 'cur')
-    assert.equal(model.view().draft, '不要丢失')
+    expectView(model, { thread: 'cur', draft: '不要丢失' })
     assert.ok(model.view().error, item.id)
   }
 
   // supportsWorktrees 关闭时拒绝工作树新建
-  state.supportsWorktrees = false
-  state.revision++
-  model.receive({ type: 'update', state: structuredClone(state) })
+  updateState(ctx, () => { state.supportsWorktrees = false })
   model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
   assert.equal(sent.length, 0)
   assert.ok(model.view().error)
-  state.supportsWorktrees = true
-  state.revision++
-  model.receive({ type: 'update', state: structuredClone(state) })
+  updateState(ctx, () => { state.supportsWorktrees = true })
 
   // expectedWorktreePath 过期竞态
   model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/stale' })
@@ -3270,51 +2862,740 @@ test('在当前工作树新建会话处理不可用状态、并发去重、竞�
   model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
   model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
   assert.equal(sent.length, 1)
-  const saveDup = sent.shift()
-  assert.equal(saveDup.modelGeneration, 'gen-new')
+  const saveDup = take(sent, 'saveSessionDraft', { modelGeneration: 'gen-new' })
   // saveSessionDraft 期间源会话工作树变成已清理 -> pump 拦截且不发 setWorkspace
   src.worktreeCleaned = true
-  state.threads.unshift(savedDraft(saveDup))
+  addDraft(state, saveDup)
   reply(saveDup)
   assert.equal(sent.length, 0)
-  assert.equal(model.view().thread.id, 'cur')
-  assert.equal(model.view().draft, '不要丢失')
-  assert.equal(model.view().error, '会话工作区已变化，请重新选择。')
+  expectView(model, { thread: 'cur', draft: '不要丢失', error: '会话工作区已变化，请重新选择。' })
 
   // 恢复 src，测试 saveSessionDraft 被宿主拒绝 -> 清理 local、丢弃队列 setWorkspace、展示全局错误
-  src.worktreeCleaned = false
-  state.revision++
-  model.receive({ type: 'update', state: structuredClone(state) })
+  updateState(ctx, () => { src.worktreeCleaned = false })
   model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
-  const saveFail = sent.shift()
-  model.receive({ requestId: saveFail.requestId, ok: false, error: '保存失败' })
+  model.receive({ requestId: sent.shift().requestId, ok: false, error: '保存失败' })
   assert.equal(sent.length, 0)
-  assert.equal(model.view().thread.id, 'cur')
-  assert.equal(model.view().error, '保存失败')
+  expectView(model, { thread: 'cur', error: '保存失败' })
   assert.equal(model.view().localDrafts.length, 0)
 
+  const beginSetWorkspace = () => {
+    model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
+    const save = take(sent, 'saveSessionDraft')
+    const drafted = addDraft(state, save)
+    reply(save)
+    return { drafted, set: take(sent, 'setWorkspace') }
+  }
   // setWorkspace 被宿主拒绝 -> 不切走当前会话，展示全局错误
-  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
-  const saveOk = sent.shift()
-  const drafted = savedDraft(saveOk)
-  state.threads.unshift(drafted)
-  reply(saveOk)
-  const setFail = sent.shift()
+  const { set: setFail } = beginSetWorkspace()
   model.receive({ requestId: setFail.requestId, ok: false, error: '工作树已失效' })
-  assert.equal(model.view().thread.id, 'cur')
-  assert.equal(model.view().draft, '不要丢失')
-  assert.equal(model.view().error, '工作树已失效')
+  expectView(model, { thread: 'cur', draft: '不要丢失', error: '工作树已失效' })
 
   // setWorkspace 在途时用户主动切换会话 -> 迟到回执不抢焦点
-  model.action('newSession', { fromThreadId: 'src', expectedWorktreePath: '/wt/q1' })
-  const saveLate = sent.shift()
-  const draftedLate = savedDraft(saveLate)
-  state.threads.unshift(draftedLate)
-  reply(saveLate)
-  const setLate = sent.shift()
+  const { drafted: draftedLate, set: setLate } = beginSetWorkspace()
   model.select('q', 'src')
   draftedLate.worktreePath = '/wt/q1'
   draftedLate.branch = 'feat/q1'
   reply(setLate)
   assert.equal(model.view().thread.id, 'src')
+})
+
+test('斜杠菜单补全 /poteto（许愿）、/bloodlust（嗜血）与 /compact 不触发回车死循环且不误匹配', t => {
+  globalThis.__WORK_COMPOSER__ = DESKTOP.work.composer
+  const prevDoc = globalThis.document
+  function makeNode(tag) {
+    const node = Object.assign(new EventTarget(), {
+      tagName: tag.toUpperCase(), id: '', className: '', textContent: '', value: '',
+      hidden: false, readOnly: false, selectionStart: 0, selectionEnd: 0, children: [], attrs: {},
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      getAttribute(k) { return this.attrs[k] },
+      removeAttribute(k) { delete this.attrs[k] },
+      append(...nodes) { this.children.push(...nodes) },
+      replaceChildren(...nodes) { this.children = nodes },
+      scrollIntoView() {},
+      setRangeText(text, start, end) {
+        this.value = this.value.slice(0, start) + text + this.value.slice(end)
+        this.selectionStart = this.selectionEnd = start + text.length
+      },
+    })
+    return node
+  }
+  const controls = { modelPicker: makeNode('button'), attach: makeNode('button'), dictate: makeNode('button') }
+  globalThis.document = { createElement: makeNode, getElementById: id => controls[id] }
+  t.after(() => {
+    delete globalThis.__WORK_COMPOSER__
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+  })
+
+  function setup(provider = 'codex') {
+    const editor = makeNode('textarea'), menuEl = makeNode('div')
+    menuEl.hidden = true
+    let updates = 0
+    const draftEditor = () => ({
+      selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }),
+      replace(text, start, end) {
+        editor.setRangeText(text, start, end, 'end')
+        editor.dispatchEvent(new Event('input', { bubbles: true }))
+        return true
+      },
+    })
+    const menu = createComposerMenu({
+      editor, menu: menuEl, attachments: {}, voice: {},
+      workspace: { view: () => ({ project: { id: 'p' }, thread: { provider }, state: {} }) },
+      add() {}, citeIssue() {}, notice() {}, newSession() {}, draftEditor,
+    })
+    editor.addEventListener('input', () => { updates++; menu.update() })
+    const set = (value, pos = value.length) => {
+      editor.value = value
+      editor.selectionStart = editor.selectionEnd = pos
+      menu.update()
+    }
+    const enter = () => {
+      const ev = new Event('keydown', { cancelable: true })
+      Object.assign(ev, { key: 'Enter', code: 'Enter', keyCode: 13 })
+      editor.dispatchEvent(ev)
+      return ev.defaultPrevented
+    }
+    const labels = () => menuEl.hidden ? [] : menuEl.children.map(row => row.children.map(c => c.textContent))
+    return { editor, menuEl, menu, set, enter, labels, get updates() { return updates } }
+  }
+
+  for (const provider of ['codex', 'api.00000000-0000-0000-0000-000000000001']) {
+    const fx = setup(provider)
+    fx.set('/')
+    assert.ok(fx.labels().some(([name]) => name === '/poteto'))
+    assert.ok(fx.labels().some(([name]) => name === '/bloodlust'))
+    assert.equal(fx.labels().some(([name]) => name === '/compact'), provider === 'codex')
+    for (const [prefix, label, hint, inserted] of [
+      ['/po', '/poteto', '急急如律令，恭请土豆姐降临！', '/poteto '],
+      ['/poteto', '/poteto', '急急如律令，恭请土豆姐降临！', '/poteto '],
+      ['/bl', '/bloodlust', '开嗜血！爆发全交，今晚就过！', '/bloodlust '],
+      ['/bloodlust', '/bloodlust', '开嗜血！爆发全交，今晚就过！', '/bloodlust '],
+    ]) {
+      const beforeUpdates = fx.updates
+      fx.set(prefix)
+      assert.deepEqual(fx.labels(), [[label, hint]])
+      if (prefix === label) fx.menuEl.children[0].onclick()
+      else assert.equal(fx.enter(), true)
+      assert.equal(fx.editor.value, inserted)
+      assert.equal(fx.editor.selectionStart, inserted.length)
+      assert.equal(fx.menuEl.hidden, true)
+      assert.equal(fx.editor.getAttribute('aria-activedescendant'), undefined)
+      assert.equal(fx.enter(), false)
+      assert.equal(fx.updates, beforeUpdates + 1)
+    }
+
+    for (const bad of [
+      '/potetox', '/poteto/path', '正文 /poteto', '第一行\n/poteto', '/poteto 优化',
+      '/bloodlustx', '/bloodlust/path', '正文 /bloodlust', '第一行\n/bloodlust', '/bloodlust 爆发',
+    ]) {
+      fx.set(bad)
+      assert.deepEqual(fx.labels(), [], bad)
+    }
+  }
+
+  const fx = setup('codex')
+  // 历史 Bug：补全 /compact 后 input 触发 update 重开菜单导致回车死循环。
+  fx.set('/com')
+  assert.equal(fx.enter(), true)
+  assert.equal(fx.editor.value, '/compact')
+  assert.equal(fx.menuEl.hidden, true)
+  assert.equal(fx.enter(), false)
+  fx.set('/compact')
+  assert.equal(fx.enter(), true)
+  assert.equal(fx.editor.value, '/compact')
+  assert.equal(fx.menuEl.hidden, true)
+  assert.equal(fx.enter(), false)
+
+  // 光标位于已有空白前补全 /poteto 或 /bloodlust，不重复插空格且保留后续文本与换行。
+  for (const cmd of ['/poteto', '/bloodlust']) {
+    for (const tail of [' 修复登录', '\n第一行']) {
+      fx.set(cmd + tail, cmd.length)
+      assert.equal(fx.enter(), true)
+      assert.equal(fx.editor.value, cmd + tail)
+      assert.equal(fx.editor.selectionStart, cmd.length)
+      assert.equal(fx.menuEl.hidden, true)
+    }
+  }
+})
+
+test('/bloodlust 仅在当前会话首发与 followUp 成功回执时触发一次，失败、切会话、历史渲染与非命令不误触', () => {
+  const triggered = []
+  const current = { ...thread('a'), status: 'idle', draft: '', historyTruncated: true, messages: [{ id: 'm1', role: 'user', text: '旧消息' }] }
+  const other = { ...thread('b'), status: 'idle', draft: '' }
+  const ctx = fixture(
+    { projects: [project], threads: [current, other], providers, followUpMode: 'steer', revision: 1 },
+    undefined,
+    { onBloodlust: event => triggered.push(event) },
+  )
+  const { model, sent, state, reply } = ctx
+  const commit = (cmd, fields) => {
+    Object.assign(current, fields)
+    state.revision++
+    reply(cmd)
+  }
+
+  // 仅编辑草稿不触发。
+  model.editDraft('/bloodlust')
+  assert.deepEqual(triggered, [])
+
+  // 首发：独立命令、多行补充与带附件草稿均按原文发送并在成功回执时各触发一次。
+  const encoded = encodeDraft('/bloodlust\n  保持缩进\n看附件', [{ path: '/tmp/a.txt', kind: 'file' }])
+  for (const draft of ['/bloodlust', '/bloodlust\n补充要求', encoded]) {
+    model.editDraft(draft)
+    model.action('startTurn')
+    const cmd = take(sent, 'startTurn', { draft, expectedDraft: '' })
+    assert.deepEqual(triggered, [])
+    // 回执到达前编辑新输入不影响本次已受理命令的判定，且不误清当前输入。
+    if (draft === '/bloodlust') model.editDraft('下一句')
+    const prevLen = triggered.length
+    commit(cmd, { draft: '', status: 'idle', turnId: 't-' + cmd.inputId })
+    assert.equal(triggered.length, prevLen + 1)
+    assert.deepEqual(triggered.at(-1), { threadId: 'a', inputId: cmd.inputId, type: 'startTurn' })
+    if (draft === '/bloodlust') assert.equal(model.view().draft, '下一句')
+    // 同一 requestId 重复回执不二次触发。
+    model.receive({ requestId: cmd.requestId, ok: true, state: structuredClone(state) })
+    assert.equal(triggered.length, prevLen + 1)
+    triggered.length = 0
+  }
+
+  // 本地空白新会话：saveSessionDraft 不触发，随后的 startTurn 成功才触发一次。
+  model.select('p')
+  const draftId = model.view().thread.id
+  model.editDraft('/bloodlust')
+  model.action('startTurn')
+  const saved = take(sent, 'saveSessionDraft')
+  const draftRow = savedDraft(saved)
+  state.threads.push(draftRow)
+  state.revision++
+  reply(saved)
+  assert.deepEqual(triggered, [])
+  const firstTurn = take(sent, 'startTurn', { threadId: draftId, draft: '/bloodlust' })
+  Object.assign(draftRow, { isDraft: false, draft: '', status: 'running', turnId: 't-new' })
+  state.revision++
+  reply(firstTurn)
+  assert.deepEqual(triggered, [{ threadId: draftId, inputId: firstTurn.inputId, type: 'startTurn' }])
+  triggered.length = 0
+
+  // followUp steer / queue 成功回执各触发一次。
+  model.select('p', 'a')
+  updateState(ctx, () => { current.status = 'running'; current.turnId = 't-live'; current.followUps = [] })
+  for (const mode of ['steer', 'queue']) {
+    model.editDraft('/bloodlust\n' + mode)
+    model.action('followUp', mode)
+    const cmd = take(sent, 'followUp', { mode, turnId: 't-live' })
+    assert.deepEqual(triggered, [])
+    commit(cmd, { followUps: [{ id: cmd.inputId, text: cmd.draft, state: mode === 'steer' ? 'steering' : 'queued' }] })
+    assert.deepEqual(triggered, [{ threadId: 'a', inputId: cmd.inputId, type: 'followUp' }])
+    triggered.length = 0
+  }
+
+  // 失败、取消、非法状态、断线均不触发。
+  model.editDraft('/bloodlust')
+  model.action('followUp', 'queue')
+  const failCmd = take(sent, 'followUp')
+  model.receive({ requestId: failCmd.requestId, ok: false, error: '失败' })
+  model.editDraft('/bloodlust')
+  model.action('followUp', 'queue')
+  const cancelCmd = take(sent, 'followUp')
+  model.receive({ requestId: cancelCmd.requestId, ok: false, cancelled: true })
+  model.editDraft('/bloodlust')
+  model.action('followUp', 'queue')
+  const badStateCmd = take(sent, 'followUp')
+  model.receive({ requestId: badStateCmd.requestId, ok: true, state: null })
+  assert.deepEqual(triggered, [])
+
+  // 在途切走会话（包括切回同一会话）或回执移除原会话均不触发。
+  model.editDraft('/bloodlust')
+  model.action('followUp', 'queue')
+  const switchCmd = take(sent, 'followUp')
+  model.select('p', 'b')
+  commit(switchCmd, { followUps: [] })
+  assert.deepEqual(triggered, [])
+
+  model.select('p', 'a')
+  model.editDraft('/bloodlust')
+  model.action('followUp', 'queue')
+  const roundTripCmd = take(sent, 'followUp')
+  model.select('p', 'b')
+  model.select('p', 'a')
+  commit(roundTripCmd, { followUps: [] })
+  assert.deepEqual(triggered, [])
+
+  model.editDraft('/bloodlust')
+  model.action('followUp', 'queue')
+  const vanishedCmd = take(sent, 'followUp')
+  const withoutA = { ...structuredClone(state), revision: state.revision + 1, threads: state.threads.filter(item => item.id !== 'a') }
+  model.receive({ requestId: vanishedCmd.requestId, ok: true, state: withoutA })
+  assert.deepEqual(triggered, [])
+  state.revision = withoutA.revision + 1
+  model.receive({ type: 'update', state: structuredClone(state) })
+  model.select('p', 'a')
+
+  // 历史渲染、外部推送、retryTurn、manageFollowUp 与非命令文本均不触发。
+  updateState(ctx, () => {
+    current.status = 'idle'
+    current.canRetry = true
+    current.turnId = 't-retry'
+    current.messages.push({ id: 'm2', role: 'user', text: '/bloodlust' })
+    current.followUps = [{ id: 'f-edit', text: '/bloodlust', state: 'queued', savedDraft: '' }]
+  })
+  model.action('history')
+  const histCmd = take(sent, 'history')
+  model.receive({ requestId: histCmd.requestId, ok: true, messages: [{ id: 'm0', role: 'user', text: '/bloodlust' }], historyTruncated: false })
+  model.editDraft('/bloodlust')
+  model.action('manageFollowUp', { id: 'f-edit', action: 'update' })
+  const saveEdit = take(sent, 'saveDraft')
+  current.draft = saveEdit.draft
+  reply(saveEdit)
+  const updateFollow = take(sent, 'manageFollowUp')
+  commit(updateFollow, { draft: '', followUps: [{ id: 'f-edit', text: '/bloodlust', state: 'queued' }] })
+  model.action('retryTurn', { threadId: 'a', turnId: 't-retry' })
+  const retryCmd = take(sent, 'retryTurn')
+  commit(retryCmd, { canRetry: false, status: 'running', turnId: 't-retry-2' })
+  updateState(ctx, () => { current.status = 'idle'; current.followUps = [] })
+  for (const plain of ['普通消息', '请说明 /bloodlust 怎么用', '第一行\n/bloodlust', '/BLOODLUST', '/bloodlustx', '/poteto']) {
+    model.editDraft(plain)
+    model.action('startTurn')
+    const cmd = take(sent, 'startTurn', { draft: plain })
+    commit(cmd, { draft: '', status: 'idle', turnId: 't-p-' + cmd.inputId })
+  }
+  assert.deepEqual(triggered, [])
+
+  // 断线不触发；未注入 onBloodlust 回调也正常工作。
+  model.editDraft('/bloodlust')
+  model.action('startTurn')
+  take(sent, 'startTurn')
+  model.receive({ type: 'disconnected' })
+  assert.deepEqual(triggered, [])
+
+  const silent = fixture({ projects: [project], threads: [{ ...thread('s'), status: 'idle', draft: '' }], providers, revision: 1 })
+  silent.model.editDraft('/bloodlust')
+  silent.model.action('startTurn')
+  const silentCmd = take(silent.sent, 'startTurn')
+  silent.reply(silentCmd)
+})
+
+test('bloodlust 特效遵守减弱动态偏好、支持重触发清理与切会话销毁，无外部资源且不抢焦点', () => {
+  function makeNode(tag) {
+    const node = {
+      tagName: tag.toUpperCase(), className: '', textContent: '', children: [], attrs: {}, parentNode: null,
+      setAttribute(k, v) { this.attrs[k] = String(v) },
+      getAttribute(k) { return this.attrs[k] },
+      append(...nodes) {
+        for (const child of nodes) { child.parentNode = this; this.children.push(child) }
+      },
+      remove() {
+        if (!this.parentNode) return
+        const idx = this.parentNode.children.indexOf(this)
+        if (idx >= 0) this.parentNode.children.splice(idx, 1)
+        this.parentNode = null
+      },
+    }
+    return node
+  }
+  const collect = node => [node, ...node.children.flatMap(collect)]
+  const body = makeNode('body')
+  let reduced = false
+  let nextTimerId = 1
+  const timers = new Map()
+  const fx = createBloodlustEffect({
+    document: { body, createElement: makeNode },
+    window: { matchMedia: () => ({ matches: reduced }) },
+    setTimer(fn, delay) {
+      const id = nextTimerId++
+      timers.set(id, { fn, delay })
+      return id
+    },
+    clearTimer(id) { timers.delete(id) },
+  })
+
+  // 普通模式：挂载单个覆盖层、准确文案、无障碍属性、无媒体/外部资源、定时清理。
+  assert.equal(fx.trigger('a'), true)
+  assert.equal(body.children.length, 1)
+  const first = body.children[0]
+  assert.equal(first.className, 'bloodlust-overlay')
+  assert.equal(first.getAttribute('data-reduced-motion'), undefined)
+  const nodes = collect(first)
+  const banner = nodes.find(node => node.className === 'bloodlust-banner')
+  assert.equal(banner.textContent, BLOODLUST_TEXT)
+  assert.equal(banner.getAttribute('role'), 'status')
+  assert.equal(banner.getAttribute('aria-live'), 'polite')
+  assert.equal(nodes.find(node => node.className === 'bloodlust-edge').getAttribute('aria-hidden'), 'true')
+  assert.equal(nodes.find(node => node.className === 'bloodlust-burst').getAttribute('aria-hidden'), 'true')
+  assert.ok(nodes.every(node => !['AUDIO', 'IMG', 'VIDEO', 'SCRIPT', 'IFRAME', 'LINK'].includes(node.tagName)))
+  assert.equal(timers.size, 1)
+  const [[firstId, firstTimer]] = [...timers.entries()]
+  assert.equal(firstTimer.delay, BLOODLUST_NORMAL_MS)
+
+  // 重触发：移除旧节点并取消旧定时器，防止叠层或被旧定时器提前移除。
+  fx.trigger('a')
+  assert.equal(body.children.length, 1)
+  assert.notEqual(body.children[0], first)
+  assert.equal(timers.has(firstId), false)
+  assert.equal(timers.size, 1)
+
+  // 清理只作用于对应会话，不影响其他会话的新提示。
+  fx.clear('other')
+  assert.equal(body.children.length, 1)
+  fx.clear('a')
+  assert.equal(body.children.length, 0)
+  assert.equal(timers.size, 0)
+
+  // 减弱动态偏好：静态短提示，到期自动清理。
+  reduced = true
+  fx.trigger('b')
+  const second = body.children[0]
+  assert.equal(second.getAttribute('data-reduced-motion'), 'true')
+  const [[, reducedTimer]] = [...timers.entries()]
+  assert.equal(reducedTimer.delay, BLOODLUST_REDUCED_MOTION_MS)
+  reducedTimer.fn()
+  assert.equal(body.children.length, 0)
+  assert.equal(timers.size, 0)
+
+  // dispose 立即释放。
+  fx.trigger('b')
+  assert.equal(body.children.length, 1)
+  fx.dispose()
+  assert.equal(body.children.length, 0)
+  assert.equal(timers.size, 0)
+
+  // 样式静态约束：无外部资源、无音频、无动画布局属性、包含 pointer-events 与减弱动态分支。
+  const css = readFileSync(new URL('../bloodlust.css', import.meta.url), 'utf8')
+  assert.match(css, /pointer-events:\s*none/)
+  assert.match(css, /prefers-reduced-motion:\s*reduce/)
+  assert.match(css, /data-reduced-motion="true"/)
+  assert.doesNotMatch(css, /url\(|https?:|@import|<\/style/i)
+  assert.doesNotMatch(css, /scale\(0\)/)
+})
+
+function seededRand(seed) {
+  return () => {
+    let t = (seed += 0x6d2b79f5)
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+test('收尾/恢复以在途队列驱动即时移组与防重，失败取消断连与运行中推送可靠回滚且不污染权威数据', () => {
+  const a = { ...thread('a'), status: 'completed', updatedAt: '2026-12-30T01:00:00Z' }
+  const b = { ...thread('b'), status: 'completed', updatedAt: '2026-12-30T02:00:00Z' }
+  const ctx = fixture({ supportsSettlement: true, projects: [project], threads: [a, b], providers, revision: 1 })
+  const { model, sent, state, reply } = ctx
+  const sectionOf = (view, id) => Object.entries(sidebarSections(view, new Set(), ''))
+    .find(([, rows]) => rows.some(row => row.item.id === id))?.[0]
+
+  // 点击非当前会话 b 收尾：即时移入 settled、标记 pendingSettle、阻断重复请求、不污染 authoritative settledAt。
+  model.editDraft('保留输入')
+  model.action('setSettled', { threadId: 'b', settled: true })
+  model.action('setSettled', { threadId: 'b', settled: true })
+  assert.equal(sent.length, 1)
+  const settleCmd = take(sent, 'setSettled', { threadId: 'b', settled: true })
+  assert.equal(b.settledAt, undefined)
+  assert.equal(model.view().pendingSettlements.get('b').settled, true)
+  assert.equal(sectionOf(model.view(), 'b'), 'settled')
+  assert.equal(sidebarSections(model.view(), new Set(), '').settled[0].pendingSettle, 'settling')
+  assert.equal(model.view().draft, '保留输入')
+
+  // 在途推送将 b 变为 running 时，权威 running 优先级高于乐观收尾。
+  updateState(ctx, () => { b.status = 'running' })
+  assert.equal(sectionOf(model.view(), 'b'), 'running')
+  updateState(ctx, () => { b.status = 'completed' })
+  assert.equal(sectionOf(model.view(), 'b'), 'settled')
+
+  // 失败与取消自动回滚。
+  reply(settleCmd, { ok: false, error: '收尾失败' })
+  assert.equal(model.view().pendingSettlements.size, 0)
+  assert.equal(sectionOf(model.view(), 'b'), 'active')
+  assert.equal(b.settledAt, undefined)
+
+  model.action('setSettled', { threadId: 'b', settled: true })
+  const cancelCmd = take(sent, 'setSettled')
+  reply(cancelCmd, { ok: false, cancelled: true })
+  assert.equal(sectionOf(model.view(), 'b'), 'active')
+
+  // 成功收尾后，点击恢复即时移回 active，失败回滚，成功落盘。
+  model.action('setSettled', { threadId: 'b', settled: true })
+  const okCmd = take(sent, 'setSettled')
+  b.settledAt = '2026-12-30T03:00:00Z'
+  state.revision++
+  reply(okCmd)
+  assert.equal(model.view().pendingSettlements.size, 0)
+  assert.equal(sectionOf(model.view(), 'b'), 'settled')
+
+  model.action('setSettled', { threadId: 'b', settled: false })
+  const restoreFail = take(sent, 'setSettled', { settled: false })
+  assert.equal(sectionOf(model.view(), 'b'), 'active')
+  assert.equal(sidebarSections(model.view(), new Set(), '').active.find(r => r.item.id === 'b').pendingSettle, 'restoring')
+  reply(restoreFail, { ok: false, error: '恢复失败' })
+  assert.equal(sectionOf(model.view(), 'b'), 'settled')
+
+  model.action('setSettled', { threadId: 'b', settled: false })
+  const restoreDisconnect = take(sent, 'setSettled', { settled: false })
+  assert.equal(sectionOf(model.view(), 'b'), 'active')
+  model.receive({ type: 'disconnected' })
+  assert.equal(model.view().pendingSettlements.size, 0)
+  assert.equal(sectionOf(model.view(), 'b'), 'settled')
+  assert.ok(restoreDisconnect)
+
+  // CSS 静态约束：在途行保持按钮可见并复用 transform 旋转动画，遵循减弱动态。
+  const css = readFileSync(new URL('../sidebar.css', import.meta.url), 'utf8')
+  assert.match(css, /\.inbox-entry\[data-pending\] \.settle-thread/)
+  assert.match(css, /\.settle-thread\[data-pending\]::before/)
+  assert.match(css, /prefers-reduced-motion:\s*no-preference/)
+
+  // 属性测试：随机操作序列下权威数据零污染、每个会话恰好归属一个分组、断线归零。
+  const rand = seededRand(99173)
+  const pool = ['x', 'y', 'z']
+  const rows = pool.map(id => ({ ...thread(id), status: 'completed', updatedAt: '2026-12-30T01:00:00Z' }))
+  const prop = fixture({ supportsSettlement: true, projects: [project], threads: rows, providers, revision: 1 })
+  const inflight = []
+  const snapshotSettled = () => Object.fromEntries(prop.state.threads.map(t => [t.id, t.settledAt ?? null]))
+  const assertInvariants = before => {
+    assert.deepEqual(snapshotSettled(), before)
+    const view = prop.model.view()
+    const sections = sidebarSections(view, new Set(), '')
+    for (const id of pool) {
+      const hits = Object.entries(sections).filter(([, list]) => list.some(r => r.item.id === id))
+      assert.equal(hits.length, 1, `thread ${id} must belong to exactly one section`)
+      const row = prop.state.threads.find(t => t.id === id)
+      if (row.status === 'running') assert.equal(hits[0][0], 'running')
+    }
+    if (view.disconnected) assert.equal(view.pendingSettlements.size, 0)
+  }
+  for (let step = 0; step < 250; step++) {
+    const before = snapshotSettled()
+    const r = rand()
+    if (r < 0.35 && prop.model.view().ready) {
+      const id = pool[Math.floor(rand() * pool.length)]
+      const want = rand() < 0.5
+      const prevLen = prop.sent.length
+      prop.model.action('setSettled', { threadId: id, settled: want })
+      if (prop.sent.length > prevLen) {
+        assert.equal(inflight.some(c => c.threadId === id), false)
+        inflight.push(prop.sent.pop())
+      }
+    } else if (r < 0.65 && inflight.length) {
+      const cmd = inflight.splice(Math.floor(rand() * inflight.length), 1)[0]
+      const outcome = rand()
+      if (outcome < 0.45) {
+        const target = prop.state.threads.find(t => t.id === cmd.threadId)
+        target.settledAt = cmd.settled ? '2026-12-30T04:00:00Z' : null
+        prop.state.revision++
+        prop.reply(cmd)
+        assertInvariants(snapshotSettled())
+        continue
+      }
+      prop.reply(cmd, outcome < 0.75 ? { ok: false, error: 'err' } : { ok: false, cancelled: true })
+    } else if (r < 0.8 && prop.model.view().ready) {
+      const target = prop.state.threads[Math.floor(rand() * pool.length)]
+      target.status = rand() < 0.35 ? 'running' : 'completed'
+      prop.state.revision++
+      prop.model.receive({ type: 'update', state: structuredClone(prop.state) })
+      assertInvariants(snapshotSettled())
+      continue
+    } else if (r < 0.9) {
+      prop.model.receive({ type: 'disconnected' })
+      inflight.length = 0
+      assertInvariants(before)
+      prop.model.action('snapshot')
+      prop.reply(prop.sent.pop())
+      continue
+    } else {
+      prop.model.select('p', pool[Math.floor(rand() * pool.length)])
+    }
+    assertInvariants(before)
+  }
+})
+
+test('首发与续聊 Enter 按 inputId 精确接替，覆盖多窗口同文、队列转正、切会话、长附件与嗜血防提前触发', async () => {
+  const triggered = []
+  const rich = encodeDraft('/bloodlust\n  ' + '长文本'.repeat(400), [{ path: '/tmp/a.txt', kind: 'file' }],
+    { messageId: 'r0', text: '引用', agents: [] }, undefined, { id: 7, title: '议题' })
+  const ctx = fixture(
+    { projects: [project], threads: [], providers, followUpMode: 'steer', revision: 1 },
+    undefined,
+    { onBloodlust: event => triggered.push(event) },
+  )
+  const { model, sent, state, reply } = ctx
+
+  // 1. 空白草稿首发（含长文/附件/引用/议题/斜杠原文）：saveSessionDraft 期间稳定行即刻可见且不触发嗜血。
+  const draftId = model.view().thread.id
+  model.editDraft(rich)
+  model.action('startTurn')
+  const save = take(sent, 'saveSessionDraft')
+  const initialRow = model.view().pendingMessage
+  assert.equal(initialRow?.text, rich)
+  assert.equal(initialRow?.pending, true)
+  assert.equal(model.view().draft, rich)
+  assert.equal(model.view().editorDraft, '')
+  assert.deepEqual(triggered, [])
+  const formal = savedDraft(save)
+  state.threads.push(formal)
+  state.revision++
+  reply(save)
+  const start = take(sent, 'startTurn', { threadId: draftId, draft: rich })
+  assert.equal(model.view().pendingMessage, initialRow)
+  assert.deepEqual(triggered, [])
+
+  // 2. 快照先到：另一窗口同文（不同 inputId）不得消隐；本窗口 inputId 到达即消隐无重复，仍不提前触发嗜血。
+  Object.assign(formal, { isDraft: false, draft: '', status: 'running', turnId: 't-other',
+    messages: [{ id: 'u-other', inputId: 'other-window', turnId: 't-other', role: 'user', text: rich }] })
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+  assert.equal(model.view().pendingMessage, initialRow)
+  Object.assign(formal, { turnId: 't-1',
+    messages: [...formal.messages, { id: 'u-1', inputId: start.inputId, turnId: 't-1', role: 'user', text: rich }] })
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+  assert.equal(model.view().pendingMessage, null)
+  assert.deepEqual(triggered, [])
+  reply(start)
+  assert.deepEqual(triggered, [{ threadId: draftId, inputId: start.inputId, type: 'startTurn' }])
+  triggered.length = 0
+
+  // 3. followUp：steer 以 message.id === inputId 消隐；queue 转正以 message.inputId === inputId 消隐。
+  model.editDraft('/bloodlust\n补充')
+  model.action('followUp', 'steer')
+  const steerCmd = take(sent, 'followUp', { mode: 'steer', turnId: 't-1' })
+  assert.equal(model.view().pendingMessage, null)
+  assert.equal(model.view().pendingFollowUp?.id, steerCmd.inputId)
+  assert.equal(model.view().editorDraft, '')
+  assert.deepEqual(triggered, [])
+  Object.assign(formal, { messages: [...formal.messages,
+    { id: steerCmd.inputId, inputId: start.inputId, turnId: 't-1', role: 'user', text: steerCmd.draft, steeredAt: '2026-12-30T00:00:01Z' }] })
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+  assert.equal(model.view().pendingFollowUp, null)
+  assert.deepEqual(triggered, [])
+  reply(steerCmd)
+  assert.deepEqual(triggered, [{ threadId: draftId, inputId: steerCmd.inputId, type: 'followUp' }])
+  triggered.length = 0
+
+  model.editDraft('排队转正')
+  model.action('followUp', 'queue')
+  const queueCmd = take(sent, 'followUp', { mode: 'queue', turnId: 't-1' })
+  assert.equal(model.view().pendingFollowUp?.id, queueCmd.inputId)
+  Object.assign(formal, { status: 'running', turnId: 't-q', followUps: [],
+    messages: [...formal.messages, { id: 'u-q', inputId: queueCmd.inputId, turnId: 't-q', role: 'user', text: queueCmd.draft }] })
+  state.revision++
+  model.receive({ type: 'update', state: structuredClone(state) })
+  assert.equal(model.view().pendingFollowUp, null)
+  reply(queueCmd)
+
+  // 4. 多窗口同文 + 历史前插 + 切会话零串台 + 失败不覆盖新输入。
+  const other = { ...thread('b'), status: 'idle', draft: '', messages: [] }
+  updateState(ctx, () => { formal.status = 'completed'; formal.historyTruncated = true; state.threads.push(other) })
+  model.editDraft('你好')
+  model.action('startTurn')
+  const same = take(sent, 'startTurn')
+  const sameRow = model.view().pendingMessage
+  assert.equal(sameRow?.text, '你好')
+  model.select('p', 'b')
+  assert.equal(model.view().pendingMessage, null)
+  model.select('p', draftId)
+  assert.equal(model.view().pendingMessage, sameRow)
+  assert.equal(model.view().editorDraft, '')
+  const loadingHistory = model.history.loadThrough('u-old', new AbortController().signal)
+  const hist = take(sent, 'history')
+  model.receive({ requestId: hist.requestId, ok: true, historyTruncated: false,
+    messages: [{ id: 'u-old', inputId: 'old-turn', turnId: 't-old', role: 'user', text: '你好' }] })
+  assert.equal(await loadingHistory, true)
+  assert.equal(model.view().pendingMessage, sameRow)
+  model.editDraft('新输入不能丢')
+  assert.equal(model.view().editorDraft, '新输入不能丢')
+  reply(same, { ok: false, error: '失败' })
+  assert.equal(model.view().pendingMessage, null)
+  assert.equal(model.view().draft, '新输入不能丢')
+  assert.equal(model.view().editorDraft, '新输入不能丢')
+
+  // 5. 属性测试：按 inputId 精确匹配下的并发/快照先到/切会话/断连/嗜血不变量。
+  const rand = seededRand(424242)
+  const propA = { ...thread('pa'), status: 'idle', draft: '', turnId: 'init', messages: [{ id: 'm0', inputId: 'init', turnId: 'init', role: 'user', text: 'dup' }] }
+  const propB = { ...thread('pb'), status: 'idle', draft: '', messages: [] }
+  let blCount = 0, expectedBl = 0, seq = 1, activeId = 'pa'
+  const prop = fixture(
+    { projects: [project], threads: [propA, propB], providers, followUpMode: 'steer', revision: 1 },
+    undefined,
+    { onBloodlust: () => { blCount++ } },
+  )
+  const inflight = []
+  for (let step = 0; step < 200; step++) {
+    const view = prop.model.view()
+    const cur = prop.state.threads.find(t => t.id === activeId)
+    assert.equal(view.thread.messages.some(m => m.pending), false)
+    if (view.pendingMessage) {
+      assert.equal(view.pendingMessage.pending, true)
+      const pId = view.pendingMessage.id.slice('pending/'.length)
+      assert.equal(cur.messages.some(m => m.role === 'user' && !m.steeredAt && m.inputId === pId), false)
+    }
+    if (view.pendingFollowUp) {
+      const fId = view.pendingFollowUp.id
+      assert.equal(cur.followUps?.some(f => f.id === fId) ?? false, false)
+      assert.equal(cur.messages.some(m => m.role === 'user' && (m.id === fId || (!m.steeredAt && m.inputId === fId))), false)
+    }
+    assert.equal(blCount, expectedBl)
+
+    const r = rand()
+    if (r < 0.3 && view.ready && !view.busy) {
+      const text = rand() < 0.5 ? '/bloodlust' : 'dup'
+      prop.model.editDraft(text)
+      if (cur.status === 'running') prop.model.action('followUp', rand() < 0.5 ? 'steer' : 'queue')
+      else prop.model.action('startTurn')
+      const cmd = prop.sent.pop()
+      if (cmd && (cmd.type === 'startTurn' || cmd.type === 'followUp')) inflight.push({ cmd, selectionId: activeId, switched: false })
+    } else if (r < 0.6 && inflight.length) {
+      const entry = inflight.splice(Math.floor(rand() * inflight.length), 1)[0]
+      const { cmd } = entry
+      const target = prop.state.threads.find(t => t.id === cmd.threadId)
+      if (rand() < 0.5) {
+        if (cmd.type === 'startTurn') {
+          const tid = 'turn-' + seq++
+          target.turnId = tid
+          target.status = rand() < 0.5 ? 'running' : 'completed'
+          target.messages = [...target.messages, { id: 'msg-' + seq++, inputId: cmd.inputId, turnId: tid, role: 'user', text: cmd.draft }]
+        } else {
+          target.followUps = [...(target.followUps || []), { id: cmd.inputId, text: cmd.draft, state: cmd.mode === 'steer' ? 'steering' : 'queued' }]
+        }
+        prop.state.revision++
+        if (!entry.switched && activeId === cmd.threadId && cmd.draft === '/bloodlust') expectedBl++
+        prop.reply(cmd)
+      } else {
+        prop.reply(cmd, rand() < 0.5 ? { ok: false, error: 'fail' } : { ok: false, cancelled: true })
+      }
+    } else if (r < 0.75) {
+      const nextId = activeId === 'pa' ? 'pb' : 'pa'
+      for (const entry of inflight) if (entry.selectionId === activeId) entry.switched = true
+      activeId = nextId
+      prop.model.select('p', nextId)
+    } else if (r < 0.85 && view.ready && inflight.length) {
+      const { cmd } = inflight[Math.floor(rand() * inflight.length)]
+      const target = prop.state.threads.find(t => t.id === cmd.threadId)
+      if (cmd.type === 'startTurn') {
+        target.messages = [...target.messages, { id: 'smsg-' + seq++, inputId: rand() < 0.5 ? cmd.inputId : 'other-' + seq++, turnId: 'snap-' + seq++, role: 'user', text: cmd.draft }]
+      } else if (rand() < 0.5) {
+        target.messages = [...target.messages, { id: cmd.inputId, inputId: target.turnId, turnId: target.turnId, role: 'user', text: cmd.draft, steeredAt: '2026-12-30T00:00:02Z' }]
+      } else {
+        target.messages = [...target.messages, { id: 'pq-' + seq++, inputId: cmd.inputId, turnId: 'snap-' + seq++, role: 'user', text: cmd.draft }]
+      }
+      prop.state.revision++
+      prop.model.receive({ type: 'update', state: structuredClone(prop.state) })
+    } else if (r < 0.92) {
+      prop.model.receive({ type: 'disconnected' })
+      inflight.length = 0
+      assert.equal(prop.model.view().pendingMessage, null)
+      assert.equal(prop.model.view().pendingFollowUp, null)
+      prop.model.action('snapshot')
+      prop.reply(prop.sent.pop())
+    } else if (view.ready) {
+      prop.model.editDraft('编辑中-' + step)
+    }
+  }
+  assert.equal(blCount, expectedBl)
+
+  const workCss = readFileSync(new URL('../work.css', import.meta.url), 'utf8')
+  assert.match(workCss, /\.message\.user\.is-pending/)
+  assert.match(workCss, /\.follow-up\[data-pending\]/)
+  assert.match(workCss, /pending-pulse/)
 })

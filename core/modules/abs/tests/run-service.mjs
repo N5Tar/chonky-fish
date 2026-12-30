@@ -76,6 +76,8 @@ async function setup(overrides = {}, seed, options = {}) {
     close() {},
   }
   const service = await createAbsService({ store, activityStore, host, getConfig: () => cfg, now: () => clock, logger: { warn() {} }, ...(options.timers ? { timers: options.timers } : {}) })
+  const close = async () => { openServices.delete(close); await service.close() }
+  openServices.add(close)
   return {
     service, records, deliveries,
     get state() { return saved },
@@ -87,11 +89,15 @@ async function setup(overrides = {}, seed, options = {}) {
     cfg: () => cfg,
     observe: (observation) => callback?.(observation),
     setAcceptance: (fn) => { acceptance = fn },
-    close: () => service.close(),
+    close,
   }
 }
+const openServices = new Set()
 let passed = 0
-async function test(name, fn) { await fn(); console.log('PASS', name); passed++ }
+async function test(name, fn) {
+  try { await fn() } finally { for (const close of [...openServices]) await close() }
+  console.log('PASS', name); passed++
+}
 
 await test('flush saves observations queued immediately before desktop shutdown', async () => {
   const f = await setup({ mode: 'active' })
@@ -120,7 +126,6 @@ await test('rest blocks timer/manual/activation at 120x and resumes once at 08:0
 assert.equal((await g.service.wake('timer')).delivered, true)
   assert.equal((await g.service.wake('timer')).reason, 'NOT_DUE')
   assert.equal(g.deliveries.length, 1)
-  await g.close()
 })
 
 await test('future deadlines inside rest are shown at morning and disabling rest takes effect', async () => {
@@ -131,7 +136,6 @@ await test('future deadlines inside rest are shown at morning and disabling rest
   assert.equal((await f.service.wake('manual')).reason, 'REST_HOURS')
   f.configure({ restHours: { enabled: false } })
 assert.equal((await f.service.wake('timer')).delivered, true)
-  await f.close()
 })
 
 await test('rest timer polls configuration without repeated wakes or audit writes', async () => {
@@ -146,7 +150,6 @@ await test('rest timer polls configuration without repeated wakes or audit write
   assert.equal(f.deliveries.length, 0)
   f.configure({ timeScale: 0 }); await f.service.syncClock()
   assert.equal(f.service.inspect().clockView.nextWakeRealAt, null)
-  await f.close()
 })
 
 await test('shadow computes and previews without delivering anything', async () => {
@@ -161,11 +164,10 @@ await test('shadow computes and previews without delivering anything', async () 
   assert.equal(result.actionSelection.intent, 'study')
   assert.equal(result.actionSelection.dispatchStatus, 'preview')
   assert.equal(f.records.find((row) => row.type === 'WakeRecord').gate, 'SHADOW_PREVIEW_ONLY')
-  await f.close()
 })
 
 await test('shadow keeps previewing review_pending without resetting its signal', async () => {
-  const f = await setup({ drives: { social: { decayPerHour: 0 } } }, null, { lastReviewPendingAt: null })
+  const f = await setup(noDecay, null, { lastReviewPendingAt: null })
   const first = await f.service.wake('timer')
   assert.equal(first.actionSelection.intent, 'review_pending')
   assert.equal(first.actionSelection.dispatchStatus, 'preview')
@@ -176,7 +178,6 @@ await test('shadow keeps previewing review_pending without resetting its signal'
   assert.equal(f.deliveries.length, 0)
   const view = f.service.inspect().actionSignals.find(row => row.intent === 'review_pending')
   assert.equal(view.value, 1)
-  await f.close()
 })
 
 await test('active delivers one review only after activation cooldown', async () => {
@@ -197,7 +198,6 @@ const second = await f.service.wake('timer')
   assert.equal(f.state.lastReview.messageId, f.deliveries[0].messageId)
   assert.ok(f.records.some((row) => row.type === 'ActionDispatch'))
   assert.equal(f.state.nextWakeAt, new Date(Date.parse(f.state.lastReview.at) + 120 * 60000).toISOString())
-  await f.close()
 })
 
 await test('scheduled reviews respect the interval; manual review bypasses the schedule', async () => {
@@ -209,7 +209,6 @@ await test('scheduled reviews respect the interval; manual review bypasses the s
   assert.equal(f.deliveries.length, 1)
 assert.equal((await f.service.wake('manual')).delivered, true)
   assert.equal(f.deliveries.length, 2)
-  await f.close()
 })
 
 await test('real-time minimum gap prevents flooding under acceleration', async () => {
@@ -226,7 +225,6 @@ assert.equal((await f.service.wake('timer')).delivered, true)
   assert.equal(f.deliveries.length, 1)
   f.advanceMinutes(10)
 assert.equal((await f.service.wake('timer')).delivered, true)
-  await f.close()
 })
 
 await test('pause blocks delivery and keeps state frozen', async () => {
@@ -238,7 +236,6 @@ await test('pause blocks delivery and keeps state frozen', async () => {
   assert.equal((await f.service.wake('timer')).reason, 'TIME_PAUSED')
   assert.equal(f.deliveries.length, 0)
   assert.equal(f.service.inspect().clockView.virtualNow, frozen)
-  await f.close()
 })
 
 await test('delivery failure is recorded without inventing success', async () => {
@@ -251,7 +248,6 @@ const result = await f.service.wake('timer')
   assert.equal(f.state.lastReview.status, 'failed')
   assert.ok(f.records.some((row) => row.type === 'ActionDispatch'))
   assert.ok(!f.records.some((row) => row.type === 'ReviewFailed'))
-  await f.close()
 })
 
 await test('owner messages raise social satisfaction once per record', async () => {
@@ -265,7 +261,6 @@ await test('owner messages raise social satisfaction once per record', async () 
   await f.service.syncClock()
   assert.ok(Math.abs(f.state.drives.social.satisfaction - before - .05) < 1e-12)
   assert.equal(f.state.observations.filter((row) => row.kind === 'owner_message').length, 1)
-  await f.close()
 })
 
 await test('verified exploration updates the chat hook and does not move social satisfaction', async () => {
@@ -280,7 +275,6 @@ await test('verified exploration updates the chat hook and does not move social 
   assert.equal(f.state.drives.social.satisfaction, before)
   assert.equal(f.state.lastExploration.sources, 3)
   assert.equal(f.records.some((row) => row.type === 'FeedbackApplied'), false)
-  await f.close()
 })
 
 await test('ledger records social decay with real timestamps', async () => {
@@ -289,7 +283,6 @@ await test('ledger records social decay with real timestamps', async () => {
   const row = f.state.changeLedger.filter((row) => row.reason === 'natural_decay' && row.driveId === 'social').at(-1)
   assert.ok(row)
   assert.equal(row.realAt, new Date(f.now()).toISOString())
-  await f.close()
 })
 
 await test('a search result updates the chat hook without moving social satisfaction', async () => {
@@ -301,7 +294,6 @@ await test('a search result updates the chat hook without moving social satisfac
   assert.equal(f.state.drives.social.satisfaction, before)
   assert.equal(f.state.lastExploration.sources, 2)
   assert.equal(f.deliveries.length, 1)
-  await f.close()
 })
 
 await test('restart keeps state and does not replay missed reviews', async () => {
@@ -316,7 +308,6 @@ await test('restart keeps state and does not replay missed reviews', async () =>
   const result = await g.service.wake('timer')
   assert.equal(result.delivered, false)
   assert.ok(['NOT_DUE', 'ACTIVATION_COOLDOWN'].includes(result.reason))
-  await g.close()
 })
 
 await test('fields from retired ABS versions are dropped on startup, drives and clock survive', async () => {
@@ -329,13 +320,11 @@ await test('fields from retired ABS versions are dropped on startup, drives and 
   }
   assert.ok(!f.records.some((row) => row.type === 'StateMigrated'), 'no migration audit record is written')
   assert.ok(f.state.drives.social.satisfaction > 0)
-  await f.close()
 })
 
 await test('60x and 1x produce identical internal state for the same ABS elapsed time', async () => {
-  const flatSocial = { drives: { social: { decayPerHour: 0 } } }
-  const normal = await setup(flatSocial)
-  const fast = await setup({ ...flatSocial, timeScale: 60 })
+  const normal = await setup(noDecay)
+  const fast = await setup({ ...noDecay, timeScale: 60 })
   await normal.service.wake('timer')
   await fast.service.wake('timer')
   normal.advanceMinutes(120)
@@ -345,7 +334,6 @@ await test('60x and 1x produce identical internal state for the same ABS elapsed
   assert.deepEqual(normal.state.drives, fast.state.drives)
   assert.equal(normal.state.nextWakeAt, fast.state.nextWakeAt)
   assert.equal(fast.service.inspect().clockView.nextWakeRealAt, new Date(start + 4 * 60000).toISOString())
-  await normal.close(); await fast.close()
 })
 
 await test('clock scale changes are persisted without delivering', async () => {
@@ -357,11 +345,10 @@ await test('clock scale changes are persisted without delivering', async () => {
   assert.equal(f.deliveries.length, deliveries)
   assert.ok(f.records.some((row) => row.type === 'ClockScaleChanged'))
   assert.equal(f.service.inspect().clockView.timeScale, 60)
-  await f.close()
 })
 
 await test('review_pending wins when never reviewed, and study uses its own clock afterwards', async () => {
-  const f = await setup({ mode: 'active', activationCooldownMinutes: 0, drives: { social: { decayPerHour: 0 } } }, null, { lastReviewPendingAt: null, lastEnqueuedAt: { study: null } })
+  const f = await setup({ mode: 'active', activationCooldownMinutes: 0, ...noDecay }, null, { lastReviewPendingAt: null, lastEnqueuedAt: { study: null } })
   const first = await f.service.wake('timer')
   assert.equal(first.delivered, true)
   assert.equal(first.actionSelection.intent, 'review_pending')
@@ -372,11 +359,10 @@ await test('review_pending wins when never reviewed, and study uses its own cloc
   assert.equal(second.actionSelection.intent, 'study', 'study was never run, so its own clock is saturated while review is inside two hours')
   assert.match(f.deliveries[1].text, /学习线/)
   assert.equal(f.state.drives.social.satisfaction, before, 'selection alone never changes social satisfaction')
-  await f.close()
 })
 
 await test('review_pending waits for its two-hour minimum interval, then takes the slot when nothing else is ready', async () => {
-  const f = await setup({ mode: 'active', activationCooldownMinutes: 0, drives: { social: { decayPerHour: 0 } } }, null, { lastReviewPendingAt: null, lastEnqueuedAt: { study: new Date(start + 100 * 60000).toISOString(), browse: new Date(start + 30 * 60000).toISOString() } })
+  const f = await setup({ mode: 'active', activationCooldownMinutes: 0, ...noDecay }, null, { lastReviewPendingAt: null, lastEnqueuedAt: { study: new Date(start + 100 * 60000).toISOString(), browse: new Date(start + 30 * 60000).toISOString() } })
   const first = await f.service.wake('timer')
   assert.equal(first.actionSelection.intent, 'review_pending')
   f.advanceMinutes(15)
@@ -386,7 +372,6 @@ await test('review_pending waits for its two-hour minimum interval, then takes t
   const later = await f.service.wake('manual')
   assert.equal(later.actionSelection.intent, 'review_pending', 'two hours after the last review it fills the idle slot')
   assert.ok(later.actionSelection.score < 0.1, 'at a low score, so any ready action would outrank it')
-  await f.close()
 })
 
 await test('study and browse are chosen from their own clocks', async () => {
@@ -396,11 +381,10 @@ await test('study and browse are chosen from their own clocks', async () => {
   const second = await f.service.wake('manual')
   assert.equal(first.actionSelection.intent, 'study', 'equal saturated scores keep registry order')
   assert.equal(second.actionSelection.intent, 'browse', 'after study is enqueued, browse still has its own saturated clock')
-  await f.close()
 })
 
 await test('memory writes update the chat hook and do not change social satisfaction', async () => {
-  const f = await setup({ drives: { social: { decayPerHour: 0 } } })
+  const f = await setup(noDecay)
   const before = f.state.drives.social.satisfaction
   const key = (n) => n.toString(16).padStart(64, '0')
   const memoryWrite = (n, at) => ({ kind: 'exploration', result: 'local_content_found', activity: 'write', sessionId: 'fish', seq: n, turn: n, evidenceKey: key(n), at })
@@ -409,7 +393,6 @@ await test('memory writes update the chat hook and do not change social satisfac
   assert.equal(f.state.drives.social.satisfaction, before)
   assert.equal(f.state.lastExploration.activity, 'write')
   assert.equal(f.state.dailyEvidence, undefined, 'no daily counter is kept')
-  await f.close()
 })
 
 await test('browse results without a verified object do not count as learning and feed the chat hook only when verified', async () => {
@@ -421,8 +404,13 @@ await test('browse results without a verified object do not count as learning an
   await f.service.syncClock()
   assert.equal(f.state.lastExploration.resultKind, 'local_content_found')
   assert.equal(f.state.lastExploration.activity, 'browse')
-  await f.close()
 })
+
+async function setupHttp(options) {
+  const f = await setup()
+  const resources = { async updateConfig(patch) { f.configure(patch.abs); return { abs: f.cfg() } } }
+  return { f, handler: createAbsHttpHandler({ service: f.service, resources, ...options }) }
+}
 
 async function request(handler, method, body, token) {
   const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))])
@@ -434,8 +422,7 @@ async function request(handler, method, body, token) {
 }
 
 await test('HTTP exposes state/environment without delivery side effects', async () => {
-  const f = await setup()
-  const handler = createAbsHttpHandler({ service: f.service, resources: { async updateConfig() {} }, token: 'token' })
+  const { f, handler } = await setupHttp({ token: 'token' })
   assert.equal((await request(handler, 'GET', undefined, 'bad')).status, 200)
   const current = await request(handler, 'GET')
   assert.equal(current.status, 200)
@@ -447,12 +434,10 @@ await test('HTTP exposes state/environment without delivery side effects', async
   assert.equal(JSON.stringify(f.state), before)
   assert.equal(f.deliveries.length, deliveries)
   assert.equal((await request(handler, 'POST', { action: 'report', satisfactionDelta: 1 })).status, 400)
-  await f.close()
 })
 
 await test('HTTP without tokens preserves method, payload and input validation', async () => {
-  const f = await setup()
-  const handler = createAbsHttpHandler({ service: f.service, resources: {}, maxBodyBytes: 32 })
+  const { handler } = await setupHttp({ resources: {}, maxBodyBytes: 32 })
   assert.equal((await request(handler, 'GET')).status, 200)
   assert.deepEqual(await request(handler, 'HEAD'), { status: 200, body: null })
   assert.equal((await request(handler, 'DELETE')).status, 405)
@@ -460,12 +445,10 @@ await test('HTTP without tokens preserves method, payload and input validation',
   assert.equal((await request(handler, 'POST', [])).status, 400)
   assert.equal((await request(handler, 'POST', { action: 'wake', x: 1 })).status, 409)
   assert.equal((await request(handler, 'POST', { action: 'export', padding: 'x'.repeat(33) })).status, 413)
-  await f.close()
 })
 
 await test('HTTP mode activation requires confirmation and isolated replay stays isolated', async () => {
-  const f = await setup()
-  const handler = createAbsHttpHandler({ service: f.service, resources: { async updateConfig(patch) { f.configure(patch.abs) } }, token: 'token' })
+  const { f, handler } = await setupHttp({ token: 'token' })
   assert.equal((await request(handler, 'POST', { action: 'mode', mode: 'active' })).status, 409)
   f.advanceMinutes(30)
   const virtualNow = f.service.inspect().clockView.virtualNow
@@ -478,12 +461,10 @@ await test('HTTP mode activation requires confirmation and isolated replay stays
   const activated = await request(handler, 'POST', { action: 'mode', mode: 'active', confirmActive: true })
   assert.equal(activated.status, 200)
   assert.equal(f.cfg().mode, 'active')
-  await f.close()
 })
 
 await test('HTTP rest settings validate, persist and never wake on save', async () => {
-  const f = await setup()
-  const handler = createAbsHttpHandler({ service: f.service, resources: { async updateConfig(patch) { f.configure(patch.abs) } }, token: 'token' })
+  const { f, handler } = await setupHttp({ token: 'token' })
   const input = { action: 'rest-hours', enabled: true, start: '22:30', end: '07:30' }
   assert.equal((await request(handler, 'POST', input, 'bad')).status, 200)
   for (const patch of [{ enabled: 'true' }, { start: '24:00' }, { end: '22:30' }, { start: null }, { timeZone: 'UTC' }]) assert.equal((await request(handler, 'POST', { ...input, ...patch })).status, 409)
@@ -492,27 +473,20 @@ await test('HTTP rest settings validate, persist and never wake on save', async 
   assert.deepEqual(f.cfg().restHours, { enabled: true, start: '22:30', end: '07:30' })
   assert.equal(f.deliveries.length, 0)
   assert.equal(result.body.result.rest.start, '22:30')
-  await f.close()
 })
 
 await test('HTTP scale validation and export', async () => {
-  const f = await setup()
-  const handler = createAbsHttpHandler({ service: f.service, resources: { async updateConfig(patch) { f.configure(patch.abs) } }, token: 'token' })
+  const { f, handler } = await setupHttp({ token: 'token' })
   for (const timeScale of [-1, 121, null, '60', true]) assert.equal((await request(handler, 'POST', { action: 'time-scale', timeScale })).status, 409)
   assert.equal((await request(handler, 'POST', { action: 'time-scale', timeScale: 60 })).status, 200)
   assert.equal(f.cfg().timeScale, 60)
   const exported = await request(handler, 'POST', { action: 'export' })
   assert.equal(exported.status, 200)
   assert.ok(exported.body.result.content.length > 0)
-  await f.close()
 })
 
 await test('HTTP pacing tunes review gap and actionPolicy', async () => {
-  const f = await setup()
-  const handler = createAbsHttpHandler({
-    service: f.service,
-    resources: { async updateConfig(patch) { f.configure(patch.abs); return { abs: f.cfg() } } },
-  })
+  const { f, handler } = await setupHttp()
   assert.equal((await request(handler, 'POST', { action: 'pacing' })).status, 409)
   const result = await request(handler, 'POST', {
     action: 'pacing', reviewMinRealGapMinutes: 2, reviewIntervalMinutes: 30,
@@ -523,7 +497,6 @@ await test('HTTP pacing tunes review gap and actionPolicy', async () => {
   assert.equal(result.body.result.reviewIntervalMinutes, 30)
   assert.equal(result.body.result.actionPolicy.minimumGap, 0.3)
   assert.equal(f.cfg().actionPolicy.minimumGap, 0.3)
-  await f.close()
 })
 
 await test('storage failure blocks further work', async () => {
@@ -533,7 +506,6 @@ await test('storage failure blocks further work', async () => {
   assert.equal(f.service.inspect().storageUncertain, true)
   await assert.rejects(f.service.wake('timer'), /ABS_STORAGE_UNCERTAIN/)
   assert.equal(f.deliveries.length, 0)
-  await f.close()
 })
 
 await test('service start schedules the ABS deadline in real time', async () => {
@@ -551,46 +523,30 @@ await test('service start schedules the ABS deadline in real time', async () => 
 await test('immunity signals follow real time and the score stored on that enqueued row', async () => {
   const realStart = start
   const ahead = createState(new Date(realStart + 10 * 86400000).toISOString(), { timeScale: 60 })
+  const reviewSignal = async (timeScale, seed, at, score, extra = {}) => {
+    const f = await setup({ timeScale, ...extra }, seed, {
+      realStart,
+      lastEnqueuedAt: { review_pending: at },
+      lastEnqueuedScore: { review_pending: score },
+    })
+    return { f, signal: f.service.inspect().actionSignals.find(row => row.intent === 'review_pending') }
+  }
   const hourAgo = new Date(realStart - 3_600_000).toISOString()
-  const saturated = await setup({ timeScale: 60, drives: { social: { decayPerHour: 0 } } }, ahead, {
-    realStart,
-    lastEnqueuedAt: { review_pending: hourAgo },
-    lastEnqueuedScore: { review_pending: 1 },
-  })
-  const paced = await setup({ timeScale: 1, drives: { social: { decayPerHour: 0 } } }, null, {
-    realStart,
-    lastEnqueuedAt: { review_pending: hourAgo },
-    lastEnqueuedScore: { review_pending: 1 },
-  })
-  const fast = saturated.service.inspect().actionSignals.find(row => row.intent === 'review_pending')
-  const plain = paced.service.inspect().actionSignals.find(row => row.intent === 'review_pending')
+  const { f: saturated, signal: fast } = await reviewSignal(60, ahead, hourAgo, 1, noDecay)
+  const { signal: plain } = await reviewSignal(1, null, hourAgo, 1, noDecay)
   assert.ok(Math.abs(fast.value - 0.0005208333333333333) < 1e-12, '60x does not shorten a real hour of immunity')
   assert.ok(Math.abs(plain.value - fast.value) < 1e-12)
   assert.equal(saturated.service.inspect().clockView.timeScale, 60)
-  await saturated.close()
-  await paced.close()
 
   const twoHoursAgo = new Date(realStart - 2 * 3_600_000).toISOString()
-  const recordedZero = await setup({ timeScale: 60 }, ahead, {
-    realStart,
-    lastEnqueuedAt: { review_pending: twoHoursAgo },
-    lastEnqueuedScore: { review_pending: 0 },
-  })
-  const gentle = await setup({ timeScale: 60 }, ahead, {
-    realStart,
-    lastEnqueuedAt: { review_pending: twoHoursAgo },
-    lastEnqueuedScore: { review_pending: 0.08 },
-  })
-  const zeroSignal = recordedZero.service.inspect().actionSignals.find(row => row.intent === 'review_pending')
-  const gentleSignal = gentle.service.inspect().actionSignals.find(row => row.intent === 'review_pending')
+  const { signal: zeroSignal } = await reviewSignal(60, ahead, twoHoursAgo, 0)
+  const { signal: gentleSignal } = await reviewSignal(60, ahead, twoHoursAgo, 0.08)
   assert.ok(Math.abs(zeroSignal.value - 1 / 24) < 1e-12, 'a stored score of 0 is the trigger gap')
   assert.ok(Math.abs(gentleSignal.value - 0.03720238095238095) < 1e-12)
-  await recordedZero.close()
-  await gentle.close()
 })
 
 await test('inspect exposes read-only split action signals without recording anything', async () => {
-  const f = await setup({ drives: { social: { decayPerHour: 0 } } }, null, { lastReviewPendingAt: null })
+  const f = await setup(noDecay, null, { lastReviewPendingAt: null })
   const before = f.records.length
   const signals = f.service.inspect().actionSignals
   assert.deepEqual(signals.map(row => row.intent), ['review_pending', 'study', 'browse'])
@@ -598,7 +554,6 @@ await test('inspect exposes read-only split action signals without recording any
   assert.equal(signals[0].ready, true)
   assert.deepEqual(signals.slice(1).map(row => row.ready), [false, false], 'study and browse keep their own clocks')
   assert.equal(f.records.length, before)
-  await f.close()
 })
 
 console.log(`ABS service/HTTP: ${passed} groups passed`)

@@ -1,4 +1,5 @@
 import { LIMITS } from '../../../../core/contracts/spec.js'
+import { readStreamBytes } from '../../http/json-body.js'
 
 const fail = (status, code) => ({ status, body: { ok: false, error: { code } } })
 const errorResult = (error) => {
@@ -50,16 +51,11 @@ async function readRequestBody(request) {
   checkContentType(request.headers)
   const declared = request.headers?.['content-length']
   if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) > LIMITS.stateBodyBytes)) invalid('LIMIT_EXCEEDED')
-  const chunks = []
-  let length = 0
   // Do not destroy the socket on overflow: allow the structured 413 response.
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    length += buffer.length
-    if (length > LIMITS.stateBodyBytes) invalid('LIMIT_EXCEEDED')
-    chunks.push(buffer)
-  }
-  return Buffer.concat(chunks, length)
+  return readStreamBytes(request, LIMITS.stateBodyBytes, {
+    onLimit: 'stop',
+    tooLargeError: () => Object.assign(new Error('LIMIT_EXCEEDED'), { code: 'LIMIT_EXCEEDED' }),
+  })
 }
 
 export function registerSkillsRoute(ports, { service, resources, ready, isClosed }) {

@@ -40,7 +40,7 @@
   width: var(--thread-avatar-size); height: var(--thread-avatar-size);
   display: grid; place-items: center; border-radius: 50%; overflow: hidden;
   user-select: none; -webkit-user-select: none; pointer-events: none;
-  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--agent-accent-2, #fff) 24%, var(--cf-surface-solid)) 0%, color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 14%, var(--cf-surface-solid)) 100%);
+  background: var(--fish-avatar-surface, radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--agent-accent-2, #fff) 24%, var(--cf-surface-solid)) 0%, color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 14%, var(--cf-surface-solid)) 100%));
   box-shadow: inset 0 0 0 1.15px color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 40%, var(--cf-ring));
 }
 .thread-avatar .agent-avatar-art {
@@ -92,7 +92,17 @@
 .inbox-heading[aria-expanded="false"] svg { transform: rotate(-90deg); }
 #projects .settle-thread { width: 24px; height: 24px; position: absolute; top: 6px; right: 6px; opacity: 0; pointer-events: none; }
 #projects .inbox-entry:is(:hover, :focus-within) .settle-thread:enabled { opacity: 1; pointer-events: auto; }
-.inbox-entry:is(:hover, :focus-within):has(.settle-thread:enabled) .thread-stamp { visibility: hidden; min-width: 21px; }
+#projects .inbox-entry[data-pending] .settle-thread:disabled { opacity: 1; color: var(--cf-accent); }
+.inbox-entry:is(:hover, :focus-within):has(.settle-thread:enabled) .thread-stamp,
+.inbox-entry[data-pending] .thread-stamp { visibility: hidden; min-width: 21px; }
+.settle-thread[data-pending] svg { display: none; }
+.settle-thread[data-pending]::before {
+  content: ''; width: 12px; height: 12px; border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor; border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .settle-thread[data-pending]::before { animation: thread-spin .8s linear infinite; }
+}
 
 .project-mark {
   display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; border-radius: 4px;

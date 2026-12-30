@@ -10,6 +10,7 @@ import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { AGENT_AVATAR_IDS } from '../algorithms/agent-avatars.js'
 import { backgroundGroup } from '../background.js'
 import { createAgentBridge } from '../agent-bridge.js'
 import { createTurnExecutor } from '../turn-executor.js'
@@ -1055,4 +1056,82 @@ test('createTurnExecutor delivers subagent workbenchInstructions only on fresh c
   ])
   assert.deepEqual(agyPrompt(agyPlain.sent), [{ type: 'text', text: 'raw task prompt' }])
   assert.deepEqual(agyPrompt(agyResume.sent), [{ type: 'text', text: 'raw task prompt' }])
+})
+
+test('workbench subagents honor fixed role avatars, deduplicate 6 consecutive auto spawns across batches/turns, preserve avatars on follow-up, and keep avatars off model inputs', async t => {
+  const { agent } = fixture(t)
+  const f = await bridgeFixture(t, agent)
+  const now = new Date().toISOString()
+  f.db.prepare(`INSERT OR REPLACE INTO agentRole(id,title,providerId,model,effort,whenToUse,avatarId,updatedAt)
+    VALUES('coding','主力编码','codex.lab','gpt-5.4','high','编码','',?)`).run(now)
+  f.db.prepare(`INSERT OR REPLACE INTO agentRole(id,title,providerId,model,effort,whenToUse,avatarId,updatedAt)
+    VALUES('ui','UI 与前端','agy','gemini-2.5-pro','high','界面工作','shark',?)`).run(now)
+  f.db.prepare('UPDATE settings SET maxConcurrentAgents=8').run()
+
+  // Fixed role avatar applies even when caller overrides provider, and never enters model instructions/models/child payload.
+  const modelsOut = await f.call('models', {})
+  assert.ok(modelsOut.roles.every(r => !Object.hasOwn(r, 'avatarId')))
+  assert.doesNotMatch(f.bridge.instructions(), /shark|starfish|headphones|whale|shell|puffer|avatar/i)
+  const fixed = await f.call('spawn', { role: 'ui', provider: 'codex.lab', prompt: 'fixed role task' })
+  assert.equal(Object.hasOwn(fixed, 'agentAvatar'), false)
+  assert.equal(Object.hasOwn(f.children[0], 'agentAvatar'), false)
+  assert.equal(Object.hasOwn(f.children[0], 'avatarId'), false)
+  assert.equal(f.db.prepare('SELECT avatar FROM agentThread WHERE childId=?').get(fixed.agentId).avatar, 'shark')
+  assert.equal(f.group.snapshot().find(item => item.label === 'UI 与前端').agentAvatar, 'shark')
+  f.children[0].resolve({ status: 'completed' })
+  await delay(0)
+
+  // Follow-up preserves the original agentId's avatar even after role avatar changes or role deletion.
+  f.db.prepare("UPDATE agentRole SET avatarId='puffer' WHERE id='ui'").run()
+  const continued = await f.call('send', { agentId: fixed.agentId, prompt: 'follow up after role edit' })
+  assert.equal(continued.agentId, fixed.agentId)
+  assert.equal(f.db.prepare('SELECT avatar FROM agentThread WHERE childId=? ORDER BY rowid DESC LIMIT 1').get(fixed.agentId).avatar, 'shark')
+  assert.equal(Object.hasOwn(await f.call('read', { agentId: fixed.agentId }), 'agentAvatar'), false)
+  f.children[1].resolve({ status: 'completed' })
+  await delay(0)
+
+  // 6 consecutive auto spawns across a batch of 3 + 2 single spawns + 1 in a second turn stay all distinct.
+  const batchA = await f.call('spawn', { tasks: [
+    { role: 'coding', prompt: 'auto 1' },
+    { provider: 'agy', prompt: 'auto 2' },
+    { role: 'coding', prompt: 'auto 3' },
+  ] })
+  const autoIds = batchA.results.map(r => r.agentId)
+  autoIds.push((await f.call('spawn', { provider: 'codex.lab', prompt: 'auto 4' })).agentId)
+  autoIds.push((await f.call('spawn', { role: 'coding', prompt: 'auto 5' })).agentId)
+  for (const child of f.children.slice(2)) child.resolve({ status: 'completed' })
+  await delay(0)
+  // Second turn on the same main session.
+  const turn2 = 'd73307c9-849b-42f7-bc26-c1927d9b8d47'
+  f.db.prepare(`INSERT INTO turn(id,threadId,inputId,provider,status,error,updatedAt,startedAt)
+    VALUES(?,?,'input-2','codex','running','',?,?)`).run(turn2, f.threadId, now, now)
+  const insert2 = f.db.prepare('INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,?,?,?,?)')
+  const record2 = recordAgents(f.db, insert2, f.threadId, turn2)
+  const group2 = backgroundGroup(() => {})
+  f.bridge.bind({ project: { path: f.root }, turnId: turn2, onEvent(event) {
+    const child = record2(event, () => {})
+    if (child) group2.observe({ ...event, name: child.name || event.name, agentAvatar: child.agentAvatar || '' }, child.id)
+  }, agentContext: { roleSettingsAllowed: true } }, group2)
+  autoIds.push((await f.call('spawn', { provider: 'agy', prompt: 'auto 6' })).agentId)
+  const autoAvatars = autoIds.map(id => f.db.prepare('SELECT avatar FROM agentThread WHERE childId=? ORDER BY rowid DESC LIMIT 1').get(id).avatar)
+  assert.equal(new Set(autoAvatars).size, 6, `expected 6 distinct auto avatars, got ${autoAvatars.join(',')}`)
+  assert.ok(autoAvatars.every(id => AGENT_AVATAR_IDS.includes(id)))
+  // Old fixed record was never mutated by later role edits.
+  const fixedRows = f.db.prepare('SELECT avatar FROM agentThread WHERE childId=? ORDER BY rowid').all(fixed.agentId)
+  assert.deepEqual(fixedRows.map(r => r.avatar), ['shark', 'shark'])
+  for (const child of f.children.slice(7)) child.resolve({ status: 'completed' })
+  await delay(0)
+
+  // Legacy pre-upgrade subagent (avatar='') keeps '' on follow-up so UI preserves old mapping.
+  const legacyId = 'agt_' + '2'.repeat(32)
+  const legacyMsg = 'a29c1984-26b8-4665-b102-12f0f1be2cc6'
+  f.db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,'agent','Legacy child','','completed')")
+    .run(legacyMsg, f.threadId, turn2)
+  f.db.prepare("INSERT INTO agentThread(messageId,nativeTurnId,childId,revision,nativeSessionId,instanceId,model,roleId,avatar) VALUES(?,NULL,?,1,NULL,'agy','gemini-2.5-pro','ui','')")
+    .run(legacyMsg, legacyId)
+  await f.call('send', { agentId: legacyId, prompt: 'continue legacy' })
+  const legacyFollowUp = f.db.prepare('SELECT avatar FROM agentThread WHERE childId=? ORDER BY rowid DESC LIMIT 1').get(legacyId)
+  assert.equal(legacyFollowUp.avatar, '')
+  for (const child of f.children.slice(8)) child.resolve({ status: 'completed' })
+  await delay(0)
 })

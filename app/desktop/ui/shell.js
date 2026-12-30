@@ -12,7 +12,7 @@ const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../../..')
 
 let cachedAvatar = null
-function readAvatarSrc() {
+export function readAvatarSrc() {
   if (cachedAvatar !== null) return cachedAvatar
   try {
     const assets = JSON.parse(readFileSync(join(root, ASSETS.file), 'utf8'))
@@ -23,12 +23,19 @@ function readAvatarSrc() {
   return cachedAvatar
 }
 
-function escapeHtml(text) {
+export function escapeHtml(text) {
   return String(text || '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
+}
+
+export function safeJsonScript(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
 }
 
 export function desktopUiHeadTags() {
@@ -103,21 +110,38 @@ export function renderDesktopWindow({ activeId, title = '', notice = '', hostCon
   return `<div class="cf-window">${renderDesktopSidebar({ activeId, hostContext })}<div class="cf-main">${renderDesktopToolbar({ activeId, hostContext, title, notice, rightExtra })}${bodyHtml}</div></div>`
 }
 
-export function renderDesktopDocument({ activeId, title = '', notice = '', hostContext, rightExtra = '', headExtra = '', bodyHtml = '', tailHtml = '' } = {}) {
+export function renderDesktopDocument({
+  activeId,
+  title = '',
+  documentTitle,
+  lang,
+  notice = '',
+  hostContext,
+  rightExtra = '',
+  headExtra = '',
+  bodyClass = '',
+  chrome = true,
+  bodyHtml = '',
+  tailHtml = '',
+} = {}) {
   const { t } = hostI18n(hostContext)
-  const locale = hostLocale(hostContext)
-  const safeTitle = escapeHtml(title)
+  const locale = lang || hostLocale(hostContext)
+  const resolvedTitle = documentTitle !== undefined
+    ? documentTitle
+    : (title ? t('companion.pageTitle', { title }) : t('companion.appName'))
+  const classes = bodyClass ? `cf-app-body ${bodyClass}` : 'cf-app-body'
+  const content = chrome ? renderDesktopWindow({ activeId, title, notice, hostContext, rightExtra, bodyHtml }) : bodyHtml
   return `<!doctype html>
 <html lang="${locale}">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>${safeTitle ? escapeHtml(t('companion.pageTitle', { title })) : escapeHtml(t('companion.appName'))}</title>
+<title>${escapeHtml(resolvedTitle)}</title>
 ${desktopUiHeadTags()}
 ${headExtra}
 </head>
-<body class="cf-app-body">
-${renderDesktopWindow({ activeId, title, notice, hostContext, rightExtra, bodyHtml })}
+<body class="${classes}">
+${content}
 ${tailHtml}
 </body>
 </html>`

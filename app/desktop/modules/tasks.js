@@ -143,7 +143,6 @@ export async function install(runtime, context) {
 
       // 后台循环复用 runtime.tools 的定义与执行，但绝不暴露 fish_task_* 防止递归派生。
       const bgTools = runtime.tools.definitions().filter(def => !def?.function?.name?.startsWith('fish_task_'))
-      const maxSteps = resources.spec?.DESKTOP?.chat?.maxToolSteps || 12
       const messages = [
         {
           role: 'system',
@@ -165,7 +164,6 @@ export async function install(runtime, context) {
           if (call.name?.startsWith('fish_task_')) return '后台任务内不能再次调用 fish_task_* 工具'
           return runtime.tools.execute(call.name, call.arguments, { callId: call.id, backgroundTask: true, taskId })
         },
-        maxSteps,
         fetchImpl: suppliedFetchImpl,
         signal: loopController.signal,
       })

@@ -1,0 +1,246 @@
+.bloodlust-overlay {
+  --bl-crimson: #c9343f;
+  --bl-crimson-deep: #8f1624;
+  --bl-ember: #e0563f;
+  --bl-ink: #8f1422;
+  --bl-surface: color-mix(in srgb, var(--cf-surface-solid) 93%, #fff3f4);
+  --bl-border: rgba(201, 52, 63, 0.34);
+  --bl-shadow: 0 14px 34px -10px rgba(164, 24, 38, 0.28), 0 2px 8px rgba(20, 38, 63, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  position: fixed;
+  inset: 0;
+  z-index: 148;
+  overflow: hidden;
+  pointer-events: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+html[data-fish=dark] .bloodlust-overlay {
+  --bl-crimson: #ff5b69;
+  --bl-crimson-deep: #c92838;
+  --bl-ember: #ff8066;
+  --bl-ink: #ffe0e3;
+  --bl-surface: color-mix(in srgb, #2e1217 88%, var(--cf-surface-solid));
+  --bl-border: rgba(255, 118, 128, 0.42);
+  --bl-shadow: 0 16px 38px -10px rgba(0, 0, 0, 0.56), 0 0 24px -6px rgba(255, 72, 88, 0.28), inset 0 1px 0 rgba(255, 210, 215, 0.18);
+}
+
+.bloodlust-edge {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 76% 68% at 50% 42%,
+    transparent 52%,
+    color-mix(in srgb, var(--bl-crimson) 12%, transparent) 84%,
+    color-mix(in srgb, var(--bl-crimson-deep) 24%, transparent) 100%
+  );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--bl-crimson) 24%, transparent),
+    inset 0 0 72px color-mix(in srgb, var(--bl-crimson) 18%, transparent);
+  animation: bloodlust-edge 1050ms var(--cf-ease-out) both;
+}
+
+.bloodlust-stage {
+  position: absolute;
+  top: calc(var(--work-toolbar-height, 50px) + 18px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: grid;
+  place-items: center;
+  max-width: calc(100vw - 32px);
+  pointer-events: none;
+}
+
+.bloodlust-burst {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.bloodlust-halo {
+  position: absolute;
+  width: 280px;
+  height: 108px;
+  margin: -54px 0 0 -140px;
+  border-radius: 999px;
+  opacity: 0;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--bl-ember) 34%, transparent) 0%,
+    color-mix(in srgb, var(--bl-crimson) 22%, transparent) 44%,
+    transparent 74%
+  );
+  animation: bloodlust-halo 950ms var(--cf-ease-out) both;
+}
+
+.bloodlust-ring {
+  position: absolute;
+  width: 260px;
+  height: 60px;
+  margin: -30px 0 0 -130px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--bl-crimson) 72%, transparent);
+  opacity: 0;
+  animation: bloodlust-ring 780ms var(--cf-ease-out) both;
+}
+
+.bloodlust-ring.is-outer {
+  border-width: 1px;
+  border-color: color-mix(in srgb, var(--bl-ember) 54%, transparent);
+  animation-duration: 980ms;
+  animation-delay: 70ms;
+}
+
+.bloodlust-sweep {
+  position: absolute;
+  width: 340px;
+  height: 1.5px;
+  margin: -0.75px 0 0 -170px;
+  border-radius: 999px;
+  opacity: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--bl-crimson) 55%, transparent) 22%,
+    var(--bl-ember) 50%,
+    color-mix(in srgb, var(--bl-crimson) 55%, transparent) 78%,
+    transparent 100%
+  );
+  animation: bloodlust-sweep 680ms var(--cf-ease-out) both;
+}
+
+.bloodlust-spark {
+  position: absolute;
+  left: -6px;
+  top: -1px;
+  width: 12px;
+  height: 2px;
+  border-radius: 999px;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, var(--bl-crimson) 40%, var(--bl-ember));
+  animation: bloodlust-spark-wide 760ms var(--cf-ease-out) both;
+}
+
+.bloodlust-spark:nth-of-type(1) { rotate: -14deg; }
+.bloodlust-spark:nth-of-type(2) { rotate: 14deg; width: 10px; animation-delay: 35ms; }
+.bloodlust-spark:nth-of-type(3) { rotate: 166deg; animation-delay: 15ms; }
+.bloodlust-spark:nth-of-type(4) { rotate: 194deg; width: 10px; animation-delay: 45ms; }
+.bloodlust-spark:nth-of-type(5) { rotate: -38deg; width: 9px; animation-name: bloodlust-spark-mid; animation-delay: 25ms; }
+.bloodlust-spark:nth-of-type(6) { rotate: 38deg; width: 9px; animation-name: bloodlust-spark-mid; animation-delay: 65ms; }
+.bloodlust-spark:nth-of-type(7) { rotate: 142deg; width: 9px; animation-name: bloodlust-spark-mid; animation-delay: 55ms; }
+.bloodlust-spark:nth-of-type(8) { rotate: 218deg; width: 9px; animation-name: bloodlust-spark-mid; animation-delay: 20ms; }
+
+.bloodlust-banner {
+  position: relative;
+  overflow: hidden;
+  padding: 8px 18px;
+  border-radius: 999px;
+  border: 1px solid var(--bl-border);
+  background: var(--bl-surface);
+  color: var(--bl-ink);
+  box-shadow: var(--bl-shadow);
+  -webkit-backdrop-filter: blur(20px) saturate(150%);
+  backdrop-filter: blur(20px) saturate(150%);
+  font-size: 13px;
+  font-weight: 620;
+  line-height: 1.3;
+  letter-spacing: 0.015em;
+  text-align: center;
+  animation: bloodlust-banner 2150ms var(--cf-ease-out) both;
+}
+
+.bloodlust-banner::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    105deg,
+    transparent 28%,
+    color-mix(in srgb, var(--bl-crimson) 18%, transparent) 48%,
+    color-mix(in srgb, #ffffff 42%, transparent) 52%,
+    transparent 72%
+  );
+  animation: bloodlust-glint 760ms var(--cf-ease-out) 110ms both;
+}
+
+@keyframes bloodlust-edge {
+  0% { opacity: 0; }
+  14% { opacity: 0.85; }
+  46% { opacity: 0.42; }
+  100% { opacity: 0; }
+}
+
+@keyframes bloodlust-halo {
+  0% { opacity: 0; transform: scale(0.86); }
+  16% { opacity: 0.9; transform: scale(1.04); }
+  100% { opacity: 0; transform: scale(1.32); }
+}
+
+@keyframes bloodlust-ring {
+  0% { opacity: 0; transform: scale(0.92); }
+  18% { opacity: 0.78; transform: scale(1.02); }
+  100% { opacity: 0; transform: scale(1.34, 1.85); }
+}
+
+@keyframes bloodlust-sweep {
+  0% { opacity: 0; transform: scaleX(0.32); }
+  18% { opacity: 0.85; transform: scaleX(0.92); }
+  100% { opacity: 0; transform: scaleX(1.38); }
+}
+
+@keyframes bloodlust-spark-wide {
+  0% { opacity: 0; transform: translate3d(96px, 0, 0) scaleX(0.65); }
+  18% { opacity: 0.92; transform: translate3d(132px, 0, 0) scaleX(1.15); }
+  100% { opacity: 0; transform: translate3d(182px, 0, 0) scaleX(0.45); }
+}
+
+@keyframes bloodlust-spark-mid {
+  0% { opacity: 0; transform: translate3d(52px, 0, 0) scaleX(0.65); }
+  18% { opacity: 0.86; transform: translate3d(76px, 0, 0) scaleX(1.08); }
+  100% { opacity: 0; transform: translate3d(106px, 0, 0) scaleX(0.4); }
+}
+
+@keyframes bloodlust-banner {
+  0% { opacity: 0; transform: translate3d(0, -10px, 0) scale(0.94); }
+  11% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  84% { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+  100% { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.98); }
+}
+
+@keyframes bloodlust-glint {
+  0% { opacity: 0; transform: translate3d(-110%, 0, 0); }
+  25% { opacity: 0.72; }
+  100% { opacity: 0; transform: translate3d(110%, 0, 0); }
+}
+
+.bloodlust-overlay[data-reduced-motion="true"] .bloodlust-edge,
+.bloodlust-overlay[data-reduced-motion="true"] .bloodlust-burst,
+.bloodlust-overlay[data-reduced-motion="true"] .bloodlust-banner::before {
+  display: none;
+}
+
+.bloodlust-overlay[data-reduced-motion="true"] .bloodlust-banner {
+  animation: none;
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bloodlust-edge,
+  .bloodlust-burst,
+  .bloodlust-banner::before {
+    display: none;
+  }
+  .bloodlust-banner {
+    animation: none;
+    opacity: 1;
+    transform: none;
+  }
+}

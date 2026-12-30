@@ -1,6 +1,6 @@
 /**
  * 共享 Pi SDK 打包脚本（Windows / macOS 共用）。
- * 将官方 @earendil-works/pi-agent-core + @earendil-works/pi-ai/api/openai-completions
+ * 将官方 @earendil-works/pi-agent-core + @earendil-works/pi-ai（completions + responses）
  * 打包为单个无外部运行时依赖的 ESM 文件（pi-sdk.mjs），放在目标目录的 companion/ 下供
  * app/desktop/pi-direct.js 自动加载。
  *

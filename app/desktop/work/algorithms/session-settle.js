@@ -24,46 +24,42 @@ export function isPreviewId(value) {
   return typeof value === 'string' && PREVIEW_ID_RE.test(value)
 }
 
+function fail(code, message) {
+  return { ok: false, code, message }
+}
+
 export function normalizeSettleRule(rawRule, rawInactiveDays, settleSpec = DESKTOP.work.companion.settle) {
   if (rawRule === undefined && rawInactiveDays !== undefined) {
-    return { ok: false, code: 'INVALID_ARGUMENTS', message: '指定 inactiveDays 时请明确将 rule 设为 inactive_days。' }
+    return fail('INVALID_ARGUMENTS', '指定 inactiveDays 时请明确将 rule 设为 inactive_days。')
   }
   const rule = rawRule === undefined ? 'explicit_refs' : rawRule
   if (typeof rule !== 'string' || !settleSpec.rules.includes(rule)) {
-    return { ok: false, code: 'INVALID_ARGUMENTS', message: '不支持的收尾规则，仅支持 explicit_refs 或 inactive_days。' }
+    return fail('INVALID_ARGUMENTS', '不支持的收尾规则，仅支持 explicit_refs 或 inactive_days。')
   }
   if (rule === 'explicit_refs') {
     if (rawInactiveDays !== undefined) {
-      return { ok: false, code: 'INVALID_ARGUMENTS', message: 'rule 为 explicit_refs 时不能传入 inactiveDays。' }
+      return fail('INVALID_ARGUMENTS', 'rule 为 explicit_refs 时不能传入 inactiveDays。')
     }
     return { ok: true, rule, thresholdDays: null }
   }
   const thresholdDays = rawInactiveDays === undefined ? settleSpec.defaultInactiveDays : rawInactiveDays
   if (!Number.isInteger(thresholdDays) || thresholdDays < settleSpec.minInactiveDays || thresholdDays > settleSpec.maxInactiveDays) {
-    return {
-      ok: false,
-      code: 'INVALID_ARGUMENTS',
-      message: `inactiveDays 须为 ${settleSpec.minInactiveDays} 至 ${settleSpec.maxInactiveDays} 之间的整数。`,
-    }
+    return fail('INVALID_ARGUMENTS', `inactiveDays 须为 ${settleSpec.minInactiveDays} 至 ${settleSpec.maxInactiveDays} 之间的整数。`)
   }
   return { ok: true, rule, thresholdDays }
 }
 
 export function normalizeSessionRefs(rawRefs, settleSpec = DESKTOP.work.companion.settle) {
   if (!Array.isArray(rawRefs) || rawRefs.length < 1 || rawRefs.length > settleSpec.maxBatchSize) {
-    return {
-      ok: false,
-      code: 'INVALID_ARGUMENTS',
-      message: `sessionRefs 须为 1 至 ${settleSpec.maxBatchSize} 个会话引用组成的数组。`,
-    }
+    return fail('INVALID_ARGUMENTS', `sessionRefs 须为 1 至 ${settleSpec.maxBatchSize} 个会话引用组成的数组。`)
   }
   const seen = new Set()
   for (const ref of rawRefs) {
     if (!isOpaqueRef(ref, 's_')) {
-      return { ok: false, code: 'INVALID_REF', message: 'sessionRefs 包含无效会话引用，请先调用 work_session_list 获取。' }
+      return fail('INVALID_REF', 'sessionRefs 包含无效会话引用，请先调用 work_session_list 获取。')
     }
     if (seen.has(ref)) {
-      return { ok: false, code: 'INVALID_ARGUMENTS', message: 'sessionRefs 不能包含重复的会话引用。' }
+      return fail('INVALID_ARGUMENTS', 'sessionRefs 不能包含重复的会话引用。')
     }
     seen.add(ref)
   }
@@ -102,31 +98,30 @@ export function evaluateInactivity({ lastActivityMs, nowMs, thresholdDays }) {
 }
 
 export function summarizeSettledRetention(days, retentionPolicy = DESKTOP.work.settledRetention) {
+  const summary = (enabled, value, deletesSessionAfterDays, warning) => ({
+    enabled,
+    days: value,
+    disabledValue: retentionPolicy.disabledValue,
+    deletesSessionAfterDays,
+    warning,
+  })
   if (!isValidSettledRetentionDays(days, retentionPolicy)) {
-    return {
-      enabled: null,
-      days: null,
-      disabledValue: retentionPolicy.disabledValue,
-      deletesSessionAfterDays: null,
-      warning: '无法确认工作台「收尾会话清理」设置，收尾后请回工作台核对保留天数。',
-    }
+    return summary(null, null, null, '无法确认工作台「收尾会话清理」设置，收尾后请回工作台核对保留天数。')
   }
   if (days === retentionPolicy.disabledValue) {
-    return {
-      enabled: false,
-      days: retentionPolicy.disabledValue,
-      disabledValue: retentionPolicy.disabledValue,
-      deletesSessionAfterDays: null,
-      warning: `当前已关闭「收尾会话清理」；收尾不删除会话记录，在未重新开启自动清理前可在工作台侧栏「已收尾」→「恢复会话」恢复（若日后重新开启且满保留天数，仍会物理删除）。`,
-    }
+    return summary(
+      false,
+      retentionPolicy.disabledValue,
+      null,
+      `当前已关闭「收尾会话清理」；收尾不删除会话记录，在未重新开启自动清理前可在工作台侧栏「已收尾」→「恢复会话」恢复（若日后重新开启且满保留天数，仍会物理删除）。`,
+    )
   }
-  return {
-    enabled: true,
+  return summary(
+    true,
     days,
-    disabledValue: retentionPolicy.disabledValue,
-    deletesSessionAfterDays: days,
-    warning: `注意：工作台当前开启了「收尾会话清理」（${days} 天，默认 ${retentionPolicy.defaultDays} 天，填 ${retentionPolicy.disabledValue} 关闭）。收尾本身不删数据，在到期清理前可在工作台侧栏「已收尾」→「恢复会话」恢复；但从收尾时间（settledAt）起满 ${days} 天后，定时任务会永久物理删除会话记录（保留项目文件及 Git 工作树）。如需保留，请在清理前调整保留天数或填 ${retentionPolicy.disabledValue} 关闭。`,
-  }
+    days,
+    `注意：工作台当前开启了「收尾会话清理」（${days} 天，默认 ${retentionPolicy.defaultDays} 天，填 ${retentionPolicy.disabledValue} 关闭）。收尾本身不删数据，在到期清理前可在工作台侧栏「已收尾」→「恢复会话」恢复；但从收尾时间（settledAt）起满 ${days} 天后，定时任务会永久物理删除会话记录（保留项目文件及 Git 工作树）。如需保留，请在清理前调整保留天数或填 ${retentionPolicy.disabledValue} 关闭。`,
+  )
 }
 
 export function settlePreviewItemFingerprint(row, stats) {
@@ -167,17 +162,20 @@ export function deriveSettleRequestHash({ previewId, sessionRefs, rule, threshol
 }
 
 export function evaluateSettleAdmission({ row, stats, rule, thresholdDays = null, nowMs }) {
+  const rejectWith = (meta, code, message) => ({
+    ...meta,
+    eligible: false,
+    alreadySettled: false,
+    outcome: 'rejected',
+    code,
+    message,
+  })
   if (!row) {
-    return {
-      eligible: false,
-      alreadySettled: false,
-      outcome: 'rejected',
-      code: 'SESSION_NOT_FOUND',
-      message: '会话不存在或已变更。',
-      status: 'unknown',
-      lastActivityAt: null,
-      inactiveDays: null,
-    }
+    return rejectWith(
+      { status: 'unknown', lastActivityAt: null, inactiveDays: null },
+      'SESSION_NOT_FOUND',
+      '会话不存在或已变更。',
+    )
   }
   const activeStatuses = Array.isArray(stats?.activeTurnStatuses) ? stats.activeTurnStatuses : []
   const lastActivityMs = computeLastActivityMs({
@@ -194,36 +192,16 @@ export function evaluateSettleAdmission({ row, stats, rule, thresholdDays = null
     lastActivityAt,
     inactiveDays,
   }
+  const reject = (code, message, meta = base) => rejectWith(meta, code, message)
 
   if (!row.turnId || !row.turnRowId) {
-    return {
-      ...base,
-      eligible: false,
-      alreadySettled: false,
-      outcome: 'rejected',
-      code: 'SESSION_EMPTY',
-      message: '空会话或尚未形成有效轮次记录，保守拒绝收尾。',
-    }
+    return reject('SESSION_EMPTY', '空会话或尚未形成有效轮次记录，保守拒绝收尾。')
   }
   if ((stats?.pendingCount || 0) > 0 || row.turnStatus === 'waiting' || activeStatuses.includes('waiting')) {
-    return {
-      ...base,
-      eligible: false,
-      alreadySettled: false,
-      outcome: 'rejected',
-      code: 'SESSION_WAITING_CONFIRMATION',
-      message: '会话有待主人处理的确认项或提问，拒绝收尾。',
-    }
+    return reject('SESSION_WAITING_CONFIRMATION', '会话有待主人处理的确认项或提问，拒绝收尾。')
   }
   if (RUNNING_TURN_STATUSES.has(row.turnStatus) || activeStatuses.some(st => RUNNING_TURN_STATUSES.has(st))) {
-    return {
-      ...base,
-      eligible: false,
-      alreadySettled: false,
-      outcome: 'rejected',
-      code: 'SESSION_RUNNING',
-      message: '会话仍在运行或正在停止，拒绝收尾。',
-    }
+    return reject('SESSION_RUNNING', '会话仍在运行或正在停止，拒绝收尾。')
   }
   if (
     stats?.backgroundWaiting === true ||
@@ -233,44 +211,16 @@ export function evaluateSettleAdmission({ row, stats, rule, thresholdDays = null
     row.turnStatus === 'background' ||
     activeStatuses.includes('background')
   ) {
-    return {
-      ...base,
-      eligible: false,
-      alreadySettled: false,
-      outcome: 'rejected',
-      code: 'SESSION_BACKGROUND_ACTIVE',
-      message: '会话仍有后台任务、后台等待或运行中脚本，拒绝收尾。',
-    }
+    return reject('SESSION_BACKGROUND_ACTIVE', '会话仍有后台任务、后台等待或运行中脚本，拒绝收尾。')
   }
   if ((stats?.queuedCount || 0) > 0 || (stats?.steeringCount || 0) > 0) {
-    return {
-      ...base,
-      eligible: false,
-      alreadySettled: false,
-      outcome: 'rejected',
-      code: 'SESSION_QUEUED_FOLLOWUPS',
-      message: '会话仍有排队或投递中的后续消息，拒绝收尾。',
-    }
+    return reject('SESSION_QUEUED_FOLLOWUPS', '会话仍有排队或投递中的后续消息，拒绝收尾。')
   }
   if ((stats?.heldCount || 0) > 0 || (stats?.unconfirmedCount || 0) > 0) {
-    return {
-      ...base,
-      eligible: false,
-      alreadySettled: false,
-      outcome: 'rejected',
-      code: 'SESSION_FOLLOWUP_UNCERTAIN',
-      message: '会话有挂起或未确认送达的后续消息，保守拒绝收尾，请回工作台处理。',
-    }
+    return reject('SESSION_FOLLOWUP_UNCERTAIN', '会话有挂起或未确认送达的后续消息，保守拒绝收尾，请回工作台处理。')
   }
   if (!TERMINAL_TURN_STATUSES.has(row.turnStatus)) {
-    return {
-      ...base,
-      eligible: false,
-      alreadySettled: false,
-      outcome: 'rejected',
-      code: 'SESSION_UNKNOWN_STATE',
-      message: '会话当前状态未知或非已结束状态，保守拒绝收尾。',
-    }
+    return reject('SESSION_UNKNOWN_STATE', '会话当前状态未知或非已结束状态，保守拒绝收尾。')
   }
   if (row.settledAt !== null) {
     return {
@@ -287,25 +237,13 @@ export function evaluateSettleAdmission({ row, stats, rule, thresholdDays = null
     const check = evaluateInactivity({ lastActivityMs, nowMs, thresholdDays })
     if (!check.ok) {
       if (check.reason === 'unknown_activity_time') {
-        return {
-          ...base,
-          eligible: false,
-          alreadySettled: false,
-          outcome: 'rejected',
-          code: 'SESSION_UNKNOWN_STATE',
-          message: '无法核实会话最后活动时间或时间异常，保守拒绝收尾。',
-        }
+        return reject('SESSION_UNKNOWN_STATE', '无法核实会话最后活动时间或时间异常，保守拒绝收尾。')
       }
-      return {
-        ...base,
-        lastActivityAt: check.lastActivityAt,
-        inactiveDays: check.inactiveDays,
-        eligible: false,
-        alreadySettled: false,
-        outcome: 'rejected',
-        code: 'SESSION_TOO_RECENT',
-        message: `会话最后活动未超过 ${thresholdDays} 天（当前约 ${check.inactiveDays} 天），拒绝收尾。`,
-      }
+      return reject(
+        'SESSION_TOO_RECENT',
+        `会话最后活动未超过 ${thresholdDays} 天（当前约 ${check.inactiveDays} 天），拒绝收尾。`,
+        { ...base, lastActivityAt: check.lastActivityAt, inactiveDays: check.inactiveDays },
+      )
     }
   }
   return {

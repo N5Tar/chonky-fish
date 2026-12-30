@@ -365,7 +365,3 @@ export function parseExtractionBatch(raw, messages, safeText, residentSnapshot) 
   if (!events.length && !resident.length && rejected) throw rejected
   return { resident, classifications, events }
 }
-
-export function parseExtraction(raw, messages, safeText) {
-  return parseExtractionBatch(raw, messages, safeText).events
-}

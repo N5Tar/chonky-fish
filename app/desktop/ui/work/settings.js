@@ -1,12 +1,8 @@
 import { mountMcpPanel } from '../mcp-panel.js'
 import { mountCuaPanel } from '../cua-panel.js'
 import { createSettingsShell } from '../settings/shell.js'
-import {
-  mountCompanionFeatures,
-  mountCompanionTransfer,
-  mountCompanionVoice,
-  mountKeepAwakeCard,
-} from '../settings/companion-panels.js'
+import { mountKeepAwakeCard } from '../settings/companion-panels.js'
+import { createCompanionSections } from '../settings/companion-sections.js'
 import { onLocaleChange, t } from '../i18n.js'
 import { providerPanel } from './provider-panel.jsx'
 import { mountMemorySettings } from './memory-settings.jsx'
@@ -58,11 +54,6 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   if (!quickBridge) quickPane.remove()
   const companionBridge = window.webkit?.messageHandlers?.workCompanionSettings
   const keepAwakeHost = get('keepAwakeHost')
-  const companionFeaturesPane = dialog.querySelector('[data-panel=companionFeatures]')
-  const companionVoicePane = dialog.querySelector('[data-panel=companionVoice]')
-  const companionTransferPane = dialog.querySelector('[data-panel=companionTransfer]')
-  const companionMcpPane = dialog.querySelector('[data-panel=companionMcp]')
-  const companionCuaPane = dialog.querySelector('[data-panel=companionCua]')
   const companionApi = companionBridge ? {
     http: (op, input, extra) => companionBridge.postMessage({
       action: 'http', op, input: input ?? {}, ...(extra?.expectedRevision ? { expectedRevision: extra.expectedRevision } : {}),
@@ -71,9 +62,11 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
     migrationInspectPick: () => companionBridge.postMessage({ action: 'migrationInspectPick' }),
     voiceSynthesize: input => companionBridge.postMessage({ action: 'voiceSynthesize', input }),
   } : null
-  let companionMeta = null, keepAwakeCtrl = null, companionFeaturesCtrl = null
-  let companionVoiceCtrl = null, companionTransferCtrl = null
-  let companionMcpMounted = false, companionCuaMounted = false
+  const companionSections = companionApi ? createCompanionSections(dialog, companionApi, {
+    mcpRequest: (action, input) => companionBridge.postMessage({ action: 'mcp', op: action, input }),
+    cuaRequest: (action, input) => companionBridge.postMessage({ action: 'cua', op: action, input }),
+  }) : null
+  let keepAwakeCtrl = null
   let shell
   const settledRetentionSettings = mountSettledRetentionSettings(get('settledRetentionGroup'), workspace, settledRetention)
   const memorySettings = mountMemorySettings(get('memorySettings'), workspace)
@@ -85,7 +78,6 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
   )
   function applyCompanionMeta(meta) {
     if (!meta?.ok || !companionApi) return
-    companionMeta = meta
     shell?.setCompanionName(meta.petName || '')
     const active = meta.active || {}
     if (keepAwakeHost) {
@@ -94,48 +86,7 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
         keepAwakeCtrl = mountKeepAwakeCard(keepAwakeHost, companionApi, { sleepDescription: meta.sleepDescription || '' })
       }
     }
-    const hasFeatures = ['proactive', 'diary', 'skills', 'perception', 'memory'].some(k => active[k])
-    if (companionFeaturesPane) {
-      companionFeaturesPane.dataset.available = String(hasFeatures)
-      if (hasFeatures) {
-        if (!companionFeaturesCtrl) {
-          companionFeaturesCtrl = mountCompanionFeatures(companionFeaturesPane, companionApi, { active })
-        } else {
-          companionFeaturesCtrl.updateContext({ active })
-        }
-      }
-    }
-    if (companionVoicePane) {
-      companionVoicePane.dataset.available = String(Boolean(active.voice))
-      if (active.voice && !companionVoiceCtrl) {
-        companionVoiceCtrl = mountCompanionVoice(companionVoicePane, companionApi)
-      }
-    }
-    if (companionTransferPane) {
-      const canTransfer = Boolean(active.migration)
-      companionTransferPane.dataset.available = String(canTransfer)
-      if (canTransfer && !companionTransferCtrl) {
-        companionTransferCtrl = mountCompanionTransfer(companionTransferPane, companionApi)
-      }
-    }
-    if (companionMcpPane) {
-      companionMcpPane.dataset.available = String(Boolean(active.mcp))
-      if (active.mcp && !companionMcpMounted) {
-        companionMcpMounted = true
-        const refreshMcp = mountMcpPanel(companionMcpPane, (action, input) =>
-          companionBridge.postMessage({ action: 'mcp', op: action, input }))
-        companionMcpPane.addEventListener('settings-selected', refreshMcp)
-      }
-    }
-    if (companionCuaPane) {
-      companionCuaPane.dataset.available = String(Boolean(active.cua))
-      if (active.cua && !companionCuaMounted) {
-        companionCuaMounted = true
-        const refreshCua = mountCuaPanel(companionCuaPane, (action, input) =>
-          companionBridge.postMessage({ action: 'cua', op: action, input }))
-        companionCuaPane.addEventListener('settings-selected', refreshCua)
-      }
-    }
+    companionSections.sync(active)
     shell?.sync()
   }
   async function refreshCompanionMeta() {
@@ -160,14 +111,12 @@ export function createWorkSettings(workspace, beforeOpen, settledRetention) {
       monitor.show(id === 'monitor')
       storageSettings.show(id === 'storage')
       if (id === 'general') keepAwakeCtrl?.load()
-      else if (id === 'companionFeatures') companionFeaturesCtrl?.load()
-      else if (id === 'companionVoice') companionVoiceCtrl?.load()
-      else if (id === 'companionTransfer') companionTransferCtrl?.load()
+      else companionSections?.select(id)
       if (id === 'worktrees') scan()
     },
     afterClose() {
       settledRetentionSettings.reset()
-      companionVoiceCtrl?.stopPreview?.()
+      companionSections?.stopPreview()
       providers.show(false)
       memorySettings.show(false)
       quick?.show(false)

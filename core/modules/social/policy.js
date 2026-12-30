@@ -1,11 +1,6 @@
 import { conversation, fail, sessionKey, text } from './core.js'
 
-import { SOCIAL } from '../../contracts/spec.js'
-export const SOCIAL_PRESET = SOCIAL.preset
 export const SOCIAL_TOOL_NAMES = Object.freeze(['social_list_identities', 'social_list_inbox', 'social_read_messages', 'social_send_message'])
-export function isSocialHeader(header) { return header?.agentPreset === SOCIAL_PRESET || header?.source?.kind === 'social' }
-/** Host-assigned message identity only; never a visible source label or model prompt. */
-export function isChannelUserMessage(message) { return /^social-[a-f0-9]{64}$/.test(message?.id ?? '') || message?.source?.kind === 'chonkyfish-social' }
 /** Conversational input is the owner typing or one channel delivery. The host may inject
  * runtime-context/time-context as user-role messages, which are not extra requests. */
 export function isConversationalUserMessage(message) {

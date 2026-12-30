@@ -7,7 +7,7 @@ import { buildSync } from 'esbuild'
 import { getBuiltInSpriteSheet } from '@pierre/trees'
 import { ASSETS, DESKTOP } from '../../../../core/contracts/spec.js'
 import { conversationEsbuildOptions, readConversationStyles } from '../conversation/build.mjs'
-import { AGENT_AVATAR_IDS } from './algorithms/agent-persona.js'
+import { buildDefaultAgentAvatarCss } from '../appearance/build.mjs'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
 const hash = text => "'sha256-" + createHash('sha256').update(text).digest('base64') + "'"
@@ -29,10 +29,7 @@ function workNotices(inputs) {
 }
 
 export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
-  const agentAvatarCss = ':root{' + AGENT_AVATAR_IDS.map(id => {
-    const bytes = readFileSync(new URL('../../../../assets/agent-avatars/' + id + '.webp', import.meta.url))
-    return '--agent-avatar-' + id + ':url("data:image/webp;base64,' + bytes.toString('base64') + '");'
-  }).join('') + '}'
+  const agentAvatarCss = buildDefaultAgentAvatarCss()
   const sharedConv = conversationEsbuildOptions({
     define: {
       __MINIMAP_PREVIEW_CHARS__: String(DESKTOP.work.minimapPreviewChars),
@@ -73,7 +70,7 @@ export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
   const css = [read('../tokens.css'), read('../components.css'), agentAvatarCss,
     readConversationStyles({ includeDiagram: true }),
     read('work.css').replace('{{TOOLBAR_HEIGHT}}', String(DESKTOP.work.inspectorToolbarHeight)),
-    read('details/details.css'), read('composer.css'), read('activity.css'), read('background.css'), read('timeline-minimap.css'), read('branch-toolbar.css'), read('../settings/shell.css'), read('../settings/companion-panels.css'), read('settings.css'), read('provider-panel.css'), read('../mcp-panel.css'), read('../cua-panel.css'), read('usage.css'), read('sidebar.css'), read('new-thread.css'),
+    read('details/details.css'), read('composer.css'), read('bloodlust.css'), read('activity.css'), read('background.css'), read('timeline-minimap.css'), read('branch-toolbar.css'), read('../settings/shell.css'), read('../settings/companion-panels.css'), read('settings.css'), read('provider-panel.css'), read('../mcp-panel.css'), read('../cua-panel.css'), read('usage.css'), read('sidebar.css'), read('new-thread.css'),
     read('inspector.css'), read('preview-content.css'), read('issues.css'), read('memory-settings.css'), read('storage-settings.css'), read('monitor.css'), read('agent-roles-settings.css'),
     ...['message', 'visual-frame'].map(name => read('markdown/' + name + '.css'))].join('\n')
   const bundle = buildSync({

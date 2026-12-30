@@ -7,7 +7,7 @@ function bodyError(message, status, code) {
   return Object.assign(new Error(message), { status, ...(code ? { code } : {}) })
 }
 
-function readStreamBytes(request, maxBytes, { signal, onLimit = 'destroy', tooLargeError }) {
+export function readStreamBytes(request, maxBytes, { signal, onLimit = 'destroy', tooLargeError }) {
   const useIterator = typeof request.iterator === 'function' && (typeof request.on !== 'function' || (onLimit === 'stop' && !signal))
   if (useIterator) {
     return (async () => {

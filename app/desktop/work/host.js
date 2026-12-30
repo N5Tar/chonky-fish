@@ -22,10 +22,18 @@ const decoder = new TextDecoder('utf-8', { fatal: true })
 
 export async function serveWorkspace(input, output, workspace, browser) {
   let pieces = [], length = 0, queued, queuedReports = []
+  function hasApiCatalog(value) {
+    return (value?.state?.providers && Object.values(value.state.providers).some(info => info?.driver === 'api')) ||
+      Array.isArray(value?.data?.generators)
+  }
   function write(value) {
     let data = JSON.stringify(value)
-    if (Buffer.byteLength(data) > DESKTOP.work.maxRequestBytes) data = JSON.stringify(packCatalogs(value))
-    if (Buffer.byteLength(data) > DESKTOP.work.maxResponseBytes || value.type === 'disconnected') {
+    let byteLen = Buffer.byteLength(data)
+    if (byteLen > DESKTOP.work.maxRequestBytes && hasApiCatalog(value)) {
+      data = JSON.stringify(packCatalogs(value))
+      byteLen = Buffer.byteLength(data)
+    }
+    if (byteLen > DESKTOP.work.maxResponseBytes || value.type === 'disconnected') {
       input.destroy(new Error('WORK_PIPE_OVERFLOW'))
       return false
     }

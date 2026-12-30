@@ -58,7 +58,7 @@
 .dt-agent-list { margin: 2px 0 4px 12px; padding-left: 4px; border-left: 1px solid var(--cf-ring-strong); max-height: 156px; overflow-y: auto; overscroll-behavior: contain; }
 .dt-agent-avatar {
   flex: none; position: relative; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%;
-  background: radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--agent-accent-2, #fff) 32%, var(--cf-surface-solid)) 0%, color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 22%, var(--cf-surface-solid)) 100%);
+  background: var(--fish-avatar-surface, radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--agent-accent-2, #fff) 32%, var(--cf-surface-solid)) 0%, color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 22%, var(--cf-surface-solid)) 100%));
   box-shadow: inset 0 0 0 1.25px color-mix(in srgb, var(--agent-role-color, var(--agent-accent, var(--cf-accent))) 44%, var(--cf-ring));
 }
 .dt-agent-avatar[data-peer="same"] {

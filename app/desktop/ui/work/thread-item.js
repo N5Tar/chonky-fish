@@ -56,7 +56,7 @@ function timestamp({ item, section, time }) {
 }
 
 export function threadItem(entry, view, open, settle, issue) {
-  const { item, project, section } = entry
+  const { item, project, section, pendingSettle } = entry
   const selected = view.thread?.id === item.id && get('issuePage').hidden
   const draft = section === 'drafts'
   const settled = section === 'settled'
@@ -69,6 +69,10 @@ export function threadItem(entry, view, open, settle, issue) {
     button.setAttribute('aria-description', t('sidebar.renameHint'))
   }
   row.dataset.section = section
+  if (pendingSettle) {
+    row.dataset.pending = pendingSettle
+    row.setAttribute('aria-busy', 'true')
+  }
   if (pending) row.classList.add('has-draft')
   if (selected) button.setAttribute('aria-current', 'page')
   const title = item.title || t('header.newSession')
@@ -95,10 +99,15 @@ export function threadItem(entry, view, open, settle, issue) {
   row.append(button)
   if (view.state.supportsSettlement && !item.background && !draft && ['completed','failed','cancelled','unknown'].includes(item.status)) {
     const action = element('button', '', 'settle-thread tool-icon')
-    action.title = settled ? t('sidebar.restore') : t('sidebar.settleShort')
+    const showRestore = pendingSettle ? pendingSettle === 'restoring' : settled
+    action.title = showRestore ? t('sidebar.restore') : t('sidebar.settleShort')
+    if (pendingSettle) {
+      action.dataset.pending = pendingSettle
+      action.setAttribute('aria-busy', 'true')
+    }
     action.setAttribute('aria-label', t('sidebar.settleNamed', { action: action.title, title }))
-    action.append(clone(settled ? 'sidebar-restore' : 'sidebar-settle'))
-    action.disabled = !view.ready || view.busy
+    action.append(clone(showRestore ? 'sidebar-restore' : 'sidebar-settle'))
+    action.disabled = !view.ready || view.busy || Boolean(pendingSettle)
     action.addEventListener('click', () => settle(item.id, !settled))
     row.append(action)
   }

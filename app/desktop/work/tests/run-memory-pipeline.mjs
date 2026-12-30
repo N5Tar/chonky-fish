@@ -21,6 +21,28 @@ import { defaults } from '../algorithms/provider-settings.js'
 
 const fact = (place = '墨绿') => ({ topic: '徽标', action: '选色', person: '', place: '', date: '', body: '徽标采用' + place })
 const query = { subject: '徽标' }
+const promptPayload = prompt => JSON.parse(prompt.split('\n').at(-1))
+const promptTexts = prompt => promptPayload(prompt).messages.map(m => m.text)
+const promptPairs = prompt => promptPayload(prompt).messages.map(({ role, text }) => [role, text])
+const abortingStore = (controller, record, through) => ({
+  async snapshot() { return { generation: '1'.repeat(32), through: null, records: [] } },
+  async form() {
+    controller.abort()
+    return { generation: '1'.repeat(32), through, records: [record], value: [record.id] }
+  },
+})
+const residentEntry = (id, scope, rule, quote, extra = {}) => ({
+  id, zone: 'preferences', revision: 1, scope, rule,
+  evidence: [{ quote, role: 'user' }],
+  updatedAt: '2026-12-27T00:00:00.000Z',
+  ...extra,
+})
+function writeResident(file, preferences) {
+  mkdirSync(join(file, '..'), { recursive: true, mode: 0o700 })
+  const content = JSON.stringify({ version: EPISODES.version, revision: 1, preferences, pitfalls: [], workflows: [] }, null, 2) + '\n'
+  writeFileSync(file, content, { mode: 0o600 })
+  return content
+}
 
 function temp() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-episode-work-')))
@@ -92,10 +114,21 @@ function fixture(t, generate, push) {
   }
   return {
     db, transaction: database.transaction, directory, turn, compact, settle, get service() { return service },
+    async runCompaction(threadId = 'a') { compact(threadId); await service.idle() },
+    recall(threadId, text) {
+      const live = {}
+      turn(threadId, text, { live })
+      const output = live.resident().text
+      settle()
+      return output
+    },
     async restart() { settle(); await service.close(); service = build() },
     paths(threadId) {
       const { id } = db.prepare('SELECT id FROM episodeStream WHERE threadId=?').get(threadId)
       return episodePaths({ paths: { home }, work: true }, id)
+    },
+    resident(projectId = 'one') {
+      return residentPaths({ paths: { home }, work: true }, projectResidentId(projectId))
     },
     companion: companionWorkSearch(directory, { enabled: () => enabled })(),
     setEnabled(value) { enabled = value },
@@ -328,7 +361,7 @@ test('工具与输入形式无关，已处理的用户消息及回复复述不�
 test('同轮跳过后继续插话，后续消息保留最终答复。跳过上一条用户消息也不移除独立答复', async t => {
   const batches = []
   const f = fixture(t, async (_, prompt) => {
-    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    batches.push(promptTexts(prompt))
     return '{"events":[]}'
   })
   const live = {}
@@ -345,8 +378,7 @@ test('同轮跳过后继续插话，后续消息保留最终答复。跳过上�
   f.settle()
   const skip = f.turn('a', '上一条问题不要记')
   assert.ok((await skip('memory_skip', { quote: '再查一下进度', sourceRole: 'user' })).ok)
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.deepEqual(batches, [['给我两个存储方案', reply, '就用方案 B', '已完成存储迁移。']])
 })
 
@@ -373,7 +405,7 @@ for (const trigger of ['压缩', '闲置']) test(trigger + '自动整理读取�
   if (trigger === '闲置') t.mock.timers.enable({ apis: ['setTimeout'] })
   const batches = []
   const f = fixture(t, async (_, prompt) => {
-    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(({ role, text }) => [role, text]))
+    batches.push(promptPairs(prompt))
     return JSON.stringify({ events: [{ line: 1, ...fact() }, { line: 2, topic: '日志存储', action: '选择', body: '方案 B 放在共享目录',
       confirmationLine: 3, confirmation: '就按第二个方案执行' }] })
   })
@@ -422,8 +454,7 @@ test('压缩时异步提取已完成消息，重试幂等，排除历史、引�
     assert.equal(name, 'memory')
     assert.deepEqual(Object.keys(options).sort(), ['projectId', 'signal'])
     assert.equal(options.projectId, 'one')
-    const { messages } = JSON.parse(prompt.split('\n').at(-1))
-    batches.push(messages.map(row => row.text))
+    batches.push(promptTexts(prompt))
     if (batches.length === 1) throw new Error('provider offline')
     return JSON.stringify({ events: [{ line: 1, ...fact() }] })
   })
@@ -469,7 +500,7 @@ test('跨会话串行整理，任一前台轮抢占，全部结束后恢复原�
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const calls = [], entered = Promise.withResolvers(), finish = Promise.withResolvers()
   const f = fixture(t, async (_, prompt, { signal }) => {
-    calls.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    calls.push(promptTexts(prompt))
     if (calls.length === 1) { entered.resolve(signal); await finish.promise }
     return '{"events":[]}'
   })
@@ -506,7 +537,7 @@ test('压缩未结束时闲置到期，补处理新到期的原话且不重复�
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const calls = [], entered = Promise.withResolvers(), finish = Promise.withResolvers()
   const f = fixture(t, async (_, prompt) => {
-    calls.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    calls.push(promptTexts(prompt))
     if (calls.length === 1) { entered.resolve(); await finish.promise }
     return '{"events":[]}'
   })
@@ -526,7 +557,7 @@ test('压缩未结束时闲置到期，补处理新到期的原话且不重复�
 test('压缩不越过本会话未完成的后台轮，其他会话可先整理，后台结算后按原顺序处理', async t => {
   const calls = []
   const f = fixture(t, async (_, prompt) => {
-    calls.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    calls.push(promptTexts(prompt))
     return '{"events":[]}'
   })
   f.turn('a', '后台原话', { status: 'background' })
@@ -549,7 +580,7 @@ test('闲置按会话计时，新一轮重置五分钟，压缩和闲置共享�
   const batches = []
   const f = fixture(t, async (_, prompt, options) => {
     assert.deepEqual(Object.keys(options).sort(), ['projectId', 'signal'])
-    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    batches.push(promptTexts(prompt))
     return JSON.stringify({ events: [{ line: 1, ...fact() }] })
   })
   f.turn('a', '徽标采用墨绿')
@@ -568,8 +599,7 @@ test('闲置按会话计时，新一轮重置五分钟，压缩和闲置共享�
   await f.service.idle()
   assert.deepEqual(batches, [['徽标采用墨绿']])
   assert.equal(f.service.status().hasPending, false)
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.equal(batches.length, 1)
   const [hit] = await f.turn('b', '徽标用什么颜色')('memory_search', query)
   assert.equal(hit.body, fact().body)
@@ -580,7 +610,7 @@ test('重启和重新启用保留剩余等待时间，整理请求不携带会�
   const calls = []
   const f = fixture(t, async (_, prompt, options) => {
     assert.deepEqual(Object.keys(options).sort(), ['projectId', 'signal'])
-    calls.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text))
+    calls.push(promptTexts(prompt))
     return '{"events":[]}'
   })
   f.turn('a', '早期输入', { provider: 'grok' })
@@ -656,19 +686,17 @@ test('未成功结束的上一轮即使仍有来源引用也不能被引用保�
 test('最终答复跨存储行和整理批次，重启后只处理未完成的尾段并移除所有分片引用', async t => {
   const batches = []
   const f = fixture(t, async (_, prompt) => {
-    batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(({ role, text }) => [role, text]))
+    batches.push(promptPairs(prompt))
     if (batches.length === 2) throw new Error('offline')
     return '{"events":[]}'
   })
   const first = '报告'.padEnd(EPISODES.batchChars, '甲')
   f.turn('a', '后台命令结果', { wake: true, reply: [first.slice(0, 80), first.slice(80) + '最终结论'] })
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.equal(f.service.status().lastError, 'extraction')
   assert.equal(f.db.prepare('SELECT count(*) n FROM episodeInput').get().n, 2)
   await f.restart()
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.deepEqual(batches, [[['assistant', first]], [['assistant', '最终结论']], [['assistant', '最终结论']]])
   assert.equal(f.db.prepare('SELECT count(*) n FROM episodeInput').get().n, 0)
   assert.equal(f.service.status().lastError, '')
@@ -678,14 +706,13 @@ test('整理结果格式连续两次错误时跳过该批，同次压缩继续�
   const first = '第一批'.padEnd(EPISODES.batchChars, '甲')
   const batches = []
   const f = fixture(t, async (_, prompt) => {
-    const { messages } = JSON.parse(prompt.split('\n').at(-1))
+    const { messages } = promptPayload(prompt)
     batches.push(messages.map(row => row.text))
     if (messages[0].text === first) return 'bad response'
     return JSON.stringify({ events: [{ line: 1, ...fact() }] })
   })
   f.turn('a', first + fact().body)
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.deepEqual(batches, [[first], [first], [fact().body]])
   assert.equal(f.service.status().count, 1)
   assert.equal(f.service.status().hasPending, false)
@@ -699,8 +726,7 @@ test('整理候选均缺少原话依据时立即重试，只保存重试后有�
     return JSON.stringify({ events: [{ line: 1, ...candidate }] })
   })
   f.turn('a', fact().body)
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.equal(calls, 2)
   assert.equal(f.service.status().count, 1)
   assert.equal(f.service.status().hasPending, false)
@@ -714,15 +740,14 @@ test('跨模型保持原话顺序，分段失败后遗忘首段，重启和切�
   const first = fact().body.padEnd(EPISODES.batchChars, '甲')
   const f = fixture(t, async (_, prompt, options) => {
     assert.deepEqual(Object.keys(options).sort(), ['projectId', 'signal'])
-    const lines = JSON.parse(prompt.split('\n').at(-1)).messages.map(m => m.text)
+    const lines = promptTexts(prompt)
     calls.push(lines)
     if (calls.length === 2) throw new Error('offline')
     return JSON.stringify({ events: lines.includes(first) ? [{ line: 1, ...fact() }] : [] })
   })
   f.turn('a', first + '尾段原话', { model: 'a' })
   f.turn('a', '后一条', { model: 'b' })
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.deepEqual(calls, [[first], ['尾段原话', '后一条']])
   assert.equal(f.service.status().lastError, 'extraction')
   assert.equal(f.service.status().count, 1)
@@ -746,12 +771,10 @@ test('未完成整理按会话提示，其他会话成功不掩盖失败，显�
     return '{"events":[]}'
   })
   f.turn('a', '失败原话')
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.equal(f.service.status().lastError, 'extraction')
   f.turn('b', '另一会话')
-  f.compact('b')
-  await f.service.idle()
+  await f.runCompaction('b')
   assert.equal(f.service.status().lastError, 'extraction')
   assert.ok((await f.turn('a', '不要记上一条')('memory_skip', { quote: '失败原话' })).ok)
   assert.equal(f.service.status().hasPending, false)
@@ -789,8 +812,7 @@ test('闲置提取时继续聊天会中止，撤权、清空与压缩抢先时�
   f.db.prepare("DELETE FROM thread WHERE id='c'").run()
   await f.service.cleanupDetached()
   t.mock.timers.tick(idleMs)
-  f.compact('b')
-  await f.service.idle()
+  await f.runCompaction('b')
   assert.equal(calls, 2)
   assert.equal(f.service.status().count, 1)
   f.turn('a', '徽标采用墨绿')
@@ -819,8 +841,7 @@ test('Agent 可按上一条原话保存或跳过，不能跨会话、跳过来�
   const skip = f.turn('a', '刚才那条别存')
   assert.ok((await skip('memory_skip', { quote: '徽标采用浅黄' })).ok)
   f.settle()
-  f.compact('a')
-  await f.service.idle()
+  await f.runCompaction('a')
   assert.equal(f.service.status().lastError, '')
   assert.equal(f.service.status().count, 1)
   assert.equal(f.db.prepare("SELECT count(*) n FROM episodeInput i JOIN episodeStream s ON s.id=i.stream WHERE s.threadId='a'").get().n, 0)
@@ -951,8 +972,7 @@ test('工作区整理使用全局默认、标题或专用模型，切换配置�
   assert.equal(listing.data.items[0].threadId, threadId)
   assert.equal((await request('snapshot')).state.memoryStatus.items, undefined)
   assert.equal(prompts.length, 1)
-  assert.deepEqual(JSON.parse(prompts[0].split('\n').at(-1)).messages.map(({ role, text }) => [role, text]),
-    [['user', '徽标采用墨绿'], ['assistant', '已完成。']])
+  assert.deepEqual(promptPairs(prompts[0]), [['user', '徽标采用墨绿'], ['assistant', '已完成。']])
   t.mock.timers.enable({ apis: ['setTimeout'] })
   await send('徽标采用浅黄')
   t.mock.timers.tick(idleMs)
@@ -960,8 +980,7 @@ test('工作区整理使用全局默认、标题或专用模型，切换配置�
   assert.equal((await settled()).count, 2)
   assert.equal(prompts.length, 2)
   assert.doesNotMatch(prompts[1], /徽标采用墨绿/)
-  assert.deepEqual(JSON.parse(prompts[1].split('\n').at(-1)).messages.map(({ role, text }) => [role, text]),
-    [['user', '徽标采用浅黄'], ['assistant', '最终版本']])
+  assert.deepEqual(promptPairs(prompts[1]), [['user', '徽标采用浅黄'], ['assistant', '最终版本']])
   assert.deepEqual(routes, [['codex', ''], ['codex', '']])
   const status = async () => (await request('snapshot')).state.memoryStatus
   const expectExtractionFailure = async () => {
@@ -1040,9 +1059,9 @@ test('工作区整理使用全局默认、标题或专用模型，切换配置�
   assert.equal(afterReject.hasPending, true)
   assert.equal(afterReject.lastError, 'extraction')
   assert.equal(afterReject.count, 2)
-  assert.equal((await workspace.handle({ type: 'memories', requestId: randomUUID(), input: { action: 'setSettings', useMemories: false } })).data.useMemories, false)
+  assert.equal((await request('memories', { input: { action: 'setSettings', useMemories: false } })).data.useMemories, false)
   assert.equal((await request('snapshot')).state.memoryStatus.count, 2)
-  assert.equal((await workspace.handle({ type: 'memories', requestId: randomUUID(), input: { action: 'setSettings', useMemories: true } })).data.useMemories, true)
+  assert.equal((await request('memories', { input: { action: 'setSettings', useMemories: true } })).data.useMemories, true)
   const first = (await request('deleteThread', { threadId })).state.memoryStatus
   assert.equal(first.hasPending, true)
   assert.equal(first.lastError, 'extraction')
@@ -1057,7 +1076,7 @@ test('工作区整理使用全局默认、标题或专用模型，切换配置�
 test('项目常驻三区与会话事件共同整理、检索、计数，更新去重且删除会话只移除事件', async t => {
   const prompts = []
   const f = fixture(t, async (_, prompt) => {
-    const { resident, messages } = JSON.parse(prompt.split('\n').at(-1))
+    const { resident, messages } = promptPayload(prompt)
     prompts.push(resident)
     const evidence = [{ line: 1, quote: messages[0].text }]
     if (prompts.length === 1) return JSON.stringify({
@@ -1076,8 +1095,7 @@ test('项目常驻三区与会话事件共同整理、检索、计数，更新�
   })
   const list = () => f.service.handle({ action: 'list' })
   f.turn('a', '徽标采用墨绿，答复中文，安装不要杀进程，原子替换。构建先测试再打包')
-  f.compact()
-  await f.service.idle()
+  await f.runCompaction()
   assert.deepEqual(prompts[0], { preferences: [], pitfalls: [], workflows: [] })
   const { items } = await list()
   assert.deepEqual(items.map(item => item.zone), EPISODES.zones)
@@ -1097,8 +1115,7 @@ test('项目常驻三区与会话事件共同整理、检索、计数，更新�
   assert.deepEqual(EPISODES.zones.map(z => metrics.zones[z].count), [1, 1, 1, 1])
   assert.equal((await command('memory_search', { subject: '安装' }))[0].zone, 'pitfalls')
   assert.equal((await f.companion('安装'))[0].zone, 'pitfalls')
-  f.compact('b')
-  await f.service.idle()
+  await f.runCompaction('b')
   assert.equal(prompts[1].preferences[0].id, items[0].id)
   assert.equal(f.service.status().count, 3)
   f.db.prepare("DELETE FROM thread WHERE id='a'").run()
@@ -1141,8 +1158,7 @@ test('常驻文件拒绝额外硬链接，清空只删除受管文件，项目�
   const command = f.turn('a', '请记住偏好中文', { live })
   const args = { zone: 'preferences', key: '答复', content: '中文', quote: '偏好中文' }
   assert.ok((await command('resident_upsert', args)).ok)
-  const paths = { home: join(f.directory, DESKTOP.files.workDirectory) }
-  const { file, root } = residentPaths({ paths, work: true }, projectResidentId('one'))
+  const { file, root } = f.resident()
   const link = join(root, 'unmanaged')
   linkSync(file, link)
   assert.equal(live.resident().text, '')
@@ -1166,13 +1182,7 @@ test('提交后立即中止仍同步事件计数，常驻缓存会在异常或�
     {
       signal: abortedEvent.signal,
       enabled: () => true,
-      store: {
-        async snapshot() { return { generation: '1'.repeat(32), through: null, records: [] } },
-        async form() {
-          abortedEvent.abort()
-          return { generation: '1'.repeat(32), through: '2'.repeat(32), records: [{ id: 'e1' }], value: ['e1'] }
-        },
-      },
+      store: abortingStore(abortedEvent, { id: 'e1' }, '2'.repeat(32)),
       extract: async msgs => [{ sourceId: msgs[0].sourceId, ...fact('蓝色') }],
       onCommit() { committed = true },
       onInterruptedWrite(result) { counted = result.records.length },
@@ -1186,14 +1196,7 @@ test('提交后立即中止仍同步事件计数，常驻缓存会在异常或�
   const write = createEpisodeTurn({
     text: '徽标采用蓝色', sourceId: '3'.repeat(32), sourceRole: 'user', signal: abortedTurn.signal,
     enabled: () => true,
-    current: () => ({
-      ownerId: '1'.repeat(32),
-      async snapshot() { return { generation: '1'.repeat(32), through: null, records: [] } },
-      async form() {
-        abortedTurn.abort()
-        return { generation: '1'.repeat(32), through: null, records: [{ id: 'e2', revision: 1 }], value: ['e2'] }
-      },
-    }),
+    current: () => ({ ownerId: '1'.repeat(32), ...abortingStore(abortedTurn, { id: 'e2', revision: 1 }, null) }),
     markHandled() {},
     onChange(_, result) { turnCounted = result.records.length },
   })
@@ -1201,7 +1204,7 @@ test('提交后立即中止仍同步事件计数，常驻缓存会在异常或�
   assert.equal(turnCounted, 1)
 
   const f = fixture(t, async (_, prompt) => {
-    const { messages } = JSON.parse(prompt.split('\n').at(-1))
+    const { messages } = promptPayload(prompt)
     return JSON.stringify({
       resident: [{ op: 'add', zone: 'preferences', scope: '答复', rule: '简洁', evidence: [{ line: 1, quote: messages[0].text }] }],
       events: [],
@@ -1210,13 +1213,11 @@ test('提交后立即中止仍同步事件计数，常驻缓存会在异常或�
   const command = f.turn('a', '请记住偏好中文')
   assert.ok((await command('resident_upsert', { zone: 'preferences', key: '答复', content: '中文', quote: '偏好中文' })).ok)
   assert.equal(f.service.status().count, 1)
-  const paths = { home: join(f.directory, DESKTOP.files.workDirectory) }
-  const { file, root } = residentPaths({ paths, work: true }, projectResidentId('one'))
+  const { file, root } = f.resident()
   const link = join(root, 'unmanaged')
   linkSync(file, link)
   f.turn('a', '偏好改成简洁')
-  f.compact('a')
-  await f.service.idle()
+  await f.runCompaction('a')
   const failed = f.service.status()
   assert.equal(failed.count, 0)
   assert.equal(failed.failureReason, 'storage')
@@ -1229,8 +1230,7 @@ test('提交后立即中止仍同步事件计数，常驻缓存会在异常或�
   f.service.handle({ action: 'setSettings', useMemories: false })
   assert.equal(f.service.handle({ action: 'setSettings', useMemories: true }).count, 1)
   assert.equal((await f.service.handle({ action: 'list' })).items.length, 1)
-  f.compact('a')
-  await f.service.idle()
+  await f.runCompaction('a')
   assert.equal(f.service.status().failureReason, '')
   assert.equal(f.service.status().storageError, undefined)
   assert.equal(f.service.status().pendingCount, 0)
@@ -1244,34 +1244,20 @@ test('提交后立即中止仍同步事件计数，常驻缓存会在异常或�
 
 test('自动整理支持多行/制表符/CRLF 原话依据与超 32KB 常驻集，控制字符依据在解析阶段拦截不卡死存储', async t => {
   const f = fixture(t, async (_, prompt) => {
-    const { messages } = JSON.parse(prompt.split('\n').at(-1))
-    const text = messages[0].text
-    if (text.includes('控制字符')) {
-      return JSON.stringify({
-        resident: [{ op: 'add', zone: 'preferences', scope: '异常依据', rule: '不应进入存储失败',
-          evidence: [{ line: 1, quote: text }] }],
-        events: [],
-      })
-    }
-    if (text.length > 500) {
-      return JSON.stringify({
-        resident: Array.from({ length: 16 }, (_, i) => ({
-          op: 'add', zone: 'workflows', trigger: '流程' + (i + 1),
-          steps: ['第一步'.repeat(40), '第二步'.repeat(40)],
-          evidence: [{ line: 1, quote: text }],
-        })),
-        events: [],
-      })
-    }
-    return JSON.stringify({
-      resident: [{ op: 'add', zone: 'preferences', scope: '提交规范', rule: '改动保持最小',
-        evidence: [{ line: 1, quote: text }] }],
-      events: [],
-    })
+    const text = promptPayload(prompt).messages[0].text
+    const evidence = [{ line: 1, quote: text }]
+    const resident = text.includes('控制字符')
+      ? [{ op: 'add', zone: 'preferences', scope: '异常依据', rule: '不应进入存储失败', evidence }]
+      : text.length > 500
+        ? Array.from({ length: 16 }, (_, i) => ({
+            op: 'add', zone: 'workflows', trigger: '流程' + (i + 1),
+            steps: ['第一步'.repeat(40), '第二步'.repeat(40)], evidence,
+          }))
+        : [{ op: 'add', zone: 'preferences', scope: '提交规范', rule: '改动保持最小', evidence }]
+    return JSON.stringify({ resident, events: [] })
   })
   f.turn('a', '规则：\r\n1.\t改动保持最小\n2. 不要直接提交')
-  f.compact('a')
-  await f.service.idle()
+  await f.runCompaction('a')
   assert.equal(f.service.status().failureReason, '')
   assert.equal(f.service.status().pendingCount, 0)
   const first = (await f.service.handle({ action: 'list' })).items
@@ -1279,16 +1265,14 @@ test('自动整理支持多行/制表符/CRLF 原话依据与超 32KB 常驻集�
   assert.equal(first[0].evidence[0].quote, '规则：\n1.\t改动保持最小\n2. 不要直接提交')
 
   f.turn('b', '记'.repeat(580))
-  f.compact('b')
-  await f.service.idle()
+  await f.runCompaction('b')
   assert.equal(f.service.status().failureReason, '')
   assert.equal(f.service.status().pendingCount, 0)
   assert.equal(f.service.status().count, 17)
   assert.equal((await f.service.handle({ action: 'list' })).items.length, 17)
 
   f.turn('c', '控制字符\u0000测试')
-  f.compact('c')
-  await f.service.idle()
+  await f.runCompaction('c')
   assert.equal(f.service.status().failureReason, '')
   assert.equal(f.service.status().pendingCount, 0)
 })
@@ -1298,7 +1282,7 @@ test('粗粒度工作主题提取、列表投影、安全拆分存量条目且�
   const seenPrompts = []
   const f = fixture(t, async (_, prompt) => {
     seenPrompts.push(prompt)
-    const payload = JSON.parse(prompt.split('\n').at(-1))
+    const payload = promptPayload(prompt)
     seenPayloads.push(payload)
     const evidence = [{ line: 1, quote: payload.messages[0].text }]
     return JSON.stringify({
@@ -1315,23 +1299,11 @@ test('粗粒度工作主题提取、列表投影、安全拆分存量条目且�
     })
   })
   // Seed a legacy resident entry without workTopics to simulate pre-upgrade user data.
-  const paths = { home: join(f.directory, DESKTOP.files.workDirectory) }
-  const legacyFile = residentPaths({ paths, work: true }, projectResidentId('one')).file
-  mkdirSync(join(legacyFile, '..'), { recursive: true, mode: 0o700 })
+  const legacyFile = f.resident().file
   const legacyId = 'a'.repeat(32)
-  const legacyContent = JSON.stringify({
-    version: EPISODES.version,
-    revision: 1,
-    preferences: [{
-      id: legacyId, zone: 'preferences', revision: 1,
-      scope: '存量混杂规则', rule: '通用沟通习惯；同步开关关闭停写',
-      evidence: [{ quote: '历史原始证据', role: 'user' }],
-      updatedAt: '2026-12-27T00:00:00.000Z',
-    }],
-    pitfalls: [],
-    workflows: [],
-  }, null, 2) + '\n'
-  writeFileSync(legacyFile, legacyContent, { mode: 0o600 })
+  const legacyContent = writeResident(legacyFile, [
+    residentEntry(legacyId, '存量混杂规则', '通用沟通习惯；同步开关关闭停写', '历史原始证据'),
+  ])
 
   const before = (await f.service.handle({ action: 'list' })).items
   assert.equal(before.length, 1)
@@ -1339,8 +1311,7 @@ test('粗粒度工作主题提取、列表投影、安全拆分存量条目且�
   assert.equal(readFileSync(legacyFile, 'utf8'), legacyContent)
 
   f.turn('a', '零散事件无归属。统一采用宽主题归类，先说明目标与范围，同步开关暂停写入并显示阶段和脱敏错误码')
-  f.compact('a')
-  await f.service.idle()
+  await f.runCompaction('a')
   assert.equal(f.service.status().failureReason, '')
   assert.match(seenPrompts[0], /workTopics/)
   assert.deepEqual(seenPayloads[0].workTopics, [])
@@ -1364,26 +1335,17 @@ test('粗粒度工作主题提取、列表投影、安全拆分存量条目且�
   const catalog = await reorganize('resident_list', { zone: 'all' })
   assert.deepEqual(catalog.workTopics, ['协作编排', '数据同步'].sort((a, b) => a.localeCompare(b)))
   assert.equal(catalog.preferences.every(item => !Object.hasOwn(item, 'history')), true)
-  assert.equal((await reorganize('resident_upsert', {
-    zone: 'preferences', id: legacyId, key: '存量混杂规则', content: '通用沟通习惯',
-    mistake: '', workTopics: [], quote: '拆成通用沟通',
-  })).ok, true)
-  assert.equal((await reorganize('resident_upsert', {
-    zone: 'preferences', key: '同步停写补充', content: '同步开关关闭停写',
-    mistake: '', workTopics: ['数据同步'], fromId: legacyId, quote: '同步开关两条',
-  })).ok, true)
-  assert.equal((await reorganize('resident_upsert', {
-    zone: 'preferences', key: '非法拆分', content: '失败用例',
-    mistake: '', workTopics: ['数据同步'], fromId: 'f'.repeat(32), quote: '同步开关两条',
-  })).error, 'MISSING_RESIDENT')
-  assert.equal((await reorganize('resident_upsert', {
-    zone: 'preferences', key: '泄密主题', content: '失败用例',
-    mistake: '', workTopics: ['API_KEY=fixture-secret'], quote: '同步开关两条',
-  })).error, 'EPISODE_EXCLUDED')
-  assert.equal((await reorganize('resident_upsert', {
-    zone: 'preferences', key: '非法类型', content: '失败用例',
-    mistake: '', workTopics: '数据同步', quote: '同步开关两条',
-  })).error, 'INVALID_ARGUMENTS')
+  for (const [args, error] of [
+    [{ id: legacyId, key: '存量混杂规则', content: '通用沟通习惯', workTopics: [], quote: '拆成通用沟通' }],
+    [{ key: '同步停写补充', content: '同步开关关闭停写', workTopics: ['数据同步'], fromId: legacyId, quote: '同步开关两条' }],
+    [{ key: '非法拆分', content: '失败用例', workTopics: ['数据同步'], fromId: 'f'.repeat(32), quote: '同步开关两条' }, 'MISSING_RESIDENT'],
+    [{ key: '泄密主题', content: '失败用例', workTopics: ['API_KEY=fixture-secret'], quote: '同步开关两条' }, 'EPISODE_EXCLUDED'],
+    [{ key: '非法类型', content: '失败用例', workTopics: '数据同步', quote: '同步开关两条' }, 'INVALID_ARGUMENTS'],
+  ]) {
+    const res = await reorganize('resident_upsert', { zone: 'preferences', mistake: '', ...args })
+    if (error) assert.equal(res.error, error)
+    else assert.equal(res.ok, true)
+  }
 
   // Verify revision & original evidence are retained on disk.
   const savedDoc = JSON.parse(readFileSync(legacyFile, 'utf8'))
@@ -1398,20 +1360,17 @@ test('粗粒度工作主题提取、列表投影、安全拆分存量条目且�
 
   // Updating an episode without workTopics preserves it; passing [] sets general.
   const reviseEvent = f.turn('b', '修订同步拍板：统一采用宽主题归类')
+  const updateEvent = (event, extra = {}) => reviseEvent('memory_update', {
+    id: event.id, revision: event.revision,
+    topic: '同步拍板', action: '修订', person: '', place: '', date: '',
+    body: '统一采用宽主题归类', ...extra,
+  })
   const [taggedEvent] = await reviseEvent('memory_search', { subject: '同步拍板' })
   assert.deepEqual(taggedEvent.workTopics, ['数据同步'])
-  assert.ok((await reviseEvent('memory_update', {
-    id: taggedEvent.id, revision: taggedEvent.revision,
-    topic: '同步拍板', action: '修订', person: '', place: '', date: '',
-    body: '统一采用宽主题归类',
-  })).ok)
+  assert.ok((await updateEvent(taggedEvent)).ok)
   const [afterKeep] = await reviseEvent('memory_search', { subject: '同步拍板' })
   assert.deepEqual(afterKeep.workTopics, ['数据同步'])
-  assert.ok((await reviseEvent('memory_update', {
-    id: afterKeep.id, revision: afterKeep.revision,
-    topic: '同步拍板', action: '修订', person: '', place: '', date: '',
-    body: '统一采用宽主题归类', workTopics: [],
-  })).ok)
+  assert.ok((await updateEvent(afterKeep, { workTopics: [] })).ok)
   assert.deepEqual((await reviseEvent('memory_search', { subject: '同步拍板' }))[0].workTopics, [])
 
   // Companion read-only search returns workTopics without internal IDs.
@@ -1424,75 +1383,52 @@ test('粗粒度工作主题提取、列表投影、安全拆分存量条目且�
 test('跨会话同项目同主题召回、无关话题不注入、短追问衔接与切换、项目隔离及开关生效', async t => {
   const f = fixture(t)
   const setup = f.turn('a', '请记住：先对齐需求范围。全局同步开关关闭时停写。同步保存错误提示展示阶段和错误码。角色分工按职责派发。角色头像保持映射一致。')
-  assert.ok((await setup('resident_upsert', {
-    zone: 'preferences', key: '需求对齐', content: '先对齐需求范围', mistake: '', workTopics: [], quote: '先对齐需求范围',
-  })).ok)
-  assert.ok((await setup('resident_upsert', {
-    zone: 'preferences', key: '全局同步开关', content: '关闭时停写', mistake: '', workTopics: ['数据同步'], quote: '全局同步开关关闭时停写',
-  })).ok)
-  assert.ok((await setup('resident_upsert', {
-    zone: 'pitfalls', key: '同步保存错误提示', content: '展示阶段和错误码', mistake: '只报失败', workTopics: ['数据同步'], quote: '同步保存错误提示展示阶段和错误码',
-  })).ok)
-  assert.ok((await setup('resident_upsert', {
-    zone: 'preferences', key: '角色分工', content: '按职责派发', mistake: '', workTopics: ['协作编排'], quote: '角色分工按职责派发',
-  })).ok)
-  assert.ok((await setup('resident_upsert', {
-    zone: 'workflows', key: '角色头像', content: '保持映射一致', mistake: '', workTopics: ['协作编排'], quote: '角色头像保持映射一致',
-  })).ok)
+  for (const [zone, key, content, mistake, workTopics, quote] of [
+    ['preferences', '需求对齐', '先对齐需求范围', '', [], '先对齐需求范围'],
+    ['preferences', '全局同步开关', '关闭时停写', '', ['数据同步'], '全局同步开关关闭时停写'],
+    ['pitfalls', '同步保存错误提示', '展示阶段和错误码', '只报失败', ['数据同步'], '同步保存错误提示展示阶段和错误码'],
+    ['preferences', '角色分工', '按职责派发', '', ['协作编排'], '角色分工按职责派发'],
+    ['workflows', '角色头像', '保持映射一致', '', ['协作编排'], '角色头像保持映射一致'],
+  ]) {
+    assert.ok((await setup('resident_upsert', { zone, key, content, mistake, workTopics, quote })).ok)
+  }
   f.settle()
 
   // New session B in same project recalls general + full matching broad theme, omits unrelated theme.
-  const live1 = {}
-  f.turn('b', '检查同步保存错误提示怎么改', { live: live1 })
-  const text1 = live1.resident().text
+  const text1 = f.recall('b', '检查同步保存错误提示怎么改')
   assert.match(text1, /需求对齐/)
   assert.match(text1, /全局同步开关/)
   assert.match(text1, /同步保存错误提示/)
   assert.doesNotMatch(text1, /角色分工|角色头像/)
-  f.settle()
 
   // Zero-overlap ultra-short follow-up retains active theme.
-  const live2 = {}
-  f.turn('b', '继续', { live: live2 })
-  assert.match(live2.resident().text, /全局同步开关/)
-  assert.doesNotMatch(live2.resident().text, /角色分工/)
-  f.settle()
+  const text2 = f.recall('b', '继续')
+  assert.match(text2, /全局同步开关/)
+  assert.doesNotMatch(text2, /角色分工/)
 
   // Weak-overlap follow-up keeps active theme.
-  const live3 = {}
-  f.turn('b', '那错误码呢？', { live: live3 })
-  assert.match(live3.resident().text, /全局同步开关/)
-  assert.doesNotMatch(live3.resident().text, /角色头像/)
-  f.settle()
+  const text3 = f.recall('b', '那错误码呢？')
+  assert.match(text3, /全局同步开关/)
+  assert.doesNotMatch(text3, /角色头像/)
 
   // Topic switch drops previous theme and recalls the new broad theme.
-  const live4 = {}
-  f.turn('b', '换个话题，看看角色头像怎么配置', { live: live4 })
-  const text4 = live4.resident().text
+  const text4 = f.recall('b', '换个话题，看看角色头像怎么配置')
   assert.match(text4, /需求对齐/)
   assert.match(text4, /角色分工/)
   assert.match(text4, /角色头像/)
   assert.doesNotMatch(text4, /全局同步开关|同步保存错误提示/)
-  f.settle()
 
   // Unrelated longer turn drops scoped theme; subsequent short follow-up does not resurrect it.
-  const live5 = {}
-  f.turn('b', '帮我整理一份对外发布的变更说明和注意事项', { live: live5 })
-  assert.match(live5.resident().text, /需求对齐/)
-  assert.doesNotMatch(live5.resident().text, /全局同步开关|角色分工|角色头像/)
-  f.settle()
+  const text5 = f.recall('b', '帮我整理一份对外发布的变更说明和注意事项')
+  assert.match(text5, /需求对齐/)
+  assert.doesNotMatch(text5, /全局同步开关|角色分工|角色头像/)
 
-  const live6 = {}
-  f.turn('b', '继续', { live: live6 })
-  assert.match(live6.resident().text, /需求对齐/)
-  assert.doesNotMatch(live6.resident().text, /全局同步开关|角色分工|角色头像/)
-  f.settle()
+  const text6 = f.recall('b', '继续')
+  assert.match(text6, /需求对齐/)
+  assert.doesNotMatch(text6, /全局同步开关|角色分工|角色头像/)
 
   // Project isolation: thread c belongs to project two.
-  const otherProject = {}
-  f.turn('c', '检查同步保存错误提示和角色头像', { live: otherProject })
-  assert.equal(otherProject.resident().text, '')
-  f.settle()
+  assert.equal(f.recall('c', '检查同步保存错误提示和角色头像'), '')
 
   // Global switch off disables injection, tools, list, and companion search.
   f.service.handle({ action: 'setSettings', useMemories: false })
@@ -1510,7 +1446,7 @@ test('自动提取批次安全补归属存量条目，保留原文与证据，�
   let capturedSnapshot
   let filePath
   const f = fixture(t, async (_, prompt) => {
-    const payload = JSON.parse(prompt.split('\n').at(-1))
+    const payload = promptPayload(prompt)
     capturedSnapshot = payload
     // Simulate a concurrent user edit to idStale while extraction is in flight.
     const disk = JSON.parse(readFileSync(filePath, 'utf8'))
@@ -1534,26 +1470,17 @@ test('自动提取批次安全补归属存量条目，保留原文与证据，�
       events: [],
     })
   })
-  const workPaths = { home: join(f.directory, DESKTOP.files.workDirectory) }
-  filePath = residentPaths({ paths: workPaths, work: true }, projectResidentId('one')).file
-  mkdirSync(join(filePath, '..'), { recursive: true, mode: 0o700 })
-  writeFileSync(filePath, JSON.stringify({
-    version: EPISODES.version,
-    revision: 1,
-    preferences: [
-      { id: idGen, zone: 'preferences', revision: 1, scope: '需求对齐', rule: '先确认目标范围', evidence: [{ quote: '原话-通用', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
-      { id: idSync, zone: 'preferences', revision: 1, scope: '同步错误提示', rule: '展示脱敏错误码', evidence: [{ quote: '原话-同步', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
-      { id: idStale, zone: 'preferences', revision: 1, scope: '待并发条目', rule: '旧规则', evidence: [{ quote: '原话-并发', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
-      { id: idUnsure, zone: 'preferences', revision: 1, scope: '混杂待整理', rule: '保留原状', evidence: [{ quote: '原话-待整理', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
-      { id: idPreset, zone: 'preferences', revision: 1, scope: '已归属条目', rule: '保持原归属', workTopics: ['既有宽主题'], evidence: [{ quote: '原话-既有', role: 'user' }], updatedAt: '2026-12-27T00:00:00.000Z' },
-    ],
-    pitfalls: [],
-    workflows: [],
-  }, null, 2) + '\n', { mode: 0o600 })
+  filePath = f.resident().file
+  writeResident(filePath, [
+    residentEntry(idGen, '需求对齐', '先确认目标范围', '原话-通用'),
+    residentEntry(idSync, '同步错误提示', '展示脱敏错误码', '原话-同步'),
+    residentEntry(idStale, '待并发条目', '旧规则', '原话-并发'),
+    residentEntry(idUnsure, '混杂待整理', '保留原状', '原话-待整理'),
+    residentEntry(idPreset, '已归属条目', '保持原归属', '原话-既有', { workTopics: ['既有宽主题'] }),
+  ])
 
   f.turn('a', '同步失败保留队列')
-  f.compact('a')
-  await f.service.idle()
+  await f.runCompaction('a')
   assert.equal(f.service.status().failureReason, '')
   assert.equal(capturedSnapshot.resident.preferences.find(item => item.id === idSync).revision, 1)
   assert.deepEqual(capturedSnapshot.workTopics, ['既有宽主题'])
@@ -1582,29 +1509,15 @@ test('自动提取批次安全补归属存量条目，保留原文与证据，�
 
   // Verify unrelated short turns drop an active topic while clear follow-ups keep it.
   for (const unrelated of ['帮我写封邮件', '换个话题', '浏览器控制']) {
-    const activeTurn = {}
-    f.turn('b', '优化数据同步的错误提示', { live: activeTurn })
-    assert.match(activeTurn.resident().text, /同步错误提示/)
-    f.settle()
-    const live = {}
-    f.turn('b', unrelated, { live })
-    assert.doesNotMatch(live.resident().text, /同步错误提示/)
-    assert.match(live.resident().text, /需求对齐/)
-    f.settle()
+    assert.match(f.recall('b', '优化数据同步的错误提示'), /同步错误提示/)
+    const text = f.recall('b', unrelated)
+    assert.doesNotMatch(text, /同步错误提示/)
+    assert.match(text, /需求对齐/)
   }
-  const resume = {}
-  f.turn('b', '优化数据同步', { live: resume })
-  assert.match(resume.resident().text, /同步错误提示/)
-  f.settle()
+  assert.match(f.recall('b', '优化数据同步'), /同步错误提示/)
   for (const followUp of ['继续', '可以的，试一下', '那这个提示呢？']) {
-    const live = {}
-    f.turn('b', followUp, { live })
-    assert.match(live.resident().text, /同步错误提示/)
-    f.settle()
+    assert.match(f.recall('b', followUp), /同步错误提示/)
   }
   // Project two remains completely isolated.
-  const other = {}
-  f.turn('c', '优化数据同步', { live: other })
-  assert.equal(other.resident().text, '')
-  f.settle()
+  assert.equal(f.recall('c', '优化数据同步'), '')
 })

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DESKTOP } from '../../../core/contracts/spec.js'
-import { buildWorkFiles } from '../build-work-files.mjs'
+import { buildWorkFiles } from '../build-work-helpers.mjs'
 
 if (process.platform !== 'darwin') {
   console.log('SKIP macOS work files')

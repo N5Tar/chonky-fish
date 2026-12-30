@@ -1,13 +1,7 @@
 import { driverOf } from '../../../work/algorithms/provider-settings.js'
+import { AGENT_AVATAR_IDS, isFixedAgentAvatarId } from '../../../work/algorithms/agent-avatars.js'
 
-export const AGENT_AVATAR_IDS = Object.freeze([
-  'starfish',
-  'headphones',
-  'whale',
-  'shell',
-  'shark',
-  'puffer',
-])
+export { AGENT_AVATAR_IDS }
 
 // Dedicated frozen list decoupled from AGENT_AVATAR_IDS so reordering or
 // expanding the general avatar pool never drifts existing thread bindings.
@@ -154,6 +148,11 @@ export function resolveAgentCharacter({ role = '', model = '', instanceId = '', 
   return { character: 'puffer', source: 'fallback' }
 }
 
+export function normalizeAgentAvatarId(value) {
+  const id = clean(value).toLowerCase()
+  return isFixedAgentAvatarId(id) ? id : ''
+}
+
 export function resolveAgentPersona(item = {}, { fallbackProvider = '', resolved = null } = {}) {
   const instanceId = clean(resolved?.agentInstanceId || item?.agentInstanceId)
   const itemProvider = clean(resolved?.provider || item?.provider)
@@ -171,13 +170,16 @@ export function resolveAgentPersona(item = {}, { fallbackProvider = '', resolved
   const role = hasResolved
     ? resolveAgentRole({ roleId, name: resolvedName, title: resolved.title })
     : resolveAgentRole({ roleId, name: itemPrimary, title: item?.title, summary: item?.summary })
-  const { character, source } = resolveAgentCharacter({
-    role,
-    model,
-    instanceId,
-    provider: itemProvider,
-    fallbackProvider: fallback,
-  })
+  const explicitAvatar = normalizeAgentAvatarId(resolved?.agentAvatar) || normalizeAgentAvatarId(item?.agentAvatar)
+  const { character, source } = explicitAvatar
+    ? { character: explicitAvatar, source: 'avatar' }
+    : resolveAgentCharacter({
+      role,
+      model,
+      instanceId,
+      provider: itemProvider,
+      fallbackProvider: fallback,
+    })
   const seed = (role || displayName || clean(resolved?.id || item?.id) || character).toLowerCase()
   const variant = role ? ROLE_VARIANT[role] : fnv1a(seed) % 4
   return {

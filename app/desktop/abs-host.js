@@ -18,6 +18,7 @@ const ABS_ACTION_SOURCE = 'chonkyfish-abs-action'
 const ACTION_INTENTS = new Set(ABS_ACTION_INTENTS)
 const NO_FEEDBACK_INTENTS = new Set(ABS_NO_FEEDBACK_INTENTS)
 const OBSERVED_TOOL_NAMES = new Set(['web_search', 'read', 'read_image', 'write', 'edit', 'bash'])
+const DISPATCH_STATUSES = new Set(['reserved', 'enqueued', 'unknown'])
 const SEQ_EPOCH_MS = 1700000000000
 
 const TURN_ERROR_CODES = new Map([
@@ -33,7 +34,21 @@ const TURN_ERROR_CODES = new Map([
   ['INVALID_REQUEST', 'INVALID_REQUEST'],
 ])
 
+const STATUS_ERROR_CODES = new Map([
+  [429, 'RATE_LIMIT'],
+  [401, 'AUTH'],
+  [403, 'AUTH'],
+  [400, 'INVALID_REQUEST'],
+  [422, 'INVALID_REQUEST'],
+  [408, 'TIMEOUT'],
+  [504, 'TIMEOUT'],
+])
+
 const nonEmptyText = value => typeof value === 'string' && value.trim().length > 0
+const trimText = value => (nonEmptyText(value) ? value.trim() : null)
+const pickCallId = call => (nonEmptyText(call?.id) ? call.id : nonEmptyText(call?.callId) ? call.callId : null)
+const optPath = value => (typeof value === 'string' ? resolve(value) : null)
+const rejectAction = reason => ({ accepted: false, definitive: true, status: 'rejected', reason })
 
 function httpUrl(value) {
   try {
@@ -56,11 +71,10 @@ function tryParseJson(value) {
 }
 
 function resolveMaybeRelative(raw, workdir) {
-  if (typeof raw !== 'string' || !raw.trim()) return null
-  const value = raw.trim()
+  const value = trimText(raw)
+  if (!value) return null
   if (isAbsolute(value)) return resolve(value)
-  if (typeof workdir === 'string' && isAbsolute(workdir)) return resolve(workdir, value)
-  return resolve(value)
+  return typeof workdir === 'string' && isAbsolute(workdir) ? resolve(workdir, value) : resolve(value)
 }
 
 function isAbsOwnPath(path, absDir) {
@@ -72,9 +86,8 @@ function isAbsOwnPath(path, absDir) {
 
 function extractHttpUrls(text) {
   if (typeof text !== 'string' || !text) return []
-  const matches = text.match(/https?:\/\/[^\s<>"')\]`]+/g) || []
   const seen = new Set()
-  for (const raw of matches) {
+  for (const raw of text.match(/https?:\/\/[^\s<>"')\]`]+/g) || []) {
     const cleaned = raw.replace(/[.,;!?]+$/, '')
     if (httpUrl(cleaned)) seen.add(cleaned)
   }
@@ -82,55 +95,38 @@ function extractHttpUrls(text) {
 }
 
 function isToolResultError(resultText, parsed) {
-  if (resultText && typeof resultText === 'object') {
-    if (resultText.isError === true || resultText.ok === false) return true
+  const isFlagged = obj => obj && typeof obj === 'object' && (obj.isError === true || obj.ok === false)
+  if (isFlagged(resultText) || isFlagged(parsed)) return true
+  if (typeof resultText === 'string' && (/^(工具执行失败：|没有这个工具：|工具参数不是合法 JSON：)/.test(resultText) || /^工具 .+ 当前不可用$/.test(resultText))) {
+    return true
   }
-  if (typeof resultText === 'string') {
-    if (/^(工具执行失败：|没有这个工具：|工具参数不是合法 JSON：)/.test(resultText)) return true
-    if (/^工具 .+ 当前不可用$/.test(resultText)) return true
-  }
-  if (parsed && typeof parsed === 'object') {
-    if (parsed.isError === true || parsed.ok === false) return true
-    if (typeof parsed.exitCode === 'number' && parsed.exitCode !== 0) return true
-    if (typeof parsed.error === 'string' && parsed.error.trim()) return true
-    if (parsed.error && typeof parsed.error === 'object') return true
-  }
-  return false
+  return Boolean(parsed && typeof parsed === 'object' && (
+    (typeof parsed.exitCode === 'number' && parsed.exitCode !== 0)
+    || nonEmptyText(parsed.error)
+    || (parsed.error && typeof parsed.error === 'object')
+  ))
 }
 
 function mapTurnErrorCode(error) {
   const code = String(error?.code ?? '').toUpperCase()
-  if (TURN_ERROR_CODES.has(code)) return TURN_ERROR_CODES.get(code)
-  const status = Number(error?.status)
-  if (status === 429) return 'RATE_LIMIT'
-  if (status === 401 || status === 403) return 'AUTH'
-  if (status === 400 || status === 422) return 'INVALID_REQUEST'
-  if (status === 408 || status === 504) return 'TIMEOUT'
-  return 'MODEL_ERROR'
+  return TURN_ERROR_CODES.get(code) ?? STATUS_ERROR_CODES.get(Number(error?.status)) ?? 'MODEL_ERROR'
 }
 
 function turnDiagnostic(error, turn) {
   if (!turn.inputSeen || !turn.stepSeen) {
-    return {
-      phase: 'not_executed',
-      code: error?.name === 'AbortError' ? 'ABORTED' : 'NOT_EXECUTED',
-    }
+    return { phase: 'not_executed', code: error?.name === 'AbortError' ? 'ABORTED' : 'NOT_EXECUTED' }
   }
-  const phase = turn.toolCalls === 0 ? 'before_tools' : turn.calls.size > 0 ? 'during_tools' : 'after_tools'
   if (!error) return null
-  if (error?.name === 'AbortError') {
-    return { phase: turn.toolCalls === 0 ? 'not_executed' : phase, code: 'ABORTED' }
-  }
-  return { phase, code: mapTurnErrorCode(error) }
+  const phase = turn.toolCalls === 0 ? 'before_tools' : turn.calls.size > 0 ? 'during_tools' : 'after_tools'
+  return error.name === 'AbortError'
+    ? { phase: turn.toolCalls === 0 ? 'not_executed' : phase, code: 'ABORTED' }
+    : { phase, code: mapTurnErrorCode(error) }
 }
 
 function hasVisibleAssistantText(entry) {
   if (!entry || entry.role !== 'assistant' || !entry.visible || entry.error) return false
   if (typeof entry.content === 'string') return nonEmptyText(entry.content)
-  if (Array.isArray(entry.content)) {
-    return entry.content.some(part => part?.type === 'text' && nonEmptyText(part.text))
-  }
-  return false
+  return Array.isArray(entry.content) && entry.content.some(part => part?.type === 'text' && nonEmptyText(part.text))
 }
 
 function resolveCdpPath(configuredCdpPath, args) {
@@ -140,8 +136,37 @@ function resolveCdpPath(configuredCdpPath, args) {
   const script = words[1]
   const suffix = PERSONAL_PROFILE_CDP_TOOL.join('/')
   const winSuffix = PERSONAL_PROFILE_CDP_TOOL.join('\\')
-  if (script === suffix || script.endsWith('/' + suffix) || script.endsWith('\\' + winSuffix)) {
-    return resolveMaybeRelative(script, args?.workdir)
+  return script === suffix || script.endsWith('/' + suffix) || script.endsWith('\\' + winSuffix)
+    ? resolveMaybeRelative(script, args?.workdir)
+    : null
+}
+
+function extractLocalEvidence(name, args, meta, parsed, resultText, path, allowedTarget) {
+  if (name === 'read') {
+    if (Array.isArray(meta?.lines) && meta.lines.every(line => line && typeof line.text === 'string') && meta.lines.some(line => nonEmptyText(line.text))) {
+      return meta.lines.map(line => line.text).join('\n')
+    }
+    return path && !parsed && nonEmptyText(resultText) ? resultText : null
+  }
+  if (name === 'read_image') {
+    const fromContent = Array.isArray(meta?.content)
+      ? meta.content.find(part => part?.type === 'image' && nonEmptyText(part.attachment?.attachmentId) && part.attachment.bytes > 0)
+      : null
+    const attachment = fromContent?.attachment ?? meta?.attachment ?? null
+    if (nonEmptyText(attachment?.attachmentId) && Number(attachment?.bytes) > 0) return attachment.attachmentId
+    return nonEmptyText(meta?.attachmentId) && Number(meta?.bytes) > 0 ? meta.attachmentId : null
+  }
+  if ((name === 'write' || name === 'edit') && allowedTarget) {
+    const changed = (Array.isArray(meta?.diffs) ? meta.diffs : []).filter(
+      diff => diff && typeof diff.oldText === 'string' && typeof diff.newText === 'string' && diff.oldText !== diff.newText,
+    )
+    if (changed.length > 0) return changed.map(diff => diff.newText).join('\n')
+    if (name === 'write' && nonEmptyText(args?.content)) return args.content
+    if (name === 'edit') {
+      const oldText = args?.oldText ?? args?.old_string
+      const newText = args?.newText ?? args?.new_string
+      if (nonEmptyText(newText) && newText !== oldText) return newText
+    }
   }
   return null
 }
@@ -157,13 +182,10 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
   const pendingReviews = new Map()
   const unsubscribes = []
 
-  const absDir = typeof resources?.paths?.abs === 'string'
-    ? resolve(resources.paths.abs)
-    : typeof resources?.paths?.proactive === 'string'
-      ? resolve(dirname(resources.paths.proactive), FILES.abs)
-      : null
-  const memoryRoot = typeof resources?.paths?.memory === 'string' ? resolve(resources.paths.memory) : null
-  const workspaceRoot = typeof resources?.paths?.workspace === 'string' ? resolve(resources.paths.workspace) : null
+  const absDir = optPath(resources?.paths?.abs)
+    ?? (typeof resources?.paths?.proactive === 'string' ? resolve(dirname(resources.paths.proactive), FILES.abs) : null)
+  const memoryRoot = optPath(resources?.paths?.memory)
+  const workspaceRoot = optPath(resources?.paths?.workspace)
   const configuredCdpPath = typeof resources?.paths?.personalProfile === 'string'
     ? resolve(resources.paths.personalProfile, ...PERSONAL_PROFILE_CDP_TOOL)
     : null
@@ -175,70 +197,84 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
   let activeTurn = null
 
   function nextSeq() {
-    const base = Math.max(1, (Date.now() - SEQ_EPOCH_MS) * 100)
-    seq = Math.max(seq + 1, base)
+    seq = Math.max(seq + 1, Math.max(1, (Date.now() - SEQ_EPOCH_MS) * 100))
     return seq
   }
 
   function boundSessionId() {
-    if (closed) return null
-    if (typeof chat?.sessionId === 'string' && chat.sessionId.trim()) return chat.sessionId.trim()
-    return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : null
+    return closed ? null : trimText(chat?.sessionId) ?? trimText(sessionId)
   }
 
-  function emitObservation(observation) {
+  function notify(listeners, event) {
     if (closed) return
-    for (const listener of observationListeners) {
-      try { listener(observation) } catch { /* listener error must not break desktop host */ }
+    for (const listener of listeners) {
+      try { listener(event) } catch { /* listener error must not break desktop host */ }
     }
   }
 
-  function emitActivity(activity) {
-    if (closed) return
-    for (const listener of activityListeners) {
-      try { listener(activity) } catch { /* listener error must not break desktop host */ }
-    }
-  }
-
-  function emitExploration(observation) {
-    emitObservation(observation)
+  const emitObservation = observation => notify(observationListeners, observation)
+  const emitActivity = activity => notify(activityListeners, activity)
+  const emitLocal = (turn, observation) => {
+    if (!NO_FEEDBACK_INTENTS.has(turn?.action?.intent)) emitObservation(observation)
     emitActivity(observation)
   }
 
-  function emitLocal(turn, observation) {
-    if (NO_FEEDBACK_INTENTS.has(turn?.action?.intent)) emitActivity(observation)
-    else emitExploration(observation)
+  const attributionFor = turn => (!turn?.reviewId ? 'unlinked' : !turn.mixed && turn.inputSeen ? 'self_review' : 'mixed')
+
+  function emitTurnActivity(turn, phase, fields, at = new Date().toISOString()) {
+    emitActivity({
+      kind: 'activity_turn',
+      phase,
+      reviewId: turn.reviewId ?? null,
+      sessionId: turn.sessionId,
+      turn: turn.turn,
+      claimStatus: 'claimed',
+      turnStatus: 'pending',
+      attribution: turn.reviewId ? 'self_review' : 'unlinked',
+      ...fields,
+      at,
+    })
   }
 
-  function attributionFor(turn) {
-    if (!turn?.reviewId) return 'unlinked'
-    if (turn.mixed) return 'mixed'
-    return turn.inputSeen ? 'self_review' : 'mixed'
+  function emitExploration(turn, callId, recorded, fields, local = true) {
+    const resultSeq = nextSeq()
+    const event = {
+      kind: 'exploration',
+      sessionId: turn.sessionId,
+      seq: resultSeq,
+      turn: turn.turn,
+      reviewId: turn.reviewId ?? null,
+      attribution: attributionFor(turn),
+      callId,
+      callSeq: recorded.seq,
+      resultSeq,
+      at: new Date().toISOString(),
+      sources: 0,
+      activity: recorded.name,
+      ...fields,
+    }
+    if (local) emitLocal(turn, event)
+    else emitActivity(event)
+  }
+
+  function clearPending(messageId) {
+    if (!messageId) return
+    clearTimeout(pendingReviews.get(messageId)?.timer)
+    pendingReviews.delete(messageId)
   }
 
   function trustedAction(selectionId, sid, messageId, sourceIntent) {
     if (typeof actionLookup?.find !== 'function' || !nonEmptyText(selectionId) || !nonEmptyText(messageId)) return null
     let selection
-    try {
-      selection = actionLookup.find({ selectionId, sessionId: sid, messageId })
-    } catch {
-      return null
-    }
-    if (
-      !selection ||
-      selection.sessionId !== sid ||
-      selection.messageId !== messageId ||
-      selection.selectionId !== selectionId ||
-      selection.intent !== sourceIntent ||
-      !['reserved', 'enqueued', 'unknown'].includes(selection.dispatchStatus)
-    ) {
-      return null
-    }
+    try { selection = actionLookup.find({ selectionId, sessionId: sid, messageId }) } catch { return null }
     return selection
-  }
-
-  function searchAvailable() {
-    return typeof chat?.tools?.has === 'function' ? chat.tools.has('web_search') === true : false
+      && selection.sessionId === sid
+      && selection.messageId === messageId
+      && selection.selectionId === selectionId
+      && selection.intent === sourceIntent
+      && DISPATCH_STATUSES.has(selection.dispatchStatus)
+      ? selection
+      : null
   }
 
   function createTurnRecord(sid) {
@@ -259,98 +295,57 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
 
   function onTurnStart(payload = {}) {
     if (closed) return
-    const sid = (typeof payload?.sessionId === 'string' && payload.sessionId.trim()) || boundSessionId()
+    const sid = trimText(payload?.sessionId) || boundSessionId()
     if (!sid) return
     const turn = createTurnRecord(sid)
     activeTurn = turn
     const source = payload?.source && typeof payload.source === 'object' ? payload.source : null
-    if (source?.kind === ABS_ACTION_SOURCE) {
-      const pending = source.messageId ? pendingReviews.get(source.messageId) : null
-      clearTimeout(pending?.timer)
-      if (source.messageId) pendingReviews.delete(source.messageId)
-      const selection = trustedAction(source.selectionId, sid, source.messageId, source.intent)
-      turn.action = {
-        selection,
-        selectionId: source.selectionId,
-        messageId: source.messageId,
-        intent: selection?.intent ?? source.intent,
-        reviewId: selection?.reviewId ?? source.reviewId ?? null,
-        visibleEmitted: false,
-      }
-      if (selection) {
-        turn.reviewId = selection.reviewId
-        turn.actionSelectionId = selection.selectionId
-      }
-      // 桌面端 chat.deliver() 在入队前已将旁白写入 session.entries。
-      turn.inputSeen = true
-      const nowIso = new Date().toISOString()
-      const attribution = turn.reviewId ? 'self_review' : 'unlinked'
-      emitActivity({
-        kind: 'activity_turn',
-        phase: 'claimed',
-        reviewId: turn.reviewId ?? null,
-        sessionId: sid,
-        turn: turn.turn,
-        claimStatus: 'claimed',
-        inputStatus: 'pending',
-        turnStatus: 'pending',
-        attribution,
-        at: nowIso,
-      })
-      if (turn.reviewId) {
-        emitActivity({
-          kind: 'activity_turn',
-          phase: 'input',
-          reviewId: turn.reviewId,
-          sessionId: sid,
-          turn: turn.turn,
-          claimStatus: 'claimed',
-          inputStatus: 'appended',
-          turnStatus: 'pending',
-          attribution: 'self_review',
-          at: nowIso,
-        })
-        emitActivity({
-          kind: 'activity_turn',
-          phase: 'step',
-          reviewId: turn.reviewId,
-          sessionId: sid,
-          turn: turn.turn,
-          claimStatus: 'claimed',
-          inputStatus: 'appended',
-          turnStatus: 'pending',
-          attribution: 'self_review',
-          at: nowIso,
-        })
-      }
+    if (source?.kind !== ABS_ACTION_SOURCE) return
+
+    clearPending(source.messageId)
+    const selection = trustedAction(source.selectionId, sid, source.messageId, source.intent)
+    turn.action = {
+      selection,
+      selectionId: source.selectionId,
+      messageId: source.messageId,
+      intent: selection?.intent ?? source.intent,
+      reviewId: selection?.reviewId ?? source.reviewId ?? null,
+      visibleEmitted: false,
+    }
+    if (selection) {
+      turn.reviewId = selection.reviewId
+      turn.actionSelectionId = selection.selectionId
+    }
+    // 桌面端 chat.deliver() 在入队前已将旁白写入 session.entries。
+    turn.inputSeen = true
+    const nowIso = new Date().toISOString()
+    emitTurnActivity(turn, 'claimed', { inputStatus: 'pending' }, nowIso)
+    if (turn.reviewId) {
+      emitTurnActivity(turn, 'input', { inputStatus: 'appended' }, nowIso)
+      emitTurnActivity(turn, 'step', { inputStatus: 'appended' }, nowIso)
     }
   }
 
   function onMessage(entry) {
-    if (closed || !activeTurn || !entry) return
     if (
-      activeTurn.action?.selection &&
-      activeTurn.inputSeen &&
-      activeTurn.stepSeen &&
-      !activeTurn.mixed &&
-      !activeTurn.action.visibleEmitted &&
-      hasVisibleAssistantText(entry)
-    ) {
-      activeTurn.action.visibleEmitted = true
-      emitActivity({
-        kind: 'activity_visible',
-        selectionId: activeTurn.action.selectionId,
-        reviewId: activeTurn.reviewId,
-        sessionId: activeTurn.sessionId,
-        turn: activeTurn.turn,
-        at: entry.at || new Date().toISOString(),
-      })
-    }
+      closed || !activeTurn || !entry || !activeTurn.action?.selection
+      || !activeTurn.inputSeen || !activeTurn.stepSeen || activeTurn.mixed
+      || activeTurn.action.visibleEmitted || !hasVisibleAssistantText(entry)
+    ) return
+    activeTurn.action.visibleEmitted = true
+    emitActivity({
+      kind: 'activity_visible',
+      selectionId: activeTurn.action.selectionId,
+      reviewId: activeTurn.reviewId,
+      sessionId: activeTurn.sessionId,
+      turn: activeTurn.turn,
+      at: entry.at || new Date().toISOString(),
+    })
   }
 
   function onToolCall(call = {}) {
     if (closed) return
-    const callId = nonEmptyText(call?.id) ? call.id : nonEmptyText(call?.callId) ? call.callId : null
+    const callId = pickCallId(call)
     const name = nonEmptyText(call?.name) ? call.name : null
     if (!callId || !name) return
     if (!activeTurn) {
@@ -361,11 +356,7 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
     const turn = activeTurn
     let args = {}
     if (OBSERVED_TOOL_NAMES.has(name)) {
-      try {
-        args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments ?? {}
-      } catch {
-        args = {}
-      }
+      try { args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments ?? {} } catch { args = {} }
     }
     const callSeq = nextSeq()
     const at = new Date().toISOString()
@@ -387,53 +378,31 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
   function onToolResult(call = {}, resultText = '') {
     if (closed || !activeTurn) return
     const turn = activeTurn
-    const callId = nonEmptyText(call?.id) ? call.id : nonEmptyText(call?.callId) ? call.callId : null
+    const callId = pickCallId(call)
     const recorded = callId ? turn.calls.get(callId) : null
     if (!recorded) return
     turn.calls.delete(callId)
 
-    const resultSeq = nextSeq()
-    const at = new Date().toISOString()
     const parsed = tryParseJson(resultText)
     const isError = isToolResultError(resultText, parsed)
 
     if (recorded.name === 'bash' && !isError) {
       const outputText = typeof parsed?.stdout === 'string'
         ? parsed.stdout
-        : typeof parsed?.output === 'string'
-          ? parsed.output
-          : typeof resultText === 'string'
-            ? resultText
-            : ''
+        : typeof parsed?.output === 'string' ? parsed.output : typeof resultText === 'string' ? resultText : ''
       const effectiveCdpPath = resolveCdpPath(configuredCdpPath, recorded.args)
       // The evidence parser interprets backslashes as POSIX escapes. Normalize
       // only the known Windows script argument, never the expression or output.
       let evidenceArgs = recorded.args
       if (platform.name === 'win32' && configuredCdpPath && typeof recorded.args?.command === 'string') {
-        const command = recorded.args.command.replace(/^(\s*python3?\s+)("[^"]+"|\S+)(?=\s)/, (raw, prefix, script) => {
-          if (script !== configuredCdpPath && script !== '"' + configuredCdpPath + '"') return raw
-          return prefix + script.replaceAll('\\', '/')
-        })
+        const command = recorded.args.command.replace(/^(\s*python3?\s+)("[^"]+"|\S+)(?=\s)/, (raw, prefix, script) => (
+          script === configuredCdpPath || script === '"' + configuredCdpPath + '"' ? prefix + script.replaceAll('\\', '/') : raw
+        ))
         evidenceArgs = { ...recorded.args, command }
       }
       const evidenceKey = browseEvidenceKey(evidenceArgs, outputText, effectiveCdpPath)
       if (evidenceKey) {
-        emitLocal(turn, {
-          kind: 'exploration',
-          result: 'local_content_found',
-          activity: 'browse',
-          evidenceKey,
-          sessionId: turn.sessionId,
-          seq: resultSeq,
-          turn: turn.turn,
-          reviewId: turn.reviewId ?? null,
-          attribution: attributionFor(turn),
-          callId,
-          callSeq: recorded.seq,
-          resultSeq,
-          at,
-          sources: 0,
-        })
+        emitExploration(turn, callId, recorded, { result: 'local_content_found', activity: 'browse', evidenceKey })
         return
       }
     }
@@ -441,140 +410,43 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
     if (recorded.name !== 'web_search') {
       const meta = parsed?.meta ?? parsed ?? {}
       const rawPath = meta?.path ?? recorded.args?.path ?? recorded.args?.file_path ?? null
-      const path = typeof rawPath === 'string' && rawPath.trim() ? resolveMaybeRelative(rawPath, workspaceRoot) : null
+      const path = nonEmptyText(rawPath) ? resolveMaybeRelative(rawPath, workspaceRoot) : null
       if (path && isAbsOwnPath(path, absDir)) return
-
-      let evidence = null
       const memory = memoryRoot !== null && path !== null && platform.isWithin(memoryRoot, path)
-      if (!isError) {
-        if (recorded.name === 'read') {
-          if (
-            Array.isArray(meta?.lines) &&
-            meta.lines.every(line => line && typeof line.text === 'string') &&
-            meta.lines.some(line => nonEmptyText(line.text))
-          ) {
-            evidence = meta.lines.map(line => line.text).join('\n')
-          } else if (path && !parsed && nonEmptyText(resultText)) {
-            evidence = resultText
-          }
-        } else if (recorded.name === 'read_image') {
-          const fromContent = Array.isArray(meta?.content)
-            ? meta.content.find(part => part?.type === 'image' && nonEmptyText(part.attachment?.attachmentId) && part.attachment.bytes > 0)
-            : null
-          const attachment = fromContent?.attachment ?? meta?.attachment ?? null
-          if (nonEmptyText(attachment?.attachmentId) && Number(attachment?.bytes) > 0) {
-            evidence = attachment.attachmentId
-          } else if (nonEmptyText(meta?.attachmentId) && Number(meta?.bytes) > 0) {
-            evidence = meta.attachmentId
-          }
-        } else if (['write', 'edit'].includes(recorded.name)) {
-          const allowedTarget = workspaceRoot || memoryRoot
-            ? Boolean(path && (memory || (workspaceRoot && platform.isWithin(workspaceRoot, path))))
-            : Boolean(path)
-          if (allowedTarget) {
-            const diffs = Array.isArray(meta?.diffs) ? meta.diffs : []
-            const changed = diffs.filter(
-              diff => diff && typeof diff.oldText === 'string' && typeof diff.newText === 'string' && diff.oldText !== diff.newText,
-            )
-            if (changed.length > 0) {
-              evidence = changed.map(diff => diff.newText).join('\n')
-            } else if (recorded.name === 'write' && nonEmptyText(recorded.args?.content)) {
-              evidence = recorded.args.content
-            } else if (recorded.name === 'edit') {
-              const oldText = recorded.args?.oldText ?? recorded.args?.old_string
-              const newText = recorded.args?.newText ?? recorded.args?.new_string
-              if (nonEmptyText(newText) && newText !== oldText) evidence = newText
-            }
-          }
-        }
-      }
-
+      const allowedTarget = workspaceRoot || memoryRoot
+        ? Boolean(path && (memory || (workspaceRoot && platform.isWithin(workspaceRoot, path))))
+        : Boolean(path)
+      const evidence = isError ? null : extractLocalEvidence(recorded.name, recorded.args, meta, parsed, resultText, path, allowedTarget)
       const verified = evidence !== null && evidence.trim().length > 0
-      const observation = {
-        kind: 'exploration',
+      emitExploration(turn, callId, recorded, {
         result: isError ? 'failed' : verified ? 'local_content_found' : 'unverified_activity',
-        sessionId: turn.sessionId,
-        seq: resultSeq,
-        turn: turn.turn,
-        reviewId: turn.reviewId ?? null,
-        attribution: attributionFor(turn),
-        callId,
-        callSeq: recorded.seq,
-        resultSeq,
-        at,
-        sources: 0,
-        activity: recorded.name,
-        ...(verified
-          ? { evidenceKey: createHash('sha256').update(`${recorded.name}:${path || ''}:${evidence}`).digest('hex') }
-          : {}),
-      }
-      if (OBSERVED_TOOL_NAMES.has(recorded.name)) emitLocal(turn, observation)
-      else emitActivity(observation)
+        ...(verified ? { evidenceKey: createHash('sha256').update(`${recorded.name}:${path || ''}:${evidence}`).digest('hex') } : {}),
+      }, OBSERVED_TOOL_NAMES.has(recorded.name))
       return
     }
 
     if (isError) {
-      emitLocal(turn, {
-        kind: 'exploration',
-        result: 'failed',
-        sessionId: turn.sessionId,
-        seq: resultSeq,
-        turn: turn.turn,
-        reviewId: turn.reviewId ?? null,
-        attribution: attributionFor(turn),
-        callId,
-        callSeq: recorded.seq,
-        resultSeq,
-        at,
-        sources: 0,
-        activity: recorded.name,
-      })
+      emitExploration(turn, callId, recorded, { result: 'failed' })
       return
     }
-
     const meta = parsed?.meta ?? parsed
     if (meta && Array.isArray(meta.sources)) {
-      const valid = meta.sources.every(
-        source =>
-          source &&
-          httpUrl(source.url) &&
-          ['title', 'snippet', 'publishedAt'].every(key => source[key] === undefined || typeof source[key] === 'string'),
-      )
+      const valid = meta.sources.every(source => (
+        source && httpUrl(source.url)
+        && ['title', 'snippet', 'publishedAt'].every(key => source[key] === undefined || typeof source[key] === 'string')
+      ))
       if (!valid) return
-      emitLocal(turn, {
-        kind: 'exploration',
+      emitExploration(turn, callId, recorded, {
         result: meta.sources.length > 0 ? 'explore_content_found' : 'explore_no_usable_content',
-        sessionId: turn.sessionId,
-        seq: resultSeq,
-        turn: turn.turn,
-        reviewId: turn.reviewId ?? null,
-        attribution: attributionFor(turn),
-        callId,
-        callSeq: recorded.seq,
-        resultSeq,
-        at,
         sources: meta.sources.length,
-        activity: recorded.name,
       })
       return
     }
-
     if (typeof resultText === 'string') {
-      const urls = extractHttpUrls(resultText)
-      emitLocal(turn, {
-        kind: 'exploration',
-        result: urls.length > 0 ? 'explore_content_found' : 'explore_no_usable_content',
-        sessionId: turn.sessionId,
-        seq: resultSeq,
-        turn: turn.turn,
-        reviewId: turn.reviewId ?? null,
-        attribution: attributionFor(turn),
-        callId,
-        callSeq: recorded.seq,
-        resultSeq,
-        at,
-        sources: urls.length,
-        activity: recorded.name,
+      const count = extractHttpUrls(resultText).length
+      emitExploration(turn, callId, recorded, {
+        result: count > 0 ? 'explore_content_found' : 'explore_no_usable_content',
+        sources: count,
       })
     }
   }
@@ -585,21 +457,12 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
     activeTurn = null
     if (!turn.reviewId) return
     const error = payload?.error ?? null
-    const completed = !error && turn.inputSeen && turn.stepSeen
-    const diagnostic = turnDiagnostic(error, turn)
-    const turnStatus = completed ? 'completed' : error && error?.name !== 'AbortError' && turn.inputSeen && turn.stepSeen ? 'failed' : 'unknown'
-    emitActivity({
-      kind: 'activity_turn',
-      phase: 'ended',
-      reviewId: turn.reviewId,
-      sessionId: turn.sessionId,
-      turn: turn.turn,
-      claimStatus: 'claimed',
+    const executed = turn.inputSeen && turn.stepSeen
+    emitTurnActivity(turn, 'ended', {
       inputStatus: turn.mixed ? 'mixed' : turn.inputSeen ? 'appended' : 'not_appended',
-      turnStatus,
-      turnDiagnostic: diagnostic,
+      turnStatus: !error && executed ? 'completed' : error && error.name !== 'AbortError' && executed ? 'failed' : 'unknown',
+      turnDiagnostic: turnDiagnostic(error, turn),
       attribution: turn.mixed ? 'mixed' : 'self_review',
-      at: new Date().toISOString(),
     })
   }
 
@@ -618,12 +481,8 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
 
   return {
     boundSessionId,
-    setActionSelectionLookup(lookup) {
-      actionLookup = lookup ?? null
-    },
-    getActionSelectionLookup() {
-      return actionLookup
-    },
+    setActionSelectionLookup(lookup) { actionLookup = lookup ?? null },
+    getActionSelectionLookup: () => actionLookup,
     subscribeObservation(callback) {
       observationListeners.add(callback)
       return () => observationListeners.delete(callback)
@@ -633,7 +492,6 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
       return () => activityListeners.delete(callback)
     },
     recordOwnerMessage() {
-      if (closed) return
       const sid = boundSessionId()
       if (!sid) return
       emitObservation({
@@ -653,38 +511,23 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
         }
       }
       const sid = boundSessionId()
-      const searchOk = searchAvailable()
-      const search = searchOk ? { available: true } : { available: false, reason: 'search-capability-unavailable' }
-      if (!sid) {
-        return {
-          ownerSession: { available: false, reason: 'no-panel-session' },
-          search,
-        }
-      }
+      const search = chat?.tools?.has?.('web_search') === true
+        ? { available: true }
+        : { available: false, reason: 'search-capability-unavailable' }
+      if (!sid) return { ownerSession: { available: false, reason: 'no-panel-session' }, search }
       const busy = typeof chat?.isRunning === 'function' ? Boolean(chat.isRunning()) : false
-      return {
-        ownerSession: { available: true, sessionId: sid, busy, queueBoundary: 'next-turn' },
-        search,
-      }
+      return { ownerSession: { available: true, sessionId: sid, busy, queueBoundary: 'next-turn' }, search }
     },
     async surfaceAction({ text: actionText, intent, selectionId, reviewId, messageId = randomUUID(), expectedSessionId, canDeliver }) {
-      if (closed) return { accepted: false, definitive: true, status: 'rejected', reason: 'host-closed' }
-      if (!nonEmptyText(actionText) || !ACTION_INTENTS.has(intent) || !nonEmptyText(selectionId)) {
-        return { accepted: false, definitive: true, status: 'rejected', reason: 'invalid-action' }
-      }
+      if (closed) return rejectAction('host-closed')
+      if (!nonEmptyText(actionText) || !ACTION_INTENTS.has(intent) || !nonEmptyText(selectionId)) return rejectAction('invalid-action')
       const sid = boundSessionId()
-      if (!sid) return { accepted: false, definitive: true, status: 'rejected', reason: 'no-panel-session' }
-      if (expectedSessionId && expectedSessionId !== sid) {
-        return { accepted: false, definitive: true, status: 'rejected', reason: 'session-binding-changed' }
-      }
+      if (!sid) return rejectAction('no-panel-session')
+      if (expectedSessionId && expectedSessionId !== sid) return rejectAction('session-binding-changed')
       const blocked = canDeliver?.()
-      if (blocked) return { accepted: false, definitive: true, status: 'rejected', reason: blocked }
-      if (typeof chat?.deliver !== 'function') {
-        return { accepted: false, definitive: true, status: 'rejected', reason: 'session-controller-unavailable' }
-      }
-      if (typeof chat.isRunning === 'function' && chat.isRunning()) {
-        return { accepted: false, definitive: true, status: 'rejected', reason: 'agent-busy' }
-      }
+      if (blocked) return rejectAction(blocked)
+      if (typeof chat?.deliver !== 'function') return rejectAction('session-controller-unavailable')
+      if (typeof chat.isRunning === 'function' && chat.isRunning()) return rejectAction('agent-busy')
 
       const pendingTimer = setTimeout(() => pendingReviews.delete(messageId), 30 * 60 * 1000)
       pendingTimer.unref?.()
@@ -694,52 +537,20 @@ export function createDesktopAbsHost({ chat, sessionId = DESKTOP.sessionId, reso
       try {
         // 内部行动是旁白：不冒充主人发言，经会话投递驱动一轮并把鱼鱼回复推到页面。
         delivered = await chat.deliver(sid, actionText, {
-          source: {
-            kind: ABS_ACTION_SOURCE,
-            selectionId,
-            intent,
-            reviewId,
-            messageId,
-            policyVersion: 'abs-action-v1',
-          },
+          source: { kind: ABS_ACTION_SOURCE, selectionId, intent, reviewId, messageId, policyVersion: 'abs-action-v1' },
         })
       } catch {
-        return {
-          accepted: false,
-          definitive: false,
-          status: 'unknown',
-          reason: 'deliver-outcome-unknown',
-          sessionId: sid,
-          reviewId,
-          selectionId,
-          messageId,
-        }
+        return { accepted: false, definitive: false, status: 'unknown', reason: 'deliver-outcome-unknown', sessionId: sid, reviewId, selectionId, messageId }
       }
-
-      if (!delivered || !delivered.ok) {
-        clearTimeout(pendingReviews.get(messageId)?.timer)
-        pendingReviews.delete(messageId)
-        return {
-          accepted: false,
-          definitive: true,
-          status: 'rejected',
-          reason: delivered?.error || 'deliver-failed',
-        }
+      if (!delivered?.ok) {
+        clearPending(messageId)
+        return rejectAction(delivered?.error || 'deliver-failed')
       }
-
-      return {
-        accepted: true,
-        status: 'accepted',
-        sessionId: sid,
-        selectionId,
-        reviewId,
-        messageId,
-      }
+      return { accepted: true, status: 'accepted', sessionId: sid, selectionId, reviewId, messageId }
     },
     close() {
       closed = true
-      while (unsubscribes.length) {
-        const stop = unsubscribes.pop()
+      for (const stop of unsubscribes.splice(0).reverse()) {
         try { stop() } catch { /* already gone */ }
       }
       for (const pending of pendingReviews.values()) clearTimeout(pending.timer)

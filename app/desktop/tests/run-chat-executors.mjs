@@ -7,73 +7,14 @@
  */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { test } from 'node:test'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { createFishRuntime, visibleAssistantText } from '../fish-runtime.js'
 import { registerChatRoutes } from '../chat-http.js'
 import { desktopPlugins } from '../modules/index.js'
-
-const results = []
-async function test(name, fn) {
-  try {
-    await fn()
-    results.push({ name, ok: true })
-  } catch (error) {
-    results.push({ name, ok: false, error })
-  }
-}
-
-function makeTempDir(prefix = 'cf-executors-') {
-  return realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-}
-
-async function startFakeOpenAi(handler) {
-  const requests = []
-  const server = createServer((req, res) => {
-    const chunks = []
-    req.on('data', chunk => chunks.push(chunk))
-    req.on('end', () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')
-      requests.push({ headers: req.headers, body })
-      Promise.resolve(handler(body, res, requests.length)).catch(error => {
-        if (!res.headersSent) res.writeHead(500, { 'content-type': 'application/json' })
-        res.end(JSON.stringify({ error: { message: String(error?.message || error) } }))
-      })
-    })
-  })
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  return {
-    requests,
-    baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
-    close: () => new Promise(resolve => {
-      server.closeAllConnections?.()
-      server.close(resolve)
-    }),
-  }
-}
-
-function sendSse(res, text, { finishReason = 'stop' } = {}) {
-  res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-  res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: text } }] })}\n\n`)
-  res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}\n\n`)
-  res.write('data: [DONE]\n\n')
-  res.end()
-}
-
-function sendToolCall(res, { id = 'tc_1', name, args = {} }) {
-  res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-  res.write(`data: ${JSON.stringify({
-    choices: [{
-      index: 0,
-      delta: { tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] },
-      finish_reason: 'tool_calls',
-    }],
-  })}\n\n`)
-  res.write('data: [DONE]\n\n')
-  res.end()
-}
+import { makeTempDir, sendSse, sendToolCall, startFakeOpenAi, waitFor } from './test-helpers.mjs'
 
 async function startHttpHost(runtime, { onOwnerText } = {}) {
   const dispose = registerChatRoutes(runtime, { onOwnerText, routes: runtime.routes })
@@ -95,6 +36,7 @@ async function startHttpHost(runtime, { onOwnerText } = {}) {
   return {
     base,
     get: path => fetch(base + path),
+    getJson: async path => (await fetch(base + path)).json(),
     post: (path, body) => fetch(base + path, {
       method: 'POST',
       ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
@@ -107,16 +49,7 @@ async function startHttpHost(runtime, { onOwnerText } = {}) {
   }
 }
 
-async function waitFor(predicate, timeoutMs = 4000) {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await predicate()) return
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-  throw new Error('Timed out waiting for condition')
-}
-
-await test('生产插件登记：companion.codex 独立默认关闭且在 chat 之前，companion.chat 去掉旧 companion.pi 依赖且无 full-access', () => {
+test('生产插件登记：companion.codex 独立默认关闭且在 chat 之前，companion.chat 去掉旧 companion.pi 依赖且无 full-access', () => {
   const codexIdx = desktopPlugins.findIndex(p => p.id === 'companion.codex')
   const chatIdx = desktopPlugins.findIndex(p => p.id === 'companion.chat')
   assert.ok(codexIdx >= 0, '必须登记 companion.codex')
@@ -139,9 +72,9 @@ await test('生产插件登记：companion.codex 独立默认关闭且在 chat �
   assert.equal(memory.optional.includes('companion.pi'), true)
 })
 
-await test('同会话切换 Pi → Codex → Pi：历史连续、原话不重复、隐藏工具/旁白不跨端、sourceRef 始终对齐', async () => {
-  const dir = makeTempDir()
-  const model = await startFakeOpenAi((body, res, step) => {
+test('同会话切换 Pi → Codex → Pi：历史连续、原话不重复、隐藏工具/旁白不跨端、sourceRef 始终对齐', async () => {
+  const dir = makeTempDir('cf-executors-')
+  const model = await startFakeOpenAi((body, res) => {
     const lastUser = [...(body.messages || [])].reverse().find(m => m.role === 'user')?.content || ''
     if (String(lastUser).includes('HIDDEN_INTERNAL_NOTE_456')) return sendSse(res, '旁白响应')
     if (String(lastUser).includes('第一句给Pi') && !body.messages.some(m => m.role === 'tool')) {
@@ -164,7 +97,7 @@ await test('同会话切换 Pi → Codex → Pi：历史连续、原话不重复
   const runtime = createFishRuntime({
     sessionFile: join(dir, 's.json'),
     systemPrompt: () => '你是大肥鱼人格_PERSONA',
-    getProvider: () => ({ id: 'vendor-a', baseUrl: model.baseUrl, apiKey: 'k', model: 'm-a' }),
+    getProvider: () => ({ id: 'vendor-a', baseUrl: model.baseUrl + '/v1', apiKey: 'k', model: 'm-a' }),
     getCodex: () => codex,
   })
   runtime.tools.register({
@@ -176,25 +109,23 @@ await test('同会话切换 Pi → Codex → Pi：历史连续、原话不重复
   try {
     await runtime.ensureExecutor('codex')
     assert.equal(codexProbes, 1)
-    const snap0 = await (await http.get(DESKTOP.routes.chat)).json()
+    const snap0 = await http.getJson(DESKTOP.routes.chat)
     assert.deepEqual(snap0.executors, ['pi', 'codex'])
+    const send = (text, executor) => http.post(DESKTOP.routes.chatSend, {
+      text, sessionId: snap0.sessionId, epoch: String(snap0.epoch), executor,
+    })
 
     // 1) Hidden internal deliver (旁白) — must NOT leak to Codex
     await runtime.deliver(runtime.sessionId, 'HIDDEN_INTERNAL_NOTE_456', { source: { kind: 'schedule' }, wait: true })
     // 2) Turn 1 via Pi (uses tool)
     const beforeR1 = model.requests.length
-    const r1 = await http.post(DESKTOP.routes.chatSend, {
-      text: '第一句给Pi', sessionId: snap0.sessionId, epoch: String(snap0.epoch), executor: 'pi',
-    })
-    assert.equal(r1.status, 202)
+    assert.equal((await send('第一句给Pi', 'pi')).status, 202)
     await waitFor(() => !runtime.isRunning() && runtime.getMessages().some(m => m.text === 'Pi首轮答复'))
     assert.equal(model.requests.length - beforeR1, 2)
     assert.equal(model.requests[beforeR1].body.messages.filter(m => String(m.content).includes('第一句给Pi')).length, 1)
 
     // 3) Turn 2 via Codex (same sessionId & epoch!)
-    const r2 = await http.post(DESKTOP.routes.chatSend, {
-      text: '第二句给Codex', sessionId: snap0.sessionId, epoch: String(snap0.epoch), executor: 'codex',
-    })
+    const r2 = await send('第二句给Codex', 'codex')
     assert.equal(r2.status, 202)
     const r2Body = await r2.json()
     assert.equal(r2Body.executor, 'codex')
@@ -215,17 +146,14 @@ await test('同会话切换 Pi → Codex → Pi：历史连续、原话不重复
     assert.equal(codexMsgs.some(m => m.role === 'tool' || m.tool_calls?.length), false)
 
     // 4) Turn 3 back to Pi
-    const r3 = await http.post(DESKTOP.routes.chatSend, {
-      text: '第三句回Pi', sessionId: snap0.sessionId, epoch: String(snap0.epoch), executor: 'pi',
-    })
-    assert.equal(r3.status, 202)
+    assert.equal((await send('第三句回Pi', 'pi')).status, 202)
     await waitFor(() => !runtime.isRunning() && runtime.getMessages().some(m => m.text === 'Pi切回答复'))
     const piMsgs3 = model.requests.at(-1).body.messages
     assert.equal(piMsgs3.some(m => m.role === 'assistant' && String(m.content).includes('Codex答复')), true)
     assert.equal(piMsgs3.filter(m => m.role === 'user' && String(m.content).includes('第三句回Pi')).length, 1)
 
     // Same sessionId & epoch throughout; every visible fish reply carries valid sourceRef
-    const snapEnd = await (await http.get(DESKTOP.routes.chat)).json()
+    const snapEnd = await http.getJson(DESKTOP.routes.chat)
     assert.equal(snapEnd.sessionId, snap0.sessionId)
     assert.equal(snapEnd.epoch, snap0.epoch)
     const entries = runtime.getEntries()
@@ -244,8 +172,8 @@ await test('同会话切换 Pi → Codex → Pi：历史连续、原话不重复
   }
 })
 
-await test('未配置模型厂商时 Pi 拒绝且无旁路兜底，但 Codex CLI 可独立对话', async () => {
-  const dir = makeTempDir()
+test('未配置模型厂商时 Pi 拒绝且无旁路兜底，但 Codex CLI 可独立对话', async () => {
+  const dir = makeTempDir('cf-executors-')
   const ownerTexts = []
   let codexCalled = 0
   const codexAdapter = {
@@ -264,13 +192,14 @@ await test('未配置模型厂商时 Pi 拒绝且无旁路兜底，但 Codex CLI
   const http = await startHttpHost(runtime, { onOwnerText: t => ownerTexts.push(t) })
   try {
     await runtime.ensureExecutor('codex')
-    const snap = await (await http.get(DESKTOP.routes.chat)).json()
+    const snap = await http.getJson(DESKTOP.routes.chat)
     assert.deepEqual(snap.executors, ['pi', 'codex'])
+    const send = (text, executor) => http.post(DESKTOP.routes.chatSend, {
+      text, sessionId: snap.sessionId, epoch: String(snap.epoch), executor,
+    })
 
     // Pi without provider -> rejected before onOwnerText & without writing session
-    const piRes = await http.post(DESKTOP.routes.chatSend, {
-      text: '走Pi', sessionId: snap.sessionId, epoch: String(snap.epoch), executor: 'pi',
-    })
+    const piRes = await send('走Pi', 'pi')
     assert.equal(piRes.status, 409)
     const piErr = await piRes.json()
     assert.equal(piErr.ok, false)
@@ -279,10 +208,7 @@ await test('未配置模型厂商时 Pi 拒绝且无旁路兜底，但 Codex CLI
     assert.equal(runtime.getEntries().length, 0)
 
     // Codex without provider -> succeeds!
-    const codexRes = await http.post(DESKTOP.routes.chatSend, {
-      text: '走Codex', sessionId: snap.sessionId, epoch: String(snap.epoch), executor: 'codex',
-    })
-    assert.equal(codexRes.status, 202)
+    assert.equal((await send('走Codex', 'codex')).status, 202)
     await waitFor(() => !runtime.isRunning() && runtime.getMessages().some(m => m.text === '无厂商Codex回复'))
     assert.equal(codexCalled, 1)
     assert.deepEqual(ownerTexts, ['走Codex'])
@@ -293,8 +219,8 @@ await test('未配置模型厂商时 Pi 拒绝且无旁路兜底，但 Codex CLI
   }
 })
 
-await test('受理前拒绝过期 sessionId/epoch、未知执行器、停用/撤权/不可用 Codex，且不触发 onOwnerText', async () => {
-  const dir = makeTempDir()
+test('受理前拒绝过期 sessionId/epoch、未知执行器、停用/撤权/不可用 Codex，且不触发 onOwnerText', async () => {
+  const dir = makeTempDir('cf-executors-')
   const ownerTexts = []
   let codexEnabled = true
   let codexReady = true
@@ -310,52 +236,35 @@ await test('受理前拒绝过期 sessionId/epoch、未知执行器、停用/撤
   })
   const http = await startHttpHost(runtime, { onOwnerText: t => ownerTexts.push(t) })
   try {
-    const snap = await (await http.get(DESKTOP.routes.chat)).json()
+    const snap = await http.getJson(DESKTOP.routes.chat)
+    const baseBody = { text: 'hi', sessionId: snap.sessionId, epoch: String(snap.epoch), executor: 'pi' }
+    const expectReject = async (path, body, status, code) => {
+      const res = await http.post(path, body)
+      assert.equal(res.status, status)
+      if (code) assert.equal((await res.json()).code, code)
+    }
 
-    // Stale session / epoch
-    const rBadSession = await http.post(DESKTOP.routes.chatSend, {
-      text: 'hi', sessionId: 'other', epoch: String(snap.epoch), executor: 'pi',
-    })
-    assert.equal(rBadSession.status, 409)
-    assert.equal((await rBadSession.json()).code, 'STALE_SESSION')
-
-    const rBadEpoch = await http.post(DESKTOP.routes.chatSend, {
-      text: 'hi', sessionId: snap.sessionId, epoch: 'old-epoch', executor: 'pi',
-    })
-    assert.equal(rBadEpoch.status, 409)
-    assert.equal((await rBadEpoch.json()).code, 'STALE_EPOCH')
-
-    // Unknown executor
-    const rUnknown = await http.post(DESKTOP.routes.chatSend, {
-      text: 'hi', sessionId: snap.sessionId, epoch: String(snap.epoch), executor: 'mystery',
-    })
-    assert.equal(rUnknown.status, 400)
-    assert.equal((await rUnknown.json()).code, 'UNKNOWN_EXECUTOR')
+    // Stale session / epoch / unknown executor
+    await expectReject(DESKTOP.routes.chatSend, { ...baseBody, sessionId: 'other' }, 409, 'STALE_SESSION')
+    await expectReject(DESKTOP.routes.chatSend, { ...baseBody, epoch: 'old-epoch' }, 409, 'STALE_EPOCH')
+    await expectReject(DESKTOP.routes.chatSend, { ...baseBody, executor: 'mystery' }, 400, 'UNKNOWN_EXECUTOR')
 
     // Stale stop/reset must NOT affect live session
-    assert.equal((await http.post(DESKTOP.routes.chatStop, { sessionId: snap.sessionId, epoch: 'old' })).status, 409)
-    assert.equal((await http.post(DESKTOP.routes.chatReset, { sessionId: 'other', epoch: String(snap.epoch) })).status, 409)
+    await expectReject(DESKTOP.routes.chatStop, { sessionId: snap.sessionId, epoch: 'old' }, 409)
+    await expectReject(DESKTOP.routes.chatReset, { sessionId: 'other', epoch: String(snap.epoch) }, 409)
     assert.equal(runtime.epoch, snap.epoch)
 
     // Codex disabled/revoked -> 409 CODEX_DISABLED, does not probe
     codexEnabled = false
     const beforeProbe = probeCount
-    const rDisabled = await http.post(DESKTOP.routes.chatSend, {
-      text: 'hi', sessionId: snap.sessionId, epoch: String(snap.epoch), executor: 'codex',
-    })
-    assert.equal(rDisabled.status, 409)
-    assert.equal((await rDisabled.json()).code, 'CODEX_DISABLED')
+    await expectReject(DESKTOP.routes.chatSend, { ...baseBody, executor: 'codex' }, 409, 'CODEX_DISABLED')
     assert.equal(probeCount, beforeProbe)
     assert.deepEqual(runtime.getExecutors(), ['pi'])
 
     // Codex enabled but unavailable -> 409 CODEX_UNAVAILABLE
     codexEnabled = true
     codexReady = false
-    const rUnavail = await http.post(DESKTOP.routes.chatSend, {
-      text: 'hi', sessionId: snap.sessionId, epoch: String(snap.epoch), executor: 'codex',
-    })
-    assert.equal(rUnavail.status, 409)
-    assert.equal((await rUnavail.json()).code, 'CODEX_UNAVAILABLE')
+    await expectReject(DESKTOP.routes.chatSend, { ...baseBody, executor: 'codex' }, 409, 'CODEX_UNAVAILABLE')
     assert.deepEqual(runtime.getExecutors(), ['pi'])
 
     // None of the rejected sends fired onOwnerText or wrote entries
@@ -367,14 +276,9 @@ await test('受理前拒绝过期 sessionId/epoch、未知执行器、停用/撤
     const oldEpoch = runtime.epoch
     const rReset = await http.post(DESKTOP.routes.chatReset)
     assert.equal(rReset.status, 200)
-    const resetSnap = await rReset.json()
-    assert.notEqual(resetSnap.epoch, oldEpoch)
+    assert.notEqual((await rReset.json()).epoch, oldEpoch)
     // Sending old epoch after reset MUST be rejected by live getter
-    const rOldAfterReset = await http.post(DESKTOP.routes.chatSend, {
-      text: 'late', sessionId: snap.sessionId, epoch: oldEpoch, executor: 'pi',
-    })
-    assert.equal(rOldAfterReset.status, 409)
-    assert.equal((await rOldAfterReset.json()).code, 'STALE_EPOCH')
+    await expectReject(DESKTOP.routes.chatSend, { ...baseBody, text: 'late', epoch: oldEpoch }, 409, 'STALE_EPOCH')
   } finally {
     await http.close()
     await runtime.close()
@@ -382,21 +286,19 @@ await test('受理前拒绝过期 sessionId/epoch、未知执行器、停用/撤
   }
 })
 
-await test('异步模型失败不自动回退另一执行器，snapshot.status.error.messageId 与受理返回的 messageId 对应', async () => {
-  const dir = makeTempDir()
+test('异步模型失败不自动回退另一执行器，snapshot.status.error.messageId 与受理返回的 messageId 对应', async () => {
+  const dir = makeTempDir('cf-executors-')
   const model = await startFakeOpenAi((_body, res) => {
     res.writeHead(500, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ error: { message: 'provider boom' } }))
   })
-  let activeProvider = { id: 'v1', baseUrl: model.baseUrl, apiKey: 'k', model: 'model-1' }
+  let activeProvider = { id: 'v1', baseUrl: model.baseUrl + '/v1', apiKey: 'k', model: 'model-1' }
   let codexCalled = 0
-  let codexRuns = []
   let codexEnabled = true
   const codex = {
     available: async () => true,
-    run: async turn => {
+    run: async () => {
       codexCalled += 1
-      codexRuns.push(turn)
       throw new Error('codex boom')
     },
   }
@@ -408,38 +310,31 @@ await test('异步模型失败不自动回退另一执行器，snapshot.status.e
   const http = await startHttpHost(runtime)
   try {
     await runtime.ensureExecutor('codex')
-    const snap0 = await (await http.get(DESKTOP.routes.chat)).json()
+    const snap0 = await http.getJson(DESKTOP.routes.chat)
 
-    // Pi async failure -> locked to Pi, NEVER falls back to Codex, status.error.messageId matches 202 response
-    const piAccepted = await (await http.post(DESKTOP.routes.chatSend, {
-      text: 'Pi失败', sessionId: snap0.sessionId, epoch: String(snap0.epoch), executor: 'pi',
-    })).json()
-    assert.equal(piAccepted.ok, true)
-    assert.ok(piAccepted.messageId)
-    await waitFor(() => !runtime.isRunning() && runtime.getStatus().error?.messageId === piAccepted.messageId)
-    const snapAfterPi = await (await http.get(DESKTOP.routes.chat)).json()
-    assert.equal(snapAfterPi.status.error.messageId, piAccepted.messageId)
-    assert.equal(snapAfterPi.status.error.executor, 'pi')
-    assert.match(snapAfterPi.status.error.message, /provider boom/)
-    assert.equal(codexCalled, 0, 'Pi 失败不得自动回退 Codex')
-
-    // Codex async failure -> locked to Codex, NEVER falls back to Pi
-    const reqBefore = model.requests.length
-    const codexAccepted = await (await http.post(DESKTOP.routes.chatSend, {
-      text: 'Codex失败', sessionId: snap0.sessionId, epoch: String(snap0.epoch), executor: 'codex',
-    })).json()
-    assert.equal(codexAccepted.ok, true)
-    assert.ok(codexAccepted.messageId)
-    await waitFor(() => !runtime.isRunning() && runtime.getStatus().error?.messageId === codexAccepted.messageId)
-    const snapAfterCodex = await (await http.get(DESKTOP.routes.chat)).json()
-    assert.equal(snapAfterCodex.status.error.messageId, codexAccepted.messageId)
-    assert.equal(snapAfterCodex.status.error.executor, 'codex')
-    assert.match(snapAfterCodex.status.error.message, /codex boom/)
-    assert.equal(model.requests.length, reqBefore, 'Codex 失败不得自动回退 Pi')
+    // Each executor failure stays locked to that executor and matches the 202 messageId
+    for (const [executor, text, pattern] of [
+      ['pi', 'Pi失败', /provider boom/],
+      ['codex', 'Codex失败', /codex boom/],
+    ]) {
+      const reqBefore = model.requests.length
+      const accepted = await (await http.post(DESKTOP.routes.chatSend, {
+        text, sessionId: snap0.sessionId, epoch: String(snap0.epoch), executor,
+      })).json()
+      assert.equal(accepted.ok, true)
+      assert.ok(accepted.messageId)
+      await waitFor(() => !runtime.isRunning() && runtime.getStatus().error?.messageId === accepted.messageId)
+      const snapAfter = await http.getJson(DESKTOP.routes.chat)
+      assert.equal(snapAfter.status.error.messageId, accepted.messageId)
+      assert.equal(snapAfter.status.error.executor, executor)
+      assert.match(snapAfter.status.error.message, pattern)
+      if (executor === 'pi') assert.equal(codexCalled, 0, 'Pi 失败不得自动回退 Codex')
+      else assert.equal(model.requests.length, reqBefore, 'Codex 失败不得自动回退 Pi')
+    }
 
     // Locked provider snapshot: switching active provider while a Pi request is queued does not alter the queued job
     let releaseFirst
-    const slowModel = await startFakeOpenAi((body, res, step) => {
+    const slowModel = await startFakeOpenAi((_body, res, step) => {
       if (step === 1) {
         releaseFirst = () => sendSse(res, '第一条')
         return
@@ -451,9 +346,9 @@ await test('异步模型失败不自动回退另一执行器，snapshot.status.e
       getProvider: () => activeProvider,
     })
     try {
-      activeProvider = { id: 'p1', baseUrl: slowModel.baseUrl, apiKey: 'k1', model: 'model-1' }
+      activeProvider = { id: 'p1', baseUrl: slowModel.baseUrl + '/v1', apiKey: 'k1', model: 'model-1' }
       const p1 = rt2.send('第一', { executor: 'pi' })
-      activeProvider = { id: 'p2', baseUrl: slowModel.baseUrl, apiKey: 'k2', model: 'model-2' }
+      activeProvider = { id: 'p2', baseUrl: slowModel.baseUrl + '/v1', apiKey: 'k2', model: 'model-2' }
       const p2 = rt2.send('第二', { executor: 'pi' })
       await waitFor(() => Boolean(releaseFirst))
       releaseFirst()
@@ -475,15 +370,3 @@ await test('异步模型失败不自动回退另一执行器，snapshot.status.e
     rmSync(dir, { recursive: true, force: true })
   }
 })
-
-for (const item of results) {
-  if (!item.ok) {
-    console.error('FAIL', item.name)
-    console.error(item.error)
-    process.exitCode = 1
-  } else {
-    console.log('ok', item.name)
-  }
-}
-if (results.some(item => !item.ok)) process.exit(1)
-console.log(`${results.length} passed`)

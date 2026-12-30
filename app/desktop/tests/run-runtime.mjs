@@ -21,33 +21,38 @@ async function test(name, fn) {
   }
 }
 
+async function withDir(fn, prefix = 'cf-runtime-') {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  const cleanups = []
+  try {
+    return await fn(dir, stop => cleanups.push(stop))
+  } finally {
+    for (const stop of cleanups.reverse()) await stop()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 /** 本地假 OpenAI SSE：按脚本逐轮回放。每轮是 { text } 或 { tool: { name, arguments } }。 */
 async function fakeModel(script) {
   const requests = []
   let index = 0
+  const send = (res, payload) => res.write(`data: ${JSON.stringify(payload)}\n\n`)
   const server = createServer((req, res) => {
     const chunks = []
     req.on('data', chunk => chunks.push(chunk))
     req.on('end', () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-      requests.push(body)
-      const step = script[Math.min(index, script.length - 1)]
-      index += 1
+      requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+      const step = script[Math.min(index++, script.length - 1)]
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
       if (step.tool) {
-        if (step.text) {
-          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: step.text } }] })}\n\n`)
-        }
+        if (step.text) send(res, { choices: [{ delta: { content: step.text } }] })
         const args = JSON.stringify(step.tool.arguments)
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: step.tool.name, arguments: args.slice(0, 10) } }] } }] })}\n\n`)
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: args.slice(10) } }] }, finish_reason: 'tool_calls' }] })}\n\n`)
+        send(res, { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: step.tool.name, arguments: args.slice(0, 10) } }] } }] })
+        send(res, { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: args.slice(10) } }] }, finish_reason: 'tool_calls' }] })
       } else {
-        for (const part of [step.text.slice(0, 2), step.text.slice(2)]) {
-          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`)
-        }
+        for (const part of [step.text.slice(0, 2), step.text.slice(2)]) send(res, { choices: [{ delta: { content: part } }] })
       }
-      res.write('data: [DONE]\n\n')
-      res.end()
+      res.end('data: [DONE]\n\n')
     })
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -57,6 +62,13 @@ async function fakeModel(script) {
     close: () => new Promise(resolve => server.close(resolve)),
   }
 }
+
+const registerEcho = (runtime, execute) => runtime.tools.register({
+  name: 'echo',
+  description: 'echo',
+  parameters: { type: 'object', properties: { word: { type: 'string' } } },
+  execute,
+})
 
 await test('独立登记保留原所有者，拒绝工具、服务、精确与前缀路由冲突', async () => {
   const registry = createDesktopRegistry()
@@ -90,56 +102,54 @@ await test('独立登记保留原所有者，拒绝工具、服务、精确与�
   assert.throws(() => tools.register(def), /CLOSED/)
 })
 
-await test('聊天重开复用宿主登记，工具只在会话有效时获得最新身份', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-'))
+await test('聊天重开复用宿主登记，工具只在会话有效时获得最新身份', () => withDir(async (dir, defer) => {
   const registry = createDesktopRegistry()
+  defer(() => registry.close())
   const sessionFile = join(dir, 'session.json')
   const order = []
-  try {
-    registry.track(() => order.push('host'))
-    registry.tools.register({ name: 'identity', execute: (_, { epoch }) => epoch || 'detached' })
-    const identity = () => registry.tools.execute('identity', {})
-    assert.equal(await identity(), 'detached')
-    assert.deepEqual(readdirSync(dir), [])
-    const runtime = createFishRuntime({ sessionFile, registry })
-    assert.equal(runtime.tools, registry.tools)
-    assert.equal(runtime.routes, registry.routes)
-    assert.throws(() => createFishRuntime({ sessionFile, registry }), /DUPLICATE_DESKTOP_SESSION/)
-    assert.equal(await identity(), runtime.epoch)
-    const previous = runtime.epoch
-    let resets = 0
-    runtime.shim().on('reset', () => { resets++ })
-    runtime.provide('chat-service', runtime)
-    runtime.reset()
-    assert.equal(resets, 1)
-    assert.notEqual(runtime.epoch, previous)
-    assert.equal(await identity(), runtime.epoch)
-    runtime.track(() => order.push('first'))
-    runtime.track(async () => {
-      order.push('second')
-      await Promise.resolve()
-      order.push('done')
-      throw new Error('failure in cleanup')
-    })
-    await Promise.all([runtime.close(), runtime.close()])
-    assert.deepEqual(order, ['second', 'done', 'first'])
-    assert.equal(await identity(), 'detached')
-    const next = createFishRuntime({ sessionFile, registry })
-    assert.equal(next.shim().get('chat-service'), undefined)
-    next.reset()
-    assert.equal(resets, 1)
-    assert.equal(await identity(), next.epoch)
-    await next.close()
-    await registry.close()
-    assert.deepEqual(order, ['second', 'done', 'first', 'host'])
-  } finally {
-    await registry.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  registry.track(() => order.push('host'))
+  registry.tools.register({ name: 'identity', execute: (_, { epoch }) => epoch || 'detached' })
+  const identity = () => registry.tools.execute('identity', {})
+  assert.equal(await identity(), 'detached')
+  assert.deepEqual(readdirSync(dir), [])
 
-await test('停止聊天先取消正在执行和排队的轮次，再逆序等待清理', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-'))
+  const runtime = createFishRuntime({ sessionFile, registry })
+  assert.equal(runtime.tools, registry.tools)
+  assert.equal(runtime.routes, registry.routes)
+  assert.throws(() => createFishRuntime({ sessionFile, registry }), /DUPLICATE_DESKTOP_SESSION/)
+  assert.equal(await identity(), runtime.epoch)
+
+  const previous = runtime.epoch
+  let resets = 0
+  runtime.shim().on('reset', () => { resets++ })
+  runtime.provide('chat-service', runtime)
+  runtime.reset()
+  assert.equal(resets, 1)
+  assert.notEqual(runtime.epoch, previous)
+  assert.equal(await identity(), runtime.epoch)
+
+  runtime.track(() => order.push('first'))
+  runtime.track(async () => {
+    order.push('second')
+    await Promise.resolve()
+    order.push('done')
+    throw new Error('failure in cleanup')
+  })
+  await Promise.all([runtime.close(), runtime.close()])
+  assert.deepEqual(order, ['second', 'done', 'first'])
+  assert.equal(await identity(), 'detached')
+
+  const next = createFishRuntime({ sessionFile, registry })
+  assert.equal(next.shim().get('chat-service'), undefined)
+  next.reset()
+  assert.equal(resets, 1)
+  assert.equal(await identity(), next.epoch)
+  await next.close()
+  await registry.close()
+  assert.deepEqual(order, ['second', 'done', 'first', 'host'])
+}))
+
+await test('停止聊天先取消正在执行和排队的轮次，再逆序等待清理', () => withDir(async (dir, defer) => {
   const order = []
   const runtime = createFishRuntime({
     sessionFile: join(dir, 'session.json'),
@@ -151,104 +161,71 @@ await test('停止聊天先取消正在执行和排队的轮次，再逆序等�
       }, { once: true }))
     },
   })
-  try {
-    runtime.track(() => order.push('first'))
-    runtime.shim().effect(() => async () => {
-      await Promise.resolve()
-      order.push('second')
-    })
-    const active = runtime.send('active')
-    const queued = runtime.send('queued')
-    await runtime.close()
-    assert.equal((await active).ok, false)
-    assert.equal((await queued).error, 'closed')
-    assert.equal((await runtime.send('late')).error, 'closed')
-    assert.deepEqual(order, ['active', 'abort', 'second', 'first'])
-  } finally {
-    await runtime.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  defer(() => runtime.close())
+  runtime.track(() => order.push('first'))
+  runtime.shim().effect(() => async () => { await Promise.resolve(); order.push('second') })
+  const active = runtime.send('active')
+  const queued = runtime.send('queued')
+  await runtime.close()
+  assert.equal((await active).ok, false)
+  assert.equal((await queued).error, 'closed')
+  assert.equal((await runtime.send('late')).error, 'closed')
+  assert.deepEqual(order, ['active', 'abort', 'second', 'first'])
+}))
 
-await test('会话落盘：重开运行时仍是同一段对话（修复每次进悄悄话都是新对话）', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-'))
+await test('会话落盘：重开运行时仍是同一段对话（修复每次进悄悄话都是新对话）', () => withDir(async (dir, defer) => {
   const model = await fakeModel([{ text: '记得你呀' }, { text: '还在这儿' }])
-  try {
-    const sessionFile = join(dir, 'chat-session.json')
-    const provider = () => ({ baseUrl: model.baseUrl, model: 'm', apiKey: 'k' })
-    const first = createFishRuntime({ sessionFile, getProvider: provider })
-    await first.send('你好')
-    first.close()
-    const second = createFishRuntime({ sessionFile, getProvider: provider })
-    assert.deepEqual(second.getMessages().map(m => [m.role, m.text]), [['user', '你好'], ['fish', '记得你呀']])
-    await second.send('还记得吗')
-    // 第二轮请求带上了第一轮的上下文
-    const sent = model.requests[1].messages.map(m => m.content)
-    assert.equal(sent.includes('你好'), true)
-    assert.equal(sent.includes('记得你呀'), true)
-    second.reset()
-    assert.equal(second.getMessages().length, 0)
-    assert.equal(readdirSync(join(dir, 'chat-archive')).length, 1)
-  } finally {
-    await model.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  defer(model.close)
+  const sessionFile = join(dir, 'chat-session.json')
+  const provider = () => ({ baseUrl: model.baseUrl, model: 'm', apiKey: 'k' })
+  const first = createFishRuntime({ sessionFile, getProvider: provider })
+  await first.send('你好')
+  first.close()
+  const second = createFishRuntime({ sessionFile, getProvider: provider })
+  assert.deepEqual(second.getMessages().map(m => [m.role, m.text]), [['user', '你好'], ['fish', '记得你呀']])
+  await second.send('还记得吗')
+  const sent = model.requests[1].messages.map(m => m.content)
+  assert.equal(sent.includes('你好'), true)
+  assert.equal(sent.includes('记得你呀'), true)
+  second.reset()
+  assert.equal(second.getMessages().length, 0)
+  assert.equal(readdirSync(join(dir, 'chat-archive')).length, 1)
+}))
 
-await test('工具调用循环：模型调工具 → 执行 → 带结果再问 → 最终回复', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-'))
+await test('工具调用循环：模型调工具 → 执行 → 带结果再问 → 最终回复', () => withDir(async (dir, defer) => {
   const model = await fakeModel([{ tool: { name: 'echo', arguments: { word: '咕噜' } } }, { text: '工具说了咕噜' }])
-  try {
-    const runtime = createFishRuntime({ sessionFile: join(dir, 's.json'), getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
-    const seen = []
-    runtime.on('tool/call', call => seen.push(call.name))
-    runtime.tools.register({
-      name: 'echo',
-      description: 'echo',
-      parameters: { type: 'object', properties: { word: { type: 'string' } } },
-      execute: async args => ({ said: args.word }),
-    })
-    runtime.tools.register({ name: 'hidden', description: 'x', execute: async () => 'x' }, { when: () => false })
-    await runtime.send('试试工具')
-    assert.deepEqual(seen, ['echo'])
-    assert.deepEqual(model.requests[0].tools.map(t => t.function.name), ['echo'])
-    const toolMessage = model.requests[1].messages.find(m => m.role === 'tool')
-    assert.equal(toolMessage.content, '{"said":"咕噜"}')
-    assert.equal(runtime.getMessages().at(-1).text, '工具说了咕噜')
-    // 工具和 tool_calls 不出现在页面消息里
-    assert.equal(runtime.getMessages().length, 2)
-  } finally {
-    await model.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  defer(model.close)
+  const runtime = createFishRuntime({ sessionFile: join(dir, 's.json'), getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
+  const seen = []
+  runtime.on('tool/call', call => seen.push(call.name))
+  registerEcho(runtime, async args => ({ said: args.word }))
+  runtime.tools.register({ name: 'hidden', description: 'x', execute: async () => 'x' }, { when: () => false })
+  await runtime.send('试试工具')
+  assert.deepEqual(seen, ['echo'])
+  assert.deepEqual(model.requests[0].tools.map(t => t.function.name), ['echo'])
+  assert.equal(model.requests[1].messages.find(m => m.role === 'tool').content, '{"said":"咕噜"}')
+  assert.equal(runtime.getMessages().at(-1).text, '工具说了咕噜')
+  assert.equal(runtime.getMessages().length, 2)
+}))
 
-await test('旁白投递：对主人不可见、带标记交给模型、忙时返回 agent-busy', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-'))
+await test('旁白投递：对主人不可见、带标记交给模型、忙时返回 agent-busy', () => withDir(async (dir, defer) => {
   const model = await fakeModel([{ text: '主人，该写日记啦' }])
-  try {
-    const runtime = createFishRuntime({ sessionFile: join(dir, 's.json'), getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
-    assert.deepEqual(await runtime.deliver('other', 'x'), { ok: false, error: 'no-agent' })
-    const delivered = await runtime.deliver(runtime.sessionId, '到点：写今天的日记', { source: { kind: 'schedule' } })
-    assert.equal(delivered.ok, true)
-    assert.deepEqual(await runtime.deliver(runtime.sessionId, '再来'), { ok: false, error: 'agent-busy' })
-    await delivered.done
-    const prompt = model.requests[0].messages.at(-1).content
-    assert.match(prompt, /系统旁白·schedule/)
-    assert.deepEqual(runtime.getMessages().map(m => m.role), ['fish'])
-  } finally {
-    await model.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  defer(model.close)
+  const runtime = createFishRuntime({ sessionFile: join(dir, 's.json'), getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
+  assert.deepEqual(await runtime.deliver('other', 'x'), { ok: false, error: 'no-agent' })
+  const delivered = await runtime.deliver(runtime.sessionId, '到点：写今天的日记', { source: { kind: 'schedule' } })
+  assert.equal(delivered.ok, true)
+  assert.deepEqual(await runtime.deliver(runtime.sessionId, '再来'), { ok: false, error: 'agent-busy' })
+  await delivered.done
+  assert.match(model.requests[0].messages.at(-1).content, /系统旁白·schedule/)
+  assert.deepEqual(runtime.getMessages().map(m => m.role), ['fish'])
+}))
 
-await test('网络瞬断 (UND_ERR_SOCKET: other side closed) 自动换新连接重试成功', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-retry-'))
+await test('网络瞬断 (UND_ERR_SOCKET: other side closed) 自动换新连接重试成功', () => withDir(async dir => {
   let attempts = 0
   let secondHeaderConnection = null
   const fetchImpl = async (_url, init) => {
-    attempts += 1
-    if (attempts === 1) {
+    if (++attempts === 1) {
       const err = new TypeError('fetch failed')
       err.cause = Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' })
       throw err
@@ -262,54 +239,43 @@ await test('网络瞬断 (UND_ERR_SOCKET: other side closed) 自动换新连接�
     })
     return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   }
-  try {
-    const runtime = createFishRuntime({
-      sessionFile: join(dir, 's.json'),
-      getProvider: () => ({ baseUrl: 'https://api.example.test/v1', model: 'm', apiKey: 'k' }),
-      fetchImpl,
-    })
-    await runtime.send('测试断连重试')
-    assert.equal(attempts, 2)
-    assert.equal(secondHeaderConnection, 'close')
-    assert.equal(runtime.getMessages().at(-1).text, '重连成功')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  const runtime = createFishRuntime({
+    sessionFile: join(dir, 's.json'),
+    getProvider: () => ({ baseUrl: 'https://api.example.test/v1', model: 'm', apiKey: 'k' }),
+    fetchImpl,
+  })
+  await runtime.send('测试断连重试')
+  assert.equal(attempts, 2)
+  assert.equal(secondHeaderConnection, 'close')
+  assert.equal(runtime.getMessages().at(-1).text, '重连成功')
+}, 'cf-runtime-retry-'))
 
-await test('直连保留超过 2000 条的完整历史，排队期间不提前发送下一条主人消息', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-history-'))
+await test('直连保留超过 2000 条的完整历史，排队期间不提前发送下一条主人消息', () => withDir(async (dir, defer) => {
   const sessionFile = join(dir, 'session.json')
   const model = await fakeModel([{ text: '答甲' }, { text: '答乙' }])
-  try {
-    const initial = createFishRuntime({ sessionFile })
-    await initial.close()
-    const session = JSON.parse(readFileSync(sessionFile))
-    session.entries = Array.from({ length: 2002 }, (_, i) => ({
-      id: String(i), role: i % 2 ? 'assistant' : 'user', visible: true, content: '原文' + i,
-    }))
-    writeFileSync(sessionFile, JSON.stringify(session))
-    const runtime = createFishRuntime({ sessionFile, getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
-    let events = 0
-    runtime.on('context/compaction', () => events++)
-    await Promise.all([runtime.send('甲'), runtime.send('乙')])
-    assert.equal(model.requests[0].messages[1].content, '原文0')
-    assert.equal(model.requests[0].messages.at(-1).content, '甲')
-    assert.deepEqual(model.requests[1].messages.slice(-3).map(m => m.content), ['甲', '答甲', '乙'])
-    assert.equal(events, 0)
-    await runtime.close()
-    const reopened = createFishRuntime({ sessionFile })
-    assert.equal(reopened.getEntries().length, 2006)
-    assert.equal(reopened.getEntries()[0].content, '原文0')
-    await reopened.close()
-  } finally {
-    await model.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  defer(model.close)
+  await createFishRuntime({ sessionFile }).close()
+  const session = JSON.parse(readFileSync(sessionFile))
+  session.entries = Array.from({ length: 2002 }, (_, i) => ({
+    id: String(i), role: i % 2 ? 'assistant' : 'user', visible: true, content: '原文' + i,
+  }))
+  writeFileSync(sessionFile, JSON.stringify(session))
+  const runtime = createFishRuntime({ sessionFile, getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
+  let events = 0
+  runtime.on('context/compaction', () => events++)
+  await Promise.all([runtime.send('甲'), runtime.send('乙')])
+  assert.equal(model.requests[0].messages[1].content, '原文0')
+  assert.equal(model.requests[0].messages.at(-1).content, '甲')
+  assert.deepEqual(model.requests[1].messages.slice(-3).map(m => m.content), ['甲', '答甲', '乙'])
+  assert.equal(events, 0)
+  await runtime.close()
+  const reopened = createFishRuntime({ sessionFile })
+  assert.equal(reopened.getEntries().length, 2006)
+  assert.equal(reopened.getEntries()[0].content, '原文0')
+  await reopened.close()
+}, 'cf-history-'))
 
-await test('Pi 按 epoch 续聊，只有压缩触发时才发出已完成的主人原文', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-pi-history-'))
+await test('Pi 按 epoch 续聊，只有压缩触发时才发出已完成的主人原文', () => withDir(async dir => {
   const sessionFile = join(dir, 's.json')
   const calls = [], events = []
   const fallbackSend = async (text, { sessionId, onCompaction }) => {
@@ -318,28 +284,26 @@ await test('Pi 按 epoch 续聊，只有压缩触发时才发出已完成的主�
     if (text === '触发') onCompaction('threshold')
     return { text: '回复' }
   }
-  try {
-    const runtime = createFishRuntime({ sessionFile, fallbackSend })
-    const epoch = runtime.epoch
-    await runtime.send('之前')
-    await runtime.close()
-    const next = createFishRuntime({ sessionFile, fallbackSend })
-    next.on('context/compaction', snapshot => events.push(snapshot))
-    await next.deliver(next.sessionId, '旁白', { wait: true })
-    await next.send('出错')
-    await Promise.all(['甲', '乙', '触发', '将来'].map(text => next.send(text)))
-    assert.deepEqual(calls.map(([text]) => text), ['之前', '旁白', '出错', '甲', '乙', '触发', '将来'])
-    assert.ok(calls.every(([, id]) => id === epoch))
-    assert.equal(events.length, 1)
-    assert.deepEqual(events[0].messages.map(m => m.text), ['之前', '甲', '乙'])
-    assert.ok(Object.isFrozen(events[0].messages[0]))
-    next.reset()
-    await next.send('触发')
-    assert.notEqual(calls.at(-1)[1], epoch)
-    assert.deepEqual(events[1].messages, [])
-    await next.close()
-  } finally { rmSync(dir, { recursive: true, force: true }) }
-})
+  const runtime = createFishRuntime({ sessionFile, fallbackSend })
+  const epoch = runtime.epoch
+  await runtime.send('之前')
+  await runtime.close()
+  const next = createFishRuntime({ sessionFile, fallbackSend })
+  next.on('context/compaction', snapshot => events.push(snapshot))
+  await next.deliver(next.sessionId, '旁白', { wait: true })
+  await next.send('出错')
+  await Promise.all(['甲', '乙', '触发', '将来'].map(text => next.send(text)))
+  assert.deepEqual(calls.map(([text]) => text), ['之前', '旁白', '出错', '甲', '乙', '触发', '将来'])
+  assert.ok(calls.every(([, id]) => id === epoch))
+  assert.equal(events.length, 1)
+  assert.deepEqual(events[0].messages.map(m => m.text), ['之前', '甲', '乙'])
+  assert.ok(Object.isFrozen(events[0].messages[0]))
+  next.reset()
+  await next.send('触发')
+  assert.notEqual(calls.at(-1)[1], epoch)
+  assert.deepEqual(events[1].messages, [])
+  await next.close()
+}, 'cf-pi-history-'))
 
 await test('工具配对修复', () => {
   const repaired = repairToolPairs([
@@ -350,132 +314,102 @@ await test('工具配对修复', () => {
   assert.deepEqual(repaired.map(m => m.tool_call_id || m.role), ['assistant', 'a', 'b'])
 })
 
-await test('页面宿主：鱼鱼用 fish_schedule 排日程，日程页接口能看到；SSE 推送快照', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'cf-runtime-home-'))
+await test('页面宿主：鱼鱼用 fish_schedule 排日程，日程页接口能看到；SSE 推送快照', () => withDir(async (home, defer) => {
   const model = await fakeModel([
     { tool: { name: 'fish_schedule', arguments: { action: 'create', title: '写今天的日记', prompt: '写日记', recurrence: 'daily', at: '22:00' } } },
     { text: '排好啦' },
   ])
+  defer(model.close)
   const server = await startPageServer({ homeRoot: home, logger: { warn: () => {} } })
-  try {
-    const base = `http://127.0.0.1:${server.port}`
-    await fetch(`${base}/chonkyfish/models`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ activeId: 'p', providers: [{ id: 'p', name: 'P', baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }] }),
-    })
-    const snapshots = []
-    const stream = await fetch(`${base}/desktop/chat/stream`)
-    const reader = stream.body.getReader()
-    const decoder = new TextDecoder()
-    let streamBuffer = ''
-    const pumping = (async () => {
-      while (true) {
-        const { value, done } = await reader.read()
-        if (done) break
-        streamBuffer += decoder.decode(value, { stream: true })
-        let cut
-        while ((cut = streamBuffer.indexOf('\n\n')) !== -1) {
-          const frame = streamBuffer.slice(0, cut)
-          streamBuffer = streamBuffer.slice(cut + 2)
-          if (frame.startsWith('data: ')) snapshots.push(JSON.parse(frame.slice(6)))
-        }
-      }
-    })().catch(() => {})
-    const accepted = await fetch(`${base}/desktop/chat/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: '每天十点提醒你写日记' }) })
-    assert.equal(accepted.status, 202)
-    for (let i = 0; i < 100 && !(snapshots.at(-1)?.messages?.at(-1)?.text === '排好啦' && !snapshots.at(-1).running); i += 1) {
-      await new Promise(resolve => setTimeout(resolve, 30))
-    }
-    assert.equal(snapshots.at(-1).messages.at(-1).text, '排好啦')
-    assert.equal(snapshots.some(s => s.running), true)
-    await reader.cancel().catch(() => {})
-    await pumping
-    const schedule = await (await fetch(`${base}/chonkyfish/schedule`)).json()
-    assert.equal(schedule.items.length, 1)
-    assert.equal(schedule.items[0].title, '写今天的日记')
-    // 刷新页面：快照里还是同一段对话
-    const again = await (await fetch(`${base}/desktop/chat`)).json()
-    assert.deepEqual(again.messages.map(m => m.text), ['每天十点提醒你写日记', '排好啦'])
-    assert.equal(again.tools.includes('fish_schedule'), true)
-    assert.equal(again.tools.includes('diary'), true)
-    const html = await (await fetch(`${base}/page?view=chat`)).text()
-    assert.equal(html.includes('/desktop/chat/stream'), true)
-    const sessionOnDisk = JSON.parse(readFileSync(join(home, 'desktop', 'chat-session.json'), 'utf8'))
-    assert.equal(sessionOnDisk.entries.length >= 4, true)
-  } finally {
-    await server.close()
-    await model.close()
-    rmSync(home, { recursive: true, force: true })
-  }
-})
+  defer(() => server.close())
+  const base = `http://127.0.0.1:${server.port}`
+  const postJson = (path, method, body) => fetch(`${base}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  await postJson('/chonkyfish/models', 'PUT', { activeId: 'p', providers: [{ id: 'p', name: 'P', baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }] })
 
-await test('中间带 tool_calls 的自述与泄漏的 DSML 标记不展示在对话框中（含历史会话兼容）', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-runtime-filter-'))
+  const snapshots = []
+  const reader = (await fetch(`${base}/desktop/chat/stream`)).body.getReader()
+  const decoder = new TextDecoder()
+  let streamBuffer = ''
+  const pumping = (async () => {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      streamBuffer += decoder.decode(value, { stream: true })
+      let cut
+      while ((cut = streamBuffer.indexOf('\n\n')) !== -1) {
+        const frame = streamBuffer.slice(0, cut)
+        streamBuffer = streamBuffer.slice(cut + 2)
+        if (frame.startsWith('data: ')) snapshots.push(JSON.parse(frame.slice(6)))
+      }
+    }
+  })().catch(() => {})
+
+  assert.equal((await postJson('/desktop/chat/send', 'POST', { text: '每天十点提醒你写日记' })).status, 202)
+  for (let i = 0; i < 100 && !(snapshots.at(-1)?.messages?.at(-1)?.text === '排好啦' && !snapshots.at(-1).running); i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 30))
+  }
+  assert.equal(snapshots.at(-1).messages.at(-1).text, '排好啦')
+  assert.equal(snapshots.some(s => s.running), true)
+  await reader.cancel().catch(() => {})
+  await pumping
+
+  const schedule = await (await fetch(`${base}/chonkyfish/schedule`)).json()
+  assert.equal(schedule.items.length, 1)
+  assert.equal(schedule.items[0].title, '写今天的日记')
+  const again = await (await fetch(`${base}/desktop/chat`)).json()
+  assert.deepEqual(again.messages.map(m => m.text), ['每天十点提醒你写日记', '排好啦'])
+  assert.equal(again.tools.includes('fish_schedule'), true)
+  assert.equal(again.tools.includes('diary'), true)
+  assert.equal((await (await fetch(`${base}/page?view=chat`)).text()).includes('/desktop/chat/stream'), true)
+  assert.equal(JSON.parse(readFileSync(join(home, 'desktop', 'chat-session.json'), 'utf8')).entries.length >= 4, true)
+}, 'cf-runtime-home-'))
+
+await test('中间带 tool_calls 的自述与泄漏的 DSML 标记不展示在对话框中（含历史会话兼容）', () => withDir(async (dir, defer) => {
   const model = await fakeModel([
     { text: '我向主人说明原因：先查一下日志再回复。', tool: { name: 'echo', arguments: { word: 'ok' } } },
     { text: '真正的最终回答\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="bash"></｜｜DSML｜｜ calls>' },
     { text: '\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="bash">\n</｜｜DSML｜｜ calls>' },
   ])
-  try {
-    assert.equal(sanitizeAssistantText('你好<｜DSML', { streaming: true }), '你好')
-    assert.equal(sanitizeAssistantText('Hello ', { streaming: true }), 'Hello ')
-    assert.equal(sanitizeAssistantText('<｜｜DSML｜｜ calls>foo</｜｜DSML｜｜ calls>'), '')
-    assert.equal(
-      sanitizeAssistantText('\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="bash">\n<｜｜DSML｜｜ parameter name="command" string="true">echo hi</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>'),
-      '',
-    )
-    assert.equal(sanitizeAssistantText('正文\n<｜DSML｜invoke name="x">bar</｜DSML｜invoke>'), '正文')
+  defer(model.close)
+  assert.equal(sanitizeAssistantText('你好<｜DSML', { streaming: true }), '你好')
+  assert.equal(sanitizeAssistantText('Hello ', { streaming: true }), 'Hello ')
+  assert.equal(sanitizeAssistantText('<｜｜DSML｜｜ calls>foo</｜｜DSML｜｜ calls>'), '')
+  assert.equal(
+    sanitizeAssistantText('\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="bash">\n<｜｜DSML｜｜ parameter name="command" string="true">echo hi</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>'),
+    '',
+  )
+  assert.equal(sanitizeAssistantText('正文\n<｜DSML｜invoke name="x">bar</｜DSML｜invoke>'), '正文')
 
-    const sessionFile = join(dir, 'chat-session.json')
-    // 预置旧会话里已落盘的污染记录（带 tool_calls 且 visible=true，以及纯 DSML 泄漏）
-    writeFileSync(sessionFile, JSON.stringify({
-      version: 1,
-      sessionId: 'desktop',
-      epoch: 'ep-1',
-      createdAt: '2026-12-14T00:00:00.000Z',
-      entries: [
-        { id: 'old-u', at: '2026-12-14T03:00:00.000Z', role: 'user', content: '历史提问', visible: true },
-        { id: 'old-leak-tc', at: '2026-12-14T03:00:01.000Z', role: 'assistant', content: '我向主人说明原因：草稿', tool_calls: [{ id: 'c0', type: 'function', function: { name: 'bash', arguments: '{}' } }], visible: true },
-        { id: 'old-tool', at: '2026-12-14T03:00:02.000Z', role: 'tool', tool_call_id: 'c0', content: 'ok', visible: false },
-        { id: 'old-dsml', at: '2026-12-14T03:00:03.000Z', role: 'assistant', content: '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="bash"></｜｜DSML｜｜ calls>', visible: true },
-        { id: 'old-ok', at: '2026-12-14T03:00:04.000Z', role: 'assistant', content: '历史真正回复', visible: true },
-      ],
-    }))
+  const sessionFile = join(dir, 'chat-session.json')
+  // 预置旧会话里已落盘的污染记录（带 tool_calls 且 visible=true，以及纯 DSML 泄漏）
+  writeFileSync(sessionFile, JSON.stringify({
+    version: 1, sessionId: 'desktop', epoch: 'ep-1', createdAt: '2026-12-14T00:00:00.000Z',
+    entries: [
+      { id: 'old-u', at: '2026-12-14T03:00:00.000Z', role: 'user', content: '历史提问', visible: true },
+      { id: 'old-leak-tc', at: '2026-12-14T03:00:01.000Z', role: 'assistant', content: '我向主人说明原因：草稿', tool_calls: [{ id: 'c0', type: 'function', function: { name: 'bash', arguments: '{}' } }], visible: true },
+      { id: 'old-tool', at: '2026-12-14T03:00:02.000Z', role: 'tool', tool_call_id: 'c0', content: 'ok', visible: false },
+      { id: 'old-dsml', at: '2026-12-14T03:00:03.000Z', role: 'assistant', content: '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="bash"></｜｜DSML｜｜ calls>', visible: true },
+      { id: 'old-ok', at: '2026-12-14T03:00:04.000Z', role: 'assistant', content: '历史真正回复', visible: true },
+    ],
+  }))
 
-    const runtime = createFishRuntime({ sessionFile, getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
-    // 历史污染记录在 getMessages() 中被立即过滤
-    assert.deepEqual(runtime.getMessages().map(m => [m.role, m.text]), [
-      ['user', '历史提问'],
-      ['fish', '历史真正回复'],
-    ])
+  const runtime = createFishRuntime({ sessionFile, getProvider: () => ({ baseUrl: model.baseUrl, model: 'm' }) })
+  defer(() => runtime.close())
+  assert.deepEqual(runtime.getMessages().map(m => [m.role, m.text]), [['user', '历史提问'], ['fish', '历史真正回复']])
+  registerEcho(runtime, async args => String(args.word || ''))
 
-    runtime.tools.register({
-      name: 'echo',
-      description: 'echo',
-      parameters: { type: 'object', properties: { word: { type: 'string' } } },
-      execute: async args => String(args.word || ''),
-    })
+  await runtime.send('怎么回事？')
+  const msgsAfterFirst = runtime.getMessages()
+  assert.equal(msgsAfterFirst.some(m => m.text.includes('我向主人说明原因')), false, '中间 tool_calls 自述不应展示')
+  assert.equal(msgsAfterFirst.at(-1).text, '真正的最终回答', '尾部 DSML 应被剥离')
+  const rawIntermediate = runtime.getEntries().find(e => typeof e.content === 'string' && e.content.includes('先查一下日志再回复'))
+  assert.ok(rawIntermediate, '中间步骤仍保留在 entries 供上下文配对')
+  assert.equal(rawIntermediate.visible, false, '中间步骤 visible 应为 false')
 
-    await runtime.send('怎么回事？')
-    const msgsAfterFirst = runtime.getMessages()
-    assert.equal(msgsAfterFirst.some(m => m.text.includes('我向主人说明原因')), false, '中间 tool_calls 自述不应展示')
-    assert.equal(msgsAfterFirst.at(-1).text, '真正的最终回答', '尾部 DSML 应被剥离')
-    const rawIntermediate = runtime.getEntries().find(e => typeof e.content === 'string' && e.content.includes('先查一下日志再回复'))
-    assert.ok(rawIntermediate, '中间步骤仍保留在 entries 供上下文配对')
-    assert.equal(rawIntermediate.visible, false, '中间步骤 visible 应为 false')
-
-    await runtime.send('再试一次')
-    const msgsAfterSecond = runtime.getMessages()
-    assert.equal(msgsAfterSecond.some(m => m.text.includes('DSML')), false, '纯 DSML 泄漏不应出现在可见消息')
-    const rawDsmlOnly = runtime.getEntries().at(-1)
-    assert.equal(rawDsmlOnly.visible, false, '纯 DSML 泄漏 visible 应为 false')
-    runtime.close()
-  } finally {
-    await model.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  await runtime.send('再试一次')
+  assert.equal(runtime.getMessages().some(m => m.text.includes('DSML')), false, '纯 DSML 泄漏不应出现在可见消息')
+  assert.equal(runtime.getEntries().at(-1).visible, false, '纯 DSML 泄漏 visible 应为 false')
+}, 'cf-runtime-filter-'))
 
 for (const item of results) {
   if (!item.ok) {

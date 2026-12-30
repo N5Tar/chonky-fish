@@ -24,7 +24,7 @@ const identity = stat => `${stat.dev}:${stat.ino}`
 const folded = path => path.normalize('NFD').toUpperCase()
 const contains = (parent, child) => child === parent || child.startsWith(isRoot(parent) ? parent : parent + sep)
 
-function inspect(input, allowMissing) {
+function inspect(input, allowMissing, statCache) {
   const path = absolute(input)
   let existing = path
   let stat
@@ -46,7 +46,12 @@ function inspect(input, allowMissing) {
   // 同时保留经选取路径和真实路径走过的目录身份，覆盖系统别名和卷挂载点。
   for (const start of new Set([existing, real])) {
     for (let dir = start; ; dir = dirname(dir)) {
-      ancestors.add(identity(statSync(dir, { bigint: true })))
+      let id = statCache?.get(dir)
+      if (id === undefined) {
+        id = identity(statSync(dir, { bigint: true }))
+        statCache?.set(dir, id)
+      }
+      ancestors.add(id)
       if (isRoot(dir)) break
     }
   }
@@ -76,15 +81,13 @@ export function checkDestinationPath(path, { protectedRoots }) {
   }
 }
 
-export function bindProject(path, options) {
+function bindProjectWith(path, inspectedRoots, statCache) {
   let project, protectedPath = false, changed
   try {
-    const roots = options?.protectedRoots
-    if (!Array.isArray(roots)) throw failure('WORK_PROJECT_INVALID')
-    project = inspect(path, false)
+    project = inspect(path, false, statCache)
     if (isRoot(project.canonical)) throw failure('WORK_PROJECT_INVALID')
-    for (const root of roots) {
-      if (overlaps(project, inspect(root, true))) protectedPath = true
+    for (const root of inspectedRoots) {
+      if (overlaps(project, root)) protectedPath = true
     }
     changed = identity(statSync(project.canonical, { bigint: true })) !== project.id
       || identity(statSync(path, { bigint: true })) !== project.id
@@ -102,11 +105,39 @@ export function bindProject(path, options) {
   }
 }
 
+export function bindProject(path, options) {
+  const roots = options?.protectedRoots
+  if (!Array.isArray(roots)) throw failure('WORK_PROJECT_INVALID')
+  let inspectedRoots
+  try { inspectedRoots = roots.map(root => inspect(root, true)) }
+  catch { throw failure('WORK_PROJECT_INVALID') }
+  return bindProjectWith(path, inspectedRoots)
+}
+
 export function validateProject(binding, options) {
   if (!binding || typeof binding !== 'object' || Array.isArray(binding)) throw failure('WORK_PROJECT_INVALID')
   const current = bindProject(binding.path, options)
   if (Object.keys(current).some(key => current[key] !== binding[key])) throw failure('WORK_PROJECT_CHANGED')
   return true
+}
+
+// Single-snapshot validator: inspects protected roots and ancestor metadata once
+// within one synchronous snapshot pass, while freshly re-validating every binding.
+export function createProjectValidator(options) {
+  const roots = options?.protectedRoots
+  const statCache = new Map()
+  let inspectedRoots = null, invalidRoots = false
+  return binding => {
+    try {
+      if (!binding || typeof binding !== 'object' || Array.isArray(binding) || !Array.isArray(roots) || invalidRoots) return false
+      if (!inspectedRoots) {
+        try { inspectedRoots = roots.map(root => inspect(root, true, statCache)) }
+        catch { invalidRoots = true; return false }
+      }
+      const current = bindProjectWith(binding.path, inspectedRoots, statCache)
+      return Object.keys(current).every(key => current[key] === binding[key])
+    } catch { return false }
+  }
 }
 
 export function sameDirectory(left, right) {

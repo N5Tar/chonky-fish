@@ -73,6 +73,9 @@ h1 { margin: 0; font-size: 22px; letter-spacing: -.02em; font-weight: 670; }
   --msg-avatar-size: 36px; --msg-avatar-gap: 10px;
   --msg-avatar-top: -4px; --msg-user-avatar-top: 0px;
 }
+:is(#messages, #agentFeed) .msg-avatar:is(.is-main, .is-agent) {
+  background: var(--fish-avatar-surface, radial-gradient(circle at 35% 30%, color-mix(in srgb, var(--agent-accent-2, #fff) 24%, var(--cf-surface-solid)) 0%, color-mix(in srgb, var(--agent-accent, var(--cf-accent)) 14%, var(--cf-surface-solid)) 100%));
+}
 :is(.message.turn-fold, .message.work-timer) > .msg-avatar { display: none; }
 :is(.message.turn-fold, .message.work-timer).has-avatar { margin: 0 0 10px; padding: 0; border-bottom: 0; }
 :is(.message.turn-fold, .message.work-timer).has-avatar > .msg-avatar { display: grid; margin-top: 0; }
@@ -286,6 +289,19 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
 .follow-up { display: flex; gap: 5px; align-items: center; min-height: 30px; font-size: 13px; padding-left: 5px; }
 .follow-up small { color: var(--cf-accent); font-size: 11px; flex: none; margin-right: 4px; }
 .follow-up[data-state=held] small, .follow-up[data-state=unconfirmed] small, .follow-up[data-state=delayed] small { color: var(--cf-warn); }
+.follow-up[data-pending] small { color: var(--cf-ink-secondary); }
+.message.user.is-pending > .body,
+.message.user.is-pending > .msg-main > .body { opacity: .78; }
+.message.user.is-pending::after {
+  content: attr(data-pending-label);
+  display: block; font-size: 11.5px; line-height: 16px; margin-top: 3px;
+  color: var(--cf-ink-secondary);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .message.user.is-pending::after,
+  .follow-up[data-pending] small { animation: pending-pulse 1.1s ease-in-out infinite alternate; }
+  @keyframes pending-pulse { to { opacity: .45; } }
+}
 .follow-up span { flex: 1; }
 .follow-up .tool-icon { flex: none; width: 24px; height: 24px; }
 .follow-up .tool-icon svg { width: 15px; height: 15px; }

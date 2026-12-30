@@ -155,20 +155,129 @@
   await click('.dt-dialog header button')
   check(!callsSeen.some(m=>['git','saveScript'].includes(m.input?.action)), 'changing dropdown submitted the form')
   await checkout({messages:[
-    {id:'ag1',role:'agent',title:'旧任务 A',status:'completed'},
-    {id:'ag2',role:'agent',title:'运行任务',status:'running'},
-    {id:'ag3',role:'agent',title:'旧任务 B',status:'failed'},
+    {id:'ag1',role:'agent',title:'旧任务 A',status:'completed',provider:'codex'},
+    {id:'ag2',role:'agent',title:'运行任务',status:'running',provider:'codex',agentAvatar:'whale'},
+    {id:'ag3',role:'agent',title:'旧任务 B',status:'failed',provider:'codex',agentAvatar:'shell'},
   ]})
   const runningGroup = find('.dt-agent-group[data-group="running"]')
   const finishedGroup = find('.dt-agent-group[data-group="finished"]')
   check(runningGroup && runningGroup.querySelector('.dt-agent-toggle')?.getAttribute('aria-expanded')==='true' &&
     runningGroup.textContent.includes('运行中1') && runningGroup.textContent.includes('运行任务'), 'running agent group expanded by default')
+  check(runningGroup.querySelector('.dt-agent-avatar')?.dataset.character==='whale', 'running detail agent did not use agentAvatar snapshot')
   check(finishedGroup && finishedGroup.querySelector('.dt-agent-toggle')?.getAttribute('aria-expanded')==='false' &&
     finishedGroup.textContent.includes('已结束2') && !finishedGroup.textContent.includes('旧任务 A'), 'finished agent group collapsed by default')
   finishedGroup.querySelector('.dt-agent-toggle').click()
   await settle()
-  const finishedLabels = [...finishedGroup.querySelectorAll('.dt-agent-list .dt-row button')].map(b=>b.textContent)
+  const finishedRows = [...finishedGroup.querySelectorAll('.dt-agent-list .dt-row')]
+  const finishedLabels = finishedRows.map(r=>r.querySelector('button').textContent)
   check(finishedGroup.querySelector('.dt-agent-toggle').getAttribute('aria-expanded')==='true' &&
     finishedLabels[0]==='旧任务 B未完成' && finishedLabels[1]==='旧任务 A', 'finished group expands newest-first with status')
+  check(finishedRows[0].querySelector('.dt-agent-avatar')?.dataset.character==='shell' &&
+    finishedRows[1].querySelector('.dt-agent-avatar')?.dataset.character==='headphones', 'finished detail agents did not preserve snapshot and legacy fallback')
+  await checkout({messages:[
+    {id:'ag1',role:'agent',title:'旧任务 A',status:'completed',provider:'codex',agentAvatar:'puffer'},
+    {id:'ag2',role:'agent',title:'运行任务',status:'running',provider:'codex',agentAvatar:'starfish'},
+    {id:'ag3',role:'agent',title:'旧任务 B',status:'failed',provider:'codex',agentAvatar:'shell'},
+  ]})
+  check(find('.dt-agent-group[data-group="running"] .dt-agent-avatar')?.dataset.character==='starfish', 'detail signature did not refresh on agentAvatar update')
+  const dtThumb = find('.dt-agent-group[data-group="running"] .dt-agent-avatar')
+  const prevDtSurface = document.documentElement.style.getPropertyValue('--fish-avatar-surface')
+  document.documentElement.style.setProperty('--fish-avatar-surface', 'linear-gradient(135deg, rgb(20, 40, 60), rgb(80, 100, 120))')
+  check(getComputedStyle(dtThumb).backgroundImage.includes('linear-gradient'), 'dt-agent-avatar should respect --fish-avatar-surface')
+  if (prevDtSurface) document.documentElement.style.setProperty('--fish-avatar-surface', prevDtSurface)
+  else document.documentElement.style.removeProperty('--fish-avatar-surface')
+
+  // Session switch reuse, isolation, stale-response guard, modal reset and invalidation.
+  const hold = []
+  const switchState = {
+    revision: state.revision + 1, panelRevision: 1, details: true, deviceName: '我的 Mac',
+    projects: [{id:'p',name:'项目',path:'/tmp/repo'},{id:'p2',name:'二',path:'/tmp/repo2'}],
+    threads: [
+      {id:'a',projectId:'p',workspaceId:'',title:'会话A',provider:'codex',draft:'',status:'idle',
+        messages:[{id:'agA',role:'agent',title:'代理A',status:'running',provider:'codex'}]},
+      {id:'b',projectId:'p',workspaceId:'',title:'会话B',provider:'codex',draft:'',status:'idle',
+        messages:[{id:'agB',role:'agent',title:'代理B',status:'running',provider:'agy'}]},
+      {id:'c',projectId:'p2',workspaceId:'',title:'会话C',provider:'codex',draft:'',status:'idle',
+        messages:[{id:'agC',role:'agent',title:'代理C',status:'completed',provider:'dsh'}]},
+    ],
+    providers: state.providers, followUpMode:'steer', supportsWorktrees:true,
+  }
+  const replySwitch = m=>{
+    if (m.type==='loadRefs') return window.receiveWork({requestId:m.requestId,ok:true,git:{currentBranch:m.projectId==='p2'?'dev':'main',isRepo:true,refs:[],worktrees:[]}})
+    if (m.type!=='threadDetails') return
+    const cwd = m.projectId==='p2'?'/tmp/repo2':'/tmp/repo'
+    if (m.input.action==='shortcuts') return window.receiveWork({requestId:m.requestId,ok:true,data:{scripts:[{id:'s-'+m.projectId,name:'脚本-'+m.projectId,command:'echo hi',icon:'play'}]}})
+    if (m.input.action==='info') return window.receiveWork({requestId:m.requestId,ok:true,data:{
+      cwd, git:{...git,remote:'origin',branch:m.projectId==='p2'?'dev':'main',quick:'commitPush'},
+      scripts:[{id:'s-'+m.projectId,name:'脚本-'+m.projectId,command:'echo hi',icon:'play'}],
+      repositories:[{name:'sub',branch:'main',dirty:0,pinned:m.threadId==='a'}],
+    }})
+    if (m.input.action==='runtime') return window.receiveWork({requestId:m.requestId,ok:true,data:{
+      jobs:[], servers:[{pid:50,port:m.threadId==='a'?4101:m.threadId==='b'?4102:4103,host:'localhost',name:'srv-'+m.threadId,source:'智能体',url:'http://localhost:4101'}],
+    }})
+  }
+  async function settleSwitch(deferThread) {
+    for (let n=0;n<10;n++) {
+      for (const m of calls.splice(0)) {
+        callsSeen.push(m)
+        if (deferThread && m.type==='threadDetails' && m.threadId===deferThread) hold.push(m)
+        else replySwitch(m)
+      }
+      await tick()
+    }
+  }
+  const selectThread = async (title, deferThread)=>{
+    const item = [...document.querySelectorAll('#projects button')].find(el=>el.textContent.includes(title))
+    check(item, 'missing sidebar thread '+title)
+    item.click()
+    await settleSwitch(deferThread)
+    if (!button.hidden && !find('.dt-card')) { button.click(); await settleSwitch(deferThread) }
+  }
+  window.receiveWork({type:'update',state:structuredClone(switchState)})
+  await settleSwitch()
+  if (!button.hidden && !find('.dt-card')) { button.click(); await settleSwitch() }
+  const cardNode = find('.dt-card')
+  check(cardNode?.textContent.includes('代理A') && cardNode.textContent.includes('4101'), 'thread A initial details')
+  // Open a modal on A, switch to sibling B (same cwd): modal resets, no remount, Git & scripts immediate, A private data isolated, B agent immediate.
+  byName('提交并推送').click()
+  await settleSwitch()
+  check(!!find('.dt-dialog:modal'), 'expected commit modal on A')
+  const countBeforeB = callsSeen.length
+  await selectThread('会话B', 'b')
+  const cardB = find('.dt-card')
+  if (inline) check(cardB === cardNode, 'details card remounted on sibling switch')
+  check(!find('.dt-dialog:modal'), 'modal leaked across thread switch')
+  check(cardB.textContent.includes('代理B') && !cardB.textContent.includes('代理A'), 'wrong agent shown on sibling B')
+  check(cardB.textContent.includes('main') && cardB.textContent.includes('脚本-p') && !cardB.textContent.includes('正在加载项目信息'), 'shared git/scripts did not render immediately on sibling B')
+  check(!cardB.textContent.includes('4101'), 'thread A private server leaked to B')
+  // Cross-project switch to C (deferred): must not show p1 git/scripts/server/agents.
+  await selectThread('会话C', 'c')
+  const cardC = find('.dt-card')
+  check(cardC.textContent.includes('已结束1') && !cardC.textContent.includes('代理A') && !cardC.textContent.includes('代理B') &&
+    !cardC.textContent.includes('脚本-p') && !cardC.textContent.includes('4101') && !cardC.textContent.includes('4102'), 'project p1 data leaked into p2')
+  // Flush B's slow responses while viewing C: must NOT overwrite C!
+  const remaining = []
+  for (const m of hold.splice(0)) {
+    if (m.threadId==='b') replySwitch(m)
+    else remaining.push(m)
+  }
+  hold.push(...remaining)
+  await settleSwitch('c')
+  check(!find('.dt-card').textContent.includes('4102') && !find('.dt-card').textContent.includes('代理B') && find('.dt-card').textContent.includes('已结束1'), 'slow B response overwrote C')
+  // Return to A within freshness window: restores full A state immediately with 0 extra info/runtime RPCs.
+  hold.length = 0
+  const reqBeforeReturn = callsSeen.slice(countBeforeB).length
+  const aMark = callsSeen.length
+  await selectThread('会话A')
+  const aReqs = callsSeen.slice(aMark).filter(m=>m.type==='threadDetails' && m.threadId==='a')
+  check((!inline || find('.dt-card') === cardNode) && find('.dt-card').textContent.includes('4101') && find('.dt-card').textContent.includes('代理A'), 'warm return to A lost state or remounted')
+  check(aReqs.length===0 && reqBeforeReturn>=0, 'warm return to A issued redundant RPCs: '+JSON.stringify(aReqs))
+  // panelRevision invalidation forces fresh scripts/info fetch.
+  switchState.revision++
+  switchState.panelRevision++
+  const revMark = callsSeen.length
+  window.receiveWork({type:'update',state:structuredClone(switchState)})
+  await settleSwitch()
+  check(callsSeen.slice(revMark).some(m=>m.type==='threadDetails' && m.input?.action==='info'), 'panelRevision bump did not refresh info')
   return true
 })()

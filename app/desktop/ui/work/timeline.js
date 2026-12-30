@@ -90,15 +90,29 @@ function createRow(message, position, review, speaker) {
       }
     } }
   }
-  return createStandardMessageRow(message, {
+  const isPendingUser = message.role === 'user' && Boolean(message.pending)
+  const created = createStandardMessageRow(message, {
     speaker,
-    actions: position.responses,
+    actions: isPendingUser ? { ...position.responses, correct: undefined } : position.responses,
     mount: mountMessage,
     getOwnerAvatarSrc: ownerAvatarSrc,
     getUserLabel: () => position.item ? t('timeline.delegatedTask') : t('timeline.me'),
     getAssistantLabel: () => position.item ? t('timeline.subagentReply') : t('timeline.assistantReply'),
     getSystemLabel: () => t('timeline.systemNotice'),
   })
+  if (isPendingUser) {
+    created.pending = true
+    created.row.classList.add('is-pending')
+    created.row.dataset.pending = 'true'
+    created.row.dataset.pendingLabel = t('composer.sending')
+    created.row.setAttribute('aria-busy', 'true')
+    const baseUpdate = created.update
+    created.update = (item, streaming, context) => {
+      created.row.dataset.pendingLabel = t('composer.sending')
+      baseUpdate(item, streaming, context)
+    }
+  }
+  return created
 }
 
 // 只更新变化的行。工作进程回放完整快照时，阅读位置、文本选区和折叠状态保持不变。
@@ -114,8 +128,11 @@ function reconcile(container, entries, thread, messages, position, review, cwd, 
     context: cwd,
     locale,
     createRow: (item, speaker) => createRow(item, position, review, speaker),
-    shouldRecreate: (entry, item, speaker) => Boolean(entry.hasAvatar) !== (item.role === 'turn-fold' || item.role === 'working' || Boolean(speaker)),
+    shouldRecreate: (entry, item, speaker) =>
+      Boolean(entry.pending) !== Boolean(item.pending) ||
+      Boolean(entry.hasAvatar) !== (item.role === 'turn-fold' || item.role === 'working' || Boolean(speaker)),
     shouldUpdate: (entry, item, info) => defaultShouldUpdateRow(entry, item, info) ||
+      Boolean(item.pending) !== Boolean(info.last?.pending) ||
       item.role === 'activity' || item.role === 'agents' ||
       item.issue?.id !== info.last?.issue?.id || item.issue?.title !== info.last?.issue?.title ||
       (item.role === 'fork-handoff' && (item.from.label !== info.last?.from?.label || item.to.label !== info.last?.to?.label ||
@@ -141,7 +158,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     getVisibleIndex: (count, rect, viewport) => minimapViewport(count, rect, viewport).start,
   })
   let current, position, cwd, visible = []
-  let lastLayout = 'inline', lastFull = false, lastNarrow = false
+  let lastLayout = 'inline', lastFull = false, lastNarrow = false, lastPendingId = null
 
   const agents = createAgentView(readAgent, (feed, view, items) => {
     reconcile(feed, view.entries, view.item, activityRows(items), view, false, cwd, current)
@@ -281,7 +298,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     return syncContainerAvatarLayout(feed, messages, { edgePadding: 8 })
   }
 
-  function show(thread, state, directory, forking, canRetry, layoutOnly = false) {
+  function show(thread, state, directory, forking, canRetry, layoutOnly = false, pendingMessage = null) {
     if (layoutOnly && position && thread?.id === current && narrow.matches === lastNarrow) {
       conversation = thread
       cwd = directory
@@ -306,6 +323,7 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
       clearHighlight?.()
       if (position) position.previousTail = visible.at(-1)?.id
       visible = []
+      lastPendingId = null
       minimap.update([])
       current = next
       for (const entry of rows.values()) entry.dispose?.()
@@ -320,8 +338,9 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
       scroll.bind(position)
     }
     for (const id of positions.keys()) if (id !== current && !threads.some(t => t.id === id)) positions.delete(id)
-    const items = thread?.messages || []
-    const diffs = items.filter(item => item.role === 'diff')
+    const baseItems = thread?.messages || []
+    const items = pendingMessage ? [...baseItems, pendingMessage] : baseItems
+    const diffs = baseItems.filter(item => item.role === 'diff')
     // 审批前也可以并排查看拟议改动。它们仅来自当前待决请求，不混入历史记录。
     if (thread?.status === 'waiting') {
       for (const request of thread.approvals || []) {
@@ -333,6 +352,12 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     const isNarrow = narrow.matches
     const layout = diffs.length ? position.layout : 'inline'
     const full = layout === 'full' || (layout === 'split' && isNarrow)
+    const newPending = Boolean(pendingMessage && pendingMessage.id !== lastPendingId)
+    lastPendingId = pendingMessage?.id ?? null
+    if (!full && newPending && position) {
+      position.bottom = true
+      position.anchor = null
+    }
     lastLayout = layout
     lastFull = full
     lastNarrow = isNarrow
@@ -349,8 +374,8 @@ export function createTimeline(render, readStep, readAgent, closeInspector, hist
     get('return').textContent = full ? (thread?.status === 'waiting' ? t('review.returnConfirm') : t('review.returnChat')) : t('review.collapse')
     get('empty').hidden = !!items.length || !!thread?.historyTruncated
     messages.hidden = !items.length
-    if (full || thread?.isDraft) minimap.update([])
-    if (thread?.isDraft) latest.hidden = true
+    if (full || (thread?.isDraft && !items.length)) minimap.update([])
+    if (thread?.isDraft && !items.length) latest.hidden = true
     else if (!full) {
       const folded = foldTurns(responseRows(activityRows(items, thread), thread, forking, canRetry).filter(item => layout === 'inline' || item.role !== 'diff'),
         thread?.completedTurns, position?.open)

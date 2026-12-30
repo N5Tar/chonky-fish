@@ -59,7 +59,7 @@ const sections = [
   ['companionCua', 'companion', 'settings.section.companionCua', '桌面操控 desktop control Cua cua-driver 陪伴 companion 辅助功能 录屏 无障碍 自动化'],
   // 工作台配置
   ['chat', 'work', 'settings.section.chat', '聊天 chat 插话 steer 运行中 按键 Enter 发送 排队 queue 下一轮 工作台 收尾会话清理 归档 物理清理 保留天数 到期 自动清理 settled session cleanup archived session cleanup retention days automatic cleanup auto cleanup auto-cleanup purge'],
-  ['agentRoles', 'work', 'settings.section.agentRoles', '子智能体 分工 并发 并发数 最大并发 上限 批量 并行 agent roles coding ui review provider model effort concurrency concurrent parallel limit batch 自动 跟随 记忆 固定'],
+  ['agentRoles', 'work', 'settings.section.agentRoles', '子智能体 分工 头像 并发 并发数 最大并发 上限 批量 并行 agent roles avatar coding ui review provider model effort concurrency concurrent parallel limit batch 自动 跟随 记忆 固定'],
   ['monitor', 'work', 'settings.section.monitor', '监控 工具 技能 调用 次数 耗时 tools skills duration calls'],
   ['memories', 'work', 'settings.section.memories', '记忆 memories 工作台 会话 偏好 memory 长期记忆 查看记忆 记忆列表 saved memories'],
   ['mcp', 'work', 'settings.section.mcp', 'MCP 服务 servers 工具 tools 工作台 work 接入 外部连接 HTTP stdio Google 导入 JSON'],

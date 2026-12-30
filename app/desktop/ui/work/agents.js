@@ -210,7 +210,7 @@ export function createAgentView(read, renderChild, providers, onOpen) {
     const agents = await read(item.id)
     if (view !== active) return
     view.loading = false
-    if (view.item.agentRevision !== item.agentRevision || view.item.status !== item.status) return refresh(view)
+    if (view.item.agentRevision !== item.agentRevision || view.item.status !== item.status || view.item.agentAvatar !== item.agentAvatar) return refresh(view)
     if (agents?.length && item.agentHistory) {
       if (agents.length > 1) close(false)
       view.resolveHistory(agents)
@@ -358,7 +358,7 @@ export function createAgentView(read, renderChild, providers, onOpen) {
       items = group.agents
       key = 'agents:' + group.id
       const next = JSON.stringify([currentLocale(), items.map(item => [item.id, item.status, item.provider,
-        item.agentInstanceId, item.agentModel, item.agentRole || item.roleId || '', nameOf(item)])])
+        item.agentInstanceId, item.agentModel, item.agentRole || item.roleId || '', item.agentAvatar || '', nameOf(item)])])
       if (signature !== next) { signature = next; draw() }
     } }
   }
@@ -372,7 +372,7 @@ export function createAgentView(read, renderChild, providers, onOpen) {
     const next = thread.messages.find(item => item.role === 'agent' && item.id === active.item.id) ??
       (pending && { ...active.item, agentRevision: pending.updatedAt })
     if (!next) return close(false)
-    if (!active.cached && (next.agentRevision !== active.item.agentRevision || next.status !== active.item.status)) {
+    if (!active.cached && (next.agentRevision !== active.item.agentRevision || next.status !== active.item.status || next.agentAvatar !== active.item.agentAvatar)) {
       active.item = next
       refresh(active)
     }

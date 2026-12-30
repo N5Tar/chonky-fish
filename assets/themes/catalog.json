@@ -18,6 +18,10 @@
       "muted": "#a6a8ae",
       "surface": "#14171b",
       "sidebar": "#111417"
+    },
+    "avatarSurface": {
+      "light": { "type": "linear", "angle": 145, "colors": ["#e5edf4", "#cad6e2", "#b3c4d4"] },
+      "dark": { "type": "linear", "angle": 145, "colors": ["#32404e", "#222c37", "#171e26"] }
     }
   },
   {
@@ -39,6 +43,10 @@
       "muted": "#a6a8ae",
       "surface": "#14171b",
       "sidebar": "#111417"
+    },
+    "avatarSurface": {
+      "light": { "type": "linear", "angle": 145, "colors": ["#fafafa", "#ececef", "#d6d6dc"] },
+      "dark": { "type": "linear", "angle": 145, "colors": ["#34353a", "#232429", "#17181c"] }
     }
   },
   {
@@ -60,6 +68,10 @@
       "muted": "#b0a2a8",
       "surface": "#1c161b",
       "sidebar": "#171216"
+    },
+    "avatarSurface": {
+      "light": { "type": "radial", "x": 32, "y": 24, "colors": ["#fff8f4", "#f7e4e8", "#eacbd3"] },
+      "dark": { "type": "radial", "x": 32, "y": 24, "colors": ["#4f2836", "#331b24", "#221319"] }
     }
   },
   {
@@ -81,6 +93,10 @@
       "muted": "#9fb2c9",
       "surface": "#0b1424",
       "sidebar": "#081120"
+    },
+    "avatarSurface": {
+      "light": { "type": "linear", "angle": 135, "colors": ["#d7e7ff", "#edf1fa", "#fde6cf"] },
+      "dark": { "type": "linear", "angle": 135, "colors": ["#123468", "#162238", "#59321b"] }
     }
   }
 ]

@@ -1,12 +1,14 @@
 import { conversationId as providerId, apiId } from '../../providers/algorithms/catalog.js'
 import { unpackCatalogs } from '../../providers/algorithms/catalog-wire.js'
 import { driverOf, effective } from '../../work/algorithms/provider-settings.js'
-import { copyableDraftText } from '../../work/algorithms/composer.js'
+import { copyableDraftText, decodeDraft, isBloodlustCommand } from '../../work/algorithms/composer.js'
 import { isValidSettledRetentionDays } from '../../work/algorithms/settled-retention.js'
 import { t } from '../i18n.js'
 import { cachedWorktreeMatches, isReusableWorktreeThread, resolveThreadWorktreeTarget } from './algorithms/worktree-session.js'
+import { isPendingFollowUpVisible, pendingUserBubble } from './algorithms/send-start-render.js'
 
 const utf8Encoder = new TextEncoder()
+const EMPTY_SETTLEMENTS = new Map()
 /** 同一会话的设置和发送按顺序处理，其他会话独立接收回执；Composer 输入仅保留在当前会话内存中。 */
 const running = thread => ['starting', 'running', 'waiting', 'cancelling'].includes(thread?.status)
 const active = item => !!item?.turnId && running(item) && item.status !== 'cancelling'
@@ -29,11 +31,12 @@ const blocking = task => task && !savingDraft(task) && !['loadModels', 'refreshM
 export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitleChars,
   maxRequestBytes = globalThis.__WORK_MAX_REQUEST_BYTES__,
   maxRequestIdChars = globalThis.__WORK_MAX_REQUEST_ID_CHARS__,
-  settledRetention, initialSelection }) {
+  settledRetention, initialSelection, onBloodlust }) {
   let state = { projects: [], threads: [] }
   let projectId = null, threadId = null, selection = 0, preferred = null
   const pending = new Map()
   let serial = 0, error = '', ready = false, disconnected = false
+  let cachedScoped = { state: null, projectId: null, value: null }
   const queue = []
   const reads = new Map()
   const repositories = new Map()
@@ -57,10 +60,31 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     ? composer.draft
     : (editingFollowUp(item) ? item?.draft ?? '' : '')
   const textOf = item => item?.id === threadId ? draftOfActive(item) : ''
-  const outstanding = () => [...pending.values(), ...queue]
-  const busy = () => outstanding().some(task => blocking(task) && (task.body.threadId ?? task.movingDraftId ?? null) === threadId)
-  const hasCheckoutTask = id => outstanding().some(task => changingCheckout(task) && task.body.threadId === id)
-  const waitingSend = id => outstanding().find(item => submitting(item) && item.body.threadId === id)
+  const findTask = match => {
+    for (const task of pending.values()) if (match(task)) return task
+    for (const task of queue) if (match(task)) return task
+  }
+  const someTask = match => findTask(match) !== undefined
+  const busy = () => someTask(task => blocking(task) && (task.body.threadId ?? task.movingDraftId ?? null) === threadId)
+  const hasCheckoutTask = id => someTask(task => changingCheckout(task) && task.body.threadId === id)
+  const waitingSend = id => findTask(item => submitting(item) && item.body.threadId === id)
+  function getScopedState() {
+    if (cachedScoped.state === state && cachedScoped.projectId === projectId) return cachedScoped.value
+    const value = scopedState(state, projectId)
+    cachedScoped = { state, projectId, value }
+    return value
+  }
+  function pendingSettlements() {
+    let map = null
+    const visit = task => {
+      if (task?.type !== 'setSettled') return
+      if (!map) map = new Map()
+      map.set(task.body.threadId, { settled: task.body.settled, startedAt: task.startedAt })
+    }
+    for (const task of pending.values()) visit(task)
+    for (const task of queue) visit(task)
+    return map || EMPTY_SETTLEMENTS
+  }
 
   function thread() {
     const item = findThread(threadId)
@@ -325,7 +349,7 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
       changed('focus')
       return
     }
-    const inflight = outstanding().find(task =>
+    const inflight = findTask(task =>
       task.type === 'setWorkspace' && task.activateOnSuccess &&
       task.body.projectId === target.projectId &&
       task.targetWorktreePath === target.worktreePath)
@@ -504,7 +528,7 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
         return changed()
       }
       if (existing) return value === 'move' ? moveDraft(existing.id) : select(existing.id)
-      if (outstanding().some(task => task.type === type)) return
+      if (someTask(task => task.type === type)) return
       const movingDraftId = value === 'move' && thread()?.isDraft ? threadId : null
       queue.push({ type, body: {}, selection, movingDraftId })
       pump()
@@ -535,7 +559,7 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     if (type === 'setWorkspace' || type === 'switchBranch') return changeCheckout(type, value, current)
     if (type === 'moveSessionDraft') return moveDraft(value)
     if (type === 'refreshModels' || type === 'loadModels') {
-      if (outstanding().some(item => item.type === type)) return
+      if (someTask(item => item.type === type)) return
       queue.push({ type, body, selection })
       pump()
       return
@@ -568,9 +592,12 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     let retrievedDraft
     let followUpEditDraft
     let composerVersionAtSend = null
+    let pendingStart = null
+    let startedAt = ''
     if (type === 'setSettled') {
-      if (typeof value?.settled !== 'boolean') return
+      if (typeof value?.settled !== 'boolean' || someTask(task => task.type === 'setSettled' && task.body.threadId === value.threadId)) return
       Object.assign(body, { threadId: value.threadId, settled: value.settled })
+      startedAt = new Date().toISOString()
     } else if ((type === 'forkThread' || type === 'correctMessage') && current) {
       Object.assign(body, { threadId, messageId: value })
     } else if (type === 'deleteThread' && current) body.threadId = threadId
@@ -630,7 +657,7 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
       const saved = stored(threadId)
       const choice = choices.get(threadId)
       const needsMetadata = !saved || !!choice
-      const hasTask = outstanding().some(task => task.body.threadId === threadId)
+      const hasTask = someTask(task => task.body.threadId === threadId)
       if (!needsMetadata && saved && !hasTask && typeof saved.draft === 'string' &&
           !editingFollowUp(saved) && (type !== 'followUp' || saved.turnId === current.turnId) &&
           fitsRequest(type, { ...body, expectedDraft: saved.draft })) {
@@ -640,6 +667,12 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
         const expected = (savedDraft && fitsRequest(type, { ...body, expectedDraft: savedDraft })) ? savedDraft : ''
         queueMetadata(threadId, expected)
         body.expectedDraft = expected
+      }
+      if (type === 'startTurn') {
+        pendingStart = {
+          inputId: body.inputId,
+          row: { id: 'pending/' + body.inputId, role: 'user', text: body.draft, pending: true },
+        }
       }
     } else if (type === 'manageFollowUp' && value.action === 'update') {
       queue.push({ type: 'saveDraft', kind: 'followUp', body: { threadId }, followUpDraft: followUpEditDraft, selection })
@@ -651,6 +684,8 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     errors.delete(threadId)
     queue.push({ type, body, selection, projectId, workspaceId: current?.workspaceId, agyPermission: current?.agyPermission ?? 'full', provider: current?.provider, model: current?.model || '', effort: current?.effort || '',
       retrievedDraft, composerVersion: composerVersionAtSend,
+      ...(pendingStart && { pendingStart }),
+      ...(startedAt && { startedAt }),
       moveOnChoose: type === 'chooseProject' && value === 'move' && current?.isDraft })
     pump()
     changed()
@@ -851,6 +886,7 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     }
     const inPlace = task.selection === selection
     let focus = false
+    let bloodlust = null
     if (ok) {
       const initial = !ready
       const hadTargetCache = type === 'setWorkspace' && task.activateOnSuccess && repositories.has(body.projectId)
@@ -919,6 +955,9 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
         if (composer.threadId === body.threadId && composer.version === task.composerVersion) {
           setComposer(threadId, null)
         }
+        if (inPlace && threadId === body.threadId && isBloodlustCommand(decodeDraft(body.draft).text)) {
+          bloodlust = { threadId: body.threadId, inputId: body.inputId, type: task.type }
+        }
       } else {
         const lost = composer.threadId === body.threadId && composer.draft !== null && composer.draft !== task.body.draft
         if (lost) {
@@ -955,6 +994,9 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
     }
     pump()
     changed(focus ? 'focus' : undefined)
+    if (bloodlust && typeof onBloodlust === 'function' && threadId === bloodlust.threadId) {
+      onBloodlust(bloodlust)
+    }
   }
 
   function listedDrafts() {
@@ -1163,12 +1205,18 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
       const draft = (composer.threadId === threadId && composer.draft !== null)
         ? composer.draft
         : (sending?.body.draft ?? (editing ? current?.draft ?? '' : ''))
+      // Keep the original draft for recovery, but let the user type the next message immediately.
+      const editorDraft = sending?.body.draft != null && (composer.draft === null || sending.composerVersion === composer.version) ? '' : draft
+      const pendingMessage = sending?.type === 'startTurn' ? pendingUserBubble(sending.pendingStart, current) : null
+      const pendingFollowUp = isPendingFollowUpVisible(sending, current)
+        ? { id: sending.body.inputId, text: sending.body.draft, mode: sending.body.mode } : null
       return {
-        state: scopedState(state, projectId), project: project(), thread: current, ready, busy: busy(), disconnected,
-        forking: outstanding().find(task => (task?.type === 'forkThread' || task?.type === 'correctMessage') && task.body.threadId === threadId)?.body.messageId,
+        state: getScopedState(), project: project(), thread: current, ready, busy: busy(), disconnected,
+        forking: findTask(task => (task?.type === 'forkThread' || task?.type === 'correctMessage') && task.body.threadId === threadId)?.body.messageId,
         git: { ...repositories.get(projectId), busy: hasCheckoutTask(threadId) },
         localDrafts: [...local.values()], drafts: listedDrafts(), persisted: !!stored(threadId),
-        error: error || errors.get(threadId) || '', draft, sending: Boolean(sending),
+        error: error || errors.get(threadId) || '', draft, editorDraft, sending: Boolean(sending),
+        pendingMessage, pendingFollowUp, pendingSettlements: pendingSettlements(),
         canChooseModel: ready && !busy() && !!current && !project()?.unavailable,
         running: running(current),
         editing,

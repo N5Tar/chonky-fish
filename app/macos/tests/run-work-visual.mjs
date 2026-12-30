@@ -8,7 +8,7 @@ import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { createVisualSession } from '../../desktop/work/visuals.js'
-import { buildWorkVisual } from '../build-work-visual.mjs'
+import { buildWorkVisual } from '../build-work-helpers.mjs'
 
 if (process.platform !== 'darwin') {
   console.log('SKIP macOS work visual')

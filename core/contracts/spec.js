@@ -322,7 +322,7 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 53,
+    schema: 54,
     settledRetention: Object.freeze({
       defaultDays: 30, disabledValue: 0, minDays: 1, maxDays: 3650, intervalMs: 3_600_000,
     }),
@@ -383,6 +383,7 @@ export const DESKTOP = Object.freeze({
       maxConfigBytes: 256 * 1024, statusIntervalMs: 6000, terminalIntervalMs: 650,
       scanTimeoutMs: 3500, serviceCacheMs: 30000, stopTimeoutMs: 2500, maxSubrepos: 16,
       cardWidth: 280, cardGap: 12, clearance: 32, minChatWidth: 640, minCardHeight: 160,
+      maxGitCache: 24, maxScriptsCache: 24, maxThreadCache: 48, maxBranchCache: 24,
     }),
     gitTimeoutMs: 60000,
     gitMaxBytes: 8388608,
@@ -682,7 +683,6 @@ export const DESKTOP = Object.freeze({
       schemaFile: 'turn-schema.json',
       outputFile: 'turn-output.json',
     }),
-    maxToolSteps: 12,
     maxToolResultChars: 16000,
     maxBodyBytes: 64 * 1024,
   }),

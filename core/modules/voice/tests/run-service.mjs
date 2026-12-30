@@ -53,6 +53,7 @@ function fixture({ captureStart, synthesis, config } = {}) {
   const ownership = { async acquire() { return { valid: true, leaseMs: 15000 }; }, async renew() { renewals++; return { valid: true, leaseMs: 15000 }; }, async release() {} };
   const clock = { monoNow: () => now, schedule(fn, ms) { const handle = { fn, ms, cancelled: false }; timers.set(handle, handle); return handle; }, cancel(handle) { if (handle) handle.cancelled = true; } };
   const service = createVoiceService({ capture, recognition, conversation, synthesis: speaker, playback, ownership, audio, clock, ids: { createId: (kind) => `${kind}-${++id}` }, config });
+  services.add(service);
   const begin = async (ref = REF) => { const unlockResult = await playback.unlock(); return service.start(ref, { unlockResult }); };
   const speak = async () => {
     const start = sequence + 10000, end = start + 1200;
@@ -71,8 +72,13 @@ function fixture({ captureStart, synthesis, config } = {}) {
   return { service, audio, capture, playback, conversation, recognition, ownership, begin, speak, emit, submitted, timers, advanceTimer, get renewals() { return renewals; }, get stoppedCaptures() { return stoppedCaptures; }, get captureStarts() { return captureStarts; }, get playbackStops() { return playbackStops; }, get played() { return played; }, get released() { return released; }, get conversationReleases() { return conversationReleases; }, get captureEvents() { return captureEvents; }, get follow() { return follow; }, get prepared() { return prepared; } };
 }
 
+const services = new Set();
 let groups = 0;
-async function test(name, run) { if (process.env.VOICE_TEST_FILTER && !name.includes(process.env.VOICE_TEST_FILTER)) return; await run(); groups++; console.log(`ok ${groups} - ${name}`); }
+async function test(name, run) {
+  if (process.env.VOICE_TEST_FILTER && !name.includes(process.env.VOICE_TEST_FILTER)) return;
+  try { await run(); } finally { for (const service of [...services]) await service.dispose(); services.clear(); }
+  groups++; console.log(`ok ${groups} - ${name}`);
+}
 
 await test('startup identifies the unavailable capability before acquiring capture', async () => {
   for (const [port, code, stage] of [
@@ -168,7 +174,6 @@ await test('accepted input B is delivered while A is still running', async () =>
   await settle(); assert.equal(f.submitted.length, 2);
   f.emit([{ type: 'turn.ended', conversationTurnId: 'turn-A', outcome: 'completed' }]);
   await settle(); assert.equal(f.submitted.length, 2);
-  await f.service.hangup();
 });
 
 await test('late permission/start completion cannot resurrect a hung-up call', async () => {
@@ -190,7 +195,6 @@ await test('restart waits for old singleton media cleanup before starting a new 
   stopping.resolve(); await hangingUp; await restart;
   assert.equal(f.captureStarts, 2);
   assert.equal(f.service.getSnapshot().call.status, 'connected');
-  await f.service.hangup();
 });
 
 await test('hangup awaits media cleanup while retaining the old in-flight target drain across restart', async () => {
@@ -242,7 +246,6 @@ await test('mute holds an ASR result that arrives after mute instead of auto-sen
   assert.equal(f.service.getSnapshot().inputs[0].status, 'held');
   await f.service.unmute(); await settle(); assert.equal(f.submitted.length, 0);
   await f.service.submitHeld(f.service.getSnapshot().inputs[0].inputId); assert.equal(f.submitted.length, 1);
-  await f.service.hangup();
 });
 
 await test('plain hangup preserves held rows, while explicit abandon clears the budget and recovers after restart', async () => {
@@ -265,7 +268,6 @@ await test('plain hangup preserves held rows, while explicit abandon clears the 
   await f.begin({ runtimeId: 'fixture-runtime', conversationId: 'after-explicit-end', bindingRevision: 'binding-end' });
   assert.equal(f.service.getSnapshot().capture.status, 'listening');
   await f.speak(); assert.equal(f.submitted.length, 1);
-  await f.service.hangup();
 });
 
 await test('abandoned unknown keeps proof drain, frees audio, and never resends on a new target', async () => {
@@ -287,7 +289,6 @@ await test('abandoned unknown keeps proof drain, frees audio, and never resends 
   assert.equal(proved.admission, 'accepted'); assert.equal(proved.localDisposition, 'abandoned');
   assert.equal(f.submitted.filter((payload) => payload.inputId === oldInput.inputId).length, 1);
   assert.equal(f.conversationReleases, 1, 'acceptance proof closes the old drain early');
-  await f.service.hangup();
 });
 
 await test('abandoned unknown evidence check can discard confirmed not-applied work', async () => {
@@ -319,7 +320,6 @@ await test('late failed ASR remains abandoned and does not block recognition on 
   assert.equal(input.error, null);
   await f.speak(); assert.equal(f.submitted.length, 1, 'new run recognition proceeds despite the old late ASR failure');
   assert.equal(f.submitted[0].conversationRef.conversationId, nextRef.conversationId);
-  await f.service.hangup();
 });
 
 await test('abandoned unknown metadata is bounded after every thirty-second drain ends', async () => {
@@ -343,7 +343,6 @@ await test('audio cut failure ends the call and never submits an incomplete turn
   assert.equal(f.service.getSnapshot().inputs[0].admission, 'discarded');
   assert.equal(f.service.getSnapshot().call.status, 'ended');
   assert.equal(f.service.getSnapshot().capture.status, 'stopped');
-  await f.service.hangup();
 });
 
 await test('late submission preparation is cancelled and abandoned after mute', async () => {
@@ -359,7 +358,6 @@ await test('late submission preparation is cancelled and abandoned after mute', 
   assert.equal(abandoned?.submissionId, 'late-prepared');
   assert.equal(abandoned?.conversationRef.conversationId, REF.conversationId);
   assert.equal(f.service.getSnapshot().inputs[0].status, 'held');
-  await f.service.hangup();
 });
 
 await test('duplicate start calls coalesce onto one capture session', async () => {
@@ -368,14 +366,12 @@ await test('duplicate start calls coalesce onto one capture session', async () =
   await Promise.all([first, second]);
   assert.equal(f.service.getSnapshot().call.status, 'connected');
   assert.equal(f.service.getSnapshot().call.id, (await first).call.id);
-  await f.service.hangup();
 });
 
 await test('ownership renews at five seconds and revocation stops both local directions', async () => {
   const f = fixture(); await f.begin();
   assert.equal([...f.timers.values()].some((x) => x.ms === 5000), true);
   await f.advanceTimer(5000); assert.equal(f.renewals, 1);
-  await f.service.hangup();
 });
 
 await test('lease loss during renewal stops the microphone and reply playback', async () => {
@@ -384,7 +380,6 @@ await test('lease loss during renewal stops the microphone and reply playback', 
   assert.equal(f.service.getSnapshot().call.status, 'ended');
   assert.equal(f.service.getSnapshot().capture.status, 'stopped');
   assert.ok(f.stoppedCaptures > 0); assert.ok(f.playbackStops > 0);
-  await f.service.hangup();
 });
 
 await test('ownership revocation and a hung renewal end the single-button call', async () => {
@@ -440,7 +435,6 @@ await test('accepted proof is monotonic when submit reports a later transport fa
   await f.begin(); await f.speak(); await settle();
   assert.equal(f.submitted.length, 1);
   assert.equal(f.service.getSnapshot().inputs[0].admission, 'accepted');
-  await f.service.hangup();
 });
 
 await test('accepted input exposes a failed turn error without becoming retryable or resending', async () => {
@@ -461,7 +455,6 @@ await test('accepted input exposes a failed turn error without becoming retryabl
   assert.equal(input.error.retryable, false);
   await assert.rejects(f.service.retryInput(input.inputId));
   assert.equal(f.submitted.length, 1, 'accepted failed work is never resent');
-  await f.service.hangup();
 });
 
 await test('removed accepted input no longer blocks later ordered delivery', async () => {
@@ -470,7 +463,6 @@ await test('removed accepted input no longer blocks later ordered delivery', asy
   assert.equal(f.submitted.length, 2);
   f.emit([{ type: 'input.removed', submissionId: first, reason: 'host-removed' }]); await settle();
   assert.equal(f.submitted.length, 2);
-  await f.service.hangup();
 });
 
 await test('unknown admission check never repeats a real submit', async () => {
@@ -480,7 +472,6 @@ await test('unknown admission check never repeats a real submit', async () => {
   const input = f.service.getSnapshot().inputs[0];
   await f.service.retryUnknown(input.inputId);
   assert.equal(f.submitted.length, 1);
-  await f.service.hangup();
 });
 
 await test('explicit unknown resubmission uses a new input and submission identity', async () => {
@@ -490,7 +481,6 @@ await test('explicit unknown resubmission uses a new input and submission identi
   assert.equal(f.submitted.length, 2);
   assert.notEqual(f.submitted[0].inputId, f.submitted[1].inputId);
   assert.equal(f.service.getSnapshot().inputs.find((x) => x.inputId === replacementId).supersedes.inputId, original.inputId);
-  await f.service.hangup();
 });
 
 await test('unknown input edits create a superseding identity instead of reusing a submission id', async () => {
@@ -503,7 +493,6 @@ await test('unknown input edits create a superseding identity instead of reusing
   assert.notEqual(replacementId, original.inputId);
   assert.deepEqual(replacement.supersedes, { inputId: original.inputId, submissionId: 'sub-1' });
   assert.equal(original.admission, 'unknown');
-  await f.service.hangup();
 });
 
 await test('speech during synthesis suppresses stale output and releases its late audio', async () => {
@@ -521,7 +510,6 @@ await test('speech during synthesis suppresses stale output and releases its lat
   const lateClip = f.audio.putClip(new Int16Array(100)); gate.resolve(lateClip); await settle();
   assert.equal(f.played, 0);
   assert.equal(f.audio.stats.clips, 0);
-  await f.service.hangup();
 });
 
 await test('late synthesis from a hung-up call cannot play into a restarted target', async () => {
@@ -536,7 +524,6 @@ await test('late synthesis from a hung-up call cannot play into a restarted targ
   assert.equal(f.audio.stats.clips, 0, 'stale synthesized audio is still released');
   assert.equal(f.service.getSnapshot().call.conversationRef.conversationId, nextRef.conversationId);
   assert.equal(f.service.getSnapshot().playback.status, 'idle');
-  await f.service.hangup();
 });
 
 await test('old speaker gate tail cannot ungate a new call while it is synthesizing', async () => {
@@ -553,7 +540,6 @@ await test('old speaker gate tail cannot ungate a new call while it is synthesiz
   const lateClip = f.audio.putClip(new Int16Array(160)); newSynthesis.resolve(lateClip); await settle();
   assert.equal(f.played, 2); assert.equal(f.capture.gated, true);
   await f.advanceTimer(400); assert.equal(f.capture.gated, false, 'the current reply restores its own gate');
-  await f.service.hangup();
 });
 
 await test('stop settles active playback and its output clip is released', async () => {
@@ -568,7 +554,6 @@ await test('stop settles active playback and its output clip is released', async
   await f.service.setOutputEnabled(false); await settle();
   assert.equal(f.audio.stats.clips, 0);
   assert.equal(f.service.getSnapshot().playback.status, 'idle');
-  await f.service.hangup();
 });
 
 await test('synthesized clip is released when playback rejects', async () => {
@@ -580,7 +565,6 @@ await test('synthesized clip is released when playback rejects', async () => {
   assert.equal(f.audio.stats.clips, 0);
   assert.equal(f.released, 1);
   assert.equal(f.service.getSnapshot().playback.status, 'failed');
-  await f.service.hangup();
 });
 
 await test('deferred playback stop publishes idle and queues a new eligible reply until stop settles', async () => {
@@ -603,7 +587,6 @@ await test('deferred playback stop publishes idle and queues a new eligible repl
   stopGate.resolve(); await disabling; await settle();
   assert.equal(playCalls, 2, 'eligible new reply resumes after stop settles');
   assert.ok(states.includes('idle'), 'stop completion publishes idle without waiting for another capture event');
-  await f.service.hangup();
 });
 
 await test('speaker output cancellation restores capture after the tail delay', async () => {
@@ -615,7 +598,6 @@ await test('speaker output cancellation restores capture after the tail delay', 
   await settle(); assert.equal(f.capture.gated, true);
   await f.service.setOutputEnabled(false); await settle(); assert.equal(f.capture.gated, true);
   await f.advanceTimer(400); assert.equal(f.capture.gated, false);
-  await f.service.hangup();
 });
 
 await test('stored reply audio replays through output playback without a TTS request', async () => {
@@ -643,7 +625,6 @@ await test('normalized keyboard acceptance advances output epoch and a later rep
   f.emit([{ type: 'turn.ended', conversationTurnId: 'keyboard-turn', outcome: 'completed' }, { type: 'input.consumed', submissionId: 'keyboard-request-2', conversationTurnId: 'later-turn', origin: 'local' }, { type: 'reply.message', replyId: 'later-reply', conversationTurnId: 'later-turn', text: '现在可以播放。', origin: 'local' }, { type: 'turn.ended', conversationTurnId: 'later-turn', outcome: 'completed' }]);
   await settle();
   assert.equal(f.played, 1);
-  await f.service.hangup();
 });
 
 await test('autonomous replies without a post-start tracked turn are not eligible', async () => {
@@ -652,7 +633,6 @@ await test('autonomous replies without a post-start tracked turn are not eligibl
   await settle();
   assert.equal(f.played, 0);
   assert.equal('replayable' in f.service.getSnapshot().replies.find((x) => x.replyId === 'baseline-autonomous'), false);
-  await f.service.hangup();
 });
 
 await test('one committed message speaks before turn end and a duplicate source does not resynthesize', async () => {
@@ -665,7 +645,6 @@ await test('one committed message speaks before turn end and a duplicate source 
   await settle(); assert.equal(f.played, 1, 'a committed answer is independent of the running task');
   f.emit([{ type: 'reply.message', replyId: 'segment-a', responseId: 'response-a', stepId: 'step-a', surfaceRevision: '2', inputIds: [input.inputId], submissionIds: [submissionId], conversationTurnId: 'long-task-turn', text: '我开始执行了。', origin: 'local' }, { type: 'turn.ended', conversationTurnId: 'long-task-turn', outcome: 'completed' }]);
   await settle(); assert.equal(f.played, 1, 'the same committed message source cannot trigger a second synthesis request');
-  await f.service.dispose();
 });
 
 await test('an unknown input does not prevent a new independent utterance', async () => {
@@ -673,7 +652,6 @@ await test('an unknown input does not prevent a new independent utterance', asyn
   await f.begin(); await f.speak(); await f.speak();
   assert.equal(f.submitted.length, 2);
   assert.ok(f.service.getSnapshot().inputs.every(input => input.admission === 'unknown'));
-  await f.service.dispose();
 });
 
 await test('failed recognition releases its slot so a single-button call survives more than eight failures', async () => {
@@ -685,7 +663,6 @@ await test('failed recognition releases its slot so a single-button call survive
   assert.equal(f.service.getSnapshot().capture.status, 'listening');
   f.recognition.transcribe = async () => ({ text: '现在恢复正常。' }); await f.speak();
   assert.equal(f.submitted.length, 1);
-  await f.service.dispose();
 });
 
 await test('a late committed message from an older step never uses the newest input epoch', async () => {
@@ -696,7 +673,6 @@ await test('a late committed message from an older step never uses the newest in
     { type: 'reply.message', replyId: 'current-b', responseId: 'response-b', surfaceRevision: '1', conversationTurnId: 'shared-turn', inputIds: [b.inputId], submissionIds: [sb], origin: 'local', text: '当前回答。' }]);
   await settle(); assert.equal(f.played, 1);
   assert.equal(f.service.getSnapshot().replies.find(reply => reply.replyId === 'current-b').status, 'played');
-  await f.service.dispose();
 });
 
 await test('ASR timeout settles only its attempt and a late result cannot send or unblock a newer utterance', async () => {
@@ -708,7 +684,6 @@ await test('ASR timeout settles only its attempt and a late result cannot send o
   first.resolve({ text: '过期文本不能发送。' }); await settle();
   assert.equal(f.submitted.length, 0);
   second.resolve({ text: '新的一句。' }); await settle(); assert.equal(f.submitted.length, 1);
-  await f.service.dispose();
 });
 
 await test('capture device failure ends the call and stops both directions', async () => {
@@ -716,7 +691,6 @@ await test('capture device failure ends the call and stops both directions', asy
   f.captureEvents({ type: 'error', error: Object.assign(new Error('麦克风已断开'), { code: 'VOICE_MIC_DISCONNECTED' }) });
   await settle(); assert.equal(f.service.getSnapshot().call.status, 'ended');
   assert.ok(f.stoppedCaptures > 0); assert.ok(f.playbackStops > 0);
-  await f.service.dispose();
 });
 
 await test('speaker duplex keeps capture running and a near-end utterance stops an active reply', async () => {
@@ -730,7 +704,6 @@ await test('speaker duplex keeps capture running and a near-end utterance stops 
   f.captureEvents({ type: 'speech-start', sampleIndex: 50000 }); await settle();
   assert.equal(f.service.getSnapshot().playback.status, 'idle');
   assert.equal(f.service.getSnapshot().replies.find(reply => reply.replyId === 'duplex-reply').status, 'stopped');
-  await f.service.dispose();
 });
 
 await test('pending ASR holds a newly committed reply and a duplicate message is only played once', async () => {
@@ -743,7 +716,6 @@ await test('pending ASR holds a newly committed reply and a duplicate message is
   pending.resolve({ text: '' }); await settle();
   assert.equal(f.played, 1, 'gate closure should drain the valid new reply exactly once');
   f.emit([segment]); await settle(); assert.equal(f.played, 1);
-  await f.service.dispose();
 });
 
 await test('a prepared submission does not grant playback until matching consumption is proven', async () => {
@@ -753,7 +725,6 @@ await test('a prepared submission does not grant playback until matching consump
   await settle(); assert.equal(f.played, 0, 'prepare/accept alone is not a consumption watermark');
   f.emit([{ type: 'input.consumed', submissionId, conversationTurnId: 'proof-turn', origin: 'local' }]);
   await settle(); assert.equal(f.played, 1, 'a delayed proof activates the waiting committed segment');
-  await f.service.dispose();
 });
 
 await test('a hung preparation has a deadline, lets the next input through and abandons its late identity', async () => {
@@ -765,7 +736,6 @@ await test('a hung preparation has a deadline, lets the next input through and a
   pending.resolve({ submissionId: 'late-expired-preparation' }); await settle();
   assert.equal(abandoned.submissionId, 'late-expired-preparation');
   assert.equal(f.submitted.length, 1, 'an expired preparation never resumes automatic sending');
-  await f.service.dispose();
 });
 
 await test('a hung submit becomes unknown without resending, while its late acceptance updates only the original input', async () => {
@@ -777,7 +747,6 @@ await test('a hung submit becomes unknown without resending, while its late acce
   pending.resolve({ accepted: true, evidence: 'late-receipt' }); await settle();
   assert.equal(f.service.getSnapshot().inputs[0].admission, 'accepted');
   assert.equal(f.submitted.length, 2);
-  await f.service.dispose();
 });
 
 await test('an owned task notice speaks during the call and obeys pending near-end recognition', async () => {
@@ -792,7 +761,6 @@ await test('an owned task notice speaks during the call and obeys pending near-e
   await f.service.hangup();
   f.emit([{ type: 'reply.message', replyId: 'after-end', responseId: 'after-end', surfaceRevision: '1', conversationTurnId: 'task-notice-turn', submissionIds: [submissionId], text: '挂断后不能出声。', origin: 'owned-task' }]);
   await settle(); assert.equal(f.played, 1);
-  await f.service.dispose();
 });
 
 await test('a task notice consumed during ASR cannot resume ahead of the newly accepted user input', async () => {
@@ -803,7 +771,6 @@ await test('a task notice consumed during ASR cannot resume ahead of the newly a
   await settle(); asr.resolve({ text: '现在先回答我的新问题。' }); await settle();
   f.emit([{ type: 'reply.message', replyId: 'late-notice', responseId: 'late-notice-response', surfaceRevision: '1', conversationTurnId: 'notice-priority', submissionIds: [noticeId], text: '迟到的任务通知。', origin: 'owned-task' }]);
   await settle(); assert.equal(f.played, 0);
-  await f.service.dispose();
 });
 
 await test('a task notice stays silent after ASR while preparation is still waiting', async () => {
@@ -816,7 +783,6 @@ await test('a task notice stays silent after ASR while preparation is still wait
   await settle(); asr.resolve({ text: '这是优先处理的新问题。' }); await settle();
   assert.equal(f.played, 0, 'queued/submitting user input must retain priority after ASR');
   preparation.resolve({ submissionId: 'prepared-priority' }); await settle(); assert.equal(f.played, 0);
-  await f.service.dispose();
 });
 
 await test('permanently pending submits do not grow visible abandoned history after proof drains close', async () => {
@@ -827,7 +793,6 @@ await test('permanently pending submits do not grow visible abandoned history af
   }
   assert.ok(f.service.getSnapshot().inputs.length <= 64, 'expired proof drains bound metadata even if the network promise never settles');
   assert.equal(f.audio.stats.rawSamples, 0);
-  await f.service.dispose();
 });
 
 console.log(`voice service: ${groups} groups passed`);

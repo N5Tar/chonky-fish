@@ -37,6 +37,76 @@ function errorText(result, fallback) {
   return fallback
 }
 
+function makeButton(label, onClick, { cls = 'cf-btn is-ghost is-sm', disabled = false } = {}) {
+  const button = el('button', cls, label)
+  button.type = 'button'
+  button.disabled = Boolean(disabled)
+  if (onClick) button.addEventListener('click', onClick)
+  return button
+}
+
+function makeNotice(cls = 'cp-error', role = 'alert') {
+  const node = el('p', cls)
+  node.hidden = true
+  node.setAttribute('role', role)
+  return node
+}
+
+function setNotice(node, text = '') {
+  node.textContent = text
+  node.hidden = !text
+}
+
+function setFeedback(errBox, noteBox, text = '', isErr = false) {
+  setNotice(errBox, isErr ? text : '')
+  setNotice(noteBox, isErr ? '' : text)
+}
+
+function makeSelect(options, value, { cls = '', id = '', ariaLabel = '', disabled = false, onChange } = {}) {
+  const select = document.createElement('select')
+  if (cls) select.className = cls
+  if (id) select.id = id
+  if (ariaLabel) select.setAttribute('aria-label', ariaLabel)
+  select.disabled = Boolean(disabled)
+  for (const [optValue, label] of options) {
+    const option = document.createElement('option')
+    option.value = optValue
+    option.textContent = label
+    select.append(option)
+  }
+  select.value = value
+  if (onChange) select.addEventListener('change', () => onChange(select.value, select))
+  return select
+}
+
+function makeControl(tag, props, onInput) {
+  const node = document.createElement(tag)
+  Object.assign(node, props)
+  if (onInput) node.addEventListener('input', () => onInput(node.value, node))
+  return node
+}
+
+function makeField(label, control, help = '') {
+  const wrap = el('label', 'cp-field')
+  wrap.append(typeof label === 'string' ? el('span', '', label) : label, control)
+  if (help) wrap.append(el('small', '', help))
+  return wrap
+}
+
+function makeCopy(title, desc, { cls = 'cp-copy', descTag = 'span' } = {}) {
+  const wrap = el('div', cls)
+  const titleNode = el('strong', '', title)
+  const descNode = el(descTag, '', desc)
+  wrap.append(titleNode, descNode)
+  return { wrap, titleNode, descNode }
+}
+
+const LOCALE_OPTIONS = [
+  ['system', 'settings.general.language.system'],
+  ['zh-CN', 'settings.general.language.zh-CN'],
+  ['en', 'settings.general.language.en'],
+]
+
 export function mountCompanionLocaleCard(container, api, { initialLocale = 'system', onChanged } = {}) {
   if (!container) return { load() {} }
   const group = el('div', 'prefs-group')
@@ -46,41 +116,28 @@ export function mountCompanionLocaleCard(container, api, { initialLocale = 'syst
   const title = el('span', '', t('settings.general.languageLabel'))
   const help = el('small', '', t('settings.general.languageHelp'))
   copy.append(title, help)
-  const select = document.createElement('select')
-  select.id = 'companionSettingsLanguage'
-  select.setAttribute('aria-label', t('settings.general.languageLabel'))
-  for (const [value, key] of [
-    ['system', 'settings.general.language.system'],
-    ['zh-CN', 'settings.general.language.zh-CN'],
-    ['en', 'settings.general.language.en'],
-  ]) {
-    const opt = document.createElement('option')
-    opt.value = value
-    opt.textContent = t(key)
-    select.append(opt)
-  }
-  select.value = initialLocale || 'system'
-  const note = el('p', 'cp-error')
-  note.hidden = true
-  note.setAttribute('role', 'alert')
+  const select = makeSelect(
+    LOCALE_OPTIONS.map(([value, key]) => [value, t(key)]),
+    initialLocale || 'system',
+    { id: 'companionSettingsLanguage', ariaLabel: t('settings.general.languageLabel') },
+  )
+  const note = makeNotice()
   card.append(copy, select)
   group.append(heading, card, note)
   container.replaceChildren(group)
 
   select.addEventListener('change', async () => {
-    note.hidden = true
+    setNotice(note)
     select.disabled = true
     try {
       const result = await api.http('localeWrite', { locale: select.value })
       if (!result?.ok || result.data?.ok !== true) {
-        note.textContent = errorText(result, t('companion.settings.languageSaveFailed'))
-        note.hidden = false
+        setNotice(note, errorText(result, t('companion.settings.languageSaveFailed')))
         return
       }
       onChanged?.(result.data)
     } catch {
-      note.textContent = t('companion.settings.languageSaveFailed')
-      note.hidden = false
+      setNotice(note, t('companion.settings.languageSaveFailed'))
     } finally {
       select.disabled = false
     }
@@ -91,8 +148,7 @@ export function mountCompanionLocaleCard(container, api, { initialLocale = 'syst
     title.textContent = t('settings.general.languageLabel')
     help.textContent = t('settings.general.languageHelp')
     select.setAttribute('aria-label', t('settings.general.languageLabel'))
-    const labels = [t('settings.general.language.system'), t('settings.general.language.zh-CN'), t('settings.general.language.en')]
-    Array.from(select.options).forEach((opt, i) => { opt.textContent = labels[i] })
+    Array.from(select.options).forEach((opt, i) => { opt.textContent = t(LOCALE_OPTIONS[i][1]) })
   })
 
   async function load() {
@@ -111,33 +167,29 @@ export function mountKeepAwakeCard(container, api, { sleepDescription = '' } = {
   group.id = 'keepAwakeGroup'
   const heading = el('h2', '', t('companion.settings.desktopRun'))
   const card = el('div', 'cp-card')
-  const copy = el('div', 'cp-copy')
-  const title = el('strong', '', t('companion.settings.keepAwake'))
-  const desc = el('span', '', sleepDescription || t('companion.settings.keepAwakeDesc'))
-  copy.append(title, desc)
-  const note = el('p', 'cp-error')
-  note.hidden = true
-  note.setAttribute('role', 'alert')
+  const { wrap: copy, titleNode: title, descNode: desc } = makeCopy(
+    t('companion.settings.keepAwake'),
+    sleepDescription || t('companion.settings.keepAwakeDesc'),
+  )
+  const note = makeNotice()
 
   let busy = false
   const sw = makeSwitch(t('companion.settings.keepAwake'), false, true, async (checked, input) => {
     if (busy) return
     busy = true
-    note.hidden = true
+    setNotice(note)
     input.disabled = true
     try {
       const result = await api.http('preferencesWrite', { preventIdleSleep: checked })
       if (!result?.ok || result.data?.ok !== true || !result.data.preferences) {
         input.checked = !checked
-        note.textContent = errorText(result, t('companion.settings.keepAwakeFailed'))
-        note.hidden = false
+        setNotice(note, errorText(result, t('companion.settings.keepAwakeFailed')))
       } else {
         input.checked = Boolean(result.data.preferences.preventIdleSleep)
       }
     } catch {
       input.checked = !checked
-      note.textContent = t('companion.settings.keepAwakeFailed')
-      note.hidden = false
+      setNotice(note, t('companion.settings.keepAwakeFailed'))
     } finally {
       busy = false
       input.disabled = false
@@ -161,11 +213,10 @@ export function mountKeepAwakeCard(container, api, { sleepDescription = '' } = {
       if (result?.ok && result.data?.ok && result.data.preferences) {
         sw.input.checked = Boolean(result.data.preferences.preventIdleSleep)
         sw.input.disabled = false
-        note.hidden = true
+        setNotice(note)
       } else {
         sw.input.disabled = true
-        note.textContent = errorText(result, t('companion.settings.keepAwakeFailed'))
-        note.hidden = false
+        setNotice(note, errorText(result, t('companion.settings.keepAwakeFailed')))
       }
     } catch {
       sw.input.disabled = true
@@ -193,13 +244,10 @@ export function mountCompanionFeatures(pane, api, { active = {} } = {}) {
   const right = el('div', 'cp-actions')
   right.style.marginTop = '0'
   const pill = el('span', 'cf-pill', t('companion.settings.configLoading'))
-  const refresh = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.refresh'))
-  refresh.type = 'button'
+  const refresh = makeButton(t('companion.settings.refresh'), load)
   right.append(pill, refresh)
   head.append(titleWrap, right)
-  const errBox = el('p', 'cp-error')
-  errBox.hidden = true
-  errBox.setAttribute('role', 'alert')
+  const errBox = makeNotice()
   const grid = el('div', 'cp-grid')
   group.append(head, errBox, grid)
   pane.replaceChildren(group)
@@ -222,23 +270,21 @@ export function mountCompanionFeatures(pane, api, { active = {} } = {}) {
     }
     const nodes = keys.map(([key]) => {
       const card = el('div', 'cp-card')
-      const copy = el('div', 'cp-copy')
-      copy.append(
-        el('strong', '', t(`companion.settings.switch.${key}.title`)),
-        el('span', '', t(`companion.settings.switch.${key}.desc`)),
+      const { wrap: copy } = makeCopy(
+        t(`companion.settings.switch.${key}.title`),
+        t(`companion.settings.switch.${key}.desc`),
       )
       const enabled = configState?.[key]?.enabled !== false
       const sw = makeSwitch(t(`companion.settings.switch.${key}.title`), enabled, !configState || busy, async (checked, input) => {
         if (busy) return
         busy = true
-        errBox.hidden = true
+        setNotice(errBox)
         render()
         try {
           const patch = { [key]: { enabled: checked } }
           const result = await api.http('configWrite', patch, revision ? { expectedRevision: revision } : undefined)
           if (!result?.ok || result.data?.ok !== true) {
-            errBox.textContent = errorText(result, t('companion.settings.configUnavailable'))
-            errBox.hidden = false
+            setNotice(errBox, errorText(result, t('companion.settings.configUnavailable')))
             await load()
             return
           }
@@ -248,8 +294,7 @@ export function mountCompanionFeatures(pane, api, { active = {} } = {}) {
           pill.textContent = t('companion.settings.configUpdated')
         } catch {
           input.checked = !checked
-          errBox.textContent = t('companion.settings.configUnavailable')
-          errBox.hidden = false
+          setNotice(errBox, t('companion.settings.configUnavailable'))
         } finally {
           busy = false
           render()
@@ -263,7 +308,7 @@ export function mountCompanionFeatures(pane, api, { active = {} } = {}) {
   }
 
   async function load() {
-    errBox.hidden = true
+    setNotice(errBox)
     pill.className = 'cf-pill'
     pill.textContent = t('companion.settings.configLoading')
     try {
@@ -272,8 +317,7 @@ export function mountCompanionFeatures(pane, api, { active = {} } = {}) {
         configState = null
         pill.className = 'cf-pill is-warn'
         pill.textContent = t('companion.settings.configUnavailable')
-        errBox.textContent = errorText(result, t('companion.settings.configUnavailable'))
-        errBox.hidden = false
+        setNotice(errBox, errorText(result, t('companion.settings.configUnavailable')))
         render()
         return
       }
@@ -290,7 +334,6 @@ export function mountCompanionFeatures(pane, api, { active = {} } = {}) {
     }
   }
 
-  refresh.addEventListener('click', load)
   onLocaleChange(() => {
     heading.textContent = t('companion.settings.switchesTitle')
     refresh.textContent = t('companion.settings.refresh')
@@ -310,15 +353,11 @@ export function mountCompanionVoice(pane, api) {
   const group = el('div', 'prefs-group')
   const head = el('div', 'cp-head')
   const heading = el('h2', '', t('companion.settings.tabVoice'))
-  const refresh = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.refresh'))
-  refresh.type = 'button'
+  const refresh = makeButton(t('companion.settings.refresh'), load)
   head.append(heading, refresh)
-  const errBox = el('p', 'cp-error')
-  errBox.hidden = true
-  errBox.setAttribute('role', 'alert')
-  const noteBox = el('p', 'cp-note')
-  noteBox.hidden = true
-  noteBox.setAttribute('role', 'status')
+  const errBox = makeNotice()
+  const noteBox = makeNotice('cp-note', 'status')
+  const setMsg = (text = '', isErr = false) => setFeedback(errBox, noteBox, text, isErr)
   const content = el('div')
   group.append(head, errBox, noteBox, content)
   pane.replaceChildren(group)
@@ -344,6 +383,12 @@ export function mountCompanionVoice(pane, api) {
 
   function validWorkspace(id) {
     return /^[A-Za-z0-9][A-Za-z0-9_-]{2,127}$/.test(String(id || ''))
+  }
+  function checkWorkspace() {
+    setMsg()
+    const ok = draft.providerId !== 'aliyun-qwen-tts' || validWorkspace(draft.workspaceId)
+    if (!ok) setMsg(t('companion.settings.voice.invalidWorkspace'), true)
+    return ok
   }
   function voiceBinding(tts) {
     return {
@@ -378,16 +423,15 @@ export function mountCompanionVoice(pane, api) {
       const id = v.voiceId || v.id || ''
       const chosen = Boolean(id && id === draft.voiceId)
       const row = el('div', 'cp-voice-row' + (chosen ? ' is-chosen' : ''))
-      const info = el('div', 'cp-copy')
-      const titleLine = el('strong', '', v.name || v.label || id)
+      const { wrap: info, titleNode: titleLine } = makeCopy(v.name || v.label || id, v.description || id)
       if (v.language) {
         titleLine.append(document.createTextNode(' '), el('span', 'cf-pill', v.language))
       }
-      info.append(titleLine, el('span', '', v.description || id))
-      const pickBtn = el('button', 'cf-btn is-ghost is-sm', chosen ? '已选用' : '选用')
-      pickBtn.type = 'button'
-      pickBtn.disabled = chosen || busy
-      pickBtn.addEventListener('click', () => { draft.voiceId = id; render() })
+      const pickBtn = makeButton(
+        chosen ? '已选用' : '选用',
+        () => { draft.voiceId = id; render() },
+        { disabled: chosen || busy },
+      )
       row.append(info, pickBtn)
       return row
     })
@@ -425,10 +469,10 @@ export function mountCompanionVoice(pane, api) {
       : settings?.capabilities?.audioOutput === 'complete' ? 'companion.settings.voice.modeComplete'
         : 'companion.settings.voice.modeUnknown')
     const banner = el('div', 'cp-voice-banner')
-    const bCopy = el('div')
-    bCopy.append(
-      el('strong', '', '当前语音服务：' + (savedAliyun ? '阿里云百炼' : '本机系统语音')),
-      el('small', '', (savedAliyun ? `${settings.tts.modelId || ''} · ${settings.tts.region || ''}` : '本机系统合成') + ' · ' + modeText),
+    const { wrap: bCopy } = makeCopy(
+      '当前语音服务：' + (savedAliyun ? '阿里云百炼' : '本机系统语音'),
+      (savedAliyun ? `${settings.tts.modelId || ''} · ${settings.tts.region || ''}` : '本机系统合成') + ' · ' + modeText,
+      { cls: '', descTag: 'small' },
     )
     const credReady = Boolean(settings?.credentialConfigured || capabilities?.synthesis?.credentialConfigured)
     const pill = el('span', 'cf-pill ' + (credReady ? 'is-ok' : 'is-warn'),
@@ -443,11 +487,7 @@ export function mountCompanionVoice(pane, api) {
       ['aliyun-qwen-tts', '阿里云百炼', '支持边生成边播放。'],
       ['windows-system-speech', '本机系统语音', 'Windows 客户端可用，其他平台作备选。'],
     ]) {
-      const btn = el('button', 'cp-provider-btn' + (draft.providerId === id ? ' is-selected' : ''))
-      btn.type = 'button'
-      btn.disabled = busy
-      btn.append(el('strong', '', name), el('span', '', desc))
-      btn.addEventListener('click', () => {
+      const btn = makeButton('', () => {
         if (draft.providerId === id) return
         draft.providerId = id
         draft.voiceId = null
@@ -460,132 +500,108 @@ export function mountCompanionVoice(pane, api) {
         }
         render()
         loadCatalog()
-      })
+      }, { cls: 'cp-provider-btn' + (draft.providerId === id ? ' is-selected' : ''), disabled: busy })
+      btn.append(el('strong', '', name), el('span', '', desc))
       pGrid.append(btn)
     }
     left.append(pGrid)
 
     if (aliyun) {
-      const modelWrap = el('label', 'cp-field')
-      modelWrap.append(el('span', '', '云端音色模型'))
-      const modelSel = document.createElement('select')
-      modelSel.className = 'cf-select'
-      modelSel.disabled = busy
-      for (const [v, label] of [
+      const modelSel = makeSelect([
         ['qwen-audio-3.1-tts-flash', '轻快自然（qwen-audio-3.1-tts-flash）'],
         ['qwen-audio-3.1-tts-plus', '细腻表现（qwen-audio-3.1-tts-plus）'],
-      ]) {
-        const o = document.createElement('option')
-        o.value = v
-        o.textContent = label
-        modelSel.append(o)
-      }
-      modelSel.value = draft.modelId || 'qwen-audio-3.1-tts-flash'
-      modelSel.addEventListener('change', () => { draft.modelId = modelSel.value; draft.voiceId = null; render(); loadCatalog() })
-      modelWrap.append(modelSel)
-
-      const regionWrap = el('label', 'cp-field')
-      regionWrap.append(el('span', '', '服务区域'))
-      const regionSel = document.createElement('select')
-      regionSel.className = 'cf-select'
-      regionSel.disabled = busy
-      for (const [v, label] of [['cn-beijing', '中国（北京）'], ['ap-southeast-1', '新加坡']]) {
-        const o = document.createElement('option')
-        o.value = v
-        o.textContent = label
-        regionSel.append(o)
-      }
-      regionSel.value = draft.region || 'cn-beijing'
-      regionSel.addEventListener('change', () => { draft.region = regionSel.value; draft.voiceId = null; render(); loadCatalog() })
-      regionWrap.append(regionSel)
-
-      const wsWrap = el('label', 'cp-field')
-      wsWrap.append(el('span', '', '阿里云业务空间 ID'))
-      const wsInput = document.createElement('input')
-      wsInput.className = 'cf-input'
-      wsInput.maxLength = 128
-      wsInput.value = draft.workspaceId || ''
-      wsInput.placeholder = '例如：llm-xxxxxx'
-      wsInput.disabled = busy
-      wsInput.addEventListener('input', () => { draft.workspaceId = wsInput.value.trim(); syncDirtyNote() })
-      wsWrap.append(wsInput, el('small', '', '凭证由 Host 环境提供（DASHSCOPE_API_KEY），请勿在此输入密钥。'))
-      left.append(modelWrap, regionWrap, wsWrap)
+      ], draft.modelId || 'qwen-audio-3.1-tts-flash', {
+        cls: 'cf-select',
+        disabled: busy,
+        onChange: value => { draft.modelId = value; draft.voiceId = null; render(); loadCatalog() },
+      })
+      const regionSel = makeSelect([
+        ['cn-beijing', '中国（北京）'],
+        ['ap-southeast-1', '新加坡'],
+      ], draft.region || 'cn-beijing', {
+        cls: 'cf-select',
+        disabled: busy,
+        onChange: value => { draft.region = value; draft.voiceId = null; render(); loadCatalog() },
+      })
+      const wsInput = makeControl('input', {
+        className: 'cf-input',
+        maxLength: 128,
+        value: draft.workspaceId || '',
+        placeholder: '例如：llm-xxxxxx',
+        disabled: busy,
+      }, value => { draft.workspaceId = value.trim(); syncDirtyNote() })
+      left.append(
+        makeField('云端音色模型', modelSel),
+        makeField('服务区域', regionSel),
+        makeField('阿里云业务空间 ID', wsInput, '凭证由 Host 环境提供（DASHSCOPE_API_KEY），请勿在此输入密钥。'),
+      )
     }
 
-    const rateWrap = el('label', 'cp-field')
     const rateVal = Number.isInteger(draft.rate) ? draft.rate : 0
     const rateLabel = el('span', '', `语速（${rateVal}）`)
-    const rateInput = document.createElement('input')
-    rateInput.type = 'range'
-    rateInput.className = 'cf-range'
-    rateInput.min = '-10'
-    rateInput.max = '10'
-    rateInput.step = '1'
-    rateInput.value = String(rateVal)
-    rateInput.disabled = busy
-    rateInput.addEventListener('input', () => {
-      draft.rate = Number(rateInput.value)
+    const rateInput = makeControl('input', {
+      type: 'range',
+      className: 'cf-range',
+      min: '-10',
+      max: '10',
+      step: '1',
+      value: String(rateVal),
+      disabled: busy,
+    }, value => {
+      draft.rate = Number(value)
       rateLabel.textContent = `语速（${draft.rate}）`
       syncDirtyNote()
     })
-    rateWrap.append(rateLabel, rateInput)
-    left.append(rateWrap)
+    left.append(makeField(rateLabel, rateInput))
 
     const right = el('div', 'cp-stack')
     const catalogHead = el('div', 'cp-head')
-    catalogHead.append(el('h3', '', t('companion.settings.voice.catalogTitle')))
-    const catalogRefresh = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.voice.catalogRefresh'))
-    catalogRefresh.type = 'button'
-    catalogRefresh.disabled = busy
-    catalogRefresh.addEventListener('click', loadCatalog)
-    catalogHead.append(catalogRefresh)
+    catalogHead.append(
+      el('h3', '', t('companion.settings.voice.catalogTitle')),
+      makeButton(t('companion.settings.voice.catalogRefresh'), loadCatalog, { disabled: busy }),
+    )
     right.append(catalogHead)
 
-    const voiceWrap = el('label', 'cp-field')
-    voiceWrap.append(el('span', '', '音色 ID'))
-    const voiceInput = document.createElement('input')
-    voiceInput.className = 'cf-input'
-    voiceInput.maxLength = 200
-    voiceInput.value = draft.voiceId || ''
-    voiceInput.disabled = busy
-    voiceInput.addEventListener('input', () => { draft.voiceId = voiceInput.value.trim() || null; renderCatalog(); syncDirtyNote() })
-    voiceWrap.append(voiceInput)
-
-    const searchWrap = el('label', 'cp-field')
-    searchWrap.append(el('span', '', t('companion.settings.voice.searchLabel')))
-    const searchInput = document.createElement('input')
-    searchInput.type = 'search'
-    searchInput.className = 'cf-input'
-    searchInput.placeholder = t('companion.settings.voice.searchPlaceholder')
-    searchInput.value = voiceSearch
-    searchInput.disabled = busy
-    searchInput.addEventListener('input', () => { voiceSearch = searchInput.value; renderCatalog() })
-    searchWrap.append(searchInput)
-    right.append(voiceWrap, searchWrap)
+    const voiceInput = makeControl('input', {
+      className: 'cf-input',
+      maxLength: 200,
+      value: draft.voiceId || '',
+      disabled: busy,
+    }, value => { draft.voiceId = value.trim() || null; renderCatalog(); syncDirtyNote() })
+    const searchInput = makeControl('input', {
+      type: 'search',
+      className: 'cf-input',
+      placeholder: t('companion.settings.voice.searchPlaceholder'),
+      value: voiceSearch,
+      disabled: busy,
+    }, value => { voiceSearch = value; renderCatalog() })
+    right.append(
+      makeField('音色 ID', voiceInput),
+      makeField(t('companion.settings.voice.searchLabel'), searchInput),
+    )
 
     catalogBox = el('div', 'cp-catalog')
     renderCatalog()
     right.append(catalogBox)
 
-    const previewBox = el('label', 'cp-field')
-    previewBox.dataset.companionVoicePreview = 'box'
-    previewBox.append(el('span', '', '试听内容'))
-    const previewInput = document.createElement('textarea')
-    previewInput.className = 'cf-textarea cp-textarea'
-    previewInput.maxLength = 120
-    previewInput.rows = 2
-    previewInput.placeholder = '输入一小段文字试听当前音色'
+    const previewInput = makeControl('textarea', {
+      className: 'cf-textarea cp-textarea',
+      maxLength: 120,
+      rows: 2,
+      placeholder: '输入一小段文字试听当前音色',
+      value: previewText,
+      disabled: busy || !api.voiceSynthesize,
+    }, value => { previewText = value })
     previewInput.setAttribute('aria-label', '试听内容')
     previewInput.dataset.companionVoicePreview = 'text'
-    previewInput.value = previewText
-    previewInput.disabled = busy || !api.voiceSynthesize
-    previewInput.addEventListener('input', () => { previewText = previewInput.value })
+    const previewBox = makeField('试听内容', previewInput)
+    previewBox.dataset.companionVoicePreview = 'box'
     const previewRow = el('div', 'cp-actions')
     previewRow.style.marginTop = '4px'
-    const previewBtn = el('button', 'cf-btn is-ghost is-sm', previewBusy ? '停止试听' : '生成试听')
-    previewBtn.type = 'button'
+    const previewBtn = makeButton(previewBusy ? '停止试听' : '生成试听', null, {
+      disabled: (!previewBusy && (busy || !api.voiceSynthesize)),
+    })
     previewBtn.dataset.companionVoicePreview = 'button'
-    previewBtn.disabled = (!previewBusy && (busy || !api.voiceSynthesize))
     const statusText = previewStatus || (api.voiceSynthesize ? '仅在点击后生成试听。' : '当前环境暂不支持语音试听。')
     const previewHint = el('small', '', statusText)
     previewHint.dataset.companionVoicePreview = 'status'
@@ -633,29 +649,18 @@ export function mountCompanionVoice(pane, api) {
         if (res.wavBase64) {
           const audio = new Audio('data:audio/wav;base64,' + res.wavBase64)
           previewAudio = audio
-          audio.onended = () => {
+          const finishPreview = status => {
             if (token !== previewToken) return
             previewAudio = null
             previewBusy = false
-            previewStatus = '试听播放完成。'
+            previewStatus = status
             render()
           }
-          audio.onerror = () => {
-            if (token !== previewToken) return
-            previewAudio = null
-            previewBusy = false
-            previewStatus = '试听音频播放失败。'
-            render()
-          }
+          audio.onended = () => finishPreview('试听播放完成。')
+          audio.onerror = () => finishPreview('试听音频播放失败。')
           previewStatus = '正在播放试听…'
           render()
-          await audio.play().catch(() => {
-            if (token !== previewToken) return
-            previewAudio = null
-            previewBusy = false
-            previewStatus = '已生成试听音频，但浏览器阻止自动播放。'
-            render()
-          })
+          await audio.play().catch(() => finishPreview('已生成试听音频，但浏览器阻止自动播放。'))
           return
         }
         previewBusy = false
@@ -670,69 +675,44 @@ export function mountCompanionVoice(pane, api) {
       }
     })
     previewRow.append(previewBtn, previewHint)
-    previewBox.append(previewInput, previewRow)
+    previewBox.append(previewRow)
     right.append(previewBox)
 
     const actions = el('div', 'cp-actions')
     dirtyNote = el('small', 'cp-save-note')
     syncDirtyNote()
-    const checkBtn = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.voice.checkLocal'))
-    checkBtn.type = 'button'
-    checkBtn.disabled = busy
-    checkBtn.addEventListener('click', () => {
-      if (!draft || busy) return
-      errBox.hidden = true
-      noteBox.hidden = true
-      if (draft.providerId === 'aliyun-qwen-tts' && !validWorkspace(draft.workspaceId)) {
-        errBox.textContent = t('companion.settings.voice.invalidWorkspace')
-        errBox.hidden = false
-        return
-      }
-      noteBox.textContent = t('companion.settings.voice.checkOk')
-      noteBox.hidden = false
-    })
-    const saveBtn = el('button', 'cf-btn is-primary is-sm', '保存语音设置')
-    saveBtn.type = 'button'
-    saveBtn.disabled = busy
-    saveBtn.addEventListener('click', async () => {
-      if (busy) return
-      errBox.hidden = true
-      noteBox.hidden = true
-      if (draft.providerId === 'aliyun-qwen-tts' && !validWorkspace(draft.workspaceId)) {
-        errBox.textContent = t('companion.settings.voice.invalidWorkspace')
-        errBox.hidden = false
-        return
-      }
+    const checkBtn = makeButton(t('companion.settings.voice.checkLocal'), () => {
+      if (!draft || busy || !checkWorkspace()) return
+      setMsg(t('companion.settings.voice.checkOk'))
+    }, { disabled: busy })
+    const saveBtn = makeButton('保存语音设置', async () => {
+      if (busy || !checkWorkspace()) return
       busy = true
       render()
       try {
         const payload = { ...draft, credentialRef: draft.providerId === 'aliyun-qwen-tts' ? 'DASHSCOPE_API_KEY' : null }
         const res = await api.http('voiceSettingsWrite', { tts: payload })
         if (!res?.ok || res.data?.ok !== true || !res.data.data) {
-          errBox.textContent = errorText(res, '保存语音设置失败')
-          errBox.hidden = false
+          setMsg(errorText(res, '保存语音设置失败'), true)
         } else {
           settings = res.data.data
           draft = { ...(res.data.data.tts || payload) }
-          noteBox.textContent = '语音设置已保存。'
-          noteBox.hidden = false
+          setMsg('语音设置已保存。')
         }
       } catch {
-        errBox.textContent = '保存语音设置失败，请重试。'
-        errBox.hidden = false
+        setMsg('保存语音设置失败，请重试。', true)
       } finally {
         busy = false
         render()
       }
-    })
+    }, { cls: 'cf-btn is-primary is-sm', disabled: busy })
     actions.append(dirtyNote, checkBtn, saveBtn)
     cols.append(left, right)
     content.replaceChildren(banner, cols, actions)
   }
 
   async function load() {
-    errBox.hidden = true
-    noteBox.hidden = true
+    setMsg()
     content.replaceChildren(el('div', 'cp-empty', '正在读取语音设置…'))
     try {
       const [sRes, cRes] = await Promise.all([
@@ -740,8 +720,7 @@ export function mountCompanionVoice(pane, api) {
         api.http('voiceCapabilities').catch(() => null),
       ])
       if (!sRes?.ok || sRes.data?.ok !== true || !sRes.data.data) {
-        errBox.textContent = errorText(sRes, '语音设置暂不可用')
-        errBox.hidden = false
+        setMsg(errorText(sRes, '语音设置暂不可用'), true)
         content.replaceChildren()
         return
       }
@@ -755,13 +734,11 @@ export function mountCompanionVoice(pane, api) {
       render()
       await loadCatalog()
     } catch {
-      errBox.textContent = '无法读取语音设置接口。'
-      errBox.hidden = false
+      setMsg('无法读取语音设置接口。', true)
       content.replaceChildren()
     }
   }
 
-  refresh.addEventListener('click', load)
   onLocaleChange(() => {
     heading.textContent = t('companion.settings.tabVoice')
     refresh.textContent = t('companion.settings.refresh')
@@ -810,17 +787,12 @@ export function mountCompanionTransfer(pane, api) {
   }
   renderScopeNote()
   const statusDetail = el('p', 'cp-status')
-  const errBox = el('p', 'cp-error')
-  errBox.hidden = true
-  errBox.setAttribute('role', 'alert')
-  const okBox = el('p', 'cp-note')
-  okBox.hidden = true
-  okBox.setAttribute('role', 'status')
+  const errBox = makeNotice()
+  const okBox = makeNotice('cp-note', 'status')
   const actions = el('div', 'cp-actions')
-  const exportBtn = el('button', 'cf-btn is-primary is-sm', t('companion.settings.transfer.exportBtn'))
-  const importBtn = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.transfer.importBtn'))
-  const statusBtn = el('button', 'cf-btn is-ghost is-sm', t('companion.settings.transfer.checkStatus'))
-  statusBtn.type = exportBtn.type = importBtn.type = 'button'
+  const exportBtn = makeButton(t('companion.settings.transfer.exportBtn'), null, { cls: 'cf-btn is-primary is-sm' })
+  const importBtn = makeButton(t('companion.settings.transfer.importBtn'))
+  const statusBtn = makeButton(t('companion.settings.transfer.checkStatus'), load)
   actions.append(exportBtn, importBtn, statusBtn)
   const previewWrap = el('div')
   group.append(head, scopeNote, statusDetail, errBox, okBox, actions, previewWrap)
@@ -846,12 +818,7 @@ export function mountCompanionTransfer(pane, api) {
     statusDetail.textContent = statusView.customDetail || (detailKey ? t(detailKey) : '')
   }
 
-  function setMsg(text, isErr = false) {
-    errBox.hidden = !isErr || !text
-    okBox.hidden = isErr || !text
-    if (isErr) errBox.textContent = text || ''
-    else okBox.textContent = text || ''
-  }
+  const setMsg = (text, isErr = false) => setFeedback(errBox, okBox, text, isErr)
 
   function render() {
     statusBtn.disabled = busy
@@ -882,22 +849,15 @@ export function mountCompanionTransfer(pane, api) {
     }
     const row = el('div', 'cp-actions')
     if (exportId && api.migrationDownload) {
-      const dl = el('button', 'cf-btn is-primary is-sm', '下载资料包')
-      dl.type = 'button'
-      dl.disabled = busy
-      dl.addEventListener('click', async () => {
+      row.append(makeButton('下载资料包', async () => {
         try {
           await api.migrationDownload(exportId)
           setMsg('已保存 chonkyfish.fishpack')
         } catch { setMsg('下载资料包失败，请重试。', true) }
-      })
-      row.append(dl)
+      }, { cls: 'cf-btn is-primary is-sm', disabled: busy }))
     }
     if (importId) {
-      const commit = el('button', 'cf-btn is-primary is-sm', '确认替换')
-      commit.type = 'button'
-      commit.disabled = busy
-      commit.addEventListener('click', async () => {
+      const commit = makeButton('确认替换', async () => {
         if (busy || !importId) return
         busy = true
         render()
@@ -915,10 +875,8 @@ export function mountCompanionTransfer(pane, api) {
           }
         } catch { setMsg('确认替换失败。', true) }
         finally { busy = false; render() }
-      })
-      const cancel = el('button', 'cf-btn is-ghost is-sm', '取消')
-      cancel.type = 'button'
-      cancel.addEventListener('click', async () => {
+      }, { cls: 'cf-btn is-primary is-sm', disabled: busy })
+      const cancel = makeButton('取消', async () => {
         const id = importId
         statusToken += 1
         importId = null
@@ -960,7 +918,6 @@ export function mountCompanionTransfer(pane, api) {
     render()
   }
 
-  statusBtn.addEventListener('click', load)
   exportBtn.addEventListener('click', async () => {
     if (busy) return
     busy = true

@@ -329,7 +329,8 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
         } else if (type === 'agent') {
           const child = recordAgent(event, hostAgentEvent ? () => {} : account)
           if (child?.created) assistant = null
-          if (child) task.background?.observe({ ...event, name: child.name || event.name }, child.id)
+          if (child) task.background?.observe({ ...event, name: child.name || event.name,
+            agentAvatar: child.agentAvatar || '' }, child.id)
         } else if (type === 'step') {
           const prior = steps.get(event.id)
           let compaction
@@ -631,7 +632,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     for (const task of live.values()) task.controller.abort()
     await Promise.allSettled([...live.values()].map(task => task.done))
   }
-  return { start, retry, canRetry, control, background: background.snapshot, followUps: follow.snapshot, followUp: follow.request, followUpExternal: follow.enqueueExternal, canSteer: follow.canSteer, assertIdle, hasLive: turnId => live.has(turnId) || background.has(turnId), shutdown }
+  return { start, retry, canRetry, control, background: background.snapshot, followUpsAll: follow.snapshotAll, followUp: follow.request, followUpExternal: follow.enqueueExternal, canSteer: follow.canSteer, assertIdle, hasLive: turnId => live.has(turnId) || background.has(turnId), shutdown }
 }
 
 function* segments(value) {

@@ -41,20 +41,15 @@ async function fakeModel(script) {
     const chunks = []
     req.on('data', chunk => chunks.push(chunk))
     req.on('end', async () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-      requests.push(body)
+      requests.push(JSON.parse(Buffer.concat(chunks).toString('utf8')))
       if (gate) await gate()
-      const step = script[Math.min(index, script.length - 1)]
-      index += 1
+      const step = script[Math.min(index++, script.length - 1)]
       res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' })
-      if (step.tool) {
-        const args = JSON.stringify(step.tool.arguments || {})
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, id: step.tool.id || 'call_1', type: 'function', function: { name: step.tool.name, arguments: args } }] }, finish_reason: 'tool_calls' }] })}\n\n`)
-      } else {
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: step.text } }] })}\n\n`)
-      }
-      res.write('data: [DONE]\n\n')
-      res.end()
+      const delta = step.tool
+        ? { tool_calls: [{ index: 0, id: step.tool.id || 'call_1', type: 'function', function: { name: step.tool.name, arguments: JSON.stringify(step.tool.arguments || {}) } }] }
+        : { content: step.text }
+      res.write(`data: ${JSON.stringify({ choices: [{ delta, ...(step.tool ? { finish_reason: 'tool_calls' } : {}) }] })}\n\n`)
+      res.end('data: [DONE]\n\n')
     })
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -74,113 +69,102 @@ async function waitUntil(predicate, timeoutMs = 4000) {
   }
 }
 
-await test('ABS host: environment() 仅在有 web_search 时报告 search.available=true', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-abs-env-'))
+async function withDir(prefix, fn) {
+  const dir = mkdtempSync(join(tmpdir(), prefix))
+  const cleanups = []
   try {
-    const runtime = createFishRuntime({
-      sessionFile: join(dir, 'chat-session.json'),
-      getProvider: () => null,
-    })
-    const host = createDesktopAbsHost({ chat: runtime })
-    const before = await host.environment()
-    assert.equal(before.ownerSession.available, true)
-    assert.equal(before.ownerSession.sessionId, runtime.sessionId)
-    assert.equal(before.ownerSession.busy, false)
-    assert.equal(before.search.available, false)
-    assert.equal(before.search.reason, 'search-capability-unavailable')
-
-    const unregister = runtime.tools.register({
-      name: 'web_search',
-      description: 'search',
-      parameters: { type: 'object', properties: { q: { type: 'string' } } },
-      execute: async () => ({ sources: [], truncated: false }),
-    })
-    const after = await host.environment()
-    assert.equal(after.search.available, true)
-    unregister()
-    assert.equal((await host.environment()).search.available, false)
-
-    host.close()
-    runtime.close()
+    return await fn(dir, stop => cleanups.push(stop))
   } finally {
+    for (const stop of cleanups.reverse()) await stop()
     rmSync(dir, { recursive: true, force: true })
   }
-})
+}
 
-await test('ABS surfaceAction: 作为隐藏旁白投递、回复进入 getMessages()、busy 时拒绝', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-abs-surface-'))
+async function httpJson(base, path, method = 'GET', body) {
+  const res = await fetch(`${base}${path}`, {
+    method,
+    ...(body !== undefined ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}),
+  })
+  return { res, body: await res.json() }
+}
+
+await test('ABS host: environment() 仅在有 web_search 时报告 search.available=true', () => withDir('cf-abs-env-', async (dir, defer) => {
+  const runtime = createFishRuntime({ sessionFile: join(dir, 'chat-session.json'), getProvider: () => null })
+  defer(() => runtime.close())
+  const host = createDesktopAbsHost({ chat: runtime })
+  defer(() => host.close())
+
+  const before = await host.environment()
+  assert.equal(before.ownerSession.available, true)
+  assert.equal(before.ownerSession.sessionId, runtime.sessionId)
+  assert.equal(before.ownerSession.busy, false)
+  assert.equal(before.search.available, false)
+  assert.equal(before.search.reason, 'search-capability-unavailable')
+
+  const unregister = runtime.tools.register({
+    name: 'web_search',
+    description: 'search',
+    parameters: { type: 'object', properties: { q: { type: 'string' } } },
+    execute: async () => ({ sources: [], truncated: false }),
+  })
+  assert.equal((await host.environment()).search.available, true)
+  unregister()
+  assert.equal((await host.environment()).search.available, false)
+}))
+
+await test('ABS surfaceAction: 作为隐藏旁白投递、回复进入 getMessages()、busy 时拒绝', () => withDir('cf-abs-surface-', async (dir, defer) => {
   const model = await fakeModel([{ text: '鱼鱼去逛完回来啦' }])
+  defer(model.close)
   let releaseTurn = null
   const turnHold = new Promise(resolve => { releaseTurn = resolve })
-  try {
-    const runtime = createFishRuntime({
-      sessionFile: join(dir, 'chat-session.json'),
-      getProvider: () => ({ baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }),
-    })
-    const host = createDesktopAbsHost({ chat: runtime })
-    const activities = []
-    host.subscribeActivity(item => activities.push(item))
+  defer(() => releaseTurn?.())
 
-    // 1. 正常 surfaceAction 投递为隐藏旁白，且鱼鱼回复出现在 getMessages()
-    const accepted = await host.surfaceAction({
-      text: '我想去网上逛逛，看看有没有新鲜的东西。',
-      intent: 'browse',
-      selectionId: 'sel-1',
-      reviewId: 'rev-1',
-      messageId: 'msg-1',
-      expectedSessionId: runtime.sessionId,
-    })
-    assert.equal(accepted.accepted, true)
-    assert.equal(accepted.status, 'accepted')
-    assert.equal(accepted.messageId, 'msg-1')
+  const runtime = createFishRuntime({
+    sessionFile: join(dir, 'chat-session.json'),
+    getProvider: () => ({ baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }),
+  })
+  defer(() => runtime.close())
+  const host = createDesktopAbsHost({ chat: runtime })
+  defer(() => host.close())
+  const surface = (text, n) => host.surfaceAction({
+    text, intent: 'browse', selectionId: `sel-${n}`, reviewId: `rev-${n}`, messageId: `msg-${n}`, expectedSessionId: runtime.sessionId,
+  })
 
-    await waitUntil(() => !runtime.isRunning() && runtime.getMessages().length === 1)
-    const messages = runtime.getMessages()
-    assert.equal(messages.length, 1)
-    assert.equal(messages[0].role, 'fish')
-    assert.equal(messages[0].text, '鱼鱼去逛完回来啦')
+  // 1. 正常 surfaceAction 投递为隐藏旁白，且鱼鱼回复出现在 getMessages()
+  const accepted = await surface('我想去网上逛逛，看看有没有新鲜的东西。', 1)
+  assert.equal(accepted.accepted, true)
+  assert.equal(accepted.status, 'accepted')
+  assert.equal(accepted.messageId, 'msg-1')
 
-    const entries = runtime.getEntries()
-    const injected = entries.find(entry => entry.role === 'user')
-    assert.equal(injected.visible, false)
-    assert.equal(injected.source.kind, 'chonkyfish-abs-action')
-    assert.equal(injected.source.intent, 'browse')
-    assert.equal(injected.source.selectionId, 'sel-1')
-    assert.equal(injected.source.reviewId, 'rev-1')
-    assert.equal(injected.source.messageId, 'msg-1')
+  await waitUntil(() => !runtime.isRunning() && runtime.getMessages().length === 1)
+  assert.equal(runtime.getMessages().length, 1)
+  assert.equal(runtime.getMessages()[0].role, 'fish')
+  assert.equal(runtime.getMessages()[0].text, '鱼鱼去逛完回来啦')
 
-    // 2. runtime 忙时拒绝并给出 agent-busy
-    model.setGate(() => turnHold)
-    const pendingSend = runtime.send('主人说话了')
-    await waitUntil(() => runtime.isRunning())
-    const envBusy = await host.environment()
-    assert.equal(envBusy.ownerSession.busy, true)
-    const rejected = await host.surfaceAction({
-      text: '再逛一次',
-      intent: 'browse',
-      selectionId: 'sel-2',
-      reviewId: 'rev-2',
-      messageId: 'msg-2',
-      expectedSessionId: runtime.sessionId,
-    })
-    assert.equal(rejected.accepted, false)
-    assert.equal(rejected.definitive, true)
-    assert.equal(rejected.status, 'rejected')
-    assert.equal(rejected.reason, 'agent-busy')
+  const injected = runtime.getEntries().find(entry => entry.role === 'user')
+  assert.equal(injected.visible, false)
+  assert.equal(injected.source.kind, 'chonkyfish-abs-action')
+  assert.equal(injected.source.intent, 'browse')
+  assert.equal(injected.source.selectionId, 'sel-1')
+  assert.equal(injected.source.reviewId, 'rev-1')
+  assert.equal(injected.source.messageId, 'msg-1')
 
-    releaseTurn()
-    await pendingSend
-    host.close()
-    runtime.close()
-  } finally {
-    releaseTurn?.()
-    await model.close()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+  // 2. runtime 忙时拒绝并给出 agent-busy
+  model.setGate(() => turnHold)
+  const pendingSend = runtime.send('主人说话了')
+  await waitUntil(() => runtime.isRunning())
+  assert.equal((await host.environment()).ownerSession.busy, true)
+  const rejected = await surface('再逛一次', 2)
+  assert.equal(rejected.accepted, false)
+  assert.equal(rejected.definitive, true)
+  assert.equal(rejected.status, 'rejected')
+  assert.equal(rejected.reason, 'agent-busy')
 
-await test('ABS 观测与活动：工具事件产出探索观测，且与 absService / SQLite 闭环', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-abs-obs-'))
+  releaseTurn()
+  await pendingSend
+}))
+
+await test('ABS 观测与活动：工具事件产出探索观测，且与 absService / SQLite 闭环', () => withDir('cf-abs-obs-', async (dir, defer) => {
   const resources = createResources({ env: {}, homeRoot: dir })
   await resources.ensureLayout()
   const model = await fakeModel([
@@ -191,230 +175,161 @@ await test('ABS 观测与活动：工具事件产出探索观测，且与 absSer
     { tool: { id: 'call_abs_state', name: 'read', arguments: { path: join(resources.paths.abs, 'state.json') } } },
     { text: '看完了，记进笔记啦' },
   ])
-  let absService = null
-  try {
-    const runtime = createFishRuntime({
-      sessionFile: join(dir, 'desktop', 'chat-session.json'),
-      getProvider: () => ({ baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }),
-    })
-    runtime.tools.register({
-      name: 'web_search',
-      description: 'search',
-      execute: async () => ({ sources: [{ url: 'https://example.org/news', title: 'News' }], truncated: false }),
-    })
-    runtime.tools.register({
-      name: 'bash',
-      description: 'bash',
-      execute: async () => 'Example News Page',
-    })
-    runtime.tools.register({
-      name: 'write',
-      description: 'write',
-      execute: async args => ({ path: args.path, operation: 'create' }),
-    })
-    runtime.tools.register({
-      name: 'read',
-      description: 'read',
-      execute: async args => ({ path: args.path, lines: [{ number: 1, text: 'secret abs state' }] }),
-    })
+  defer(model.close)
 
-    const host = createDesktopAbsHost({ chat: runtime, resources })
-    runtime.on('owner/message', () => host.recordOwnerMessage())
-    const observations = []
-    host.subscribeObservation(obs => observations.push(obs))
-
-    const absStore = await createAbsStore({ directory: resources.paths.abs, syncDirectory: platform.syncDirectory })
-    const activityStore = createAbsActivityRepository({ dbPath: resources.paths.absActivityDatabase, DatabaseSync })
-    const cfg = sanitizeAbsConfig({
-      mode: 'active',
-      activationCooldownMinutes: 0,
-      reviewMinRealGapMinutes: 0,
-      restHours: { enabled: false, start: '23:00', end: '08:00' },
-    })
-    let clock = Date.now()
-    absService = await createAbsService({
-      store: absStore,
-      activityStore,
-      host,
-      getConfig: () => cfg,
-      now: () => clock,
-      logger: { warn() {} },
-    })
-
-    // 第一次唤醒：默认先选 review_pending（feedback: false）
-    const firstWake = await absService.wake('manual')
-    assert.equal(firstWake.delivered, true)
-    assert.equal(firstWake.actionSelection.intent, 'review_pending')
-    await waitUntil(() => !runtime.isRunning() && runtime.getMessages().some(m => m.text === '先看一下待办和日程'))
-
-    // 推进 10 分钟（review_pending 仍在 2 小时免疫期），第二次唤醒选 study，并执行工具调用
-    clock += 10 * 60000
-    await absService.syncClock()
-    const wake = await absService.wake('manual')
-    assert.equal(wake.delivered, true)
-    assert.equal(wake.actionSelection.intent, 'study')
-    await waitUntil(() => !runtime.isRunning() && runtime.getMessages().some(m => m.text === '看完了，记进笔记啦'))
-    // 等待串行化的 ingestObservation / ingestActivity 落库
-    await absService.syncClock()
-
-    const explorations = observations.filter(obs => obs.kind === 'exploration')
-    assert.equal(explorations.some(obs => obs.activity === 'web_search' && obs.result === 'explore_content_found' && obs.sources === 1), true)
-    assert.equal(explorations.some(obs => obs.activity === 'browse' && obs.result === 'local_content_found' && /^[a-f0-9]{64}$/.test(obs.evidenceKey)), true)
-    assert.equal(explorations.some(obs => obs.activity === 'write' && obs.result === 'local_content_found'), true)
-    // ABS 自己的 state 目录绝不计为探索观测
-    assert.equal(explorations.some(obs => obs.activity === 'read'), false)
-
-    const today = new Date(clock)
-    const from = new Date(today.getTime() - 86400000).toISOString()
-    const to = new Date(today.getTime() + 86400000).toISOString()
-    const activities = absService.activities({ from, to, limit: 10 })
-    const episode = activities.episodes.find(item => item.reviewId === wake.reviewId)
-    assert.ok(episode)
-    assert.equal(episode.claimedStatus, 'claimed')
-    assert.equal(episode.inputStatus, 'appended')
-    assert.equal(episode.turnStatus, 'completed')
-    assert.equal(episode.result, 'verified')
-    assert.ok(episode.actionSelection?.visibleAt)
-    const verifiedEvidence = episode.evidence.filter(item => item.status === 'verified')
-    assert.equal(verifiedEvidence.length, 3)
-    assert.deepEqual(verifiedEvidence.map(item => item.kind), ['web_search', 'bash', 'write'])
-
-    // 验证 owner/message 事件会产出 owner_message 观测并写入 lastOwnerMessage
-    await runtime.send('在吗')
-    await absService.syncClock()
-    assert.equal(observations.some(obs => obs.kind === 'owner_message' && obs.sessionId === runtime.sessionId), true)
-    assert.equal(absService.inspect().lastOwnerMessage?.sessionId, runtime.sessionId)
-
-    runtime.close()
-  } finally {
-    await absService?.close()
-    await model.close()
-    rmSync(dir, { recursive: true, force: true })
+  const runtime = createFishRuntime({
+    sessionFile: join(dir, 'desktop', 'chat-session.json'),
+    getProvider: () => ({ baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }),
+  })
+  defer(() => runtime.close())
+  for (const [name, execute] of [
+    ['web_search', async () => ({ sources: [{ url: 'https://example.org/news', title: 'News' }], truncated: false })],
+    ['bash', async () => 'Example News Page'],
+    ['write', async args => ({ path: args.path, operation: 'create' })],
+    ['read', async args => ({ path: args.path, lines: [{ number: 1, text: 'secret abs state' }] })],
+  ]) {
+    runtime.tools.register({ name, description: name, execute })
   }
-})
 
-await test('Proactive 模块：路由投递、未读计数、panelFocused 清零', async () => {
-  const home = mkdtempSync(join(tmpdir(), 'cf-proactive-page-'))
+  const host = createDesktopAbsHost({ chat: runtime, resources })
+  runtime.on('owner/message', () => host.recordOwnerMessage())
+  const observations = []
+  host.subscribeObservation(obs => observations.push(obs))
+
+  const absStore = await createAbsStore({ directory: resources.paths.abs, syncDirectory: platform.syncDirectory })
+  const activityStore = createAbsActivityRepository({ dbPath: resources.paths.absActivityDatabase, DatabaseSync })
+  const cfg = sanitizeAbsConfig({
+    mode: 'active',
+    activationCooldownMinutes: 0,
+    reviewMinRealGapMinutes: 0,
+    restHours: { enabled: false, start: '23:00', end: '08:00' },
+  })
+  let clock = Date.now()
+  const absService = await createAbsService({
+    store: absStore, activityStore, host, getConfig: () => cfg, now: () => clock, logger: { warn() {} },
+  })
+  defer(() => absService.close())
+
+  // 第一次唤醒：默认先选 review_pending（feedback: false）
+  const firstWake = await absService.wake('manual')
+  assert.equal(firstWake.delivered, true)
+  assert.equal(firstWake.actionSelection.intent, 'review_pending')
+  await waitUntil(() => !runtime.isRunning() && runtime.getMessages().some(m => m.text === '先看一下待办和日程'))
+
+  // 推进 10 分钟（review_pending 仍在 2 小时免疫期），第二次唤醒选 study，并执行工具调用
+  clock += 10 * 60000
+  await absService.syncClock()
+  const wake = await absService.wake('manual')
+  assert.equal(wake.delivered, true)
+  assert.equal(wake.actionSelection.intent, 'study')
+  await waitUntil(() => !runtime.isRunning() && runtime.getMessages().some(m => m.text === '看完了，记进笔记啦'))
+  await absService.syncClock()
+
+  const explorations = observations.filter(obs => obs.kind === 'exploration')
+  assert.equal(explorations.some(obs => obs.activity === 'web_search' && obs.result === 'explore_content_found' && obs.sources === 1), true)
+  assert.equal(explorations.some(obs => obs.activity === 'browse' && obs.result === 'local_content_found' && /^[a-f0-9]{64}$/.test(obs.evidenceKey)), true)
+  assert.equal(explorations.some(obs => obs.activity === 'write' && obs.result === 'local_content_found'), true)
+  // ABS 自己的 state 目录绝不计为探索观测
+  assert.equal(explorations.some(obs => obs.activity === 'read'), false)
+
+  const from = new Date(clock - 86400000).toISOString()
+  const to = new Date(clock + 86400000).toISOString()
+  const episode = absService.activities({ from, to, limit: 10 }).episodes.find(item => item.reviewId === wake.reviewId)
+  assert.ok(episode)
+  assert.equal(episode.claimedStatus, 'claimed')
+  assert.equal(episode.inputStatus, 'appended')
+  assert.equal(episode.turnStatus, 'completed')
+  assert.equal(episode.result, 'verified')
+  assert.ok(episode.actionSelection?.visibleAt)
+  const verifiedEvidence = episode.evidence.filter(item => item.status === 'verified')
+  assert.equal(verifiedEvidence.length, 3)
+  assert.deepEqual(verifiedEvidence.map(item => item.kind), ['web_search', 'bash', 'write'])
+
+  // 验证 owner/message 事件会产出 owner_message 观测并写入 lastOwnerMessage
+  await runtime.send('在吗')
+  await absService.syncClock()
+  assert.equal(observations.some(obs => obs.kind === 'owner_message' && obs.sessionId === runtime.sessionId), true)
+  assert.equal(absService.inspect().lastOwnerMessage?.sessionId, runtime.sessionId)
+}))
+
+await test('Proactive 模块：路由投递、未读计数、panelFocused 清零', () => withDir('cf-proactive-page-', async (home, defer) => {
   const model = await fakeModel([
     { text: '主人，刚刚想到一件事' },
     { text: '专注中也要记得喝水呀' },
     { text: '切走之后我又悄悄冒个泡' },
   ])
+  defer(model.close)
   const server = await startPageServer({ homeRoot: home, logger: { warn() {} } })
-  try {
-    const base = `http://127.0.0.1:${server.port}`
-    await fetch(`${base}/chonkyfish/models`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ activeId: 'p', providers: [{ id: 'p', name: 'P', baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }] }),
-    })
+  defer(() => server.close())
+  const base = `http://127.0.0.1:${server.port}`
+  await httpJson(base, '/chonkyfish/models', 'PUT', {
+    activeId: 'p',
+    providers: [{ id: 'p', name: 'P', baseUrl: model.baseUrl, model: 'm', apiKey: 'k' }],
+  })
 
-    // 启动时已自动注册 desktop 会话到桌面自己的 proactive.json
-    const initial = await (await fetch(`${base}${ROUTES.proactive}`)).json()
-    assert.equal(initial.activeSessionId, 'desktop')
-    assert.equal(initial.unreadCount, 0)
-    assert.equal(initial.panelFocused, false)
-    const diskProactive = JSON.parse(readFileSync(join(home, 'desktop', 'proactive.json'), 'utf8'))
-    assert.equal(diskProactive.activeSessionId, 'desktop')
+  // 启动时已自动注册 desktop 会话到桌面自己的 proactive.json
+  const { body: initial } = await httpJson(base, ROUTES.proactive)
+  assert.equal(initial.activeSessionId, 'desktop')
+  assert.equal(initial.unreadCount, 0)
+  assert.equal(initial.panelFocused, false)
+  assert.equal(JSON.parse(readFileSync(join(home, 'desktop', 'proactive.json'), 'utf8')).activeSessionId, 'desktop')
 
-    // 未聚焦时主动搭话：投递成功且 unreadCount + 1，回复出现在 getMessages()，旁白不作为主人发言
-    const send1 = await (await fetch(`${base}${ROUTES.proactive}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ narration: '跟主人打个招呼' }),
-    })).json()
-    assert.equal(send1.ok, true)
-    assert.equal(send1.sessionId, 'desktop')
-    assert.equal(send1.unreadCount, 1)
-    await waitUntil(() => !server.runtime.isRunning() && server.runtime.getMessages().length === 1)
-    assert.equal(server.runtime.getMessages()[0].role, 'fish')
-    assert.equal(server.runtime.getMessages()[0].text, '主人，刚刚想到一件事')
-    const injectedEntry = server.runtime.getEntries().find(entry => entry.id === send1.messageId)
-    assert.equal(injectedEntry.visible, false)
-    assert.equal(injectedEntry.source.kind, 'chonkyfish-nudge')
+  // 未聚焦时主动搭话：投递成功且 unreadCount + 1
+  const { body: send1 } = await httpJson(base, ROUTES.proactive, 'POST', { narration: '跟主人打个招呼' })
+  assert.equal(send1.ok, true)
+  assert.equal(send1.sessionId, 'desktop')
+  assert.equal(send1.unreadCount, 1)
+  await waitUntil(() => !server.runtime.isRunning() && server.runtime.getMessages().length === 1)
+  assert.equal(server.runtime.getMessages()[0].role, 'fish')
+  assert.equal(server.runtime.getMessages()[0].text, '主人，刚刚想到一件事')
+  const injectedEntry = server.runtime.getEntries().find(entry => entry.id === send1.messageId)
+  assert.equal(injectedEntry.visible, false)
+  assert.equal(injectedEntry.source.kind, 'chonkyfish-nudge')
 
-    // 显式指定不存在的会话：拒绝且不猜会话、不加未读
-    const wrongRes = await fetch(`${base}${ROUTES.proactive}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'other-session', narration: '不应该送出去' }),
-    })
-    assert.equal(wrongRes.status, 409)
-    const wrongBody = await wrongRes.json()
-    assert.equal(wrongBody.ok, false)
-    assert.equal(wrongBody.error, 'no-agent')
-    assert.equal((await (await fetch(`${base}${ROUTES.proactive}`)).json()).unreadCount, 1)
+  // 显式指定不存在的会话：拒绝且不猜会话、不加未读
+  const { res: wrongRes, body: wrongBody } = await httpJson(base, ROUTES.proactive, 'POST', { sessionId: 'other-session', narration: '不应该送出去' })
+  assert.equal(wrongRes.status, 409)
+  assert.equal(wrongBody.ok, false)
+  assert.equal(wrongBody.error, 'no-agent')
+  assert.equal((await httpJson(base, ROUTES.proactive)).body.unreadCount, 1)
 
-    // 主聊天聚焦：清零未读；聚焦期间主动搭话不加未读
-    const focusRes = await fetch(`${base}${ROUTES.session}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'desktop', panelFocused: true }),
-    })
-    assert.equal(focusRes.status, 200)
-    const focusBody = await focusRes.json()
-    assert.equal(focusBody.unreadCount, 0)
-    assert.equal(focusBody.panelFocused, true)
+  // 主聊天聚焦：清零未读；聚焦期间主动搭话不加未读
+  const { res: focusRes, body: focusBody } = await httpJson(base, ROUTES.session, 'PUT', { sessionId: 'desktop', panelFocused: true })
+  assert.equal(focusRes.status, 200)
+  assert.equal(focusBody.unreadCount, 0)
+  assert.equal(focusBody.panelFocused, true)
 
-    const send2 = await (await fetch(`${base}${ROUTES.proactive}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ narration: '聚焦中搭话' }),
-    })).json()
-    assert.equal(send2.ok, true)
-    assert.equal(send2.unreadCount, 0)
-    await waitUntil(() => !server.runtime.isRunning() && server.runtime.getMessages().length === 2)
+  const { body: send2 } = await httpJson(base, ROUTES.proactive, 'POST', { narration: '聚焦中搭话' })
+  assert.equal(send2.ok, true)
+  assert.equal(send2.unreadCount, 0)
+  await waitUntil(() => !server.runtime.isRunning() && server.runtime.getMessages().length === 2)
 
-    // 离开主聊天再搭话 -> 未读 +1，再通过 unread/clear 路由清零
-    await fetch(`${base}${ROUTES.session}`, {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'desktop', panelFocused: false }),
-    })
-    const send3 = await (await fetch(`${base}${ROUTES.proactive}`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({}),
-    })).json()
-    assert.equal(send3.ok, true)
-    assert.equal(send3.unreadCount, 1)
-    await waitUntil(() => !server.runtime.isRunning() && server.runtime.getMessages().length === 3)
+  // 离开主聊天再搭话 -> 未读 +1，再通过 unread/clear 路由清零
+  await httpJson(base, ROUTES.session, 'PUT', { sessionId: 'desktop', panelFocused: false })
+  const { body: send3 } = await httpJson(base, ROUTES.proactive, 'POST', {})
+  assert.equal(send3.ok, true)
+  assert.equal(send3.unreadCount, 1)
+  await waitUntil(() => !server.runtime.isRunning() && server.runtime.getMessages().length === 3)
 
-    const clearRes = await (await fetch(`${base}${ROUTES.proactiveUnreadClear}`, { method: 'POST' })).json()
-    assert.equal(clearRes.ok, true)
-    assert.equal(clearRes.unreadCount, 0)
-    assert.equal(clearRes.panelFocused, true)
-  } finally {
-    await server.close()
-    await model.close()
-    rmSync(home, { recursive: true, force: true })
-  }
-})
+  const { body: clearRes } = await httpJson(base, ROUTES.proactiveUnreadClear, 'POST')
+  assert.equal(clearRes.ok, true)
+  assert.equal(clearRes.unreadCount, 0)
+  assert.equal(clearRes.panelFocused, true)
+}))
 
-await test('Proactive 模块：无活跃会话时拒绝（不猜会话）', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'cf-proactive-no-session-'))
-  try {
-    const resources = createResources({ env: {}, homeRoot: dir })
-    await resources.ensureLayout()
-    const runtime = createFishRuntime({
-      sessionFile: join(dir, 'desktop', 'chat-session.json'),
-      getProvider: () => null,
-    })
-    const installed = installProactive(runtime, {
-      resources,
-      desktopResources: resources,
-      autoRegisterActiveSession: false,
-    })
-    const result = await installed.send({})
-    assert.equal(result.ok, false)
-    assert.equal(result.error, 'no-panel-session')
-    assert.equal(installed.inspect().unreadCount, 0)
-    installed.close()
-    runtime.close()
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+await test('Proactive 模块：无活跃会话时拒绝（不猜会话）', () => withDir('cf-proactive-no-session-', async (dir, defer) => {
+  const resources = createResources({ env: {}, homeRoot: dir })
+  await resources.ensureLayout()
+  const runtime = createFishRuntime({ sessionFile: join(dir, 'desktop', 'chat-session.json'), getProvider: () => null })
+  defer(() => runtime.close())
+  const installed = installProactive(runtime, { resources, desktopResources: resources, autoRegisterActiveSession: false })
+  defer(() => installed.close())
+
+  const result = await installed.send({})
+  assert.equal(result.ok, false)
+  assert.equal(result.error, 'no-panel-session')
+  assert.equal(installed.inspect().unreadCount, 0)
+}))
 
 for (const item of results) {
   if (!item.ok) {

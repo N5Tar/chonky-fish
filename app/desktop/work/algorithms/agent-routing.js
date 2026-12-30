@@ -1,3 +1,5 @@
+import { isValidAgentAvatarId } from './agent-avatars.js'
+
 export const defaultAgentRoles = Object.freeze([
   Object.freeze({ id: 'coding', title: '主力编码', whenToUse: '复杂代码实现、重构、调试与测试修复' }),
   Object.freeze({ id: 'ui', title: 'UI 与前端', whenToUse: '界面设计、视觉布局、样式打磨与前端交互' }),
@@ -17,6 +19,9 @@ export function normalizeAgentRole(role, { now, driverOf, resolveProvider, model
   if (!text(role.title) || !role.title.trim() || role.title.length > 80 ||
       !text(role.whenToUse) || role.whenToUse.length > 1000) return null
   if (typeof role.providerId !== 'string' || typeof role.model !== 'string' || typeof role.effort !== 'string') return null
+  const hasAvatar = Object.hasOwn(role, 'avatarId')
+  if (hasAvatar && !isValidAgentAvatarId(role.avatarId)) return null
+  const avatar = hasAvatar ? { avatarId: role.avatarId } : {}
   let providerId = role.providerId
   if (providerId) {
     const resolved = resolveProvider(providerId)
@@ -24,11 +29,11 @@ export function normalizeAgentRole(role, { now, driverOf, resolveProvider, model
     providerId = resolved
   }
   if (!providerId) return { id, title: role.title.trim(), providerId: '', model: '', effort: '',
-    whenToUse: role.whenToUse.trim(), updatedAt: now() }
+    whenToUse: role.whenToUse.trim(), ...avatar, updatedAt: now() }
   const driver = driverOf(providerId)
   const availableModels = models(providerId)
   const requested = typeof role.model === 'string' ? role.model : ''
   const model = availableModels.some(item => item.id === requested) ? requested : ''
   const effort = driver === 'codex' && model && typeof role.effort === 'string' && isEffort(role.effort) ? role.effort : ''
-  return { id, title: role.title.trim(), providerId, model, effort, whenToUse: role.whenToUse.trim(), updatedAt: now() }
+  return { id, title: role.title.trim(), providerId, model, effort, whenToUse: role.whenToUse.trim(), ...avatar, updatedAt: now() }
 }

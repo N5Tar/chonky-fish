@@ -4,16 +4,8 @@
 import { readFileSync } from 'node:fs'
 import { workWindow } from './work/manifest.js'
 import { DESKTOP, ROUTES } from '../../core/contracts/spec.js'
-import { activeMenus, DEV_VIEWS, hostI18n, hostLocale, MENU_ICONS, settingsSectionAttr } from './nav.js'
-import { desktopUiHeadTags, renderDesktopWindow } from './ui/shell.js'
-
-function escapeHtml(text) {
-  return String(text || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-}
+import { activeMenus, DEV_VIEWS, hostI18n, MENU_ICONS, settingsSectionAttr } from './nav.js'
+import { escapeHtml, renderDesktopDocument, safeJsonScript } from './ui/shell.js'
 
 function pageChoices(menus, petSrc, shell, t) {
   const pet = menus.find(([id]) => ['chat', 'wallet', 'settings', 'diary', 'social'].includes(id))
@@ -38,7 +30,6 @@ function pageChoices(menus, petSrc, shell, t) {
 
 export function homePageHtml({ notice, avatarSrc, petSrc, hostContext = null }) {
   const { t } = hostI18n(hostContext)
-  const locale = hostLocale(hostContext)
   const work = hostContext?.catalog?.active.includes(workWindow.id)
   const chevron = '<svg class="card-arrow" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>'
   const menus = activeMenus(hostContext)
@@ -76,14 +67,7 @@ export function homePageHtml({ notice, avatarSrc, petSrc, hostContext = null }) 
   const links = menus.filter(item => item[4] && !DEV_VIEWS.includes(item[0])).map(card).join('')
   const dev = menus.filter(item => item[4] && DEV_VIEWS.includes(item[0])).map(card).join('')
 
-  return `<!doctype html>
-<html lang="${locale}">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>${escapeHtml(t('companion.appName'))}</title>
-${desktopUiHeadTags()}
-<style>
+  const headExtra = `<style>
   main {
     width: min(1020px, 100%);
     margin: 0 auto;
@@ -422,16 +406,8 @@ ${desktopUiHeadTags()}
   @media (prefers-reduced-transparency: reduce) {
     .hero { background: #ffffff; }
   }
-</style>
-</head>
-<body class="cf-app-body home-shell-wrap">
-${renderDesktopWindow({
-  activeId: 'home',
-  title: t('companion.nav.homeShort'),
-  notice,
-  hostContext,
-  rightExtra: !work && visible.has('chat') ? `<a class="cf-btn is-primary is-sm" href="${DESKTOP.routes.page}?view=chat"><span>${escapeHtml(t('companion.menu.chat.title'))}</span></a>` : '',
-  bodyHtml: `<div class="cf-main-scroll"><main>
+</style>`
+  const bodyHtml = `<div class="cf-main-scroll"><main>
   ${work ? pageChoices(menus, petSrc || avatarSrc, hostContext?.shell, t) : `<section class="hero" aria-label="${escapeHtml(t('companion.home.welcomeAria'))}">
     <div class="hero-main">
       ${avatarImg}
@@ -477,11 +453,10 @@ ${renderDesktopWindow({
     </summary>
     <nav class="links dev-links" aria-label="${escapeHtml(t('companion.home.sectionDevAria'))}">${dev}</nav>
   </details>` : ''}
-</main></div>`,
-})}
-<script>
+</main></div>`
+  const tailHtml = `<script>
 (function () {
-  var L = ${JSON.stringify({
+  var L = ${safeJsonScript({
     openWork: t('companion.home.openWork'),
     connected: t('companion.home.badgeConnected'),
     unconfigured: t('companion.home.badgeUnconfigured'),
@@ -497,7 +472,7 @@ ${renderDesktopWindow({
       ${hostContext?.shell?.webview2 ? "window.chrome.webview.postMessage({ type: 'work.open' })" : 'window.webkit.messageHandlers.openWork.postMessage({})'}
     })
   }` : ''}
-  var R = ${JSON.stringify(badgeRoutes)}
+  var R = ${safeJsonScript(badgeRoutes)}
   function setBadge(key, count, emptyText) {
     var node = document.querySelector('[data-count-for="' + key + '"]')
     if (!node) return
@@ -522,7 +497,18 @@ ${renderDesktopWindow({
     node.className = 'card-badge ' + (total > 0 ? 'is-connected' : 'is-ready')
   }).catch(function () {})
 })()
-</script>
-</body>
-</html>`
+</script>`
+
+  return renderDesktopDocument({
+    activeId: 'home',
+    title: t('companion.nav.homeShort'),
+    documentTitle: t('companion.appName'),
+    notice,
+    hostContext,
+    rightExtra: !work && visible.has('chat') ? `<a class="cf-btn is-primary is-sm" href="${DESKTOP.routes.page}?view=chat"><span>${escapeHtml(t('companion.menu.chat.title'))}</span></a>` : '',
+    headExtra,
+    bodyClass: 'home-shell-wrap',
+    bodyHtml,
+    tailHtml,
+  })
 }

@@ -1,8 +1,14 @@
+import { avatarVariables, sanitizeAvatarSurface } from './avatars.js'
+
 // Only data crosses the import boundary. No CSS, selectors, URLs or paths from a theme.
 export const original = {
   id: 'default', name: '小鱼塘', appearance: 'light',
   light: { canvas: '#f5f8fc', ink: '#14263f', muted: '#4c6480', accent: '#0a66d6', sidebar: '#f0f5fc', surface: '#ffffff' },
   dark: { canvas: '#111922', ink: '#eaf3fe', muted: '#a7bbd2', accent: '#83bcff', sidebar: '#162130', surface: '#1f2a38' },
+  avatarSurface: {
+    light: { type: 'radial', x: 30, y: 24, colors: ['#ffffff', '#e1f0ff', '#c6e0fb'] },
+    dark: { type: 'radial', x: 30, y: 24, colors: ['#2d4c70', '#1d314a', '#152235'] },
+  },
 }
 export const defaults = {
   mode: 'system', light: original.id, dark: original.id, wallpaper: 'theme',
@@ -35,16 +41,24 @@ export function parseTheme(raw, id, asset, spec) {
   const name = raw?.name ?? raw?.label
   if (!key(id) || typeof name !== 'string' || !name.trim()) return null
   if (![raw.light, raw.dark, raw.colors, raw].some(p => color(p?.canvas) || color(p?.accent))) return null
+  const avatarSurface = sanitizeAvatarSurface(raw.avatarSurface)
   return {
     id, name: name.trim().slice(0, spec.nameLength), appearance: raw.appearance === 'dark' ? 'dark' : 'light',
     light: palette(raw, 'light'), dark: palette(raw, 'dark'),
+    ...(avatarSurface ? { avatarSurface } : {}),
     ...(key(asset) ? { asset } : {}),
     ...(raw.material && typeof raw.material === 'object' ? { material: material(raw.material, spec) } : {}),
   }
 }
 
+function normalizeBuiltin(raw) {
+  const { avatars: _avatars, avatarSurface: rawSurface, ...rest } = raw
+  const avatarSurface = sanitizeAvatarSurface(rawSurface)
+  return { ...rest, asset: raw.id, ...(avatarSurface ? { avatarSurface } : {}) }
+}
+
 export function readSnapshot({ state, published }, catalog, spec) {
-  const builtin = [original, ...catalog.map(t => ({ ...t, asset: t.id }))]
+  const builtin = [original, ...catalog.filter(t => t && key(t.id) && t.id !== original.id).map(normalizeBuiltin)]
   for (const [asset, item] of Object.entries(published ?? {})) {
     if (asset !== 'published-' + item?.id || !key(asset)) continue
     const entry = parseTheme(item, asset, asset, spec)
@@ -95,7 +109,8 @@ function contrast(hex) {
   return r * 0.2126 + g * 0.7152 + b * 0.0722 > 0.179 ? '#101010' : '#ffffff'
 }
 
-export function variables(state, { colors, mode, asset }, image) {
+export function variables(state, resolved, image, avatarOptions) {
+  const { colors, mode, asset } = resolved
   const { canvas, ink, muted, accent, sidebar, surface } = colors
   const dark = mode === 'dark'
   const mix = (c, p, other = 'transparent') => `color-mix(in srgb, ${c} ${p}%, ${other})`
@@ -113,5 +128,6 @@ export function variables(state, { colors, mode, asset }, image) {
     'fish-image': asset ? 'url("' + image + '")' : 'none', 'fish-fit': state.fit,
     'fish-position': state.x + '% ' + state.y + '%', 'fish-opacity': state.opacity / 100,
     'fish-blur': state.blur + 'px', 'fish-mask': mix(state.tint || canvas, asset ? state.mask : 0),
+    ...avatarVariables(resolved, avatarOptions),
   }
 }

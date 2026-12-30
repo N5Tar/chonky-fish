@@ -588,6 +588,15 @@ export function openDatabase(directory, { configurationOnly = false } = {}) {
       db.exec(`ALTER TABLE settings ADD COLUMN maxConcurrentAgents INTEGER NOT NULL DEFAULT ${maxConcurrent}
         CHECK(maxConcurrentAgents BETWEEN ${minConcurrent} AND ${maxConcurrent})`)
     }
+    if (version < 54) {
+      if (!db.prepare('PRAGMA table_info(agentRole)').all().some(c => c.name === 'avatarId')) {
+        db.exec("ALTER TABLE agentRole ADD COLUMN avatarId TEXT NOT NULL DEFAULT ''")
+      }
+      if (!db.prepare('PRAGMA table_info(agentThread)').all().some(c => c.name === 'avatar')) {
+        db.exec("ALTER TABLE agentThread ADD COLUMN avatar TEXT NOT NULL DEFAULT ''")
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS message_agent_timeline ON message(threadId, seq) WHERE role='agent'")
+    }
     if (version < DESKTOP.work.schema) db.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // A companion configuration write shares SQLite transactions only. Never
     // acquire the scheduler lock, recover live turns or initialize a workspace.

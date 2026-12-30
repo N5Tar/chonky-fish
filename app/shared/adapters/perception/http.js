@@ -1,4 +1,5 @@
 import { LIMITS } from '../../../../core/contracts/spec.js'
+import { readStreamBytes } from '../../http/json-body.js'
 
 const fail = (status, code, message = code) => ({ status, body: { ok: false, error: { code, message } } })
 const invalid = () => Object.assign(new Error('请求参数无效'), { code: 'INVALID_ARGUMENT' })
@@ -59,17 +60,6 @@ export async function handlePerceptionRequest({ service, url = '/', method = 'GE
   }
 }
 
-async function readBody(request) {
-  checkWrite(request.headers || {})
-  const chunks = []; let size = 0
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    size += data.length
-    if (size > LIMITS.jsonBodyBytes) throw Object.assign(new Error('请求体过大'), { code: 'LIMIT_EXCEEDED' })
-    chunks.push(data)
-  }
-  return Buffer.concat(chunks, size)
-}
 export function registerPerceptionRoute(ports, { resources, getService, ready, isClosed, getFailure }) {
   return ports.webServer.register({ kind: 'exact', path: resources.routes.perception,
     async handler(request, response) {
@@ -82,7 +72,14 @@ export function registerPerceptionRoute(ports, { resources, getService, ready, i
           const cause = getFailure()
           result = fail(503, cause?.code || 'UNAVAILABLE', cause?.message || '感知模块初始化失败')
         } else {
-          const body = request.method === 'POST' ? await readBody(request) : undefined
+          let body
+          if (request.method === 'POST') {
+            checkWrite(request.headers || {})
+            body = await readStreamBytes(request, LIMITS.jsonBodyBytes, {
+              onLimit: 'stop',
+              tooLargeError: () => Object.assign(new Error('请求体过大'), { code: 'LIMIT_EXCEEDED' }),
+            })
+          }
           result = await handlePerceptionRequest({ service, url: request.url, method: request.method, headers: request.headers, body })
         }
       } catch (error) {

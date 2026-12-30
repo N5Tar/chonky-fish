@@ -2,8 +2,7 @@
  * 旧桌面设置页（/desktop/settings）薄兼容入口：自动打开统一设置对应分区并提供重开按钮。
  */
 import { hostI18n, isPluginActive } from '../nav.js'
-import { renderDesktopDocument } from '../ui/shell.js'
-import { escapeHtml, safeJsonScript } from './page-shell.js'
+import { escapeHtml, renderDesktopDocument, safeJsonScript } from '../ui/shell.js'
 
 const FEATURE_PLUGINS = ['proactive', 'diary', 'skills', 'perception', 'memory']
 

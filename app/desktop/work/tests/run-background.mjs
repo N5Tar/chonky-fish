@@ -33,21 +33,28 @@ import { waitBridge } from '../wait-bridge.js'
 import { connectTool } from '../tool-socket.js'
 import { DESKTOP } from '../../../../core/contracts/spec.js'
 
-async function until(test) {
+async function until(fn) {
   for (let n = 0; n < 300; n++) {
-    if (test()) return
+    if (fn()) return
     await delay(10)
   }
-  assert.fail('Timed out: ' + test)
+  assert.fail('Timed out: ' + fn)
 }
 
 const win = process.platform === 'win32'
+const wakes = events => events.filter(e => e.type === 'wake')
+const execFileAsync = promisify(execFile)
+
+async function settleAsync(rounds = 8) {
+  for (let i = 0; i < rounds; i++) {
+    await new Promise(resolve => setImmediate(resolve))
+  }
+}
 
 function createFakeClock(startMs = 1_700_000_000_000) {
-  let current = startMs
-  let nextId = 1
+  let current = startMs, nextId = 1
   const timers = new Map()
-  const clock = {
+  return {
     now: () => current,
     setTimeout(fn, ms = 0) {
       const id = nextId++
@@ -77,14 +84,38 @@ function createFakeClock(startMs = 1_700_000_000_000) {
     },
     pendingCount: () => timers.size,
   }
-  return clock
 }
 
-async function settleAsync(rounds = 8) {
-  for (let i = 0; i < rounds; i++) {
-    await new Promise(resolve => setImmediate(resolve))
-  }
+function createSubagentPeer({ sessionId = 'child-session', turnId = 'child-turn', autoSteer = false, trackResume = false, onSpawn, onRequest } = {}) {
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), pid: process.pid })
+  const send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
+  const ev = (method, params = {}) => send({ method, params: { threadId: peer.sessionId, turnId, ...params } })
+  const peer = { child, send, ev, sessionId, turnId, started: false }
+  onSpawn?.(peer)
+  createInterface({ input: child.stdin }).on('line', line => {
+    const req = JSON.parse(line)
+    onRequest?.(req, peer)
+    const reply = result => send({ id: req.id, result })
+    if (req.method === 'initialize') reply({ userAgent: 'test' })
+    if (trackResume && req.method === 'thread/resume') peer.sessionId = req.params.threadId
+    if (req.method === 'thread/start' || (trackResume && req.method === 'thread/resume')) {
+      reply({ thread: { id: peer.sessionId }, model: 'm' })
+    }
+    if (req.method === 'turn/start') {
+      peer.started = true
+      reply({ turn: { id: turnId } })
+    }
+    if (req.method === 'turn/steer') {
+      reply({ turnId })
+      if (autoSteer) ev('item/started', { item: { type: 'userMessage', clientId: req.params.clientUserMessageId } })
+    }
+  })
+  return { child, async close() { child.stdin.end(); child.stdout.end() } }
 }
+
+const callAgent = async (f, command, payload) => JSON.parse((await execFileAsync(
+  process.execPath, [f.env().CHONKYFISH_AGENT, command, JSON.stringify(payload)], { env: f.env() },
+)).stdout)
 
 function fixture(t, provider = 'codex', enabled = true, memory = false, launchAgent, options = {}) {
   const { clock, monitorLimits, onMonitorEvent, reportEnabled = false, onReportEvent, executorHooks, trackProcesses = false, bindCodingRole = false } = options
@@ -102,53 +133,39 @@ function fixture(t, provider = 'codex', enabled = true, memory = false, launchAg
     })
   }
   if (tool) process.env.CHONKYFISH_WORK_WAIT = tool
-  if (memory) {
-    process.env.CHONKYFISH_WORK_MEMORY = buildWorkMemory(root)
-  }
+  if (memory) process.env.CHONKYFISH_WORK_MEMORY = buildWorkMemory(root)
   const codex = provider === 'codex'
   const prompts = [], children = [], requests = [], batches = [], liveItemsByPid = new Map()
   const session = 'provider-session'
-  let environment, child
+  let environment
   const command = { id: 'native-command', type: 'commandExecution', processId: 'cli-process', command: 'make check' }
   if (trackProcesses) liveItemsByPid.set(command.processId, command.id)
-  function sendTo(index, msg) {
-    children[index].stdout.write(JSON.stringify({ ...(!codex && { jsonrpc:'2.0' }), ...msg }) + '\n')
-  }
-  function send(msg) {
-    child.stdout.write(JSON.stringify({ ...(!codex && { jsonrpc:'2.0' }), ...msg }) + '\n')
-  }
-  function trackProcess(method, params) {
+  const trackProcess = (method, params) => {
     if (!trackProcesses) return
     if (method === 'item/started' && params?.item?.processId) liveItemsByPid.set(params.item.processId, params.item.id ?? command.id)
     else if (method === 'item/completed' && params?.item?.processId) liveItemsByPid.delete(params.item.processId)
   }
+  const sendTo = (index, msg) => children[index].stdout.write(JSON.stringify({ ...(!codex && { jsonrpc: '2.0' }), ...msg }) + '\n')
+  const send = msg => sendTo(children.length - 1, msg)
   const eventOn = (index, method, params = {}, turnId = 'turn1') => {
     trackProcess(method, params)
     sendTo(index, { method, params: { threadId: session, turnId, ...params } })
   }
-  const event = (method, params = {}, turnId = 'turn1') => {
-    trackProcess(method, params)
-    send({ method, params: { threadId: session, turnId, ...params } })
-  }
-  function endOn(index, n = 1) {
+  const event = (method, params = {}, turnId = 'turn1') => eventOn(children.length - 1, method, params, turnId)
+  const update = (payload, sessionId = session) => send({ method: 'session/update', params: { sessionId, update: payload } })
+  const endOn = (index, n = 1) => {
     const id = 'turn' + n
     if (codex) eventOn(index, 'turn/completed', { turn: { id, status: 'completed' } }, id)
     else sendTo(index, { id: children[index].peerPrompts[n - 1].id, result: { stopReason: 'end_turn' } })
   }
-  function end(n = 1) {
-    const id = 'turn' + n
-    if (codex) event('turn/completed', { turn: { id, status: 'completed' } }, id)
-    else send({ id: prompts[n-1].id, result: { stopReason: 'end_turn' } })
-  }
+  const end = (n = 1) => endOn(children.length - 1, n)
   const executor = createTurnExecutor(plugin => memory && plugin === workMemories, null, (_provider, _cwd, _signal, env, runtime) => {
     if (runtime?.subagent) return launchAgent(env)
     environment = env
     const peerPrompts = []
-    child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(),
-      stderr: new PassThrough(), pid: process.pid, peerPrompts })
+    const peer = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), pid: process.pid, peerPrompts })
     const peerIndex = children.length
-    children.push(child)
-    const peer = child
+    children.push(peer)
     createInterface({ input: peer.stdin }).on('line', line => {
       const request = JSON.parse(line)
       requests.push(request)
@@ -170,18 +187,19 @@ function fixture(t, provider = 'codex', enabled = true, memory = false, launchAg
         peerPrompts.push(request)
         if (codex) reply({ turn: { id: 'turn' + (trackProcesses ? peerPrompts.length : prompts.length) } })
       } else if (method === 'turn/interrupt') {
-        const id = request.params.turnId
-        eventOn(peerIndex, 'turn/completed', { turn: { id, status: 'interrupted' } }, id)
+        const tid = request.params.turnId
+        eventOn(peerIndex, 'turn/completed', { turn: { id: tid, status: 'interrupted' } }, tid)
       }
     })
     return { child: peer, async close() { peer.stdout.end(); peer.stdin.end() } }
   }, undefined, undefined, { clock })
   const executorOptions = executorHooks || {}
+  const inspect = () => bindCodingRole
+    ? { available: true, enabled: true, overrides: {}, model: 'm', models: [{ id: 'm' }] }
+    : (memory ? { available: true, models: [] } : { available: true })
   const baseRunner = {
     ...executor,
-    inspect: () => bindCodingRole
-      ? { available: true, enabled: true, overrides: {}, model: 'm', models: [{ id: 'm' }] }
-      : { available: true },
+    inspect,
     notices: () => true,
     background: () => executorOptions.background ? executorOptions.background() : enabled,
     run(runOptions) {
@@ -192,20 +210,21 @@ function fixture(t, provider = 'codex', enabled = true, memory = false, launchAg
       return executor.run(runOptions)
     },
     ...(launchAgent && { agentEnabled: () => true, registerAgentStop: () => () => {}, runtime: () => ({}) }),
-    ...((memory || bindCodingRole) && { configure() {}, status: () => ({}),
-      inspect: () => bindCodingRole
-        ? { available: true, enabled: true, overrides: {}, model: 'm', models: [{ id: 'm' }] }
-        : { available: true, models: [] },
-      generateText({ memory, prompt }) {
-        if (!memory) return '标题'
+    ...((memory || bindCodingRole) && {
+      configure() {},
+      status: () => ({}),
+      generateText({ memory: forMemory, prompt }) {
+        if (!forMemory) return '标题'
         batches.push(JSON.parse(prompt.split('\n').at(-1)).messages.map(({ role, text }) => ({ role, text })))
         return '{"events":[]}'
       },
     }),
   }
-  const workspace = openWorkspace({ directory, protectedRoots: [], memoriesEnabled: () => memory,
+  const workspace = openWorkspace({
+    directory, protectedRoots: [], memoriesEnabled: () => memory,
     reportEnabled: () => reportEnabled, handoffEnabled: () => reportEnabled,
-    clock, monitorLimits, onMonitorEvent, runner: baseRunner })
+    clock, monitorLimits, onMonitorEvent, runner: baseRunner,
+  })
   const notices = [], reportEvents = []
   workspace.subscribe(event => {
     if (event.kind) notices.push(event)
@@ -215,7 +234,7 @@ function fixture(t, provider = 'codex', enabled = true, memory = false, launchAg
     await workspace.close()
     delete process.env.CHONKYFISH_WORK_WAIT
     if (memory) delete process.env.CHONKYFISH_WORK_MEMORY
-    await rm(root, { recursive: true, force: true, maxRetries:8 })
+    await rm(root, { recursive: true, force: true, maxRetries: 8 })
   })
   const request = (type, body = {}, ok = true) => {
     const response = workspace.handle({ requestId: randomUUID(), type, ...body })
@@ -233,63 +252,169 @@ function fixture(t, provider = 'codex', enabled = true, memory = false, launchAg
     await until(() => prompts.length === n + 1)
     return turnId
   }
-  const run = async (...args) => JSON.parse((await promisify(execFile)(win ? process.execPath : tool, win ? [tool,...args] : args, {
-    cwd: path, windowsHide:true, env: { ...environment, SystemRoot:process.env.SystemRoot, PATH: process.env.PATH }, timeout: 12000,
+  const run = async (...args) => JSON.parse((await execFileAsync(win ? process.execPath : tool, win ? [tool, ...args] : args, {
+    cwd: path, windowsHide: true, env: { ...environment, SystemRoot: process.env.SystemRoot, PATH: process.env.PATH }, timeout: 12000,
   })).stdout)
-  return { readAgent: messageId => workspace.handle({ requestId: randomUUID(), type: 'agentThread', threadId, messageId }),
-    threadId, thread, start, save, event, eventOn, send, sendTo, end, endOn, request, run, command, requests, session,
-    prompts, children, notices, reportEvents, batches, workspace, env: () => environment }
+  return {
+    readAgent: messageId => workspace.handle({ requestId: randomUUID(), type: 'agentThread', threadId, messageId }),
+    threadId, thread, start, save, event, eventOn, update, send, sendTo, end, endOn, request, run, command, requests, session,
+    prompts, children, notices, reportEvents, batches, workspace, env: () => environment,
+  }
+}
+
+function setupMonitor(t, provider = 'codex', extraOptions = {}, launchAgent) {
+  const clock = createFakeClock()
+  const events = []
+  const f = fixture(t, provider, true, false, launchAgent, {
+    clock,
+    ...(provider === 'codex' && { trackProcesses: true }),
+    onMonitorEvent: e => events.push(e),
+    ...extraOptions,
+  })
+  return { clock, events, f }
+}
+
+async function parkCmd(f, items, { threadId = f.threadId, peerIndex = f.children.length - 1, turnId = 'turn1', endTurn = 1, wait = true } = {}) {
+  const list = Array.isArray(items) ? items : [items]
+  const before = f.thread(threadId).messages.length
+  for (const item of list) f.eventOn(peerIndex, 'item/started', { item }, turnId)
+  await until(() => f.thread(threadId).messages.length === before + list.length)
+  if (wait) assert.deepEqual((await f.run('wait', ...list.map(i => i.processId))).unmatched, [])
+  f.endOn(peerIndex, endTurn)
+  await until(() => f.thread(threadId).status === 'background' && f.thread(threadId).backgroundWaiting)
+}
+
+async function endAndWaitBg(f, turn, threadId = f.threadId, peerIndex = f.children.length - 1) {
+  f.endOn(peerIndex, turn)
+  await until(() => f.thread(threadId).status === 'completed' && f.thread(threadId).backgroundWaiting)
+}
+
+async function bgCommand(f, draft, item = f.command) {
+  await f.start(draft)
+  f.event('item/started', { item })
+  f.end()
+  await until(() => f.thread().status === 'background')
+}
+
+async function startAgyHold(f, draft, toolCall) {
+  const turnId = await f.start(draft)
+  f.update(toolCall)
+  f.end()
+  await until(() => f.thread().backgroundHolding)
+  return turnId
+}
+
+async function emitDelta(f, itemId, delta, turnId = 'turn1', needle = delta.trim()) {
+  f.event('item/commandExecution/outputDelta', { itemId, delta }, turnId)
+  await until(() => f.thread().messages.at(-1).text.includes(needle))
+}
+
+const doneCmd = (f, item, aggregatedOutput, turnId = 'turn1', extra = {}) =>
+  f.event('item/completed', { item: { ...f.command, ...item, aggregatedOutput, status: 'completed', ...extra } }, turnId)
+
+function setupQueueDb(t, prefix, { projectId, threadId, turnId, source = 'workbench', clock } = {}) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)))
+  const database = openDatabase(root), { db, transaction } = database
+  t.after(() => { database.close(); return rm(root, { recursive: true, force: true }) })
+  const stat = statSync(root, { bigint: true })
+  const ts = new Date(clock ? clock.now() : Date.now()).toISOString()
+  db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)').run(projectId, 'background test', root, String(stat.dev), String(stat.ino))
+  const insertTurn = (tid, turn, src = source, settledAt = null) => {
+    if (settledAt) {
+      db.prepare("INSERT INTO thread(id,projectId,provider,draft,updatedAt,settledAt) VALUES(?,?,'codex','',?,?)").run(tid, projectId, ts, settledAt)
+    } else {
+      db.prepare("INSERT INTO thread(id,projectId,provider,draft,updatedAt) VALUES(?,?,'codex','',?)").run(tid, projectId, ts)
+    }
+    db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt,source) VALUES(?,?,?,'codex','background',?,?,?)")
+      .run(turn, tid, 'in-' + turn, ts, ts, src)
+    db.prepare('UPDATE thread SET turnId=? WHERE id=?').run(turn, tid)
+  }
+  insertTurn(threadId, turnId)
+  const finished = [], starts = [], reports = []
+  let queue
+  const makeGroup = () => backgroundGroup(() => queue.schedule(), clock ? { clock } : undefined)
+  const group = makeGroup()
+  const initQueue = (opts = {}) => {
+    queue = backgroundQueue({
+      db, transaction, live: new Map(), clock, push() {}, notice() {},
+      setStatus: db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?'),
+      onFinish: (task, status) => finished.push([task.turnId, status]),
+      onReportEvent: event => reports.push(event),
+      runner: { background: () => false },
+      start: input => { starts.push(input); return { afterCommit() {} } },
+      ...opts,
+    })
+    return queue
+  }
+  return { db, ts, insertTurn, group, makeGroup, initQueue, finished, starts, reports }
+}
+
+async function setupWaitBridge(t, prefix, { clock, limits, command }) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+  const tool = buildWorkWait(root)
+  const group = backgroundGroup(() => {}, clock ? { clock } : undefined)
+  const bridge = await waitBridge(tool, { ...(clock && { clock }), limits })
+  t.after(async () => { bridge.close(); await rm(root, { recursive: true, force: true, maxRetries: 6 }) })
+  const emitted = []
+  bridge.bind({
+    signal: new AbortController().signal,
+    background: group,
+    onEvent(event) { emitted.push(event); group.observe(event, event.id, event) },
+  }, [])
+  const socket = connectTool(bridge.environment.CHONKYFISH_WAIT_SOCKET)
+  t.after(() => socket.destroy())
+  let incoming = ''
+  socket.setEncoding('utf8')
+  socket.on('data', chunk => { incoming += chunk })
+  await new Promise(resolve => socket.once('connect', resolve))
+  socket.write(JSON.stringify({ command }) + '\n')
+  await until(() => incoming.includes('taskId'))
+  return { group, emitted, socket }
+}
+
+const tickMemoryIdle = t => {
+  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
+  t.mock.timers.reset()
 }
 
 test('FishAgent send 跨主轮次追加到原 Codex 子轮次，只在子任务完成时自动唤醒一次', async t => {
   const requests = []
-  let launches = 0, send
+  let launches = 0, childPeer
   const f = fixture(t, 'codex', true, false, env => {
     launches++
     assert.equal(env.CHONKYFISH_AGENT_SOCKET, undefined)
-    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), pid: process.pid })
-    send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
-    createInterface({ input: child.stdin }).on('line', line => {
-      const req = JSON.parse(line)
-      requests.push(req)
-      const reply = result => send({ id: req.id, result })
-      if (req.method === 'initialize') reply({ userAgent: 'test' })
-      if (req.method === 'thread/start') reply({ thread: { id: 'child-session' }, model: 'm' })
-      if (req.method === 'turn/start') reply({ turn: { id: 'child-turn' } })
-      if (req.method === 'turn/steer') reply({ turnId: 'child-turn' })
+    return createSubagentPeer({
+      onSpawn: peer => { childPeer = peer },
+      onRequest: req => requests.push(req),
     })
-    return { child, async close() { child.stdin.end(); child.stdout.end() } }
   })
-  const call = async (command, payload) => JSON.parse((await promisify(execFile)(process.execPath,
-    [f.env().CHONKYFISH_AGENT, command, JSON.stringify(payload)], { env: f.env() })).stdout)
   await f.start('检查')
-  const { agentId } = await call('spawn', { provider: 'codex', prompt: '检查指定文件' })
+  const { agentId } = await callAgent(f, 'spawn', { provider: 'codex', prompt: '检查指定文件' })
   await until(() => requests.some(r => r.method === 'turn/start'))
   f.end()
   await until(() => f.thread().status === 'background')
   await f.start('让同事收尾')
   const prompt = '不要扩大范围，立即收尾'
-  const sent = call('send', { agentId, prompt })
+  const sent = callAgent(f, 'send', { agentId, prompt })
   await until(() => requests.some(r => r.method === 'turn/steer'))
   const { params } = requests.find(r => r.method === 'turn/steer')
   assert.equal(params.threadId, 'child-session')
   assert.equal(params.expectedTurnId, 'child-turn')
   assert.deepEqual(params.input, [{ type: 'text', text: prompt }])
-  const event = (method, data) => send({ method, params: { threadId: 'child-session', turnId: 'child-turn', ...data } })
   const item = { type: 'userMessage', clientId: params.clientUserMessageId }
-  event('item/started', { item, turnId: 'other' })
-  assert.equal((await call('read', { agentId })).messages.at(-1).status, 'running', 'ACK and foreign receipts do not prove delivery')
-  event('item/started', { item })
-  event('item/completed', { item })
+  childPeer.ev('item/started', { item, turnId: 'other' })
+  assert.equal((await callAgent(f, 'read', { agentId })).messages.at(-1).status, 'running', 'ACK and foreign receipts do not prove delivery')
+  childPeer.ev('item/started', { item })
+  childPeer.ev('item/completed', { item })
   assert.equal((await sent).status, 'steered')
-  const read = await call('read', { agentId })
+  const read = await callAgent(f, 'read', { agentId })
   assert.equal(read.status, 'running')
   assert.deepEqual(read.messages.filter(m => m.kind === 'steer').map(m => [m.text, m.summary]), [[prompt, '已送达']])
   f.end(2)
   await until(() => f.thread().status === 'completed')
   assert.equal(f.prompts.length, 2)
-  event('item/completed', { item: { type: 'agentMessage', id: 'reply', text: '已收尾' } })
-  event('turn/completed', { turn: { id: 'child-turn', status: 'completed' } })
+  childPeer.ev('item/completed', { item: { type: 'agentMessage', id: 'reply', text: '已收尾' } })
+  childPeer.ev('turn/completed', { turn: { id: 'child-turn', status: 'completed' } })
   await until(() => f.prompts.length === 3)
   assert.match(f.prompts[2].params.input[0].text, /已收尾/)
   f.end(3)
@@ -302,10 +427,7 @@ test('FishAgent send 跨主轮次追加到原 Codex 子轮次，只在子任务�
 
 test('Codex 轮次结束后保留命令、继续输出、原会话自动续跑一次，不伪造主人消息或消费新草稿', async t => {
   const f = fixture(t)
-  await f.start('编译')
-  f.event('item/started', { item: f.command })
-  f.end()
-  await until(() => f.thread().status === 'background')
+  await bgCommand(f, '编译')
   f.request('saveDraft', { threadId: f.threadId, draft: '下一条草稿', model: 'next-model' })
   const [task] = f.thread().background
   assert.equal(task.kind, 'command')
@@ -388,11 +510,8 @@ for (const [before, after] of [[false, false], [false, true], [true, false], [tr
 test('Codex 后台自动续跑时压缩先整理已完成对话，闲置后只整理本轮最终回复', async t => {
   const f = fixture(t, 'codex', true, true)
   const status = () => f.request('snapshot').state.memoryStatus
-  await f.start('编译')
-  f.event('item/started', { item: f.command })
-  f.end()
-  await until(() => f.thread().status === 'background')
-  f.event('item/completed', { item: { ...f.command, aggregatedOutput: '自动结果', exitCode: 0, status: 'completed' } })
+  await bgCommand(f, '编译')
+  doneCmd(f, f.command, '自动结果', 'turn1', { exitCode: 0 })
   await until(() => f.prompts.length === 2)
   f.event('item/completed', { item: { type: 'contextCompaction', id: 'compact' } }, 'turn2')
   f.event('item/completed', { item: { type: 'agentMessage', id: 'progress', phase: 'commentary', text: '正在检查' } }, 'turn2')
@@ -402,8 +521,7 @@ test('Codex 后台自动续跑时压缩先整理已完成对话，闲置后只�
   await until(() => f.thread().status === 'completed' && !status().running)
   assert.deepEqual(f.batches, [[{ role: 'user', text: '编译' }]])
   assert.equal(status().hasPending, true)
-  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
-  t.mock.timers.reset()
+  tickMemoryIdle(t)
   await until(() => !status().running)
   assert.deepEqual(f.batches, [[{ role: 'user', text: '编译' }], [{ role: 'assistant', text: '编译成功' }]])
   assert.equal(status().hasPending, false)
@@ -411,11 +529,8 @@ test('Codex 后台自动续跑时压缩先整理已完成对话，闲置后只�
 
 test('Codex 后台唤醒后整理原始输入、已送达的用户插话和最终回复，排除自动结果', async t => {
   const f = fixture(t, 'codex', true, true)
-  await f.start('编译')
-  f.event('item/started', { item: f.command })
-  f.end()
-  await until(() => f.thread().status === 'background')
-  f.event('item/completed', { item: { ...f.command, aggregatedOutput: '自动结果', exitCode: 0, status: 'completed' } })
+  await bgCommand(f, '编译')
+  doneCmd(f, f.command, '自动结果', 'turn1', { exitCode: 0 })
   await until(() => f.prompts.length === 2)
   assert.match(f.prompts[1].params.input[0].text, /自动结果/)
 
@@ -430,8 +545,7 @@ test('Codex 后台唤醒后整理原始输入、已送达的用户插话和最�
   t.mock.timers.enable({ apis: ['setTimeout'] })
   f.end(2)
   await until(() => f.thread().status === 'completed')
-  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
-  t.mock.timers.reset()
+  tickMemoryIdle(t)
   await until(() => f.batches.length && !f.request('snapshot').state.memoryStatus.running)
   assert.deepEqual(f.batches, [[{ role: 'user', text: '编译' }, { role: 'user', text: draft }, { role: 'assistant', text: '测试通过' }]])
   assert.equal(f.request('snapshot').state.memoryStatus.hasPending, false)
@@ -451,8 +565,7 @@ for (const awaited of [false, true]) test(awaited
   f.event('item/started', { item: f.command }, 'turn2')
   await until(() => f.thread().messages.length === 2)
   if (awaited) await f.run('wait', f.command.processId)
-  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
-  t.mock.timers.reset()
+  tickMemoryIdle(t)
   assert.equal(status().running, false)
   f.end(2)
   await until(() => f.thread().status === 'background')
@@ -519,10 +632,10 @@ test('Codex 跨父轮 repeated interacted 不创建幽灵卡片或后台等待',
   const f = fixture(t)
   await f.start('父轮 A')
   const activity = (kind, id, turnId) => f.event('item/completed', {
-    item: { id, type:'subAgentActivity', kind, agentThreadId:'shared-child', agentPath:'/root/review' },
+    item: { id, type: 'subAgentActivity', kind, agentThreadId: 'shared-child', agentPath: '/root/review' },
   }, turnId)
   activity('started', 'launch-a', 'turn1')
-  f.event('turn/started', { threadId:'shared-child', turn:{ id:'child-a', rootTurnId:'turn1' } }, 'child-a')
+  f.event('turn/started', { threadId: 'shared-child', turn: { id: 'child-a', rootTurnId: 'turn1' } }, 'child-a')
   f.end()
   await until(() => f.thread().backgroundWaiting)
   const retained = f.thread().background.find(task => task.kind === 'subagent')
@@ -538,9 +651,9 @@ test('Codex 跨父轮 repeated interacted 不创建幽灵卡片或后台等待',
   assert.equal(f.prompts.length, 2, 'B 的父轮已启动，但 interaction 没有挂起新的后台等待')
   f.end(2)
   await until(() => f.thread().status !== 'running')
-  f.event('item/completed', { threadId:'shared-child', turnId:'child-a',
-    item:{ type:'agentMessage', id:'answer-a', text:'A 已完成' } }, 'child-a')
-  f.event('turn/completed', { threadId:'shared-child', turn:{ id:'child-a', rootTurnId:'turn1', status:'completed' } }, 'child-a')
+  f.event('item/completed', { threadId: 'shared-child', turnId: 'child-a',
+    item: { type: 'agentMessage', id: 'answer-a', text: 'A 已完成' } }, 'child-a')
+  f.event('turn/completed', { threadId: 'shared-child', turn: { id: 'child-a', rootTurnId: 'turn1', status: 'completed' } }, 'child-a')
   await until(() => f.prompts.length === 3)
   f.end(3)
   await until(() => f.thread().status === 'completed')
@@ -584,16 +697,12 @@ test('关闭后台任务插件不注入工具，不截留未完成事件', async
 
 test('agy 在 end_turn 之后自己唤醒，接收命令、回复和 usage，不追加 prompt 或丢失下一轮', async t => {
   const f = fixture(t, 'agy')
-  const update = update => f.send({ method:'session/update', params:{ sessionId:f.session, update } })
-  await f.start('测试')
-  update({ sessionUpdate:'tool_call', toolCallId:'cmd', kind:'execute', status:'in_progress',
-    title:'make', rawInput:{ CommandLine:'make all', WaitMsBeforeAsync:10000 } })
-  f.end()
-  await until(() => f.thread().backgroundHolding)
+  await startAgyHold(f, '测试', { sessionUpdate: 'tool_call', toolCallId: 'cmd', kind: 'execute', status: 'in_progress',
+    title: 'make', rawInput: { CommandLine: 'make all', WaitMsBeforeAsync: 10000 } })
   assert.equal(f.thread().background[0].awaited, true)
-  update({ sessionUpdate:'tool_call_update', toolCallId:'cmd', status:'completed', rawOutput:{ output:'ok', exit_code:0 } })
-  update({ sessionUpdate:'agent_message_chunk', content:{ type:'text', text:'构建完成' } })
-  update({ sessionUpdate:'usage_update', used:100, size:10000 })
+  f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd', status: 'completed', rawOutput: { output: 'ok', exit_code: 0 } })
+  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '构建完成' } })
+  f.update({ sessionUpdate: 'usage_update', used: 100, size: 10000 })
   await until(() => f.thread().messages.at(-1).text === '构建完成')
   assert.equal(f.thread().background, undefined)
   await delay(3000)
@@ -607,10 +716,9 @@ test('agy 在 end_turn 之后自己唤醒，接收命令、回复和 usage，不
 
 test('agy 在等待原生后台任务挂起期间，外部 helper（子智能体/等待命令）失败或完成立即通知主会话', async t => {
   const f = fixture(t, 'agy')
-  const update = update => f.send({ method:'session/update', params:{ sessionId:f.session, update } })
   await f.start('并行任务')
-  update({ sessionUpdate:'tool_call', toolCallId:'native-wait', kind:'execute', status:'in_progress',
-    title:'long native task', rawInput:{ CommandLine:'sleep 60', WaitMsBeforeAsync:10000 } })
+  f.update({ sessionUpdate: 'tool_call', toolCallId: 'native-wait', kind: 'execute', status: 'in_progress',
+    title: 'long native task', rawInput: { CommandLine: 'sleep 60', WaitMsBeforeAsync: 10000 } })
   const { taskId } = await f.run('run', process.execPath, '-e', 'setTimeout(()=>{console.error("helper boom");process.exitCode=2},250)')
   assert.ok(taskId)
   f.end()
@@ -623,9 +731,9 @@ test('agy 在等待原生后台任务挂起期间，外部 helper（子智能体
   // After handling the failure, agy resumes holding for the still-running native task.
   f.end(2)
   await until(() => f.thread().backgroundHolding)
-  update({ sessionUpdate:'tool_call_update', toolCallId:'native-wait', status:'completed', rawOutput:{ output:'done', exit_code:0 } })
-  update({ sessionUpdate:'agent_message_chunk', content:{ type:'text', text:'全部完成' } })
-  update({ sessionUpdate:'usage_update', used:100, size:10000 })
+  f.update({ sessionUpdate: 'tool_call_update', toolCallId: 'native-wait', status: 'completed', rawOutput: { output: 'done', exit_code: 0 } })
+  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '全部完成' } })
+  f.update({ sessionUpdate: 'usage_update', used: 100, size: 10000 })
   await until(() => f.thread().messages.at(-1).text === '全部完成')
   await delay(3000)
   await until(() => f.thread().status === 'completed')
@@ -633,13 +741,9 @@ test('agy 在等待原生后台任务挂起期间，外部 helper（子智能体
 
 test('agy 的原生定时任务可停止，不会等一个不存在的第二次提示响应', async t => {
   const f = fixture(t, 'agy')
-  const turnId = await f.start('等待')
-  f.send({ method:'session/update', params:{ sessionId:f.session, update:{ sessionUpdate:'tool_call',
-    toolCallId:'alarm', kind:'other', title:'Running schedule', status:'in_progress' } } })
-  f.end()
-  await until(() => f.thread().backgroundHolding)
+  const turnId = await startAgyHold(f, '等待', { sessionUpdate: 'tool_call', toolCallId: 'alarm', kind: 'other', title: 'Running schedule', status: 'in_progress' })
   assert.equal(f.thread().background[0].kind, 'background_task')
-  f.request('cancel', { threadId:f.threadId, turnId })
+  f.request('cancel', { threadId: f.threadId, turnId })
   await until(() => f.thread().status === 'cancelled')
   assert.equal(f.requests.filter(r => r.method === 'session/cancel').length, 1)
   assert.equal(f.prompts.length, 1)
@@ -647,16 +751,15 @@ test('agy 的原生定时任务可停止，不会等一个不存在的第二次�
 
 test('非原生 ACP 命令只接收原会话的终态并续跑一次', async t => {
   const f = fixture(t, 'cursor')
-  const update = (sessionId, event) => f.send({ method:'session/update', params:{ sessionId, update:{ toolCallId:'c', ...event } } })
   await f.start('任务')
-  update(f.session, { sessionUpdate:'tool_call', kind:'execute', status:'in_progress', title:'make check' })
+  f.update({ toolCallId: 'c', sessionUpdate: 'tool_call', kind: 'execute', status: 'in_progress', title: 'make check' })
   f.end()
   await until(() => f.thread().status === 'background')
-  const done = { sessionUpdate:'tool_call_update', status:'completed', rawOutput:{ exitCode:0, output:'ok' } }
-  update('another', done)
+  const done = { toolCallId: 'c', sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: { exitCode: 0, output: 'ok' } }
+  f.update(done, 'another')
   await delay(30)
   assert.equal(f.prompts.length, 1)
-  update(f.session, done)
+  f.update(done)
   await until(() => f.prompts.length === 2)
   assert.match(f.prompts[1].params.prompt.at(-1).text, /ok/)
   f.end(2)
@@ -667,7 +770,7 @@ test('解除等待保留命令输出，任务退出不再自动唤醒', async t 
   const f = fixture(t)
   await f.start('保留')
   const { taskId } = await f.run('run', process.execPath, '-e', 'setTimeout(()=>console.log("retained"),1000)')
-  assert.deepEqual(await f.run('release', taskId), { matched:[taskId], unmatched:[] })
+  assert.deepEqual(await f.run('release', taskId), { matched: [taskId], unmatched: [] })
   f.end()
   await until(() => f.thread().status === 'background')
   assert.equal(f.thread().backgroundWaiting, false)
@@ -682,7 +785,7 @@ test('停止实际的 FishWait 子进程，移除等待栏且不触发续跑', a
   await f.run('run', process.execPath, '-e', 'console.log("started"); setTimeout(()=>{},15000)')
   f.end()
   await until(() => f.thread().backgroundWaiting && f.thread().messages.at(-1).text.includes('started'))
-  f.request('stopBackground', { threadId:f.threadId, turnId })
+  f.request('stopBackground', { threadId: f.threadId, turnId })
   await until(() => f.thread().status === 'cancelled')
   assert.equal(f.thread().messages.at(-1).status, 'cancelled')
   assert.equal(f.thread().background, undefined)
@@ -692,19 +795,19 @@ test('停止实际的 FishWait 子进程，移除等待栏且不触发续跑', a
 test('FishWait 批量标记已有的原生后台命令，未匹配 ID 不会创建任务', async t => {
   const f = fixture(t)
   await f.start('测试')
-  const second = { ...f.command, command:'make verify', id:'second-command', processId:'second-process' }
-  f.event('item/started', { item:f.command })
-  f.event('item/started', { item:second })
+  const second = { ...f.command, command: 'make verify', id: 'second-command', processId: 'second-process' }
+  f.event('item/started', { item: f.command })
+  f.event('item/started', { item: second })
   await until(() => f.thread().messages.length === 3)
   assert.deepEqual(await f.run('wait', f.command.processId, second.id, 'unknown'), {
-    matched:[f.command.processId, second.id], unmatched:['unknown'],
+    matched: [f.command.processId, second.id], unmatched: ['unknown'],
   })
-  assert.deepEqual(await f.run('release', second.id), { matched:[second.id], unmatched:[] })
+  assert.deepEqual(await f.run('release', second.id), { matched: [second.id], unmatched: [] })
   f.end()
   await until(() => f.thread().backgroundWaiting && f.thread().background.length === 1)
   assert.equal(f.thread().background.length, 1)
   assert.equal(f.thread().background[0].awaited, true)
-  f.event('item/completed', { item:{ ...f.command, aggregatedOutput:'done', status:'completed' } })
+  f.event('item/completed', { item: { ...f.command, aggregatedOutput: 'done', status: 'completed' } })
   await until(() => f.prompts.length === 2)
   f.end(2)
   await until(() => f.thread().status === 'completed')
@@ -712,10 +815,7 @@ test('FishWait 批量标记已有的原生后台命令，未匹配 ID 不会创�
 
 test('执行器在后台等待时断开，不重启 CLI 或重发初始提示', async t => {
   const f = fixture(t, 'codex', true, true)
-  await f.start('任务')
-  f.event('item/started', { item:f.command })
-  f.end()
-  await until(() => f.thread().status === 'background')
+  await bgCommand(f, '任务')
   assert.equal(f.request('snapshot').state.memoryStatus.hasPending, true)
   f.children[0].stdout.end()
   await until(() => f.thread().status === 'failed')
@@ -741,10 +841,7 @@ test('后台插件关闭时仅拒绝 stopBackground，不影响工具审批 answ
         options.approve({
           id: 'appr-1', title: '确认操作', detail: 'demo',
           options: [{ id: 'allow', label: '允许' }],
-        }).then(choice => {
-          resolveApproval(choice)
-          resolve({ status: 'completed' })
-        })
+        }).then(choice => { resolveApproval(choice); resolve({ status: 'completed' }) })
       })
     },
   }
@@ -760,100 +857,67 @@ test('后台插件关闭时仅拒绝 stopBackground，不影响工具审批 answ
   const { turnId } = send('startTurn', { threadId, inputId: randomUUID(), draft: '需要审批' })
   await until(() => send('snapshot').state.threads[0].approvals.length === 1)
   const approval = send('snapshot').state.threads[0].approvals[0]
-  const approvalId = approval.id ?? approval.approvalId
   const stopBlocked = send('stopBackground', { threadId, turnId })
   assert.equal(stopBlocked.ok, false)
   assert.match(stopBlocked.error, /后台任务/)
-  const answered = send('answer', { threadId, turnId, approvalId, optionId: approval.options[0].id })
+  const answered = send('answer', { threadId, turnId, approvalId: approval.id ?? approval.approvalId, optionId: approval.options[0].id })
   assert.equal(answered.ok, true, answered.error || JSON.stringify(approval))
   assert.equal(await approvalDone, 'allow')
 })
 
 test('后台最后一项无结果结束时只结算原轮一次且不启动 wake', async t => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(),'fish-bg-zero-result-')))
-  const database = openDatabase(root), {db,transaction} = database
-  t.after(()=>{database.close(); return rm(root,{recursive:true,force:true})})
-  const stat = statSync(root,{bigint:true})
-  db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)').run('project-zero','background test',root,String(stat.dev),String(stat.ino))
-  db.prepare("INSERT INTO thread(id,projectId,provider,draft,updatedAt) VALUES('thread-zero','project-zero','codex','',?)").run(new Date().toISOString())
-  db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt) VALUES('turn-zero','thread-zero','input-zero','codex','background',?,?)")
-    .run(new Date().toISOString(),new Date().toISOString())
-  db.prepare("UPDATE thread SET turnId='turn-zero' WHERE id='thread-zero'").run()
-  db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES('message-zero','thread-zero','turn-zero','assistant','','done','running')").run()
-  const live = new Map(), finished = [], wakeStarts = []
-  let queue
-  const group = backgroundGroup(()=>queue.schedule())
-  queue = backgroundQueue({db,transaction,live,runner:{background:()=>false},start:input=>{wakeStarts.push(input);return {afterCommit(){}}},push(){},notice(){},
-    setStatus:db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?'),onFinish:(task,status)=>finished.push([task.turnId,status])})
-  const task = {threadId:'thread-zero',turnId:'turn-zero',background:group,projectId:'project-zero'}
-  group.observe({type:'step',id:'child-zero',backgroundKind:'task',status:'running'},'message-child',{title:'child'})
-  assert.equal(queue.retain(task,{sessionId:'session-zero',provider:'codex',instanceId:'codex'}),true)
-  group.observe({type:'step',id:'child-zero',backgroundKind:'task',status:'completed',discard:true},'message-child',{detail:'no model result'})
-  await until(()=>finished.length===1)
+  const ctx = setupQueueDb(t, 'fish-bg-zero-result-', { projectId: 'project-zero', threadId: 'thread-zero', turnId: 'turn-zero' })
+  ctx.db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES('message-zero','thread-zero','turn-zero','assistant','','done','running')").run()
+  const queue = ctx.initQueue()
+  const task = { threadId: 'thread-zero', turnId: 'turn-zero', background: ctx.group, projectId: 'project-zero' }
+  ctx.group.observe({ type: 'step', id: 'child-zero', backgroundKind: 'task', status: 'running' }, 'message-child', { title: 'child' })
+  assert.equal(queue.retain(task, { sessionId: 'session-zero', provider: 'codex', instanceId: 'codex' }), true)
+  ctx.group.observe({ type: 'step', id: 'child-zero', backgroundKind: 'task', status: 'completed', discard: true }, 'message-child', { detail: 'no model result' })
+  await until(() => ctx.finished.length === 1)
   queue.schedule()
   await delay(20)
-  assert.deepEqual(finished,[['turn-zero','completed']])
-  assert.equal(wakeStarts.length,0)
+  assert.deepEqual(ctx.finished, [['turn-zero', 'completed']])
+  assert.equal(ctx.starts.length, 0)
   queue.shutdown()
 })
 
 test('wake 无法启动时结算已完成的原轮且不会重复回调', async t => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(),'fish-bg-wake-fail-')))
-  const database = openDatabase(root), {db,transaction} = database
-  t.after(()=>{database.close(); return rm(root,{recursive:true,force:true})})
-  const stat = statSync(root,{bigint:true})
-  db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)').run('project-wake-fail','background test',root,String(stat.dev),String(stat.ino))
-  db.prepare("INSERT INTO thread(id,projectId,provider,draft,updatedAt) VALUES('thread-wake-fail','project-wake-fail','codex','',?)").run(new Date().toISOString())
-  db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt) VALUES('turn-wake-fail','thread-wake-fail','input-wake-fail','codex','background',?,?)")
-    .run(new Date().toISOString(),new Date().toISOString())
-  db.prepare("UPDATE thread SET turnId='turn-wake-fail' WHERE id='thread-wake-fail'").run()
-  const live = new Map(), finished = [], wakeStarts = []
-  let queue
-  const group = backgroundGroup(()=>queue.schedule())
-  queue = backgroundQueue({db,transaction,live,runner:{background:()=>false},start:input=>{wakeStarts.push(input);return {afterCommit(){}}},push(){},notice(){},
-    setStatus:db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?'),onFinish:(task,status)=>finished.push([task.turnId,status])})
-  const task = {threadId:'thread-wake-fail',turnId:'turn-wake-fail',background:group,projectId:'project-wake-fail'}
-  group.observe({type:'step',id:'child-wake-fail',backgroundKind:'task',status:'running'},'message-child',{title:'child'})
-  queue.retain(task,{sessionId:'session-wake-fail',provider:'codex',instanceId:'codex'})
-  group.observe({type:'step',id:'child-wake-fail',backgroundKind:'task',status:'completed'},'message-child',{detail:'result ready'})
-  await until(()=>finished.length===1)
-  queue.schedule(); await delay(20)
-  assert.deepEqual(finished,[['turn-wake-fail','completed']])
-  assert.equal(wakeStarts.length,0)
+  const ctx = setupQueueDb(t, 'fish-bg-wake-fail-', { projectId: 'project-wake-fail', threadId: 'thread-wake-fail', turnId: 'turn-wake-fail' })
+  const queue = ctx.initQueue()
+  const task = { threadId: 'thread-wake-fail', turnId: 'turn-wake-fail', background: ctx.group, projectId: 'project-wake-fail' }
+  ctx.group.observe({ type: 'step', id: 'child-wake-fail', backgroundKind: 'task', status: 'running' }, 'message-child', { title: 'child' })
+  queue.retain(task, { sessionId: 'session-wake-fail', provider: 'codex', instanceId: 'codex' })
+  ctx.group.observe({ type: 'step', id: 'child-wake-fail', backgroundKind: 'task', status: 'completed' }, 'message-child', { detail: 'result ready' })
+  await until(() => ctx.finished.length === 1)
+  queue.schedule()
+  await delay(20)
+  assert.deepEqual(ctx.finished, [['turn-wake-fail', 'completed']])
+  assert.equal(ctx.starts.length, 0)
   queue.shutdown()
 })
 
 test('wake 成功时原 retained turn 保持不可变并与 wake turn 分别完成', async t => {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(),'fish-bg-wake-success-')))
-  const database = openDatabase(root), {db,transaction} = database
-  t.after(()=>{database.close(); return rm(root,{recursive:true,force:true})})
-  const stat = statSync(root,{bigint:true})
-  db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)').run('project-wake-success','background test',root,String(stat.dev),String(stat.ino))
-  db.prepare("INSERT INTO thread(id,projectId,provider,draft,updatedAt) VALUES('thread-wake-success','project-wake-success','codex','',?)").run(new Date().toISOString())
-  db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt) VALUES('turn-wake-source','thread-wake-success','input-wake-source','codex','background',?,?)")
-    .run(new Date().toISOString(),new Date().toISOString())
-  db.prepare("UPDATE thread SET turnId='turn-wake-source' WHERE id='thread-wake-success'").run()
-  const live = new Map(), finished = [], starts=[]
-  let queue
-  const group = backgroundGroup(()=>queue.schedule())
-  queue = backgroundQueue({db,transaction,live,runner:{background:()=>true},start:input=>{
-    starts.push(input)
-    db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt) VALUES('turn-wake-next','thread-wake-success','input-wake-next','codex','starting',?,?)")
-      .run(new Date().toISOString(),new Date().toISOString())
-    db.prepare("UPDATE thread SET turnId='turn-wake-next' WHERE id='thread-wake-success'").run()
-    return {turnId:'turn-wake-next',afterCommit(){db.prepare("UPDATE turn SET status='completed' WHERE id='turn-wake-next'").run()}}
-  },push(){},notice(){},setStatus:db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?'),
-    onFinish:(task,status)=>finished.push([task.turnId,status])})
-  const task={threadId:'thread-wake-success',turnId:'turn-wake-source',background:group,projectId:'project-wake-success',plan:{row:{id:null}}}
-  group.observe({type:'step',id:'child-wake-success',backgroundKind:'task',status:'running'},'message-child',{title:'child'})
-  queue.retain(task,{sessionId:'session-wake-success',provider:'codex',instanceId:'codex'})
-  group.observe({type:'step',id:'child-wake-success',backgroundKind:'task',status:'completed'},'message-child',{detail:'ready'})
-  await until(()=>db.prepare("SELECT status FROM turn WHERE id='turn-wake-next'").get()?.status==='completed')
-  assert.equal(task.turnId,'turn-wake-source','retained task keeps its immutable original turn ID')
-  assert.equal(db.prepare("SELECT status FROM turn WHERE id='turn-wake-source'").get().status,'completed')
-  assert.equal(db.prepare("SELECT status FROM turn WHERE id='turn-wake-next'").get().status,'completed')
-  assert.deepEqual(finished,[],'wake ownership means the source background does not settle the task a second time')
-  assert.equal(starts.length,1)
+  const ctx = setupQueueDb(t, 'fish-bg-wake-success-', { projectId: 'project-wake-success', threadId: 'thread-wake-success', turnId: 'turn-wake-source' })
+  const queue = ctx.initQueue({
+    runner: { background: () => true },
+    start: input => {
+      ctx.starts.push(input)
+      ctx.db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt) VALUES('turn-wake-next','thread-wake-success','input-wake-next','codex','starting',?,?)")
+        .run(ctx.ts, ctx.ts)
+      ctx.db.prepare("UPDATE thread SET turnId='turn-wake-next' WHERE id='thread-wake-success'").run()
+      return { turnId: 'turn-wake-next', afterCommit() { ctx.db.prepare("UPDATE turn SET status='completed' WHERE id='turn-wake-next'").run() } }
+    },
+  })
+  const task = { threadId: 'thread-wake-success', turnId: 'turn-wake-source', background: ctx.group, projectId: 'project-wake-success', plan: { row: { id: null } } }
+  ctx.group.observe({ type: 'step', id: 'child-wake-success', backgroundKind: 'task', status: 'running' }, 'message-child', { title: 'child' })
+  queue.retain(task, { sessionId: 'session-wake-success', provider: 'codex', instanceId: 'codex' })
+  ctx.group.observe({ type: 'step', id: 'child-wake-success', backgroundKind: 'task', status: 'completed' }, 'message-child', { detail: 'ready' })
+  await until(() => ctx.db.prepare("SELECT status FROM turn WHERE id='turn-wake-next'").get()?.status === 'completed')
+  assert.equal(task.turnId, 'turn-wake-source', 'retained task keeps its immutable original turn ID')
+  assert.equal(ctx.db.prepare("SELECT status FROM turn WHERE id='turn-wake-source'").get().status, 'completed')
+  assert.equal(ctx.db.prepare("SELECT status FROM turn WHERE id='turn-wake-next'").get().status, 'completed')
+  assert.deepEqual(ctx.finished, [], 'wake ownership means the source background does not settle the task a second time')
+  assert.equal(ctx.starts.length, 1)
   queue.shutdown()
 })
 
@@ -873,11 +937,7 @@ test('FishWait 主进程退出但孙进程仍占着 stdout 管道时，经短排
   const f = fixture(t, 'codex', true)
   const started = Date.now()
   let orphanPid = null
-  t.after(() => {
-    if (orphanPid) {
-      try { process.kill(orphanPid, 'SIGKILL') } catch {}
-    }
-  })
+  t.after(() => { if (orphanPid) { try { process.kill(orphanPid, 'SIGKILL') } catch {} } })
   await f.start('验证退出排空')
   // Spawn a short-lived parent that launches a detached grandchild inheriting stdout (sleeping 15s) and immediately exits 0.
   const script = `
@@ -889,8 +949,7 @@ test('FishWait 主进程退出但孙进程仍占着 stdout 管道时，经短排
     holder.unref();
     process.exit(0);
   `
-  const reply = await f.run('run', process.execPath, '-e', script)
-  assert.ok(reply.taskId)
+  assert.ok((await f.run('run', process.execPath, '-e', script)).taskId)
   f.end()
   await until(() => f.prompts.length === 2)
   const elapsed = Date.now() - started
@@ -903,71 +962,43 @@ test('FishWait 主进程退出但孙进程仍占着 stdout 管道时，经短排
 })
 
 test('waitBridge 看门狗：保活心跳触发静默提示，心跳中断自动失败收口', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'fish-wait-watchdog-')))
-  const tool = buildWorkWait(root)
-  const events = []
-  const group = backgroundGroup(() => {})
-  const bridge = await waitBridge(tool, {
+  const { emitted, socket } = await setupWaitBridge(t, 'fish-wait-watchdog-', {
     limits: { heartbeatTimeoutMs: 240, silentWarnMs: 70 },
+    command: 'slow-build',
   })
-  t.after(async () => {
-    bridge.close()
-    await rm(root, { recursive: true, force: true, maxRetries: 6 })
-  })
-  const controller = new AbortController()
-  bridge.bind({
-    signal: controller.signal,
-    background: group,
-    onEvent(event) {
-      events.push(event)
-      group.observe(event, event.id, event)
-    },
-  }, [])
-
-  const socket = connectTool(bridge.environment.CHONKYFISH_WAIT_SOCKET)
-  t.after(() => socket.destroy())
-  let incoming = ''
-  socket.setEncoding('utf8')
-  socket.on('data', chunk => { incoming += chunk })
-  await new Promise(resolve => socket.once('connect', resolve))
-  socket.write(JSON.stringify({ command: 'slow-build' }) + '\n')
-  await until(() => incoming.includes('taskId'))
-
   // Send heartbeats with no output -> stays alive past heartbeatTimeoutMs and reports silent progress
   for (let i = 0; i < 4; i++) {
     await delay(80)
     socket.write(JSON.stringify({ heartbeat: true }) + '\n')
   }
-  assert.ok(events.some(e => e.status === 'running' && typeof e.progress === 'string' && e.progress.includes('无新输出')))
-  assert.ok(!events.some(e => e.status === 'failed'), 'heartbeats must keep job alive')
+  assert.ok(emitted.some(e => e.status === 'running' && typeof e.progress === 'string' && e.progress.includes('无新输出')))
+  assert.ok(!emitted.some(e => e.status === 'failed'), 'heartbeats must keep job alive')
 
   // Stop sending heartbeats -> watchdog times out and marks job failed
-  await until(() => events.some(e => e.status === 'failed'))
-  const failed = events.find(e => e.status === 'failed')
-  assert.match(failed.detail, /心跳超时/)
+  await until(() => emitted.some(e => e.status === 'failed'))
+  assert.match(emitted.find(e => e.status === 'failed').detail, /心跳超时/)
 })
 
 test('监控算法：进度分类过滤噪声，3/5/10/20 分钟精确计时不漂移，退避封顶且提示词脱敏有界', () => {
   const limits = DESKTOP.work.background.monitor
-  assert.equal(classifyProgressUpdate({ kind: 'command', event: { silentHint: true, progress: '2m 无新输出' }, output: 'x', prevOutput: 'x' }).progressed, false)
-  assert.equal(classifyProgressUpdate({ kind: 'command', event: { outputSeq: 1 }, output: 'same', prevOutput: 'same', prevOutputSeq: 1 }).progressed, false)
-  assert.equal(classifyProgressUpdate({ kind: 'command', event: { outputSeq: 2 }, output: 'same', prevOutput: 'same', prevOutputSeq: 1 }).progressed, true)
+  for (const [input, expected] of [
+    [{ kind: 'command', event: { silentHint: true, progress: '2m 无新输出' }, output: 'x', prevOutput: 'x' }, false],
+    [{ kind: 'command', event: { outputSeq: 1 }, output: 'same', prevOutput: 'same', prevOutputSeq: 1 }, false],
+    [{ kind: 'command', event: { outputSeq: 2 }, output: 'same', prevOutput: 'same', prevOutputSeq: 1 }, true],
+    [{ kind: 'subagent', event: { message: { role: 'user', text: 'prompt' } } }, false],
+    [{ kind: 'subagent', event: { message: { role: 'step', kind: 'steer', id: 'st1', status: 'running', summary: '等待送达回执' } } }, false],
+    [{ kind: 'subagent', event: { nativeSessionId: 's1' } }, false],
+  ]) assert.equal(classifyProgressUpdate(input).progressed, expected)
   assert.equal(classifyProgressUpdate({ kind: 'command', event: { output: 'line1\nline2\n' }, output: 'line1\nline2\n', prevOutput: 'line1\n' }).summary, 'line2')
-  assert.equal(classifyProgressUpdate({ kind: 'subagent', event: { message: { role: 'user', text: 'prompt' } } }).progressed, false)
-  assert.equal(classifyProgressUpdate({ kind: 'subagent', event: { message: { role: 'step', kind: 'steer', id: 'st1', status: 'running', summary: '等待送达回执' } } }).progressed, false)
-  assert.equal(classifyProgressUpdate({ kind: 'subagent', event: { nativeSessionId: 's1' } }).progressed, false)
-  const subStep = classifyProgressUpdate({ kind: 'subagent', event: { message: { role: 'step', id: 's1', status: 'running', title: 'Read', summary: 'a.js' } } })
+  const stepMsg = status => ({ kind: 'subagent', event: { message: { role: 'step', id: 's1', status, title: 'Read', summary: 'a.js' } } })
+  const subStep = classifyProgressUpdate(stepMsg('running'))
   assert.equal(subStep.progressed, true)
-  assert.equal(classifyProgressUpdate({ kind: 'subagent', event: { message: { role: 'step', id: 's1', status: 'running', title: 'Read', summary: 'a.js' } }, prevSignal: subStep.signal }).progressed, false)
-  assert.equal(classifyProgressUpdate({ kind: 'subagent', event: { message: { role: 'step', id: 's1', status: 'completed', title: 'Read', summary: 'a.js' } }, prevSignal: subStep.signal }).progressed, true)
+  assert.equal(classifyProgressUpdate({ ...stepMsg('running'), prevSignal: subStep.signal }).progressed, false)
+  assert.equal(classifyProgressUpdate({ ...stepMsg('completed'), prevSignal: subStep.signal }).progressed, true)
 
-  assert.equal(monitorRetryDelayMs(0, limits), 0)
-  assert.equal(monitorRetryDelayMs(1, limits), 15_000)
-  assert.equal(monitorRetryDelayMs(2, limits), 30_000)
-  assert.equal(monitorRetryDelayMs(3, limits), 60_000)
-  assert.equal(monitorRetryDelayMs(4, limits), 120_000)
-  assert.equal(monitorRetryDelayMs(5, limits), 180_000)
-  assert.equal(monitorRetryDelayMs(9, limits), 180_000)
+  for (const [attempt, expected] of [[0, 0], [1, 15_000], [2, 30_000], [3, 60_000], [4, 120_000], [5, 180_000], [9, 180_000]]) {
+    assert.equal(monitorRetryDelayMs(attempt, limits), expected)
+  }
 
   const t0 = 1_000_000
   const item = (overrides = {}) => ({
@@ -1011,76 +1042,64 @@ test('监控算法：进度分类过滤噪声，3/5/10/20 分钟精确计时不�
 })
 
 test('可控时钟端到端：3m本地检查、5m无进展唤醒不重复骚扰、进展恢复重计时、10m与20m复盘不中断正常任务且不污染用户消息/草稿', async t => {
-  const clock = createFakeClock()
-  const events = []
-  const f = fixture(t, 'codex', true, false, undefined, { clock, trackProcesses: true, onMonitorEvent: e => events.push(e) })
+  const { clock, events, f } = setupMonitor(t)
   await f.start('长任务')
-  f.event('item/started', { item: f.command })
-  await until(() => f.thread().messages.length === 2)
-  assert.deepEqual((await f.run('wait', f.command.processId)).unmatched, [])
-  f.end()
-  await until(() => f.thread().status === 'background' && f.thread().backgroundWaiting)
+  await parkCmd(f, f.command)
   f.request('saveDraft', { threadId: f.threadId, draft: '保留草稿', model: 'next-model' })
 
   // 3m: local check only, zero model wakes
   await clock.advanceBy(3 * 60_000)
   assert.equal(events.filter(e => e.type === 'check').length, 1)
-  assert.equal(events.filter(e => e.type === 'wake').length, 0)
+  assert.equal(wakes(events).length, 0)
   assert.equal(f.prompts.length, 1)
 
   // 5m (exact, +2m): stall wake fires once
   await clock.advanceBy(2 * 60_000)
   assert.equal(f.prompts.length, 2)
-  assert.equal(events.filter(e => e.type === 'wake').length, 1)
-  assert.deepEqual(events.find(e => e.type === 'wake').reasons, ['stalled'])
+  assert.equal(wakes(events).length, 1)
+  assert.deepEqual(wakes(events)[0].reasons, ['stalled'])
   assert.match(f.prompts[1].params.input[0].text, /Stall check/)
   assert.equal(f.prompts[1].params.threadId, f.session)
-  f.end(2)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  await endAndWaitBg(f, 2)
 
   // 8m (+3m): local check fires, no duplicate stall wake
   await clock.advanceBy(3 * 60_000)
-  assert.equal(events.filter(e => e.type === 'wake').length, 1)
+  assert.equal(wakes(events).length, 1)
   assert.equal(f.prompts.length, 2)
 
   // 9m (+1m): real progress arrives, re-arming a fresh 5m stall timer (next stall at 14m)
   await clock.advanceBy(1 * 60_000)
-  f.event('item/commandExecution/outputDelta', { itemId: f.command.id, delta: 'making progress\n' })
-  await until(() => f.thread().messages.at(-1).text.includes('making progress'))
+  await emitDelta(f, f.command.id, 'making progress\n')
 
   // 10m (+1m): cumulative delegation review fires even though task is healthy
   await clock.advanceBy(1 * 60_000)
   assert.equal(f.prompts.length, 3)
-  assert.deepEqual(events.filter(e => e.type === 'wake').at(-1).reasons, ['review'])
+  assert.deepEqual(wakes(events).at(-1).reasons, ['review'])
   assert.match(f.prompts[2].params.input[0].text, /Delegation review #1/)
-  f.end(3)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  await endAndWaitBg(f, 3)
 
   // 14m (+4m, 5m after progress at 9m): stall re-arms and fires cleanly
   await clock.advanceBy(4 * 60_000)
   assert.equal(f.prompts.length, 4)
-  assert.deepEqual(events.filter(e => e.type === 'wake').at(-1).reasons, ['stalled'])
-  f.end(4)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  assert.deepEqual(wakes(events).at(-1).reasons, ['stalled'])
+  await endAndWaitBg(f, 4)
 
   // Keep task progressing to 20m -> review #2 fires at exact 20m without stalling
   await clock.advanceBy(3 * 60_000)
   await delay(DESKTOP.work.pushDelayMs + 20)
-  f.event('item/commandExecution/outputDelta', { itemId: f.command.id, delta: 'still healthy\n' })
-  await until(() => f.thread().messages.at(-1).text.includes('still healthy'))
+  await emitDelta(f, f.command.id, 'still healthy\n')
   await clock.advanceBy(3 * 60_000)
   assert.equal(f.prompts.length, 5)
-  assert.deepEqual(events.filter(e => e.type === 'wake').at(-1).reasons, ['review'])
+  assert.deepEqual(wakes(events).at(-1).reasons, ['review'])
   assert.match(f.prompts[4].params.input[0].text, /Delegation review #2/)
   assert.equal(f.thread().draft, '保留草稿')
   assert.equal(f.thread().model, 'next-model')
   assert.equal(f.thread().messages.filter(m => m.role === 'user').length, 1)
   assert.equal(f.children.length, 1)
-  f.end(5)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  await endAndWaitBg(f, 5)
 
   // Real completion clears monitor; advancing further emits zero extra wakes
-  f.event('item/completed', { item: { ...f.command, aggregatedOutput: 'done', exitCode: 0, status: 'completed' } })
+  doneCmd(f, f.command, 'done', 'turn1', { exitCode: 0 })
   await until(() => f.prompts.length === 6)
   f.end(6)
   await until(() => f.thread().status === 'completed' && !f.thread().background)
@@ -1089,38 +1108,12 @@ test('可控时钟端到端：3m本地检查、5m无进展唤醒不重复骚扰�
 })
 
 test('FishWait 心跳和静默提示不重置进度，5 分钟准时唤醒；同时到达 5m+10m 合并为一次唤醒', async t => {
-  const clock = createFakeClock()
-  const events = []
-  const f = fixture(t, 'codex', true, false, undefined, { clock, trackProcesses: true, onMonitorEvent: e => events.push(e) })
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'fish-wait-silent-')))
-  const tool = buildWorkWait(root)
-  const group = backgroundGroup(() => {}, { clock })
-  const bridge = await waitBridge(tool, {
+  const { clock, events, f } = setupMonitor(t)
+  const { group, emitted, socket } = await setupWaitBridge(t, 'fish-wait-silent-', {
     clock,
     limits: { heartbeatTimeoutMs: 600_000, silentWarnMs: 60_000 },
+    command: 'silent-job',
   })
-  t.after(async () => {
-    bridge.close()
-    await rm(root, { recursive: true, force: true, maxRetries: 6 })
-  })
-  const controller = new AbortController()
-  const emitted = []
-  bridge.bind({
-    signal: controller.signal,
-    background: group,
-    onEvent(event) {
-      emitted.push(event)
-      group.observe(event, event.id, event)
-    },
-  }, [])
-  const socket = connectTool(bridge.environment.CHONKYFISH_WAIT_SOCKET)
-  t.after(() => socket.destroy())
-  let incoming = ''
-  socket.setEncoding('utf8')
-  socket.on('data', chunk => { incoming += chunk })
-  await new Promise(resolve => socket.once('connect', resolve))
-  socket.write(JSON.stringify({ command: 'silent-job' }) + '\n')
-  await until(() => incoming.includes('taskId'))
   const item = [...group.items.values()][0]
   const initialProgressAt = item.lastProgressAt
 
@@ -1140,106 +1133,75 @@ test('FishWait 心跳和静默提示不重置进度，5 分钟准时唤醒；同
 
   // End-to-end 5m + 10m merge check via fixture clock
   await f.start('合并测试')
-  f.event('item/started', { item: f.command })
-  await until(() => f.thread().messages.length === 2)
-  assert.deepEqual((await f.run('wait', f.command.processId)).unmatched, [])
-  f.end()
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, f.command)
   await clock.advanceBy(4 * 60_000)
-  f.event('item/commandExecution/outputDelta', { itemId: f.command.id, delta: 'p1\n' })
-  await until(() => f.thread().messages.at(-1).text.includes('p1'))
+  await emitDelta(f, f.command.id, 'p1\n')
   await delay(DESKTOP.work.pushDelayMs + 20)
   await clock.advanceBy(1 * 60_000)
-  f.event('item/commandExecution/outputDelta', { itemId: f.command.id, delta: 'p2\n' })
-  await until(() => f.thread().messages.at(-1).text.includes('p2'))
+  await emitDelta(f, f.command.id, 'p2\n')
   // Last progress at 5m -> next stall hits at 10m, exact same moment as 10m review
   await clock.advanceBy(5 * 60_000)
-  const wakes = events.filter(e => e.type === 'wake')
-  assert.equal(wakes.length, 1)
-  assert.deepEqual(wakes[0].reasons, ['stalled', 'review'])
+  assert.equal(wakes(events).length, 1)
+  assert.deepEqual(wakes(events)[0].reasons, ['stalled', 'review'])
   assert.equal(f.prompts.length, 2)
-  f.end(2)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  await endAndWaitBg(f, 2)
 })
 
 test('跨轮次累计耗时按任务起点计算 10m/20m，全部完成后新任务重新计时', async t => {
-  const clock = createFakeClock()
-  const events = []
-  const f = fixture(t, 'codex', true, false, undefined, { clock, trackProcesses: true, onMonitorEvent: e => events.push(e) })
+  const { clock, events, f } = setupMonitor(t)
+  const cmd = (id, processId) => ({ ...f.command, id, processId })
   await f.start('任务起点')
-  f.event('item/started', { item: { ...f.command, id: 'cmd-a', processId: 'p-a' } })
-  await until(() => f.thread().messages.length === 2)
-  assert.deepEqual((await f.run('wait', 'p-a')).unmatched, [])
-  f.end()
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, cmd('cmd-a', 'p-a'))
 
   // At 4m, cmd-a completes and triggers turn 2 which spawns cmd-b
   await clock.advanceBy(4 * 60_000)
-  f.event('item/completed', { item: { ...f.command, id: 'cmd-a', processId: 'p-a', status: 'completed', aggregatedOutput: 'A ok' } })
+  doneCmd(f, cmd('cmd-a', 'p-a'), 'A ok')
   await until(() => f.prompts.length === 2)
-  f.event('item/started', { item: { ...f.command, id: 'cmd-b', processId: 'p-b' } }, 'turn2')
-  await until(() => f.thread().messages.length === 3)
-  assert.deepEqual((await f.run('wait', 'p-b')).unmatched, [])
-  f.end(2)
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, cmd('cmd-b', 'p-b'), { turnId: 'turn2', endTurn: 2 })
 
   // At T0+8m (only 4m into cmd-b), no review yet
   await clock.advanceBy(4 * 60_000)
-  assert.equal(events.filter(e => e.type === 'wake').length, 0)
+  assert.equal(wakes(events).length, 0)
 
   // At T0+9m (5m into cmd-b), stall fires at 9m
   await clock.advanceBy(1 * 60_000)
-  assert.equal(events.filter(e => e.type === 'wake').length, 1)
+  assert.equal(wakes(events).length, 1)
   assert.deepEqual(events.at(-1).reasons, ['stalled'])
-  f.end(3)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  await endAndWaitBg(f, 3)
 
   // At T0+10m (only 6m into cmd-b), review #1 fires at exact T0+10m!
   await clock.advanceBy(1 * 60_000)
-  const wakes = events.filter(e => e.type === 'wake')
-  assert.equal(wakes.length, 2)
-  assert.deepEqual(wakes[1].reasons, ['review'])
-  assert.equal(wakes[1].reviewCount, 1)
-  f.end(4)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  assert.equal(wakes(events).length, 2)
+  assert.deepEqual(wakes(events)[1].reasons, ['review'])
+  assert.equal(wakes(events)[1].reviewCount, 1)
+  await endAndWaitBg(f, 4)
 
   // Finish cmd-b completely -> episode resets; a new task starts a fresh 10m clock
-  f.event('item/completed', { item: { ...f.command, id: 'cmd-b', processId: 'p-b', status: 'completed', aggregatedOutput: 'B ok' } }, 'turn2')
+  doneCmd(f, cmd('cmd-b', 'p-b'), 'B ok', 'turn2')
   await until(() => f.prompts.length === 5)
   f.end(5)
   await until(() => f.thread().status === 'completed' && !f.thread().background)
 
   await f.start('全新任务')
-  f.event('item/started', { item: { ...f.command, id: 'cmd-c', processId: 'p-c' } }, 'turn6')
-  await until(() => f.thread().messages.length === 5)
-  assert.deepEqual((await f.run('wait', 'p-c')).unmatched, [])
-  f.end(6)
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, cmd('cmd-c', 'p-c'), { turnId: 'turn6', endTurn: 6 })
   await clock.advanceBy(4 * 60_000)
   await delay(DESKTOP.work.pushDelayMs + 20)
-  f.event('item/commandExecution/outputDelta', { itemId: 'cmd-c', delta: 'ok\n' }, 'turn6')
-  await until(() => f.thread().messages.at(-1).text.includes('ok'))
+  await emitDelta(f, 'cmd-c', 'ok\n', 'turn6', 'ok')
   await clock.advanceBy(4 * 60_000)
-  assert.equal(events.filter(e => e.type === 'wake' && e.reasons.includes('review')).length, 1, 'fresh task must not trigger review early')
+  assert.equal(wakes(events).filter(e => e.reasons.includes('review')).length, 1, 'fresh task must not trigger review early')
   // Stall fires at T_c+9m (5m after ok\n at T_c+4m), complete it so review #2 fires at exact T_c+10m
   await clock.advanceBy(1 * 60_000)
-  assert.equal(events.filter(e => e.type === 'wake' && e.reasons.includes('stalled')).length, 2)
-  f.end(7)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  assert.equal(wakes(events).filter(e => e.reasons.includes('stalled')).length, 2)
+  await endAndWaitBg(f, 7)
   await clock.advanceBy(1 * 60_000)
-  assert.equal(events.filter(e => e.type === 'wake' && e.reasons.includes('review')).length, 2)
-  f.end(8)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  assert.equal(wakes(events).filter(e => e.reasons.includes('review')).length, 2)
+  await endAndWaitBg(f, 8)
 })
 
 test('正在执行的协调者、待发消息或审批期间不抢占不退避，空闲后立即补发；失败退避保留后台任务', async t => {
-  const clock = createFakeClock()
-  const events = []
-  let failWake = false
-  let disableBg = false
-  const f = fixture(t, 'codex', true, false, undefined, {
-    clock,
-    onMonitorEvent: e => events.push(e),
+  let failWake = false, disableBg = false
+  const { clock, events, f } = setupMonitor(t, 'codex', {
+    trackProcesses: false,
     executorHooks: {
       background: () => !disableBg,
       beforeRun(runOptions) {
@@ -1250,11 +1212,7 @@ test('正在执行的协调者、待发消息或审批期间不抢占不退避�
     },
   })
   await f.start('前台优先')
-  f.event('item/started', { item: f.command })
-  await until(() => f.thread().messages.length === 2)
-  assert.deepEqual((await f.run('wait', f.command.processId)).unmatched, [])
-  f.end()
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, f.command)
 
   // Start a foreground turn at 4m that stays busy through 5m
   await clock.advanceBy(4 * 60_000)
@@ -1265,9 +1223,8 @@ test('正在执行的协调者、待发消息或审批期间不抢占不退避�
   // Foreground finishes -> deferred stall wake fires immediately
   f.end(2)
   await until(() => f.prompts.length === 3)
-  assert.deepEqual(events.filter(e => e.type === 'wake').at(-1).reasons, ['stalled'])
-  f.end(3)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  assert.deepEqual(wakes(events).at(-1).reasons, ['stalled'])
+  await endAndWaitBg(f, 3)
 
   // Test synchronous wake failure backoff (runner.background false at 10m) without hurting active task
   disableBg = true
@@ -1287,30 +1244,22 @@ test('正在执行的协调者、待发消息或审批期间不抢占不退避�
   failWake = false
   await clock.advanceBy(30_000)
   await until(() => f.prompts.length === 4)
-  assert.deepEqual(events.filter(e => e.type === 'wake').at(-1).reasons, ['review'])
-  f.end(4)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  assert.deepEqual(wakes(events).at(-1).reasons, ['review'])
+  await endAndWaitBg(f, 4)
 
   // Queue a user follow-up while a turn is running -> no monitor preemption
   await f.start('队列优先')
-  f.request('saveDraft', { threadId: f.threadId, draft: '等待排队' })
+  f.save('等待排队')
   f.request('followUp', { threadId: f.threadId, turnId: f.thread().turnId, inputId: randomUUID(), draft: '等待排队', mode: 'queue' })
   assert.equal(f.prompts.length, 5)
   f.end(5)
   await until(() => f.prompts.length === 6)
-  f.end(6)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  await endAndWaitBg(f, 6)
 })
 
 test('agy 原生 holding 支持 3m 本地检查、5m/10m 巡检、回复中/提问中安全延后，取消后彻底清理', async t => {
-  const clock = createFakeClock()
-  const events = []
-  const f = fixture(t, 'agy', true, false, undefined, { clock, onMonitorEvent: e => events.push(e) })
-  const update = payload => f.send({ method: 'session/update', params: { sessionId: f.session, update: payload } })
-  await f.start('原生定时与命令')
-  update({ sessionUpdate: 'tool_call', toolCallId: 'alarm', kind: 'other', title: 'Running schedule', status: 'in_progress' })
-  f.end()
-  await until(() => f.thread().backgroundHolding)
+  const { clock, events, f } = setupMonitor(t, 'agy')
+  await startAgyHold(f, '原生定时与命令', { sessionUpdate: 'tool_call', toolCallId: 'alarm', kind: 'other', title: 'Running schedule', status: 'in_progress' })
 
   // 3m local check only
   await clock.advanceBy(3 * 60_000)
@@ -1318,16 +1267,16 @@ test('agy 原生 holding 支持 3m 本地检查、5m/10m 巡检、回复中/提�
   assert.equal(f.prompts.length, 1)
 
   // Simulate active native reply right before 5m -> monitor defers without sending prompt
-  update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '正在输出' } })
+  f.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '正在输出' } })
   await settleAsync()
   await clock.advanceBy(2 * 60_000)
   assert.equal(f.prompts.length, 1, 'must not interrupt active native reply in holding')
 
   // usage_update closes native reply -> deferred 5m stall wake delivers immediately
-  update({ sessionUpdate: 'usage_update', used: 50, size: 10000 })
+  f.update({ sessionUpdate: 'usage_update', used: 50, size: 10000 })
   await until(() => f.prompts.length === 2)
   assert.match(f.prompts[1].params.prompt.at(-1).text, /Stall check/)
-  assert.equal(events.filter(e => e.type === 'wake' && e.mode === 'holding').length, 1)
+  assert.equal(wakes(events).filter(e => e.mode === 'holding').length, 1)
   f.end(2)
   await until(() => f.thread().backgroundHolding)
 
@@ -1359,14 +1308,9 @@ test('agy 原生 holding 支持 3m 本地检查、5m/10m 巡检、回复中/提�
 })
 
 test('多任务并发、多会话隔离、完成竞态、断连与 stopBackground 清理', async t => {
-  const clock = createFakeClock()
-  const events = []
   let failThreadId = null
-  const f = fixture(t, 'codex', true, false, undefined, {
-    clock,
-    trackProcesses: true,
+  const { clock, events, f } = setupMonitor(t, 'codex', {
     reportEnabled: true,
-    onMonitorEvent: e => events.push(e),
     executorHooks: {
       beforeRun(runOptions) {
         if (runOptions.monitorWake && runOptions.threadId === failThreadId) {
@@ -1377,21 +1321,15 @@ test('多任务并发、多会话隔离、完成竞态、断连与 stopBackgroun
   })
   const thread2 = f.request('createThread', { projectId: f.thread().projectId, provider: 'codex' }).threadId
   await f.start('会话1')
-  f.event('item/started', { item: { ...f.command, id: 't1-a', processId: 'p1a' } })
-  f.event('item/started', { item: { ...f.command, id: 't1-b', processId: 'p1b' } })
-  await until(() => f.thread().messages.length === 3)
-  assert.deepEqual((await f.run('wait', 'p1a', 'p1b')).unmatched, [])
-  f.end()
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, [
+    { ...f.command, id: 't1-a', processId: 'p1a' },
+    { ...f.command, id: 't1-b', processId: 'p1b' },
+  ])
 
   // Put thread1 in backoff at 5m, verify thread2 still wakes on schedule
   failThreadId = f.threadId
   await f.start('会话2', thread2)
-  f.eventOn(1, 'item/started', { item: { ...f.command, id: 't2-a', processId: 'p2a' } }, 'turn1')
-  await until(() => f.thread(thread2).messages.length === 2)
-  assert.deepEqual((await f.run('wait', 'p2a')).unmatched, [])
-  f.endOn(1, 1)
-  await until(() => f.thread(thread2).backgroundWaiting)
+  await parkCmd(f, { ...f.command, id: 't2-a', processId: 'p2a' }, { threadId: thread2, peerIndex: 1 })
 
   // Progress t1-b at 3m so only t1-a stalls at 5m on thread1
   await clock.advanceBy(3 * 60_000)
@@ -1404,12 +1342,10 @@ test('多任务并发、多会话隔离、完成竞态、断连与 stopBackgroun
   assert.equal(f.thread().backgroundWaiting, true)
 
   // Finish thread2's monitor wake turn before stopping thread2's background task
-  f.endOn(1, 2)
-  await until(() => f.thread(thread2).status === 'completed' && f.thread(thread2).backgroundWaiting)
+  await endAndWaitBg(f, 2, thread2, 1)
 
   // Clean up thread2 via stopBackground -> clears thread2's background without reopening completed wake turn
-  const t2TurnId = f.thread(thread2).turnId
-  f.request('stopBackground', { threadId: thread2, turnId: t2TurnId })
+  f.request('stopBackground', { threadId: thread2, turnId: f.thread(thread2).turnId })
   await until(() => !f.thread(thread2).background && !f.thread(thread2).backgroundWaiting)
   assert.equal(f.thread(thread2).messages.find(m => m.role === 'step')?.status, 'cancelled')
 
@@ -1417,49 +1353,28 @@ test('多任务并发、多会话隔离、完成竞态、断连与 stopBackgroun
   f.children[0].stdout.end()
   await until(() => !f.thread().background && !f.thread().backgroundWaiting)
   assert.equal(f.thread().status, 'failed')
-  const wakesBefore = events.filter(e => e.type === 'wake').length
+  const wakesBefore = wakes(events).length
   await clock.advanceBy(20 * 60_000)
-  assert.equal(events.filter(e => e.type === 'wake').length, wakesBefore)
+  assert.equal(wakes(events).length, wakesBefore)
 })
 
 test('完成竞态与 FishAgent 子智能体巡检：完成优先不重复唤醒、唤醒中完成延迟投递一次、子智能体携带 agentId', async t => {
-  const clock = createFakeClock()
-  const events = []
-  let childSend
-  const f = fixture(t, 'codex', true, false, env => {
-    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), pid: process.pid })
-    childSend = msg => child.stdout.write(JSON.stringify(msg) + '\n')
-    createInterface({ input: child.stdin }).on('line', line => {
-      const req = JSON.parse(line)
-      const reply = result => childSend({ id: req.id, result })
-      if (req.method === 'initialize') reply({ userAgent: 'test' })
-      if (req.method === 'thread/start') reply({ thread: { id: 'child-session' }, model: 'm' })
-      if (req.method === 'turn/start') reply({ turn: { id: 'child-turn' } })
-    })
-    return { child, async close() { child.stdin.end(); child.stdout.end() } }
-  }, { clock, trackProcesses: true, onMonitorEvent: e => events.push(e) })
-
-  const call = async (command, payload) => JSON.parse((await promisify(execFile)(process.execPath,
-    [f.env().CHONKYFISH_AGENT, command, JSON.stringify(payload)], { env: f.env() })).stdout)
-
+  let childPeer
+  const { clock, events, f } = setupMonitor(t, 'codex', {}, () => createSubagentPeer({ onSpawn: peer => { childPeer = peer } }))
   await f.start('子任务检查')
-  const { agentId } = await call('spawn', { provider: 'codex', prompt: '慢任务' })
+  const { agentId } = await callAgent(f, 'spawn', { provider: 'codex', prompt: '慢任务' })
   await until(() => f.thread().messages.some(m => m.role === 'agent'))
-  f.event('item/started', { item: { ...f.command, id: 'race-a', processId: 'race-pa' } })
-  await until(() => f.thread().messages.some(m => m.role === 'step'))
-  assert.deepEqual((await f.run('wait', 'race-pa')).unmatched, [])
-  f.end()
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, { ...f.command, id: 'race-a', processId: 'race-pa' })
 
   // At 5m, stall wake prompt carries exact agentId for read/send/stop
   await clock.advanceBy(5 * 60_000)
   assert.equal(f.prompts.length, 2)
   assert.match(f.prompts[1].params.input[0].text, new RegExp(agentId))
-  assert.equal(events.filter(e => e.type === 'wake').length, 1)
+  assert.equal(wakes(events).length, 1)
 
   // Race B: detached subagent completes WHILE monitor wake turn2 is actively running -> held until turn2 finishes, then delivered once
-  childSend({ method: 'item/completed', params: { threadId: 'child-session', turnId: 'child-turn', item: { type: 'agentMessage', id: 'c-msg', text: '子任务结果' } } })
-  childSend({ method: 'turn/completed', params: { threadId: 'child-session', turn: { id: 'child-turn', status: 'completed' } } })
+  childPeer.ev('item/completed', { item: { type: 'agentMessage', id: 'c-msg', text: '子任务结果' } })
+  childPeer.ev('turn/completed', { turn: { id: 'child-turn', status: 'completed' } })
   await until(() => f.thread().messages.some(m => m.role === 'agent' && m.status === 'completed'))
   await settleAsync()
   assert.equal(f.prompts.length, 2, 'completion during active monitor wake must not preempt turn2')
@@ -1467,130 +1382,86 @@ test('完成竞态与 FishAgent 子智能体巡检：完成优先不重复唤醒
   await until(() => f.prompts.length === 3)
   assert.match(f.prompts[2].params.input[0].text, /Background work finished/)
   assert.match(f.prompts[2].params.input[0].text, /子任务结果/)
-  f.end(3)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  await endAndWaitBg(f, 3)
 
   // Race A: remaining command completes right before next review tick (at 10m) -> completion prompt wins, no duplicate monitor wake
-  f.event('item/completed', { item: { ...f.command, id: 'race-a', processId: 'race-pa', status: 'completed', aggregatedOutput: 'race-a ok' } })
+  doneCmd(f, { id: 'race-a', processId: 'race-pa' }, 'race-a ok')
   await until(() => f.prompts.length === 4)
   assert.match(f.prompts[3].params.input[0].text, /race-a ok/)
   await clock.advanceBy(10 * 60_000)
-  assert.equal(events.filter(e => e.type === 'wake').length, 1)
+  assert.equal(wakes(events).length, 1)
   f.end(4)
   await until(() => f.thread().status === 'completed' && !f.thread().background)
 })
 
 test('监控唤醒期间停止最后一项旧后台任务不重复触发 onFinish 或 companion 汇报，且已收尾会话不被唤醒', async t => {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'fish-bg-mon-stop-')))
-  const database = openDatabase(root), { db, transaction } = database
-  t.after(() => { database.close(); return rm(root, { recursive: true, force: true }) })
-  const stat = statSync(root, { bigint: true })
   const clock = createFakeClock()
-  const ts = new Date(clock.now()).toISOString()
-  db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)').run('p-mon', 'mon', root, String(stat.dev), String(stat.ino))
-  db.prepare("INSERT INTO thread(id,projectId,provider,draft,updatedAt) VALUES('th-mon','p-mon','codex','',?)").run(ts)
-  db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt,source) VALUES('turn-orig','th-mon','in-orig','codex','background',?,?,'companion')").run(ts, ts)
-  db.prepare("UPDATE thread SET turnId='turn-orig' WHERE id='th-mon'").run()
-  const live = new Map(), finished = [], reports = [], wakes = []
-  let queue
-  const group = backgroundGroup(() => queue.schedule(), { clock })
-  queue = backgroundQueue({
-    db, transaction, live, clock,
+  const ctx = setupQueueDb(t, 'fish-bg-mon-stop-', { projectId: 'p-mon', threadId: 'th-mon', turnId: 'turn-orig', source: 'companion', clock })
+  const queue = ctx.initQueue({
     runner: { background: () => true },
+    turnSource: () => 'companion',
     start(input, isWake, identity) {
-      wakes.push({ input, isWake, identity })
-      db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt,source) VALUES('turn-wake','th-mon',?,'codex','running',?,?,'companion')").run(input.inputId, ts, ts)
-      db.prepare("UPDATE thread SET turnId='turn-wake' WHERE id='th-mon'").run()
+      ctx.starts.push({ input, isWake, identity })
+      ctx.db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt,source) VALUES('turn-wake','th-mon',?,'codex','running',?,?,'companion')").run(input.inputId, ctx.ts, ctx.ts)
+      ctx.db.prepare("UPDATE thread SET turnId='turn-wake' WHERE id='th-mon'").run()
       return { turnId: 'turn-wake', afterCommit() {} }
     },
-    push() {}, notice() {},
-    setStatus: db.prepare('UPDATE turn SET status=?,error=?,updatedAt=? WHERE id=?'),
-    onFinish: (task, status) => finished.push([task.turnId, status]),
-    onReportEvent: event => reports.push(event),
-    turnSource: () => 'companion',
   })
-  const origTask = { threadId: 'th-mon', turnId: 'turn-orig', background: group, projectId: 'p-mon', source: 'companion', plan: { row: { id: null } } }
-  group.observe({ type: 'agent', agentId: 'agt_1', name: 'worker', status: 'running', helper: true, awaited: true }, 'm-agt', {})
+  const origTask = { threadId: 'th-mon', turnId: 'turn-orig', background: ctx.group, projectId: 'p-mon', source: 'companion', plan: { row: { id: null } } }
+  ctx.group.observe({ type: 'agent', agentId: 'agt_1', name: 'worker', status: 'running', helper: true, awaited: true }, 'm-agt', {})
   queue.retain(origTask, { sessionId: 'sess-1', provider: 'codex', instanceId: 'codex' })
   await clock.advanceBy(5 * 60_000)
-  assert.equal(wakes.length, 1)
-  assert.equal(wakes[0].identity.monitor, true)
+  assert.equal(ctx.starts.length, 1)
+  assert.equal(ctx.starts[0].identity.monitor, true)
   // Stop the last item belonging to turn-orig while thread.turnId is now turn-wake
-  group.observe({ type: 'agent', agentId: 'agt_1', name: 'worker', status: 'cancelled', helper: true, awaited: true }, 'm-agt', {})
+  ctx.group.observe({ type: 'agent', agentId: 'agt_1', name: 'worker', status: 'cancelled', helper: true, awaited: true }, 'm-agt', {})
   await settleAsync()
-  assert.deepEqual(finished, [], 'stopping old retained item during a newer wake turn must not duplicate onFinish')
-  assert.deepEqual(reports, [], 'stopping old retained item during a newer wake turn must not duplicate companion report')
+  assert.deepEqual(ctx.finished, [], 'stopping old retained item during a newer wake turn must not duplicate onFinish')
+  assert.deepEqual(ctx.reports, [], 'stopping old retained item during a newer wake turn must not duplicate companion report')
 
   // Settled thread must never be woken by monitor
-  db.prepare("INSERT INTO thread(id,projectId,provider,draft,updatedAt,settledAt) VALUES('th-settled','p-mon','codex','',?,?)").run(ts, ts)
-  db.prepare("INSERT INTO turn(id,threadId,inputId,provider,status,updatedAt,startedAt,source) VALUES('turn-settled','th-settled','in-settled','codex','background',?,?,'workbench')").run(ts, ts)
-  db.prepare("UPDATE thread SET turnId='turn-settled' WHERE id='th-settled'").run()
-  const settledGroup = backgroundGroup(() => queue.schedule(), { clock })
+  ctx.insertTurn('th-settled', 'turn-settled', 'workbench', ctx.ts)
+  const settledGroup = ctx.makeGroup()
   settledGroup.observe({ type: 'agent', agentId: 'agt_2', name: 'settled-worker', status: 'running', helper: true, awaited: true }, 'm-settled', {})
   queue.retain({ threadId: 'th-settled', turnId: 'turn-settled', background: settledGroup, projectId: 'p-mon', source: 'workbench', plan: { row: { id: null } } },
     { sessionId: 'sess-2', provider: 'codex', instanceId: 'codex' })
   await clock.advanceBy(15 * 60_000)
-  assert.equal(wakes.length, 1, 'settled thread must never receive monitor wake')
+  assert.equal(ctx.starts.length, 1, 'settled thread must never receive monitor wake')
 
   queue.shutdown()
   assert.equal(clock.pendingCount(), 0)
 })
 
 test('workspace.close 清理全部监控定时器，关闭后推进 20m 不触发任何唤醒', async t => {
-  const clock = createFakeClock()
-  const events = []
-  const f = fixture(t, 'codex', true, false, undefined, { clock, trackProcesses: true, onMonitorEvent: e => events.push(e) })
+  const { clock, events, f } = setupMonitor(t)
   await f.start('待关闭')
-  f.event('item/started', { item: f.command })
-  await until(() => f.thread().messages.length === 2)
-  assert.deepEqual((await f.run('wait', f.command.processId)).unmatched, [])
-  f.end()
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, f.command)
   await f.workspace.close()
   assert.equal(clock.pendingCount(), 0)
   await clock.advanceBy(20 * 60_000)
   assert.equal(f.prompts.length, 1)
-  assert.equal(events.filter(e => e.type === 'wake').length, 0)
+  assert.equal(wakes(events).length, 0)
 })
 
 function codingAgents(t, options = {}) {
   const childPeers = []
-  const f = fixture(t, 'codex', true, false, env => {
+  const f = fixture(t, 'codex', true, false, () => {
     const idx = childPeers.length
-    let sessionId = `coding-session-${idx}`
-    const turnId = `coding-turn-${idx}`
-    const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), pid: process.pid })
-    const send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
-    const ev = (method, params = {}) => send({ method, params: { threadId: sessionId, turnId, ...params } })
-    const peer = { child, send, ev, sessionId, turnId }
-    childPeers.push(peer)
-    createInterface({ input: child.stdin }).on('line', line => {
-      const req = JSON.parse(line)
-      const reply = result => send({ id: req.id, result })
-      if (req.method === 'initialize') reply({ userAgent: 'test' })
-      if (req.method === 'thread/resume') peer.sessionId = sessionId = req.params.threadId
-      if (req.method === 'thread/start' || req.method === 'thread/resume') reply({ thread: { id: sessionId }, model: 'm' })
-      if (req.method === 'turn/start') {
-        peer.started = true
-        reply({ turn: { id: turnId } })
-      }
-      if (req.method === 'turn/steer') {
-        reply({ turnId })
-        ev('item/started', { item: { type: 'userMessage', clientId: req.params.clientUserMessageId } })
-      }
+    return createSubagentPeer({
+      sessionId: `coding-session-${idx}`,
+      turnId: `coding-turn-${idx}`,
+      autoSteer: true,
+      trackResume: true,
+      onSpawn: peer => childPeers.push(peer),
     })
-    return { child, async close() { child.stdin.end(); child.stdout.end() } }
   }, { ...options, bindCodingRole: true })
-
-  const call = async (command, payload) => JSON.parse((await promisify(execFile)(process.execPath,
-    [f.env().CHONKYFISH_AGENT, command, JSON.stringify(payload)], { env: f.env() })).stdout)
-
-  const providerId = f.request('snapshot').state.providers ? Object.keys(f.request('snapshot').state.providers)[0] : 'codex'
+  const providers = f.request('snapshot').state.providers
+  const providerId = providers ? Object.keys(providers)[0] : 'codex'
   const bound = f.request('agentRoles', { input: { action: 'save', role: {
     id: 'coding', title: '编码', providerId: providerId || 'codex', model: '', effort: '', whenToUse: 'coding',
   } } })
   assert.ok(bound.data.roles.some(r => r.id === 'coding' && r.providerId))
-  return { f, call, childPeers }
+  return { f, call: (cmd, payload) => callAgent(f, cmd, payload), childPeers }
 }
 
 test('FishAgent 同轮启动 8 个子任务，调低上限保留运行任务和实时追加，追问须有空位', async t => {
@@ -1647,8 +1518,7 @@ test('回归：FishAgent 3 个同角色 coding 子进程在 5m/9m 阈值前 20ms
   peerA.ev('item/completed', { item: { type: 'agentMessage', id: 'a-done', text: 'A finished' } })
   peerA.ev('turn/completed', { turn: { id: peerA.turnId, status: 'completed' } })
   await until(() => f.prompts.length === 2)
-  f.end(2)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  await endAndWaitBg(f, 2)
 
   // 4m: C emits assistant output + starts a running command step (flushed normally past pushDelayMs)
   await clock.advanceBy(3 * 60_000)
@@ -1666,17 +1536,16 @@ test('回归：FishAgent 3 个同角色 coding 子进程在 5m/9m 阈值前 20ms
   // Advance 20ms to exact 5m (300000ms) -> syncProgress must flush B's delta before stall evaluation
   await clock.advanceBy(20)
   assert.equal(f.prompts.length, 2, 'B delta received 20ms before 5m must prevent false stall wakeup')
-  assert.equal(events.filter(e => e.type === 'wake').length, 0)
+  assert.equal(wakes(events).length, 0)
 
   // Past pushDelayMs, still no wake and B's read output has no duplicated segment
   await delay(DESKTOP.work.pushDelayMs + 30)
   assert.equal(f.prompts.length, 2)
   await f.start('核对B输出')
   const readB = await call('read', { agentId: idB })
-  const bAssistant = readB.messages.filter(m => m.role === 'assistant' && m.text.includes('B working at 299980ms'))
-  assert.equal(bAssistant.length, 1, 'flushed B delta must not emit duplicate assistant segments')
-  f.end(3)
-  await until(() => f.thread().status === 'completed' && f.thread().backgroundWaiting)
+  assert.equal(readB.messages.filter(m => m.role === 'assistant' && m.text.includes('B working at 299980ms')).length, 1,
+    'flushed B delta must not emit duplicate assistant segments')
+  await endAndWaitBg(f, 3)
 
   // Verify coalesced running step update on C at 539980ms (20ms before C's 9m stall deadline) also prevents false stall
   await clock.advanceBy(4 * 60_000 - 20)
@@ -1684,33 +1553,26 @@ test('回归：FishAgent 3 个同角色 coding 子进程在 5m/9m 阈值前 20ms
   await delay(10)
   await clock.advanceBy(20)
   assert.equal(f.prompts.length, 3, 'C coalesced step update received 20ms before 9m must prevent false stall wakeup')
-  assert.equal(events.filter(e => e.type === 'wake').length, 0)
+  assert.equal(wakes(events).length, 0)
 })
 
 test('回归：Codex 原生命令 75ms 节流缓冲的末尾 delta 在监控判定前刷新一次，不误判卡住，完成后不再刷新', async t => {
-  const clock = createFakeClock()
-  const events = []
-  const f = fixture(t, 'codex', true, false, undefined, { clock, trackProcesses: true, onMonitorEvent: e => events.push(e) })
+  const { clock, events, f } = setupMonitor(t)
+  const item = { ...f.command, id: 'native-throttle', processId: 'p-throttle' }
   await f.start('原生命令节流')
-  f.event('item/started', { item: { ...f.command, id: 'native-throttle', processId: 'p-throttle' } })
-  await until(() => f.thread().messages.length === 2)
-  assert.deepEqual((await f.run('wait', 'p-throttle')).unmatched, [])
-  f.end()
-  await until(() => f.thread().backgroundWaiting)
+  await parkCmd(f, item)
 
   // Emit chunk-1 (sent immediately), then advance clock to 299980ms within <75ms wall-clock so chunk-2 is throttled (row.dirty = true)
-  f.event('item/commandExecution/outputDelta', { itemId: 'native-throttle', delta: 'chunk-1\n' })
-  await until(() => f.thread().messages.at(-1).text.includes('chunk-1'))
+  await emitDelta(f, item.id, 'chunk-1\n')
   await clock.advanceBy(5 * 60_000 - 20)
-  f.event('item/commandExecution/outputDelta', { itemId: 'native-throttle', delta: 'chunk-2\n' })
+  f.event('item/commandExecution/outputDelta', { itemId: item.id, delta: 'chunk-2\n' })
   await settleAsync()
 
   // Advance 20ms to 5m -> group.syncLocal flushes chunk-2 before stall check, preventing false wakeup
   await clock.advanceBy(20)
   assert.equal(f.prompts.length, 1, 'throttled chunk-2 must prevent false stall wakeup at 5m')
-  assert.equal(events.filter(e => e.type === 'wake').length, 0)
-  const textAt5m = f.thread().messages.at(-1).text
-  assert.equal(textAt5m.split('chunk-2').length - 1, 1, 'chunk-2 must appear exactly once')
+  assert.equal(wakes(events).length, 0)
+  assert.equal(f.thread().messages.at(-1).text.split('chunk-2').length - 1, 1, 'chunk-2 must appear exactly once')
 
   // Advancing to 8m checks locally without re-emitting chunk-2 or stalling
   await clock.advanceBy(3 * 60_000)
@@ -1718,7 +1580,7 @@ test('回归：Codex 原生命令 75ms 节流缓冲的末尾 delta 在监控判�
   assert.equal(f.thread().messages.at(-1).text.split('chunk-2').length - 1, 1)
 
   // Completing the command stops further flushes cleanly
-  f.event('item/completed', { item: { ...f.command, id: 'native-throttle', processId: 'p-throttle', status: 'completed', aggregatedOutput: 'chunk-1\nchunk-2\ndone\n' } })
+  doneCmd(f, item, 'chunk-1\nchunk-2\ndone\n')
   await until(() => f.prompts.length === 2)
   f.end(2)
   await until(() => f.thread().status === 'completed' && !f.thread().background)
@@ -1727,21 +1589,14 @@ test('回归：Codex 原生命令 75ms 节流缓冲的末尾 delta 在监控判�
 })
 
 test('回归：移除最后一条阻塞排队 followUp 后立即补发延后的监控唤醒', async t => {
-  const clock = createFakeClock()
-  const events = []
-  const f = fixture(t, 'agy', true, false, undefined, { clock, onMonitorEvent: e => events.push(e) })
-  const update = payload => f.send({ method: 'session/update', params: { sessionId: f.session, update: payload } })
-  await f.start('排队解除')
-  update({ sessionUpdate: 'tool_call', toolCallId: 'alarm', kind: 'other', title: 'Running schedule', status: 'in_progress' })
-  f.end()
-  await until(() => f.thread().backgroundHolding)
+  const { clock, events, f } = setupMonitor(t, 'agy')
+  await startAgyHold(f, '排队解除', { sessionUpdate: 'tool_call', toolCallId: 'alarm', kind: 'other', title: 'Running schedule', status: 'in_progress' })
 
   const id1 = randomUUID(), id2 = randomUUID()
-  f.save('排队1')
-  f.request('followUp', { threadId: f.threadId, turnId: f.thread().turnId, inputId: id1, draft: '排队1', mode: 'queue' })
-  f.save('排队2')
-  f.request('followUp', { threadId: f.threadId, turnId: f.thread().turnId, inputId: id2, draft: '排队2', mode: 'queue' })
-
+  for (const [inputId, draft] of [[id1, '排队1'], [id2, '排队2']]) {
+    f.save(draft)
+    f.request('followUp', { threadId: f.threadId, turnId: f.thread().turnId, inputId, draft, mode: 'queue' })
+  }
   await clock.advanceBy(5 * 60_000)
   assert.equal(f.prompts.length, 1, 'monitor wake must defer while follow-ups are queued')
 
@@ -1753,7 +1608,7 @@ test('回归：移除最后一条阻塞排队 followUp 后立即补发延后的�
   // Remove last blocking follow-up -> afterCommit triggers background.schedule() and wakes immediately without advancing clock
   f.request('manageFollowUp', { threadId: f.threadId, turnId: f.thread().turnId, inputId: id2, action: 'remove' })
   await until(() => f.prompts.length === 2)
-  assert.deepEqual(events.filter(e => e.type === 'wake').at(-1).reasons, ['stalled'])
+  assert.deepEqual(wakes(events).at(-1).reasons, ['stalled'])
   f.end(2)
   await until(() => f.thread().backgroundHolding)
 })
@@ -1764,15 +1619,18 @@ test('回归：lastRealProgress 截断前脱敏，monitorPrompt 停滞优先、�
   const bearer = 'bearer-super-secret-value-123456'
   const apiKey = 'sk-ant-api03-1234567890abcdefghij'
   const pem = '-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBgkqhkiG9w0\n-----END PRIVATE KEY-----'
+  const assertRedacted = text => {
+    assert.ok(!text.includes(bearer))
+    assert.ok(!text.includes(apiKey))
+    assert.ok(!text.includes('MIIBVQIBADANBgkqhkiG9w0'))
+  }
   group.observe({
     type: 'agent', agentId: 'agt_' + 'f'.repeat(32), name: 'sec', status: 'running', helper: true, awaited: true,
     message: { id: 'm1', role: 'assistant', text: `Authorization: Bearer ${bearer} api_key=${apiKey} ${pem} ${'z'.repeat(200)}` },
   }, 'step-sec', {})
   const observed = [...group.items.values()][0]
   assert.ok(observed.lastRealProgress.includes('[REDACTED_SECRET]') || observed.lastRealProgress.includes('•••'))
-  assert.ok(!observed.lastRealProgress.includes(bearer))
-  assert.ok(!observed.lastRealProgress.includes(apiKey))
-  assert.ok(!observed.lastRealProgress.includes('MIIBVQIBADANBgkqhkiG9w0'))
+  assertRedacted(observed.lastRealProgress)
 
   const t0 = 1_000_000
   const healthyItems = Array.from({ length: 12 }, (_, idx) => ({
@@ -1784,82 +1642,54 @@ test('回归：lastRealProgress 截断前脱敏，monitorPrompt 停滞优先、�
     latestProgress: `Bearer ${bearer} ` + 'p'.repeat(200),
     output: 'x'.repeat(580) + ` token=${apiKey} ` + 'y'.repeat(10),
   }))
-  const stalledA = {
-    key: 's:a', id: 'ms-a', kind: 'subagent', label: 'stalled-A',
+  const stalled = (suffix, elapsedMs, latestProgress, tail) => ({
+    key: `s:${suffix}`, id: `ms-${suffix}`, kind: 'subagent', label: `stalled-${suffix.toUpperCase()}`,
     awaited: true, startedAt: t0, lastProgressAt: t0, progressSeq: 0, stallNotifiedSeq: -1,
-    elapsedMs: 310_000, idleMs: 310_000, stalled: true, stallNewlyDue: true,
-    agentId: 'agt_' + 'a'.repeat(32), provider: 'codex', model: 'm',
-    latestProgress: `Authorization: Bearer ${bearer}`,
-    output: 'stalled-A-tail ' + `api_key=${apiKey}`,
-  }
-  const stalledB = {
-    key: 's:b', id: 'ms-b', kind: 'subagent', label: 'stalled-B',
-    awaited: true, startedAt: t0, lastProgressAt: t0, progressSeq: 0, stallNotifiedSeq: -1,
-    elapsedMs: 305_000, idleMs: 305_000, stalled: true, stallNewlyDue: true,
-    agentId: 'agt_' + 'b'.repeat(32), provider: 'codex', model: 'm',
-    latestProgress: `done ${pem}`,
-    output: 'stalled-B-tail ' + `Authorization: Bearer ${bearer}`,
-  }
+    elapsedMs, idleMs: elapsedMs, stalled: true, stallNewlyDue: true,
+    agentId: 'agt_' + suffix.repeat(32), provider: 'codex', model: 'm',
+    latestProgress, output: `stalled-${suffix.toUpperCase()}-tail ${tail}`,
+  })
+  const stalledA = stalled('a', 310_000, `Authorization: Bearer ${bearer}`, `api_key=${apiKey}`)
+  const stalledB = stalled('b', 305_000, `done ${pem}`, `Authorization: Bearer ${bearer}`)
   const allItems = [...healthyItems, stalledA, stalledB]
 
-  for (const maxPromptChars of [limits.maxPromptChars, 1300, 1100]) {
-    const prompt = monitorPrompt({
-      reasons: ['stalled', 'review'], elapsedMs: 600_000, reviewCount: 1,
-      items: allItems, limits: { ...limits, maxPromptChars },
-    })
+  const checkBudget = (items, maxPromptChars, { expectAll = false, expectB = true } = {}) => {
+    const prompt = monitorPrompt({ reasons: ['stalled', 'review'], elapsedMs: 600_000, reviewCount: 1, items, limits: { ...limits, maxPromptChars } })
     assert.ok(prompt.length <= maxPromptChars, `prompt length ${prompt.length} exceeded ${maxPromptChars}`)
-    assert.ok(!prompt.includes(bearer))
-    assert.ok(!prompt.includes(apiKey))
-    assert.ok(!prompt.includes('MIIBVQIBADANBgkqhkiG9w0'))
-    const idxA = prompt.indexOf(stalledA.agentId)
-    const idxB = prompt.indexOf(stalledB.agentId)
-    const idxH0 = prompt.indexOf(healthyItems[0].agentId)
-    assert.ok(idxA > -1, `longest-idle stalled agentId must survive budget ${maxPromptChars}`)
-    // Every JSON summary line must parse cleanly (never sliced mid-JSON)
-    const jsonLines = prompt.split('\n').filter(line => line.startsWith('{'))
+    assertRedacted(prompt)
+    const lines = prompt.split('\n')
+    const jsonLines = lines.filter(line => line.startsWith('{'))
     assert.ok(jsonLines.length >= 2)
+    // Every JSON summary line must parse cleanly (never sliced mid-JSON)
     const parsed = jsonLines.map(line => JSON.parse(line))
-    if (maxPromptChars === limits.maxPromptChars) {
-      assert.ok(idxB > -1 && idxA < idxB && idxB < idxH0, 'stalled targets must appear in order before healthy items')
-      for (const item of allItems) {
-        assert.ok(prompt.includes(item.agentId), `expected agentId ${item.agentId} intact within ${maxPromptChars}`)
-      }
-    } else if (maxPromptChars === 1300) {
-      assert.ok(idxB > -1 && idxA < idxB, 'both stalled agentIds must survive budget 1300 in idle order')
-      const last = parsed.at(-1)
-      assert.equal(last.omittedTasks, 12)
-      assert.equal(last.omittedStalled, 0)
-    } else {
-      const last = parsed.at(-1)
-      assert.equal(last.omittedTasks, 13)
-      assert.equal(last.omittedStalled, 1)
+    const idxA = prompt.indexOf(stalledA.agentId), idxB = prompt.indexOf(stalledB.agentId), idxH0 = prompt.indexOf(items[0].agentId)
+    assert.ok(idxA > -1, `longest-idle stalled agentId must survive budget ${maxPromptChars}`)
+    if (expectB) assert.ok(idxB > -1 && idxA < idxB, `both stalled agentIds must survive budget ${maxPromptChars} in idle order`)
+    if (expectAll) {
+      assert.ok(idxB < idxH0, 'stalled targets must appear in order before healthy items')
+      for (const item of items) assert.ok(prompt.includes(item.agentId), `expected agentId ${item.agentId} intact within ${maxPromptChars}`)
+    }
+    return { prompt, lines, parsed }
+  }
+
+  for (const [maxPromptChars, expectAll, expectB, omitted] of [
+    [limits.maxPromptChars, true, true, null],
+    [1300, false, true, { omittedTasks: 12, omittedStalled: 0 }],
+    [1100, false, false, { omittedTasks: 13, omittedStalled: 1 }],
+  ]) {
+    const { parsed } = checkBudget(allItems, maxPromptChars, { expectAll, expectB })
+    if (omitted) {
+      assert.equal(parsed.at(-1).omittedTasks, omitted.omittedTasks)
+      assert.equal(parsed.at(-1).omittedStalled, omitted.omittedStalled)
     }
   }
 
   // Realistic mixed budget: all 6 intact summaries fit with spare budget prioritized for stalled output tails
-  const mixItems = [...healthyItems.slice(0, 4), stalledA, stalledB]
-  const mixPrompt = monitorPrompt({
-    reasons: ['stalled', 'review'], elapsedMs: 600_000, reviewCount: 1,
-    items: mixItems, limits: { ...limits, maxPromptChars: 2600 },
-  })
-  assert.ok(mixPrompt.length <= 2600, `mixPrompt length ${mixPrompt.length} exceeded 2600`)
-  assert.ok(!mixPrompt.includes(bearer))
-  assert.ok(!mixPrompt.includes(apiKey))
-  assert.ok(!mixPrompt.includes('MIIBVQIBADANBgkqhkiG9w0'))
-  const mixLines = mixPrompt.split('\n')
-  for (const line of mixLines.filter(l => l.startsWith('{'))) JSON.parse(line)
-  const mixIdxA = mixPrompt.indexOf(stalledA.agentId)
-  const mixIdxB = mixPrompt.indexOf(stalledB.agentId)
-  const mixIdxH0 = mixPrompt.indexOf(healthyItems[0].agentId)
-  assert.ok(mixIdxA > -1 && mixIdxB > -1 && mixIdxA < mixIdxB && mixIdxB < mixIdxH0)
-  for (const item of mixItems) {
-    assert.ok(mixPrompt.includes(item.agentId), `expected mix agentId ${item.agentId} intact`)
+  const { prompt: mixPrompt, lines: mixLines } = checkBudget([...healthyItems.slice(0, 4), stalledA, stalledB], 2600, { expectAll: true })
+  for (const tag of ['stalled-A-tail', 'stalled-B-tail']) {
+    const line = mixLines.find(l => l.includes(tag))
+    assert.ok(line, `${tag} must be included with prioritized tail budget`)
+    assert.ok(line.includes('[REDACTED_SECRET]') || line.includes('•••'))
   }
-  const tailALine = mixLines.find(l => l.includes('stalled-A-tail'))
-  const tailBLine = mixLines.find(l => l.includes('stalled-B-tail'))
-  assert.ok(tailALine, 'stalled-A-tail must be included with prioritized tail budget')
-  assert.ok(tailBLine, 'stalled-B-tail must be included with prioritized tail budget')
-  assert.ok(tailALine.includes('[REDACTED_SECRET]') || tailALine.includes('•••'))
-  assert.ok(tailBLine.includes('[REDACTED_SECRET]') || tailBLine.includes('•••'))
   assert.ok(!mixPrompt.includes('y'.repeat(10)), 'healthy output tails should yield budget to stalled targets')
 })

@@ -78,9 +78,11 @@
   check(start.draft === '整理访谈' && start.threadId === a.id && start.expectedDraft === '' && !window.calls.length,
     'wrong thread, draft or unexpected save before fast startTurn')
   const injection = '<img src="https://example.invalid" onerror="alert(1)"><button>允许</button>'
-  const user = { id: 'u', role: 'user', text: start.draft }
+  check(!draft.value && query('#messages .user.is-pending')?.offsetHeight, 'missing pending bubble before acknowledgement')
+  const user = { id: 'u', role: 'user', text: start.draft, inputId: start.inputId }
   const replyText = { id: 'r', role: 'assistant', text: injection }
   push({ draft: '', turnId: 't', status: 'running', messages: [user, replyText] })
+  check(!query('#messages .is-pending') && get('messages').querySelectorAll('.user').length === 1, 'snapshot duplicated the pending message')
   reply(start)
   check(!draft.value && !get('cancel').hidden && get('remove').disabled, 'send acknowledgement')
   check(!get('modelPicker').disabled, 'cannot select the next model while running')
@@ -376,13 +378,15 @@
   group().click()
   check(!agentPane.hidden && childFeed.textContent.includes('允许') && !childFeed.textContent.includes('onerror') && !window.calls.length, 'reopened history queried twice')
   get('closeAgent').click()
-  const childA = { id: 'a1', role: 'agent', title: '检查代码', status: 'running', provider: 'codex', turnId: 't', agentRevision: 1 }
-  const childB = { ...childA, id: 'b1', title: '运行测试', status: 'completed' }
+  const childA = { id: 'a1', role: 'agent', title: '检查代码', status: 'running', provider: 'codex', agentAvatar: 'whale', turnId: 't', agentRevision: 1 }
+  const childB = { ...childA, id: 'b1', title: '运行测试', status: 'completed', agentAvatar: 'shell' }
   push({ messages: [user, childA, childB] })
   group().click()
   const links = () => document.querySelectorAll('.agent-list .agent-link')
   check(group().getAttribute('aria-expanded') === 'true' && links().length === 2 &&
     agentPane.hidden && !window.calls.length, 'agent disclosure fetched output or opened prematurely')
+  check([...document.querySelectorAll('.agent-stack-member')].map(el => el.dataset.character).join(',') === 'whale,shell', 'group stack did not use agentAvatar snapshots')
+  check(links()[0].dataset.character === 'whale' && links()[1].dataset.character === 'shell', 'group child rows did not use agentAvatar snapshots')
   links()[0].click()
   const staleChild = next('agentThread')
   links()[1].click()
@@ -392,20 +396,27 @@
   await answerChild(staleChild, [agentData(childA.title, 'A 的回复')])
   check(childFeed.querySelector('.chat-markdown strong')?.textContent === 'B 的回复' &&
     !childFeed.textContent.includes('A 的回复'), 'child markdown or late child result replaced selection')
+  check(get('agentAvatar').dataset.character === 'shell' &&
+    childFeed.querySelector('.msg-avatar.is-agent')?.dataset.character === 'shell', 'agent pane/feed did not keep item.agentAvatar snapshot')
   links()[0].click()
   await answerChild(next('agentThread'), [{ name: childA.title, status: 'running', messages: [] }])
   check(agentPane.textContent.includes('等待子智能体消息'), 'missing in-progress hint')
-  push({ messages: [user, { ...childA, agentRevision: 2, status: 'completed' }, childB] })
+  push({ messages: [user, { ...childA, agentRevision: 2, agentAvatar: 'puffer', status: 'completed' }, childB] })
   await answerChild(next('agentThread'), [agentData(childA.title, 'A 已完成')])
   check(childFeed.textContent.includes('A 已完成') && !childFeed.textContent.includes('B 的回复'), 'live child updates')
+  check(links()[0].dataset.character === 'puffer' && get('agentAvatar').dataset.character === 'puffer', 'live agentAvatar update did not propagate to row/pane')
   get('closeAgent').click()
   check(agentPane.hidden && !window.calls.length, 'agent close')
   push({ messages: [user, ...history] })
   group().click()
-  await answerChild(next('agentThread'), [agentData('旧任务一', '旧结果一'), agentData('旧任务二', '旧结果二')])
+  await answerChild(next('agentThread'), [
+    { ...agentData('旧任务一', '旧结果一'), agentAvatar: 'starfish' },
+    { ...agentData('旧任务二', '旧结果二'), agentAvatar: 'shark' },
+  ])
   check(agentPane.hidden && links().length === 2, 'legacy children did not resolve to list')
+  check(links()[0].dataset.character === 'starfish' && links()[1].dataset.character === 'shark', 'resolved legacy children did not use agentAvatar snapshot')
   links()[1].click()
-  check(childFeed.textContent.includes('旧结果二') && !window.calls.length, 'wrong cached history')
+  check(childFeed.textContent.includes('旧结果二') && get('agentAvatar').dataset.character === 'shark' && !window.calls.length, 'wrong cached history')
   push({ messages: [user, replyText, changes, step] })
   const options = [{ id: 'once', label: '允许本次' }, { id: 'deny', label: '拒绝' }]
   push({ status: 'waiting', approvals: ['a1', 'a2'].map(id => ({ id, title: '确认改动',
@@ -587,6 +598,7 @@
   draft.dispatchEvent(new CompositionEvent('compositionend'))
   check(!window.calls.length, 'Shift+Enter, repeat or IME triggered send')
   key(draft, 'Enter')
+  check(!draft.value && query('#messages .user.is-pending')?.offsetHeight, 'new thread waited for metadata')
   const firstDraft = persistDraft()
   remembered('new-project', firstDraft.id)
   check(firstDraft.provider === 'agy' && firstDraft.model === 'agy-a' && firstDraft.draft === '', 'wrong provider or unexpected saved draft')
@@ -1003,6 +1015,8 @@
     currentRow().nextElementSibling.click()
     const cmd = next('setSettled')
     check(cmd.threadId === recent.id && cmd.settled === settled, 'wrong settlement target')
+    check(currentRow().parentElement.dataset.section === (settled ? 'settled' : 'active') &&
+      currentRow().nextElementSibling.disabled, 'did not move and lock row before acknowledgement')
     recent.settledAt = settled ? age(0) : null
     state.revision++
     reply(cmd)

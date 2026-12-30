@@ -97,6 +97,73 @@ const ICONS = {
   work: () => makeSvg([{ tag: 'rect', x: 3, y: 6, width: 18, height: 14, rx: 3 }, { d: 'M8 6V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v1M3 12h18M12 11v3' }]),
 }
 
+function actionBtn(label, onClick, { variant = 'ghost', disabled = false, type = 'button' } = {}) {
+  return el('button', { type, className: `cf-btn is-${variant} is-sm`, text: label, disabled, onClick })
+}
+
+function iconBtn(label, icon, onClick, { primary = false, disabled = false } = {}) {
+  return el('button', {
+    type: 'button',
+    className: `st-icon-btn${primary ? ' is-primary' : ''}`,
+    title: label,
+    'aria-label': label,
+    disabled,
+    onClick,
+  }, icon)
+}
+
+function nativeSelect({ id, ariaLabel, disabled = false, options, onChange }) {
+  return el('select', {
+    id,
+    className: 'st-select',
+    'data-cf-native': true,
+    'aria-label': ariaLabel,
+    disabled,
+    onChange,
+  }, ...options.filter(Boolean).map(opt => el('option', {
+    value: opt.value,
+    text: opt.label,
+    selected: opt.selected,
+    disabled: opt.disabled,
+  })))
+}
+
+function banner(tone, title, body, { tag = 'div', role, actions = [] } = {}) {
+  return el(tag, { className: `st-banner ${tone}`, role },
+    title ? el('div', { className: 'st-banner-title', text: title }) : null,
+    body !== undefined && body !== null ? el('div', { text: body }) : null,
+    actions.length ? el('div', { className: 'st-banner-actions' }, ...actions) : null,
+  )
+}
+
+function emptyBox(title, hint = '') {
+  return el('div', { className: 'st-empty' },
+    el('strong', { text: title }),
+    hint ? el('p', { text: hint }) : null,
+  )
+}
+
+function sectionBox(heading, headExtra, ...body) {
+  return el('section', { className: 'st-section' },
+    el('div', { className: 'st-section-head' }, el('h2', { text: heading }), headExtra),
+    ...body,
+  )
+}
+
+function statusPill(label, tone = '') {
+  return el('span', { className: `st-pill ${tone}`.trim() },
+    el('span', { className: 'st-dot', 'aria-hidden': 'true' }),
+    label,
+  )
+}
+
+function metaItem(label, value) {
+  return el('div', { className: 'st-meta-item' },
+    el('div', { className: 'st-meta-label', text: label }),
+    el('div', { className: 'st-meta-value' }, value),
+  )
+}
+
 export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDULED_TASKS__ || {}, {
   fetcher = (...args) => globalThis.fetch(...args),
   win = typeof window !== 'undefined' ? window : null,
@@ -166,18 +233,8 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
   const toastEl = el('div', { className: 'st-toast', role: 'status', 'aria-live': 'polite', hidden: true })
   const dialogTitleEl = el('h3', { text: t('scheduledTasks.deleteTitle') })
   const dialogBodyEl = el('p')
-  const dialogCancelBtn = el('button', {
-    type: 'button',
-    className: 'cf-btn is-ghost is-sm',
-    text: t('scheduledTasks.actionCancel'),
-    onClick: () => closeDeleteDialog(),
-  })
-  const dialogConfirmBtn = el('button', {
-    type: 'button',
-    className: 'cf-btn is-danger is-sm',
-    text: t('scheduledTasks.deleteConfirm'),
-    onClick: () => { void confirmDelete() },
-  })
+  const dialogCancelBtn = actionBtn(t('scheduledTasks.actionCancel'), () => closeDeleteDialog())
+  const dialogConfirmBtn = actionBtn(t('scheduledTasks.deleteConfirm'), () => { void confirmDelete() }, { variant: 'danger' })
   const dialogEl = el('dialog', { className: 'st-dialog', 'aria-modal': 'true' },
     dialogTitleEl,
     dialogBodyEl,
@@ -334,11 +391,32 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     }
   }
 
-  function statusPill(label, tone = '') {
-    return el('span', { className: `st-pill ${tone}`.trim() },
-      el('span', { className: 'st-dot', 'aria-hidden': 'true' }),
-      label,
-    )
+  const formatMetaTime = (value, tz = state.timezoneDefault) => (
+    value ? formatDateTimeInZone(value, tz, locale) : t('scheduledTasks.metaNone')
+  )
+  const projectLabelOrMissing = projectId => resolveProjectName(projectId) || t('scheduledTasks.targetProjectMissing')
+  const runsForTask = taskId => (
+    state.taskRunsForId === taskId ? state.taskRuns : state.runs.filter(run => run.taskId === taskId)
+  )
+  const actorFilterOptions = (workKey = 'scheduledTasks.actorWork') => [
+    { value: 'all', label: t('scheduledTasks.scopeAll') },
+    { value: 'yueyue', label: state.companionName },
+    { value: 'work', label: t(workKey) },
+  ]
+  const getFilteredTasks = () => filterTasks(state.items, {
+    actor: state.scopeFilter,
+    query: state.searchQuery,
+    actorNames: actorNames(),
+    projectNames: state.projectNames,
+  })
+
+  function taskStatusPill(item, checkPause = true) {
+    const needsTarget = checkPause && Boolean(item.pauseReason)
+    const label = needsTarget
+      ? t('scheduledTasks.statusNeedsTarget')
+      : (item.enabled ? t('scheduledTasks.statusEnabled') : t('scheduledTasks.statusPaused'))
+    const tone = needsTarget ? 'is-warn' : (item.enabled ? 'is-ok' : '')
+    return statusPill(label, tone)
   }
 
   function stopPolling() {
@@ -566,14 +644,60 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     }
   }
 
+  function resetFormFeedback() {
+    state.conflict = false
+    state.formErrors = {}
+    state.formErrorBanner = ''
+  }
+
+  function setDetailMode(viewMode, { resetForm = false, clearNotice = false, clearTrial = false } = {}) {
+    state.viewMode = viewMode
+    state.mobilePane = 'detail'
+    if (resetForm) resetFormFeedback()
+    if (clearNotice) state.notice = null
+    if (clearTrial) clearTrialNotice()
+  }
+
+  function buildFormDraft({ task = null, actor = 'yueyue', reselectTarget = false } = {}) {
+    const tz = task?.timezone || state.timezoneDefault || 'Asia/Shanghai'
+    const isOnce = task?.recurrence === 'once'
+    const onceAt = isOnce ? formatDateTimeInputInZone(task.at, tz) : defaultOnceAtInZone(tz, now())
+    const clockAt = task && !isOnce ? task.at : '09:00'
+    const role = task ? actorOf(task) : actor
+    const projectId = task
+      ? (role === 'work' ? (task.target?.projectId || '') : '')
+      : (state.projects[0]?.projectId || '')
+    const threadId = task && role === 'work' ? (task.target?.threadId || '') : ''
+    return {
+      ...(task ? {
+        id: task.id,
+        version: task.version,
+        source: task.source ?? null,
+        pauseReason: task.pauseReason || null,
+        enabled: Boolean(task.enabled),
+      } : {}),
+      actor: role,
+      projectId,
+      targetMode: threadId ? 'session' : 'new',
+      threadId,
+      reselectTarget: Boolean(reselectTarget),
+      targetTouched: !task,
+      title: task ? task.title : '',
+      prompt: task ? task.prompt : '',
+      recurrence: task ? task.recurrence : 'daily',
+      at: isOnce ? onceAt : clockAt,
+      onceAt,
+      clockAt,
+      daysOfWeek: task ? normalizeDaysOfWeek(task.daysOfWeek) : [1, 2, 3, 4, 5],
+      timezone: tz,
+      timezoneCustom: !COMMON_TIMEZONES.includes(tz),
+      misfirePolicy: task?.misfirePolicy === 'catchup_latest' ? 'catchup_latest' : 'skip',
+    }
+  }
+
   function openTask(taskId) {
     state.selectedTaskId = taskId
-    state.viewMode = 'task'
-    state.mobilePane = 'detail'
-    state.conflict = false
-    state.formErrorBanner = ''
-    state.formErrors = {}
-    state.notice = null
+    setDetailMode('task', { resetForm: true, clearNotice: true })
     state.jumpErrorBanner = ''
     state.taskRuns = state.runs.filter(run => run.taskId === taskId)
     state.taskRunsForId = taskId
@@ -588,34 +712,11 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
 
   function openCreateForm(initialActor = null) {
     if (!canManage()) return
-    const tz = state.timezoneDefault || 'Asia/Shanghai'
     const defaultActor = initialActor === 'work' && config.workActive
       ? 'work'
       : (state.scopeFilter === 'work' && config.workActive ? 'work' : 'yueyue')
-    state.viewMode = 'create'
-    state.mobilePane = 'detail'
-    state.conflict = false
-    state.formErrors = {}
-    state.formErrorBanner = ''
-    state.notice = null
-    state.form = {
-      actor: defaultActor,
-      projectId: state.projects[0]?.projectId || '',
-      targetMode: 'new',
-      threadId: '',
-      reselectTarget: false,
-      targetTouched: true,
-      title: '',
-      prompt: '',
-      recurrence: 'daily',
-      at: '09:00',
-      onceAt: defaultOnceAtInZone(tz, now()),
-      clockAt: '09:00',
-      daysOfWeek: [1, 2, 3, 4, 5],
-      timezone: tz,
-      timezoneCustom: !COMMON_TIMEZONES.includes(tz),
-      misfirePolicy: 'skip',
-    }
+    setDetailMode('create', { resetForm: true, clearNotice: true })
+    state.form = buildFormDraft({ actor: defaultActor })
     render()
     if (defaultActor === 'work' && config.workActive) {
       void loadProjects({ reset: !state.projectsLoaded })
@@ -624,44 +725,10 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
 
   function openEditForm(task, { reselectTarget = false } = {}) {
     if (!canManage() || !task) return
-    const tz = task.timezone || state.timezoneDefault || 'Asia/Shanghai'
-    const onceFormatted = task.recurrence === 'once'
-      ? formatDateTimeInputInZone(task.at, tz)
-      : defaultOnceAtInZone(tz, now())
-    const clockFormatted = task.recurrence === 'once' ? '09:00' : task.at
-    const role = actorOf(task)
-    const projectId = role === 'work' ? (task.target?.projectId || '') : ''
-    const threadId = role === 'work' ? (task.target?.threadId || '') : ''
     state.selectedTaskId = task.id
-    state.viewMode = 'edit'
-    state.mobilePane = 'detail'
-    state.conflict = false
-    state.formErrors = {}
-    state.formErrorBanner = ''
-    state.notice = null
-    state.form = {
-      id: task.id,
-      version: task.version,
-      source: task.source ?? null,
-      pauseReason: task.pauseReason || null,
-      enabled: Boolean(task.enabled),
-      actor: role,
-      projectId,
-      targetMode: threadId ? 'session' : 'new',
-      threadId,
-      reselectTarget: Boolean(reselectTarget),
-      targetTouched: false,
-      title: task.title,
-      prompt: task.prompt,
-      recurrence: task.recurrence,
-      at: task.recurrence === 'once' ? onceFormatted : clockFormatted,
-      onceAt: onceFormatted,
-      clockAt: clockFormatted,
-      daysOfWeek: normalizeDaysOfWeek(task.daysOfWeek),
-      timezone: tz,
-      timezoneCustom: !COMMON_TIMEZONES.includes(tz),
-      misfirePolicy: task.misfirePolicy === 'catchup_latest' ? 'catchup_latest' : 'skip',
-    }
+    setDetailMode('edit', { resetForm: true, clearNotice: true })
+    state.form = buildFormDraft({ task, reselectTarget })
+    const { actor: role, projectId, threadId } = state.form
     render()
     if (role === 'work' && config.workActive) {
       void loadProjects({ reset: !state.projectsLoaded, ensureIds: projectId ? [projectId] : [] })
@@ -674,21 +741,17 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
   }
 
   function openGlobalRuns() {
-    state.viewMode = 'runs'
-    state.mobilePane = 'detail'
     state.selectedRunId = null
     state.returnTo = { viewMode: 'runs', taskId: null }
-    clearTrialNotice()
+    setDetailMode('runs', { clearTrial: true })
     render()
     void refreshData({ silent: true })
   }
 
   function openTaskRuns(taskId) {
     state.selectedTaskId = taskId
-    state.viewMode = 'runs'
-    state.mobilePane = 'detail'
     state.returnTo = { viewMode: 'task', taskId }
-    clearTrialNotice()
+    setDetailMode('runs', { clearTrial: true })
     render()
     void refreshTaskRuns(taskId).then(() => { if (!disposed) render() })
   }
@@ -698,9 +761,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     if (!run) return
     state.selectedRunId = runId
     state.returnTo = returnTo || { viewMode: 'runs', taskId: null }
-    state.viewMode = 'run'
-    state.mobilePane = 'detail'
-    clearTrialNotice()
+    setDetailMode('run', { clearTrial: true })
     render()
     void verifyRunJumpTarget(run)
   }
@@ -909,14 +970,10 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     if (state.loading) {
       cards.push(el('div', { className: 'st-empty', text: t('scheduledTasks.loading') }))
     } else if (state.loadError) {
-      cards.push(el('div', { className: 'st-banner is-danger' },
-        el('div', { className: 'st-banner-title', text: t('scheduledTasks.loadFailed', { reason: state.loadError }) }),
-      ))
+      cards.push(banner('is-danger', t('scheduledTasks.loadFailed', { reason: state.loadError })))
     } else if (config.scheduleActive) {
       if (state.items.length === 0) {
-        cards.push(el('div', { className: 'st-empty' },
-          el('strong', { text: t('scheduledTasks.emptyTasks') }),
-        ))
+        cards.push(emptyBox(t('scheduledTasks.emptyTasks')))
       } else {
         for (const item of state.items) {
           const itemTz = item.timezone || tz
@@ -924,7 +981,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
             el('div', { className: 'st-readonly-head' },
               el('strong', { text: item.title || item.id }),
               el('div', { className: 'st-run-row-meta' },
-                statusPill(item.enabled ? t('scheduledTasks.statusEnabled') : t('scheduledTasks.statusPaused'), item.enabled ? 'is-ok' : ''),
+                taskStatusPill(item, false),
                 item.backoffUntil ? statusPill(t('scheduledTasks.statusBackoff'), 'is-warn') : null,
               ),
             ),
@@ -934,9 +991,9 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
             ),
             el('div', { className: 'st-meta-grid' },
               metaItem(t('scheduledTasks.metaTimezone'), itemTz),
-              metaItem(t('scheduledTasks.metaNextFire'), item.nextFireAt ? formatDateTimeInZone(item.nextFireAt, itemTz, locale) : t('scheduledTasks.metaNone')),
-              metaItem(t('scheduledTasks.metaLastFired'), item.lastFiredAt ? formatDateTimeInZone(item.lastFiredAt, itemTz, locale) : t('scheduledTasks.metaNone')),
-              metaItem(t('scheduledTasks.metaBackoff'), item.backoffUntil ? formatDateTimeInZone(item.backoffUntil, itemTz, locale) : t('scheduledTasks.metaNone')),
+              metaItem(t('scheduledTasks.metaNextFire'), formatMetaTime(item.nextFireAt, itemTz)),
+              metaItem(t('scheduledTasks.metaLastFired'), formatMetaTime(item.lastFiredAt, itemTz)),
+              metaItem(t('scheduledTasks.metaBackoff'), formatMetaTime(item.backoffUntil, itemTz)),
             ),
             item.prompt ? el('p', { className: 'st-prompt-box', text: item.prompt }) : null,
           ))
@@ -947,26 +1004,16 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     root.replaceChildren(el('div', { className: 'st-readonly-wrap' },
       el('div', { className: 'st-detail-bar', style: 'border-radius:12px;border:1px solid var(--cf-ring);' },
         el('h1', { className: 'st-detail-bar-title', text: t('scheduledTasks.heading') }),
-        config.scheduleActive ? el('button', {
-          type: 'button',
-          className: 'cf-btn is-ghost is-sm',
-          text: t('scheduledTasks.refresh'),
-          disabled: state.loading,
-          onClick: () => { void loadReadonlySchedule() },
-        }) : null,
+        config.scheduleActive ? actionBtn(t('scheduledTasks.refresh'), () => { void loadReadonlySchedule() }, { disabled: state.loading }) : null,
       ),
-      el('section', { className: `st-banner ${state.revoked ? 'is-danger' : 'is-warn'}`, role: state.revoked ? 'alert' : 'status' },
-        el('div', { className: 'st-banner-title', text: t('scheduledTasks.readonlyTitle') }),
-        el('div', { text: reasonText }),
-        el('div', { className: 'st-banner-actions' },
-          el('a', { className: 'cf-btn is-primary is-sm', href: config.routes.plugins, text: t('scheduledTasks.openPlugins') }),
-        ),
-      ),
-      config.scheduleActive ? el('section', { className: 'st-section' },
-        el('div', { className: 'st-section-head' },
-          el('h2', { text: t('scheduledTasks.legacyReadonlyNote') }),
-          el('span', { className: 'st-pill', text: `${t('scheduledTasks.metaTimezone')} · ${tz}` }),
-        ),
+      banner(state.revoked ? 'is-danger' : 'is-warn', t('scheduledTasks.readonlyTitle'), reasonText, {
+        tag: 'section',
+        role: state.revoked ? 'alert' : 'status',
+        actions: [el('a', { className: 'cf-btn is-primary is-sm', href: config.routes.plugins, text: t('scheduledTasks.openPlugins') })],
+      }),
+      config.scheduleActive ? sectionBox(
+        t('scheduledTasks.legacyReadonlyNote'),
+        el('span', { className: 'st-pill', text: `${t('scheduledTasks.metaTimezone')} · ${tz}` }),
         el('div', { className: 'st-run-row-meta' },
           el('span', { className: 'st-counter', text: t('scheduledTasks.summaryTotal', { count: state.items.length }) }),
           el('span', { className: 'st-counter', text: t('scheduledTasks.summaryEnabled', { count: enabledCount }) }),
@@ -978,13 +1025,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
   }
 
   function renderListPane() {
-    const names = actorNames()
-    const visible = filterTasks(state.items, {
-      actor: state.scopeFilter,
-      query: state.searchQuery,
-      actorNames: names,
-      projectNames: state.projectNames,
-    })
+    const visible = getFilteredTasks()
 
     const searchInput = el('input', {
       type: 'search',
@@ -1000,12 +1041,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     const taskScroll = el('div', { className: 'st-task-scroll', id: 'st-task-scroll' })
 
     function renderTaskListOnly() {
-      const filtered = filterTasks(state.items, {
-        actor: state.scopeFilter,
-        query: state.searchQuery,
-        actorNames: actorNames(),
-        projectNames: state.projectNames,
-      })
+      const filtered = getFilteredTasks()
       if (state.loading && state.items.length === 0) {
         taskScroll.replaceChildren(el('div', { className: 'st-empty', text: t('scheduledTasks.loading') }))
         return
@@ -1019,9 +1055,9 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
       if (filtered.length === 0) {
         const isSearching = Boolean(state.searchQuery.trim())
         const isWorkTab = state.scopeFilter === 'work'
-        taskScroll.replaceChildren(el('div', { className: 'st-empty' },
-          el('strong', { text: isSearching ? t('scheduledTasks.emptySearch') : (isWorkTab ? t('scheduledTasks.emptyWorkTasks') : t('scheduledTasks.emptyTasks')) }),
-          el('p', { text: isSearching ? t('scheduledTasks.emptySearchHint') : (isWorkTab ? t('scheduledTasks.emptyWorkTasksHint') : t('scheduledTasks.emptyTasksHint', { name: state.companionName })) }),
+        taskScroll.replaceChildren(emptyBox(
+          isSearching ? t('scheduledTasks.emptySearch') : (isWorkTab ? t('scheduledTasks.emptyWorkTasks') : t('scheduledTasks.emptyTasks')),
+          isSearching ? t('scheduledTasks.emptySearchHint') : (isWorkTab ? t('scheduledTasks.emptyWorkTasksHint') : t('scheduledTasks.emptyTasksHint', { name: state.companionName })),
         ))
         return
       }
@@ -1029,10 +1065,6 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
         const selected = state.viewMode === 'task' && state.selectedTaskId === item.id
         const role = actorOf(item)
         const isDelegated = role === 'work' && item.source === 'yueyue'
-        const statusLabel = item.pauseReason
-          ? t('scheduledTasks.statusNeedsTarget')
-          : (item.enabled ? t('scheduledTasks.statusEnabled') : t('scheduledTasks.statusPaused'))
-        const statusTone = item.pauseReason ? 'is-warn' : (item.enabled ? 'is-ok' : '')
         return el('button', {
           type: 'button',
           className: `st-task-card${selected ? ' is-selected' : ''}${item.enabled ? '' : ' is-paused'}`,
@@ -1042,7 +1074,7 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
         },
         el('div', { className: 'st-task-card-top' },
           el('span', { className: 'st-task-card-title', text: item.title }),
-          statusPill(statusLabel, statusTone),
+          taskStatusPill(item),
         ),
         el('div', { className: 'st-task-card-meta' },
           actorChip(role, item.target?.projectId),
@@ -1059,42 +1091,18 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     renderTaskListOnly()
 
     const enabledCount = state.items.filter(item => item.enabled).length
-    const scopeTabs = [
-      ['all', t('scheduledTasks.scopeAll')],
-      ['yueyue', state.companionName],
-      ['work', t('scheduledTasks.scopeWork')],
-    ]
 
     return el('section', { className: 'st-list-pane', 'aria-label': t('scheduledTasks.heading') },
       el('div', { className: 'st-list-head' },
         el('div', { className: 'st-list-title-row' },
           el('h1', { text: t('scheduledTasks.heading') }),
-          el('button', {
-            type: 'button',
-            className: 'st-icon-btn',
-            title: t('scheduledTasks.refresh'),
-            'aria-label': t('scheduledTasks.refresh'),
-            disabled: state.loading,
-            onClick: () => { void refreshData() },
-          }, ICONS.refresh()),
-          el('button', {
-            type: 'button',
-            className: 'st-icon-btn',
-            title: t('scheduledTasks.globalRuns'),
-            'aria-label': t('scheduledTasks.globalRuns'),
-            onClick: () => openGlobalRuns(),
-          }, ICONS.list()),
-          el('button', {
-            type: 'button',
-            className: 'st-icon-btn is-primary',
-            title: t('scheduledTasks.newTask'),
-            'aria-label': t('scheduledTasks.newTask'),
-            onClick: () => openCreateForm(),
-          }, ICONS.plus()),
+          iconBtn(t('scheduledTasks.refresh'), ICONS.refresh(), () => { void refreshData() }, { disabled: state.loading }),
+          iconBtn(t('scheduledTasks.globalRuns'), ICONS.list(), () => openGlobalRuns()),
+          iconBtn(t('scheduledTasks.newTask'), ICONS.plus(), () => openCreateForm(), { primary: true }),
         ),
         el('label', { className: 'st-search' }, ICONS.search(), searchInput),
         el('div', { className: 'st-scope-tabs', role: 'tablist' },
-          ...scopeTabs.map(([id, label]) => el('button', {
+          ...actorFilterOptions('scheduledTasks.scopeWork').map(({ value: id, label }) => el('button', {
             type: 'button',
             role: 'tab',
             'aria-selected': state.scopeFilter === id ? 'true' : 'false',
@@ -1120,16 +1128,19 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     )
   }
 
-  function renderDetailBar(title, actions = [], onBack = null) {
-    return el('header', { className: 'st-detail-bar' },
-      el('button', {
-        type: 'button',
-        className: 'cf-btn is-ghost is-sm st-mobile-back',
-        'aria-label': t('scheduledTasks.backToList'),
-        onClick: onBack || (() => { state.mobilePane = 'list'; render() }),
-      }, ICONS.back(), t('scheduledTasks.backToList')),
-      el('h2', { className: 'st-detail-bar-title', text: title }),
-      el('div', { className: 'st-detail-actions' }, ...actions),
+  function renderDetailPane(title, actions, body, onBack = null) {
+    return el('section', { className: 'st-detail-pane' },
+      el('header', { className: 'st-detail-bar' },
+        el('button', {
+          type: 'button',
+          className: 'cf-btn is-ghost is-sm st-mobile-back',
+          'aria-label': t('scheduledTasks.backToList'),
+          onClick: onBack || (() => { state.mobilePane = 'list'; render() }),
+        }, ICONS.back(), t('scheduledTasks.backToList')),
+        el('h2', { className: 'st-detail-bar-title', text: title }),
+        el('div', { className: 'st-detail-actions' }, ...actions),
+      ),
+      el('div', { className: 'st-detail-scroll' }, ...body),
     )
   }
 
@@ -1167,26 +1178,22 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
   function renderTaskDetail() {
     const task = findTaskById(state.selectedTaskId)
     if (!task) {
-      return el('section', { className: 'st-detail-pane' },
-        renderDetailBar(t('scheduledTasks.heading'), [
-          el('button', { type: 'button', className: 'cf-btn is-primary is-sm', text: t('scheduledTasks.newTask'), onClick: () => openCreateForm() }),
-          el('button', { type: 'button', className: 'cf-btn is-ghost is-sm', text: t('scheduledTasks.globalRuns'), onClick: () => openGlobalRuns() }),
-        ]),
-        el('div', { className: 'st-detail-scroll' },
-          renderNoticeBanner(),
-          el('div', { className: 'st-empty' },
-            el('strong', { text: t('scheduledTasks.selectPrompt') }),
-          ),
-        ),
-      )
+      return renderDetailPane(t('scheduledTasks.heading'), [
+        actionBtn(t('scheduledTasks.newTask'), () => openCreateForm(), { variant: 'primary' }),
+        actionBtn(t('scheduledTasks.globalRuns'), () => openGlobalRuns()),
+      ], [
+        renderNoticeBanner(),
+        emptyBox(t('scheduledTasks.selectPrompt')),
+      ])
     }
     const role = actorOf(task)
     const isWork = role === 'work'
     const tz = task.timezone || state.timezoneDefault
     const hasPauseReason = Boolean(task.pauseReason)
+    const busy = Boolean(state.busyAction)
     const trialDisabled = isWork
-      ? (!config.workActive || !task.enabled || hasPauseReason || !task.target?.projectId || !Number.isSafeInteger(task.target?.generation) || Boolean(state.busyAction))
-      : (!task.enabled || !state.target || Boolean(state.busyAction))
+      ? (!config.workActive || !task.enabled || hasPauseReason || !task.target?.projectId || !Number.isSafeInteger(task.target?.generation) || busy)
+      : (!task.enabled || !state.target || busy)
     const trialHint = hasPauseReason
       ? t('scheduledTasks.trialDisabledInvalidTarget')
       : !task.enabled
@@ -1194,116 +1201,63 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
         : isWork
           ? (!config.workActive ? t('scheduledTasks.trialDisabledWorkOff') : t('scheduledTasks.trialWorkReady'))
           : (!state.target ? t('scheduledTasks.trialDisabledNoTarget', { name: state.companionName }) : t('scheduledTasks.targetReady'))
-    const taskRuns = (state.taskRunsForId === task.id ? state.taskRuns : state.runs.filter(run => run.taskId === task.id)).slice(0, 8)
+    const taskRuns = runsForTask(task.id).slice(0, 8)
     const returnTo = { viewMode: 'task', taskId: task.id }
-    const projectLabel = isWork
-      ? (resolveProjectName(task.target?.projectId) || t('scheduledTasks.targetProjectMissing'))
-      : ''
+    const sessionTitle = isWork && task.target?.threadId ? resolveSessionTitle(task.target.projectId, task.target.threadId) : ''
     const sessionLabel = isWork
       ? (task.target?.threadId
-        ? (resolveSessionTitle(task.target.projectId, task.target.threadId)
-          ? t('scheduledTasks.targetSessionLabel', { title: resolveSessionTitle(task.target.projectId, task.target.threadId) })
-          : t('scheduledTasks.targetSessionMissing'))
+        ? (sessionTitle ? t('scheduledTasks.targetSessionLabel', { title: sessionTitle }) : t('scheduledTasks.targetSessionMissing'))
         : t('scheduledTasks.targetNewEachRun'))
       : ''
 
-    return el('section', { className: 'st-detail-pane' },
-      renderDetailBar(task.title, [
-        el('button', {
-          type: 'button',
-          className: 'cf-btn is-ghost is-sm',
-          text: t('scheduledTasks.actionEdit'),
-          disabled: Boolean(state.busyAction),
-          onClick: () => openEditForm(task),
-        }),
-        el('button', {
-          type: 'button',
-          className: 'cf-btn is-ghost is-sm',
-          text: task.enabled ? t('scheduledTasks.actionPause') : t('scheduledTasks.actionResume'),
-          disabled: Boolean(state.busyAction) || (!task.enabled && hasPauseReason),
-          onClick: () => { void toggleTask(task) },
-        }),
-        el('button', {
-          type: 'button',
-          className: 'cf-btn is-primary is-sm',
-          text: t('scheduledTasks.actionTrial'),
-          disabled: trialDisabled,
-          onClick: () => { void runTrial(task) },
-        }),
-        el('button', {
-          type: 'button',
-          className: 'cf-btn is-danger is-sm',
-          text: t('scheduledTasks.actionDelete'),
-          disabled: Boolean(state.busyAction),
-          onClick: () => openDeleteDialog(task),
-        }),
-      ]),
-      el('div', { className: 'st-detail-scroll' },
-        renderNoticeBanner(),
-        hasPauseReason ? el('section', { className: 'st-banner is-warn', role: 'alert' },
-          el('div', { className: 'st-banner-title', text: t('scheduledTasks.statusNeedsTarget') }),
-          el('div', { text: t('scheduledTasks.reselectTargetBanner', { reason: describePauseReason(task.pauseReason, t) }) }),
-          el('div', { className: 'st-banner-actions' },
-            el('button', {
-              type: 'button',
-              className: 'cf-btn is-primary is-sm',
-              text: t('scheduledTasks.actionReselectTarget'),
-              onClick: () => openEditForm(task, { reselectTarget: true }),
-            }),
-          ),
-        ) : null,
-        !hasPauseReason ? el('div', { className: `st-note ${trialDisabled ? 'is-warn' : 'is-ok'}`.trim(), text: trialHint }) : null,
-        el('section', { className: 'st-section' },
-          el('div', { className: 'st-section-head' },
-            el('div', { className: 'st-run-row-meta' },
-              statusPill(
-                hasPauseReason ? t('scheduledTasks.statusNeedsTarget') : (task.enabled ? t('scheduledTasks.statusEnabled') : t('scheduledTasks.statusPaused')),
-                hasPauseReason ? 'is-warn' : (task.enabled ? 'is-ok' : ''),
-              ),
-              task.backoffUntil ? statusPill(t('scheduledTasks.statusBackoff'), 'is-warn') : null,
-            ),
-          ),
-          el('div', { className: 'st-meta-grid' },
-            metaItem(t('scheduledTasks.metaActor'), actorChip(role, isWork ? task.target?.projectId : null)),
-            metaItem(t('scheduledTasks.metaSource'), describeSource(task.source, state.companionName, t, role)),
-            isWork ? metaItem(t('scheduledTasks.metaProject'), projectLabel) : null,
-            isWork ? metaItem(t('scheduledTasks.metaTargetSession'), sessionLabel) : null,
-            metaItem(t('scheduledTasks.metaRule'), formatScheduleSummary(task, t)),
-            metaItem(t('scheduledTasks.metaTimezone'), tz),
-            metaItem(t('scheduledTasks.metaMisfire'), task.misfirePolicy === 'catchup_latest' ? t('scheduledTasks.misfireCatchup') : t('scheduledTasks.misfireSkip')),
-            metaItem(t('scheduledTasks.metaNextFire'), task.nextFireAt ? formatDateTimeInZone(task.nextFireAt, tz, locale) : t('scheduledTasks.metaNone')),
-            metaItem(t('scheduledTasks.metaLastFired'), task.lastFiredAt ? formatDateTimeInZone(task.lastFiredAt, tz, locale) : t('scheduledTasks.metaNone')),
-            task.backoffUntil ? metaItem(t('scheduledTasks.metaBackoff'), formatDateTimeInZone(task.backoffUntil, tz, locale)) : null,
+    return renderDetailPane(task.title, [
+      actionBtn(t('scheduledTasks.actionEdit'), () => openEditForm(task), { disabled: busy }),
+      actionBtn(task.enabled ? t('scheduledTasks.actionPause') : t('scheduledTasks.actionResume'), () => { void toggleTask(task) }, { disabled: busy || (!task.enabled && hasPauseReason) }),
+      actionBtn(t('scheduledTasks.actionTrial'), () => { void runTrial(task) }, { variant: 'primary', disabled: trialDisabled }),
+      actionBtn(t('scheduledTasks.actionDelete'), () => openDeleteDialog(task), { variant: 'danger', disabled: busy }),
+    ], [
+      renderNoticeBanner(),
+      hasPauseReason ? banner('is-warn', t('scheduledTasks.statusNeedsTarget'), t('scheduledTasks.reselectTargetBanner', { reason: describePauseReason(task.pauseReason, t) }), {
+        tag: 'section',
+        role: 'alert',
+        actions: [actionBtn(t('scheduledTasks.actionReselectTarget'), () => openEditForm(task, { reselectTarget: true }), { variant: 'primary' })],
+      }) : null,
+      !hasPauseReason ? el('div', { className: `st-note ${trialDisabled ? 'is-warn' : 'is-ok'}`.trim(), text: trialHint }) : null,
+      el('section', { className: 'st-section' },
+        el('div', { className: 'st-section-head' },
+          el('div', { className: 'st-run-row-meta' },
+            taskStatusPill(task),
+            task.backoffUntil ? statusPill(t('scheduledTasks.statusBackoff'), 'is-warn') : null,
           ),
         ),
-        el('section', { className: 'st-section' },
-          el('div', { className: 'st-section-head' }, el('h2', { text: t('scheduledTasks.metaPrompt') })),
-          el('p', { className: 'st-prompt-box', text: task.prompt }),
-        ),
-        el('section', { className: 'st-section' },
-          el('div', { className: 'st-section-head' },
-            el('h2', { text: t('scheduledTasks.metaRecentRuns') }),
-            el('button', {
-              type: 'button',
-              className: 'st-link-btn',
-              text: t('scheduledTasks.viewAllTaskRuns'),
-              onClick: () => openTaskRuns(task.id),
-            }),
-          ),
-          hasActiveRuns(taskRuns) ? el('div', { className: 'st-note is-info', text: t('scheduledTasks.runsRefreshing') }) : null,
-          taskRuns.length === 0
-            ? el('div', { className: 'st-note', text: t('scheduledTasks.emptyRuns') })
-            : el('div', { className: 'st-run-list' }, ...taskRuns.map(run => renderRunRow(run, returnTo))),
+        el('div', { className: 'st-meta-grid' },
+          metaItem(t('scheduledTasks.metaActor'), actorChip(role, isWork ? task.target?.projectId : null)),
+          metaItem(t('scheduledTasks.metaSource'), describeSource(task.source, state.companionName, t, role)),
+          isWork ? metaItem(t('scheduledTasks.metaProject'), projectLabelOrMissing(task.target?.projectId)) : null,
+          isWork ? metaItem(t('scheduledTasks.metaTargetSession'), sessionLabel) : null,
+          metaItem(t('scheduledTasks.metaRule'), formatScheduleSummary(task, t)),
+          metaItem(t('scheduledTasks.metaTimezone'), tz),
+          metaItem(t('scheduledTasks.metaMisfire'), task.misfirePolicy === 'catchup_latest' ? t('scheduledTasks.misfireCatchup') : t('scheduledTasks.misfireSkip')),
+          metaItem(t('scheduledTasks.metaNextFire'), formatMetaTime(task.nextFireAt, tz)),
+          metaItem(t('scheduledTasks.metaLastFired'), formatMetaTime(task.lastFiredAt, tz)),
+          task.backoffUntil ? metaItem(t('scheduledTasks.metaBackoff'), formatMetaTime(task.backoffUntil, tz)) : null,
         ),
       ),
-    )
-  }
-
-  function metaItem(label, value) {
-    return el('div', { className: 'st-meta-item' },
-      el('div', { className: 'st-meta-label', text: label }),
-      el('div', { className: 'st-meta-value' }, value),
-    )
+      sectionBox(t('scheduledTasks.metaPrompt'), null, el('p', { className: 'st-prompt-box', text: task.prompt })),
+      sectionBox(
+        t('scheduledTasks.metaRecentRuns'),
+        el('button', {
+          type: 'button',
+          className: 'st-link-btn',
+          text: t('scheduledTasks.viewAllTaskRuns'),
+          onClick: () => openTaskRuns(task.id),
+        }),
+        hasActiveRuns(taskRuns) ? el('div', { className: 'st-note is-info', text: t('scheduledTasks.runsRefreshing') }) : null,
+        taskRuns.length === 0
+          ? el('div', { className: 'st-note', text: t('scheduledTasks.emptyRuns') })
+          : el('div', { className: 'st-run-list' }, ...taskRuns.map(run => renderRunRow(run, returnTo))),
+      ),
+    ])
   }
 
   function renderForm() {
@@ -1312,11 +1266,77 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     const maxTitle = limits.maxTitleChars || 80
     const maxPrompt = limits.maxPromptChars || 2000
     const isWork = form.actor === 'work'
-    const errText = key => {
-      if (!key) return ''
-      if (key === 'scheduledTasks.validationTitleTooLong') return t(key, { max: maxTitle })
-      if (key === 'scheduledTasks.validationPromptTooLong') return t(key, { max: maxPrompt })
-      return t(key)
+    const isOnce = form.recurrence === 'once'
+    const fieldError = key => {
+      const errKey = state.formErrors[key]
+      if (!errKey) return null
+      const text = errKey === 'scheduledTasks.validationTitleTooLong'
+        ? t(errKey, { max: maxTitle })
+        : errKey === 'scheduledTasks.validationPromptTooLong'
+          ? t(errKey, { max: maxPrompt })
+          : t(errKey)
+      return el('div', { className: 'st-note is-danger', text })
+    }
+    const segField = (label, options, hint = '') => el('div', { className: 'st-field' },
+      el('span', { className: 'st-field-label', text: label }),
+      el('div', { className: 'st-seg' },
+        ...options.map(({ label: text, active, disabled, onClick }) => el('button', {
+          type: 'button',
+          className: `st-chip-btn${active ? ' is-active' : ''}`,
+          disabled,
+          text,
+          onClick,
+        })),
+      ),
+      hint ? el('p', { className: 'st-hint', text: hint }) : null,
+    )
+    const renderPagedSelectField = ({
+      id, label, value, disabled, placeholder, missingOption, items,
+      hasMore, loading, loadMoreLabel, onLoadMore, loadingLabel, error, empty, emptyLabel,
+      errorKey, onChange,
+    }) => el('div', { className: 'st-field' },
+      el('label', { for: id, text: label }),
+      el('div', { className: 'st-select-row' },
+        nativeSelect({
+          id,
+          disabled,
+          options: [
+            { value: '', label: placeholder, selected: !value },
+            missingOption ? { value, label: missingOption, selected: true, disabled: true } : null,
+            ...items.map(opt => ({ ...opt, selected: value === opt.value })),
+          ],
+          onChange,
+        }),
+        hasMore ? actionBtn(loadMoreLabel, onLoadMore, { disabled: loading }) : null,
+      ),
+      loading ? el('div', { className: 'st-hint', text: loadingLabel }) : null,
+      error ? el('div', { className: 'st-note is-danger', text: error }) : null,
+      empty ? el('div', { className: 'st-hint', text: emptyLabel }) : null,
+      fieldError(errorKey),
+    )
+    const countedField = ({ id, label, value, max, multiline = false, placeholder, hint = '', errorKey, onChange }) => {
+      const counter = el('span', {
+        className: 'st-counter',
+        text: t('scheduledTasks.charCount', { used: Array.from(value).length, max }),
+      })
+      const input = el(multiline ? 'textarea' : 'input', {
+        id,
+        ...(multiline ? {} : { type: 'text' }),
+        className: multiline ? 'st-textarea' : 'st-input',
+        maxlength: max,
+        value,
+        placeholder,
+        onInput: event => {
+          onChange(event.target.value)
+          counter.textContent = t('scheduledTasks.charCount', { used: Array.from(event.target.value).length, max })
+        },
+      })
+      return el('div', { className: 'st-field' },
+        el('div', { className: 'st-field-head' }, el('label', { for: id, text: label }), counter),
+        input,
+        hint ? el('p', { className: 'st-hint', text: hint }) : null,
+        fieldError(errorKey),
+      )
     }
 
     const sessionEntry = isWork && form.projectId
@@ -1326,322 +1346,197 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     const sessionMissingOption = isWork && form.targetMode === 'session' && form.threadId && sessionEntry?.loaded &&
       !sessionEntry.sessions.some(s => s.threadId === form.threadId)
 
-    const titleCounter = el('span', {
-      className: 'st-counter',
-      text: t('scheduledTasks.charCount', { used: Array.from(form.title).length, max: maxTitle }),
-    })
-    const promptCounter = el('span', {
-      className: 'st-counter',
-      text: t('scheduledTasks.charCount', { used: Array.from(form.prompt).length, max: maxPrompt }),
-    })
-
-    const tzSelect = el('select', {
-      className: 'st-select',
-      'data-cf-native': true,
-      'aria-label': t('scheduledTasks.fieldTimezone'),
-      onChange: event => {
-        const value = event.target.value
-        if (value === '__custom__') {
-          form.timezoneCustom = true
-        } else {
-          form.timezoneCustom = false
-          form.timezone = value
-        }
-        render()
-      },
-    },
-    ...COMMON_TIMEZONES.map(zone => el('option', {
-      value: zone,
-      text: zone,
-      selected: !form.timezoneCustom && form.timezone === zone,
-    })),
-    el('option', {
-      value: '__custom__',
-      text: t('scheduledTasks.fieldTimezoneCustom'),
-      selected: form.timezoneCustom,
-    }))
-
     const cancelEdit = () => {
       state.form = null
-      state.conflict = false
-      state.formErrors = {}
-      state.formErrorBanner = ''
+      resetFormFeedback()
       state.viewMode = isEdit && state.selectedTaskId ? 'task' : (state.items.length ? 'task' : 'empty')
       if (!isEdit) state.mobilePane = 'list'
       render()
     }
 
-    return el('section', { className: 'st-detail-pane' },
-      renderDetailBar(
-        isEdit ? t('scheduledTasks.formEditTitle') : t('scheduledTasks.formCreateTitle'),
-        [el('button', { type: 'button', className: 'cf-btn is-ghost is-sm', text: t('scheduledTasks.actionCancel'), onClick: cancelEdit })],
-        cancelEdit,
-      ),
-      el('div', { className: 'st-detail-scroll' },
-        state.conflict ? el('div', { className: 'st-banner is-warn', role: 'alert' },
-          el('div', { className: 'st-banner-title', text: t('scheduledTasks.conflictTitle') }),
-          el('div', { text: t('scheduledTasks.conflictBody') }),
-          el('div', { className: 'st-banner-actions' },
-            el('button', {
-              type: 'button',
-              className: 'cf-btn is-primary is-sm',
-              text: t('scheduledTasks.conflictReload'),
-              onClick: async () => {
-                await refreshData({ silent: true })
-                const latest = findTaskById(form.id)
-                if (latest) openEditForm(latest)
-                else {
-                  state.viewMode = 'empty'
-                  render()
-                }
-              },
-            }),
-            el('button', {
-              type: 'button',
-              className: 'cf-btn is-ghost is-sm',
-              text: t('scheduledTasks.conflictKeep'),
-              onClick: () => { state.conflict = false; render() },
-            }),
-          ),
-        ) : null,
+    return renderDetailPane(
+      isEdit ? t('scheduledTasks.formEditTitle') : t('scheduledTasks.formCreateTitle'),
+      [actionBtn(t('scheduledTasks.actionCancel'), cancelEdit)],
+      [
+        state.conflict ? banner('is-warn', t('scheduledTasks.conflictTitle'), t('scheduledTasks.conflictBody'), {
+          role: 'alert',
+          actions: [
+            actionBtn(t('scheduledTasks.conflictReload'), async () => {
+              await refreshData({ silent: true })
+              const latest = findTaskById(form.id)
+              if (latest) openEditForm(latest)
+              else {
+                state.viewMode = 'empty'
+                render()
+              }
+            }, { variant: 'primary' }),
+            actionBtn(t('scheduledTasks.conflictKeep'), () => { state.conflict = false; render() }),
+          ],
+        }) : null,
         state.formErrorBanner ? el('div', { className: 'st-banner is-danger', role: 'alert', text: state.formErrorBanner }) : null,
         el('form', { className: 'st-form', onSubmit: submitForm },
-          el('div', { className: 'st-field' },
-            el('span', { className: 'st-field-label', text: t('scheduledTasks.fieldActor') }),
-            el('div', { className: 'st-seg' },
-              el('button', {
-                type: 'button',
-                className: `st-chip-btn${!isWork ? ' is-active' : ''}`,
-                disabled: isEdit,
-                text: state.companionName,
-                onClick: () => {
-                  if (isEdit || form.actor === 'yueyue') return
-                  form.actor = 'yueyue'
-                  state.formErrors = {}
-                  render()
-                },
-              }),
-              el('button', {
-                type: 'button',
-                className: `st-chip-btn${isWork ? ' is-active' : ''}`,
-                disabled: isEdit || !config.workActive,
-                text: t('scheduledTasks.actorWork'),
-                onClick: () => {
-                  if (isEdit || form.actor === 'work' || !config.workActive) return
-                  form.actor = 'work'
-                  form.targetTouched = true
-                  if (!form.projectId && state.projects[0]) form.projectId = state.projects[0].projectId
-                  state.formErrors = {}
-                  render()
-                  if (!state.projectsLoaded && !state.projectsLoading) void loadProjects({ reset: true })
-                },
-              }),
-            ),
-            el('p', {
-              className: 'st-hint',
-              text: isEdit
-                ? (form.source == null ? t('scheduledTasks.sourceLegacyNote') : t('scheduledTasks.actorLockedHint'))
-                : (!config.workActive ? t('scheduledTasks.workPluginDisabled') : t('scheduledTasks.sourceReadonlyNote')),
-            }),
-          ),
+          segField(t('scheduledTasks.fieldActor'), [
+            {
+              label: state.companionName,
+              active: !isWork,
+              disabled: isEdit,
+              onClick: () => {
+                if (isEdit || form.actor === 'yueyue') return
+                form.actor = 'yueyue'
+                state.formErrors = {}
+                render()
+              },
+            },
+            {
+              label: t('scheduledTasks.actorWork'),
+              active: isWork,
+              disabled: isEdit || !config.workActive,
+              onClick: () => {
+                if (isEdit || form.actor === 'work' || !config.workActive) return
+                form.actor = 'work'
+                form.targetTouched = true
+                if (!form.projectId && state.projects[0]) form.projectId = state.projects[0].projectId
+                state.formErrors = {}
+                render()
+                if (!state.projectsLoaded && !state.projectsLoading) void loadProjects({ reset: true })
+              },
+            },
+          ], isEdit
+            ? (form.source == null ? t('scheduledTasks.sourceLegacyNote') : t('scheduledTasks.actorLockedHint'))
+            : (!config.workActive ? t('scheduledTasks.workPluginDisabled') : t('scheduledTasks.sourceReadonlyNote'))),
           isWork ? el('div', { className: 'st-section' },
             isEdit && form.pauseReason ? el('div', { className: 'st-banner is-warn', role: 'alert' },
               t('scheduledTasks.reselectTargetBanner', { reason: describePauseReason(form.pauseReason, t) }),
             ) : null,
             isEdit && !form.pauseReason && !form.enabled ? el('div', { className: 'st-note is-warn', text: t('scheduledTasks.manualPauseTargetHint') }) : null,
-            el('div', { className: 'st-field' },
-              el('label', { for: 'st-project', text: t('scheduledTasks.fieldProject') }),
-              el('div', { className: 'st-select-row' },
-                el('select', {
-                  id: 'st-project',
-                  className: 'st-select',
-                  'data-cf-native': true,
-                  disabled: !config.workActive || state.projectsLoading,
-                  onChange: event => {
-                    form.projectId = event.target.value
-                    form.threadId = ''
-                    form.targetTouched = true
-                    render()
-                    if (form.targetMode === 'session' && form.projectId) {
-                      void loadSessions(form.projectId, { reset: true })
-                    }
-                  },
-                },
-                el('option', { value: '', text: t('scheduledTasks.fieldProjectSelect'), selected: !form.projectId }),
-                projectMissingOption ? el('option', { value: form.projectId, text: t('scheduledTasks.targetProjectMissing'), selected: true, disabled: true }) : null,
-                ...state.projects.map(project => el('option', {
-                  value: project.projectId,
-                  text: project.name,
-                  selected: form.projectId === project.projectId,
-                }))),
-                state.projectsNextOffset !== null ? el('button', {
-                  type: 'button',
-                  className: 'cf-btn is-ghost is-sm',
-                  disabled: state.projectsLoading,
-                  text: t('scheduledTasks.loadMoreProjects'),
-                  onClick: () => { void loadProjects({ reset: false }) },
-                }) : null,
-              ),
-              state.projectsLoading ? el('div', { className: 'st-hint', text: t('scheduledTasks.loadingProjects') }) : null,
-              state.projectsError ? el('div', { className: 'st-note is-danger', text: state.projectsError }) : null,
-              !state.projectsLoading && state.projectsLoaded && state.projects.length === 0 ? el('div', { className: 'st-hint', text: t('scheduledTasks.fieldProjectEmpty') }) : null,
-              state.formErrors.projectId ? el('div', { className: 'st-note is-danger', text: errText(state.formErrors.projectId) }) : null,
-            ),
-            el('div', { className: 'st-field' },
-              el('span', { className: 'st-field-label', text: t('scheduledTasks.fieldTargetMode') }),
-              el('div', { className: 'st-seg' },
-                el('button', {
-                  type: 'button',
-                  className: `st-chip-btn${form.targetMode !== 'session' ? ' is-active' : ''}`,
-                  text: t('scheduledTasks.targetModeNew'),
-                  onClick: () => {
-                    form.targetMode = 'new'
-                    form.threadId = ''
-                    form.targetTouched = true
-                    render()
-                  },
-                }),
-                el('button', {
-                  type: 'button',
-                  className: `st-chip-btn${form.targetMode === 'session' ? ' is-active' : ''}`,
-                  text: t('scheduledTasks.targetModeSession'),
-                  onClick: () => {
-                    form.targetMode = 'session'
-                    form.targetTouched = true
-                    render()
-                    if (form.projectId) void loadSessions(form.projectId, { reset: true })
-                  },
-                }),
-              ),
-            ),
-            form.targetMode === 'session' ? el('div', { className: 'st-field' },
-              el('label', { for: 'st-session', text: t('scheduledTasks.fieldSession') }),
-              el('div', { className: 'st-select-row' },
-                el('select', {
-                  id: 'st-session',
-                  className: 'st-select',
-                  'data-cf-native': true,
-                  disabled: !config.workActive || !form.projectId || Boolean(sessionEntry?.loading),
-                  onChange: event => {
-                    form.threadId = event.target.value
-                    form.targetTouched = true
-                  },
-                },
-                el('option', { value: '', text: t('scheduledTasks.fieldSessionSelect'), selected: !form.threadId }),
-                sessionMissingOption ? el('option', { value: form.threadId, text: t('scheduledTasks.targetSessionMissing'), selected: true, disabled: true }) : null,
-                ...(sessionEntry?.sessions || []).map(session => el('option', {
-                  value: session.threadId,
-                  text: session.title,
-                  selected: form.threadId === session.threadId,
-                }))),
-                sessionEntry?.nextOffset !== null && sessionEntry?.nextOffset !== undefined ? el('button', {
-                  type: 'button',
-                  className: 'cf-btn is-ghost is-sm',
-                  disabled: Boolean(sessionEntry?.loading),
-                  text: t('scheduledTasks.loadMoreSessions'),
-                  onClick: () => { void loadSessions(form.projectId, { reset: false }) },
-                }) : null,
-              ),
-              sessionEntry?.loading ? el('div', { className: 'st-hint', text: t('scheduledTasks.loadingSessions') }) : null,
-              sessionEntry?.error ? el('div', { className: 'st-note is-danger', text: sessionEntry.error }) : null,
-              form.projectId && sessionEntry?.loaded && !sessionEntry.loading && sessionEntry.sessions.length === 0
-                ? el('div', { className: 'st-hint', text: t('scheduledTasks.fieldSessionEmpty') })
-                : null,
-              state.formErrors.threadId ? el('div', { className: 'st-note is-danger', text: errText(state.formErrors.threadId) }) : null,
-            ) : null,
-          ) : null,
-          el('div', { className: 'st-field' },
-            el('div', { className: 'st-field-head' },
-              el('label', { for: 'st-title', text: t('scheduledTasks.fieldTitle') }),
-              titleCounter,
-            ),
-            el('input', {
-              id: 'st-title',
-              type: 'text',
-              className: 'st-input',
-              maxlength: maxTitle,
-              value: form.title,
-              placeholder: t('scheduledTasks.fieldTitlePlaceholder'),
-              onInput: event => {
-                form.title = event.target.value
-                titleCounter.textContent = t('scheduledTasks.charCount', { used: Array.from(form.title).length, max: maxTitle })
+            renderPagedSelectField({
+              id: 'st-project',
+              label: t('scheduledTasks.fieldProject'),
+              value: form.projectId,
+              disabled: !config.workActive || state.projectsLoading,
+              placeholder: t('scheduledTasks.fieldProjectSelect'),
+              missingOption: projectMissingOption ? t('scheduledTasks.targetProjectMissing') : '',
+              items: state.projects.map(project => ({ value: project.projectId, label: project.name })),
+              hasMore: state.projectsNextOffset !== null,
+              loading: state.projectsLoading,
+              loadMoreLabel: t('scheduledTasks.loadMoreProjects'),
+              onLoadMore: () => { void loadProjects({ reset: false }) },
+              loadingLabel: t('scheduledTasks.loadingProjects'),
+              error: state.projectsError,
+              empty: !state.projectsLoading && state.projectsLoaded && state.projects.length === 0,
+              emptyLabel: t('scheduledTasks.fieldProjectEmpty'),
+              errorKey: 'projectId',
+              onChange: event => {
+                form.projectId = event.target.value
+                form.threadId = ''
+                form.targetTouched = true
+                render()
+                if (form.targetMode === 'session' && form.projectId) {
+                  void loadSessions(form.projectId, { reset: true })
+                }
               },
             }),
-            state.formErrors.title ? el('div', { className: 'st-note is-danger', text: errText(state.formErrors.title) }) : null,
-          ),
-          el('div', { className: 'st-field' },
-            el('div', { className: 'st-field-head' },
-              el('label', { for: 'st-prompt', text: t('scheduledTasks.fieldPrompt') }),
-              promptCounter,
-            ),
-            el('textarea', {
-              id: 'st-prompt',
-              className: 'st-textarea',
-              maxlength: maxPrompt,
-              value: form.prompt,
-              placeholder: isWork
-                ? t('scheduledTasks.fieldWorkPromptPlaceholder')
-                : t('scheduledTasks.fieldPromptPlaceholder', { name: state.companionName }),
-              onInput: event => {
-                form.prompt = event.target.value
-                promptCounter.textContent = t('scheduledTasks.charCount', { used: Array.from(form.prompt).length, max: maxPrompt })
-              },
-            }),
-            isWork ? el('p', { className: 'st-hint', text: t('scheduledTasks.workPromptHint') }) : null,
-            state.formErrors.prompt ? el('div', { className: 'st-note is-danger', text: errText(state.formErrors.prompt) }) : null,
-          ),
-          el('div', { className: 'st-field' },
-            el('span', { className: 'st-field-label', text: t('scheduledTasks.fieldRecurrence') }),
-            el('div', { className: 'st-seg' },
-              ...[
-                ['once', t('scheduledTasks.recurrenceOnce')],
-                ['daily', t('scheduledTasks.recurrenceDaily')],
-                ['weekly', t('scheduledTasks.recurrenceWeekly')],
-              ].map(([value, label]) => el('button', {
-                type: 'button',
-                className: `st-chip-btn${form.recurrence === value ? ' is-active' : ''}`,
-                text: label,
+            segField(t('scheduledTasks.fieldTargetMode'), [
+              {
+                label: t('scheduledTasks.targetModeNew'),
+                active: form.targetMode !== 'session',
                 onClick: () => {
-                  form.recurrence = value
+                  form.targetMode = 'new'
+                  form.threadId = ''
+                  form.targetTouched = true
                   render()
                 },
-              })),
-            ),
-          ),
+              },
+              {
+                label: t('scheduledTasks.targetModeSession'),
+                active: form.targetMode === 'session',
+                onClick: () => {
+                  form.targetMode = 'session'
+                  form.targetTouched = true
+                  render()
+                  if (form.projectId) void loadSessions(form.projectId, { reset: true })
+                },
+              },
+            ]),
+            form.targetMode === 'session' ? renderPagedSelectField({
+              id: 'st-session',
+              label: t('scheduledTasks.fieldSession'),
+              value: form.threadId,
+              disabled: !config.workActive || !form.projectId || Boolean(sessionEntry?.loading),
+              placeholder: t('scheduledTasks.fieldSessionSelect'),
+              missingOption: sessionMissingOption ? t('scheduledTasks.targetSessionMissing') : '',
+              items: (sessionEntry?.sessions || []).map(session => ({ value: session.threadId, label: session.title })),
+              hasMore: sessionEntry?.nextOffset !== null && sessionEntry?.nextOffset !== undefined,
+              loading: Boolean(sessionEntry?.loading),
+              loadMoreLabel: t('scheduledTasks.loadMoreSessions'),
+              onLoadMore: () => { void loadSessions(form.projectId, { reset: false }) },
+              loadingLabel: t('scheduledTasks.loadingSessions'),
+              error: sessionEntry?.error,
+              empty: form.projectId && sessionEntry?.loaded && !sessionEntry.loading && sessionEntry.sessions.length === 0,
+              emptyLabel: t('scheduledTasks.fieldSessionEmpty'),
+              errorKey: 'threadId',
+              onChange: event => {
+                form.threadId = event.target.value
+                form.targetTouched = true
+              },
+            }) : null,
+          ) : null,
+          countedField({
+            id: 'st-title',
+            label: t('scheduledTasks.fieldTitle'),
+            value: form.title,
+            max: maxTitle,
+            placeholder: t('scheduledTasks.fieldTitlePlaceholder'),
+            errorKey: 'title',
+            onChange: value => { form.title = value },
+          }),
+          countedField({
+            id: 'st-prompt',
+            label: t('scheduledTasks.fieldPrompt'),
+            value: form.prompt,
+            max: maxPrompt,
+            multiline: true,
+            placeholder: isWork
+              ? t('scheduledTasks.fieldWorkPromptPlaceholder')
+              : t('scheduledTasks.fieldPromptPlaceholder', { name: state.companionName }),
+            hint: isWork ? t('scheduledTasks.workPromptHint') : '',
+            errorKey: 'prompt',
+            onChange: value => { form.prompt = value },
+          }),
+          segField(t('scheduledTasks.fieldRecurrence'), [
+            ['once', t('scheduledTasks.recurrenceOnce')],
+            ['daily', t('scheduledTasks.recurrenceDaily')],
+            ['weekly', t('scheduledTasks.recurrenceWeekly')],
+          ].map(([value, label]) => ({
+            label,
+            active: form.recurrence === value,
+            onClick: () => { form.recurrence = value; render() },
+          }))),
           el('div', { className: 'st-form-row' },
-            form.recurrence === 'once'
-              ? el('div', { className: 'st-field' },
-                el('label', { for: 'st-once-at', text: t('scheduledTasks.fieldOnceAt') }),
-                el('input', {
-                  id: 'st-once-at',
-                  type: 'datetime-local',
-                  className: 'st-input',
-                  value: form.onceAt,
-                  onInput: event => { form.onceAt = event.target.value },
-                }),
-                state.formErrors.at ? el('div', { className: 'st-note is-danger', text: errText(state.formErrors.at) }) : null,
-              )
-              : el('div', { className: 'st-field' },
-                el('label', { for: 'st-clock-at', text: t('scheduledTasks.fieldTime') }),
-                el('input', {
-                  id: 'st-clock-at',
-                  type: 'time',
-                  className: 'st-input',
-                  value: form.clockAt,
-                  onInput: event => { form.clockAt = event.target.value },
-                }),
-                state.formErrors.at ? el('div', { className: 'st-note is-danger', text: errText(state.formErrors.at) }) : null,
-              ),
+            el('div', { className: 'st-field' },
+              el('label', { for: isOnce ? 'st-once-at' : 'st-clock-at', text: t(isOnce ? 'scheduledTasks.fieldOnceAt' : 'scheduledTasks.fieldTime') }),
+              el('input', {
+                id: isOnce ? 'st-once-at' : 'st-clock-at',
+                type: isOnce ? 'datetime-local' : 'time',
+                className: 'st-input',
+                value: isOnce ? form.onceAt : form.clockAt,
+                onInput: event => {
+                  if (isOnce) form.onceAt = event.target.value
+                  else form.clockAt = event.target.value
+                },
+              }),
+              fieldError('at'),
+            ),
             el('div', { className: 'st-field' },
               el('label', { for: 'st-misfire', text: t('scheduledTasks.fieldMisfire') }),
-              el('select', {
+              nativeSelect({
                 id: 'st-misfire',
-                className: 'st-select',
-                'data-cf-native': true,
+                options: [
+                  { value: 'skip', label: t('scheduledTasks.misfireSkip'), selected: form.misfirePolicy !== 'catchup_latest' },
+                  { value: 'catchup_latest', label: t('scheduledTasks.misfireCatchup'), selected: form.misfirePolicy === 'catchup_latest' },
+                ],
                 onChange: event => { form.misfirePolicy = event.target.value },
-              },
-              el('option', { value: 'skip', text: t('scheduledTasks.misfireSkip'), selected: form.misfirePolicy !== 'catchup_latest' }),
-              el('option', { value: 'catchup_latest', text: t('scheduledTasks.misfireCatchup'), selected: form.misfirePolicy === 'catchup_latest' })),
+              }),
             ),
           ),
           form.recurrence === 'weekly' ? el('div', { className: 'st-field' },
@@ -1662,11 +1557,23 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
                 })
               }),
             ),
-            state.formErrors.daysOfWeek ? el('div', { className: 'st-note is-danger', text: errText(state.formErrors.daysOfWeek) }) : null,
+            fieldError('daysOfWeek'),
           ) : null,
           el('div', { className: 'st-field' },
             el('span', { className: 'st-field-label', text: t('scheduledTasks.fieldTimezone') }),
-            tzSelect,
+            nativeSelect({
+              ariaLabel: t('scheduledTasks.fieldTimezone'),
+              options: [
+                ...COMMON_TIMEZONES.map(zone => ({ value: zone, label: zone, selected: !form.timezoneCustom && form.timezone === zone })),
+                { value: '__custom__', label: t('scheduledTasks.fieldTimezoneCustom'), selected: form.timezoneCustom },
+              ],
+              onChange: event => {
+                const value = event.target.value
+                form.timezoneCustom = value === '__custom__'
+                if (!form.timezoneCustom) form.timezone = value
+                render()
+              },
+            }),
             form.timezoneCustom ? el('input', {
               id: 'st-timezone-custom',
               type: 'text',
@@ -1675,27 +1582,25 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
               placeholder: t('scheduledTasks.fieldTimezonePlaceholder'),
               onInput: event => { form.timezone = event.target.value },
             }) : null,
-            state.formErrors.timezone ? el('div', { className: 'st-note is-danger', text: errText(state.formErrors.timezone) }) : null,
+            fieldError('timezone'),
           ),
           el('div', { className: 'st-form-footer' },
-            el('button', { type: 'button', className: 'cf-btn is-ghost is-sm', text: t('scheduledTasks.actionCancel'), onClick: cancelEdit }),
-            el('button', {
+            actionBtn(t('scheduledTasks.actionCancel'), cancelEdit),
+            actionBtn(isEdit ? t('scheduledTasks.actionSave') : t('scheduledTasks.actionCreate'), null, {
               type: 'submit',
-              className: 'cf-btn is-primary is-sm',
+              variant: 'primary',
               disabled: Boolean(state.busyAction),
-              text: isEdit ? t('scheduledTasks.actionSave') : t('scheduledTasks.actionCreate'),
             }),
           ),
         ),
-      ),
+      ],
+      cancelEdit,
     )
   }
 
   function renderRunsView() {
     const taskScope = state.returnTo?.viewMode === 'task' ? findTaskById(state.returnTo.taskId) : null
-    const baseRuns = taskScope
-      ? (state.taskRunsForId === taskScope.id ? state.taskRuns : state.runs.filter(run => run.taskId === taskScope.id))
-      : state.runs
+    const baseRuns = taskScope ? runsForTask(taskScope.id) : state.runs
     const filtered = filterRuns(baseRuns, { actor: state.runsActorFilter, status: state.runsStatusFilter })
     const returnTo = { viewMode: 'runs', taskId: taskScope?.id || null }
 
@@ -1709,55 +1614,34 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
       ['unknown', t('scheduledTasks.runsStatusUnknown')],
     ]
 
-    return el('section', { className: 'st-detail-pane' },
-      renderDetailBar(
-        taskScope ? t('scheduledTasks.taskRunsTitle', { title: taskScope.title }) : t('scheduledTasks.runsTitle'),
-        [
-          taskScope ? el('button', {
-            type: 'button',
-            className: 'cf-btn is-ghost is-sm',
-            text: t('scheduledTasks.backToTask'),
-            onClick: () => openTask(taskScope.id),
-          }) : null,
-          el('button', {
-            type: 'button',
-            className: 'cf-btn is-ghost is-sm',
-            text: t('scheduledTasks.refresh'),
-            onClick: () => {
-              if (taskScope) void refreshTaskRuns(taskScope.id).then(() => { if (!disposed) render() })
-              else void refreshData()
-            },
-          }),
-        ],
-      ),
-      el('div', { className: 'st-detail-scroll' },
+    return renderDetailPane(
+      taskScope ? t('scheduledTasks.taskRunsTitle', { title: taskScope.title }) : t('scheduledTasks.runsTitle'),
+      [
+        taskScope ? actionBtn(t('scheduledTasks.backToTask'), () => openTask(taskScope.id)) : null,
+        actionBtn(t('scheduledTasks.refresh'), () => {
+          if (taskScope) void refreshTaskRuns(taskScope.id).then(() => { if (!disposed) render() })
+          else void refreshData()
+        }),
+      ],
+      [
         renderNoticeBanner(),
         el('div', { className: 'st-filters' },
-          el('select', {
-            className: 'st-select',
-            'data-cf-native': true,
-            'aria-label': t('scheduledTasks.runsFilterActor'),
+          nativeSelect({
+            ariaLabel: t('scheduledTasks.runsFilterActor'),
+            options: actorFilterOptions().map(opt => ({ ...opt, selected: state.runsActorFilter === opt.value })),
             onChange: event => { state.runsActorFilter = event.target.value; render() },
-          },
-          el('option', { value: 'all', text: t('scheduledTasks.scopeAll'), selected: state.runsActorFilter === 'all' }),
-          el('option', { value: 'yueyue', text: state.companionName, selected: state.runsActorFilter === 'yueyue' }),
-          el('option', { value: 'work', text: t('scheduledTasks.actorWork'), selected: state.runsActorFilter === 'work' })),
-          el('select', {
-            className: 'st-select',
-            'data-cf-native': true,
-            'aria-label': t('scheduledTasks.runsFilterStatus'),
+          }),
+          nativeSelect({
+            ariaLabel: t('scheduledTasks.runsFilterStatus'),
+            options: statusOptions.map(([value, label]) => ({ value, label, selected: state.runsStatusFilter === value })),
             onChange: event => { state.runsStatusFilter = event.target.value; render() },
-          },
-          ...statusOptions.map(([value, label]) => el('option', { value, text: label, selected: state.runsStatusFilter === value }))),
+          }),
           hasActiveRuns(baseRuns) ? el('span', { className: 'st-note is-info', text: t('scheduledTasks.runsRefreshing') }) : null,
         ),
         filtered.length === 0
-          ? el('div', { className: 'st-empty' },
-            el('strong', { text: t('scheduledTasks.emptyRuns') }),
-            el('p', { text: t('scheduledTasks.emptyRunsHint') }),
-          )
+          ? emptyBox(t('scheduledTasks.emptyRuns'), t('scheduledTasks.emptyRunsHint'))
           : el('div', { className: 'st-run-list' }, ...filtered.map(run => renderRunRow(run, returnTo))),
-      ),
+      ],
     )
   }
 
@@ -1769,11 +1653,11 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
       else openGlobalRuns()
     }
     if (!run) {
-      return el('section', { className: 'st-detail-pane' },
-        renderDetailBar(t('scheduledTasks.runDetailTitle'), [
-          el('button', { type: 'button', className: 'cf-btn is-ghost is-sm', text: t('scheduledTasks.backToRuns'), onClick: backAction }),
-        ], backAction),
-        el('div', { className: 'st-detail-scroll' }, el('div', { className: 'st-empty', text: t('scheduledTasks.emptyRuns') })),
+      return renderDetailPane(
+        t('scheduledTasks.runDetailTitle'),
+        [actionBtn(t('scheduledTasks.backToRuns'), backAction)],
+        [el('div', { className: 'st-empty', text: t('scheduledTasks.emptyRuns') })],
+        backAction,
       )
     }
     const statusInfo = describeRunStatus(run.status, t)
@@ -1788,53 +1672,42 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
       jumpNode = el('div', { className: 'st-field' },
         el('div', { className: 'st-banner-actions' },
           el('span', { className: 'st-note is-ok', text: t('scheduledTasks.jumpWorkReady') }),
-          el('button', {
-            type: 'button',
-            className: 'cf-btn is-primary is-sm',
-            disabled: state.jumpingWork,
-            text: t('scheduledTasks.jumpOpenWorkSession'),
-            onClick: async () => {
-              if (state.jumpingWork) return
-              state.jumpingWork = true
-              state.jumpErrorBanner = ''
-              render()
-              try {
-                const res = await bridge.openWorkRun({
-                  projectId: jumpState.result.projectId,
-                  threadId: jumpState.result.threadId,
-                  turnId: jumpState.result.turnId,
-                })
-                if (disposed) return
-                if (!res?.ok) {
-                  const reason = res?.reason || (res?.error?.code === 'NOT_FOUND' ? 'work_thread_missing' : (res?.error?.code === 'DISABLED' ? 'work_disabled' : 'work_unavailable'))
-                  state.jumpErrorBanner = jumpReasonMessage(reason, t)
-                }
-              } finally {
-                state.jumpingWork = false
-                if (!disposed) render()
+          actionBtn(t('scheduledTasks.jumpOpenWorkSession'), async () => {
+            if (state.jumpingWork) return
+            state.jumpingWork = true
+            state.jumpErrorBanner = ''
+            render()
+            try {
+              const res = await bridge.openWorkRun({
+                projectId: jumpState.result.projectId,
+                threadId: jumpState.result.threadId,
+                turnId: jumpState.result.turnId,
+              })
+              if (disposed) return
+              if (!res?.ok) {
+                const reason = res?.reason || (res?.error?.code === 'NOT_FOUND' ? 'work_thread_missing' : (res?.error?.code === 'DISABLED' ? 'work_disabled' : 'work_unavailable'))
+                state.jumpErrorBanner = jumpReasonMessage(reason, t)
               }
-            },
-          }),
+            } finally {
+              state.jumpingWork = false
+              if (!disposed) render()
+            }
+          }, { variant: 'primary', disabled: state.jumpingWork }),
         ),
         state.jumpErrorBanner ? el('div', { className: 'st-note is-danger', role: 'alert', text: state.jumpErrorBanner }) : null,
       )
     } else if (jumpState.result?.available) {
       jumpNode = el('div', { className: 'st-banner-actions' },
         el('span', { className: 'st-note is-ok', text: t('scheduledTasks.sessionMatchReady') }),
-        el('button', {
-          type: 'button',
-          className: 'cf-btn is-primary is-sm',
-          text: t('scheduledTasks.jumpOpenTurn'),
-          onClick: () => {
-            try {
-              win?.sessionStorage?.setItem(JUMP_STORAGE_KEY, JSON.stringify({
-                ...jumpState.result,
-                at: now(),
-              }))
-            } catch { /* ignore */ }
-            if (win?.location) win.location.href = config.routes.chatPage
-          },
-        }),
+        actionBtn(t('scheduledTasks.jumpOpenTurn'), () => {
+          try {
+            win?.sessionStorage?.setItem(JUMP_STORAGE_KEY, JSON.stringify({
+              ...jumpState.result,
+              at: now(),
+            }))
+          } catch { /* ignore */ }
+          if (win?.location) win.location.href = config.routes.chatPage
+        }, { variant: 'primary' }),
       )
     } else {
       const reasonKey = jumpState.result?.reason || 'no_receipt'
@@ -1842,43 +1715,30 @@ export function mountScheduledTasksPage(config = globalThis.__CHONKYFISH_SCHEDUL
     }
 
     const isWorkRun = actorOf(run) === 'work'
-    return el('section', { className: 'st-detail-pane' },
-      renderDetailBar(t('scheduledTasks.runDetailTitle'), [
-        el('button', {
-          type: 'button',
-          className: 'cf-btn is-ghost is-sm',
-          text: state.returnTo?.viewMode === 'task' ? t('scheduledTasks.backToTask') : t('scheduledTasks.backToRuns'),
-          onClick: backAction,
-        }),
-      ], backAction),
-      el('div', { className: 'st-detail-scroll' },
+    return renderDetailPane(
+      t('scheduledTasks.runDetailTitle'),
+      [actionBtn(state.returnTo?.viewMode === 'task' ? t('scheduledTasks.backToTask') : t('scheduledTasks.backToRuns'), backAction)],
+      [
         renderNoticeBanner(),
-        el('section', { className: 'st-section' },
-          el('div', { className: 'st-section-head' },
-            el('h2', { text: run.title }),
-            statusPill(statusInfo.label, statusInfo.tone),
-          ),
+        sectionBox(
+          run.title,
+          statusPill(statusInfo.label, statusInfo.tone),
           el('div', { className: 'st-meta-grid' },
             metaItem(t('scheduledTasks.metaActor'), actorChip(actorOf(run), isWorkRun ? run.projectId : null)),
             metaItem(t('scheduledTasks.metaSource'), describeSource(run.source, state.companionName, t, actorOf(run))),
-            isWorkRun ? metaItem(t('scheduledTasks.metaProject'), resolveProjectName(run.projectId) || t('scheduledTasks.targetProjectMissing')) : null,
+            isWorkRun ? metaItem(t('scheduledTasks.metaProject'), projectLabelOrMissing(run.projectId)) : null,
             metaItem(t('scheduledTasks.runFieldTrigger'), describeRunTrigger(run.trigger, t)),
             metaItem(t('scheduledTasks.runFieldReceipt'), describeDeliveryReceipt(run.delivery, t)),
             metaItem(t('scheduledTasks.runFieldScheduledAt'), formatDateTimeInZone(run.scheduledAt, state.timezoneDefault, locale)),
-            metaItem(t('scheduledTasks.runFieldStartedAt'), run.startedAt ? formatDateTimeInZone(run.startedAt, state.timezoneDefault, locale) : t('scheduledTasks.metaNone')),
-            metaItem(t('scheduledTasks.runFieldEndedAt'), run.endedAt ? formatDateTimeInZone(run.endedAt, state.timezoneDefault, locale) : t('scheduledTasks.metaNone')),
+            metaItem(t('scheduledTasks.runFieldStartedAt'), formatMetaTime(run.startedAt)),
+            metaItem(t('scheduledTasks.runFieldEndedAt'), formatMetaTime(run.endedAt)),
             metaItem(t('scheduledTasks.runFieldDuration'), duration || t('scheduledTasks.metaNone')),
           ),
-          reasonText ? el('div', { className: 'st-banner is-info' },
-            el('div', { className: 'st-banner-title', text: t('scheduledTasks.runFieldReason') }),
-            el('div', { text: reasonText }),
-          ) : null,
+          reasonText ? banner('is-info', t('scheduledTasks.runFieldReason'), reasonText) : null,
         ),
-        el('section', { className: 'st-section' },
-          el('div', { className: 'st-section-head' }, el('h2', { text: t('scheduledTasks.runFieldSession') })),
-          jumpNode,
-        ),
-      ),
+        sectionBox(t('scheduledTasks.runFieldSession'), null, jumpNode),
+      ],
+      backAction,
     )
   }
 

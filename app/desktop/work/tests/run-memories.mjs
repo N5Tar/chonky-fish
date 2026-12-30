@@ -11,11 +11,29 @@ import { redactSecrets } from '../../../shared/adapters/memory/algorithms/redact
 
 const uuidA = '7daaf45f-5a12-468e-a214-2020d8809920'
 
-function tempDirectory(t, prefix = 'cf-memory-test-', close) {
+function tempDirectory(t, prefix = 'cf-memory-test-') {
   const root = mkdtempSync(join(realpathSync.native(tmpdir()), prefix))
-  if (close) t.after(close)
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 4 }))
   return root
+}
+
+function withDatabase(directory, fn) {
+  const database = openDatabase(directory)
+  try {
+    return fn(database)
+  } finally {
+    database.close()
+  }
+}
+
+function prepareLegacy(t, setup, { prefix, seed = false } = {}) {
+  const directory = tempDirectory(t, prefix)
+  withDatabase(directory, ({ db }) => {
+    const threadId = seed ? seedConversation(db, directory) : null
+    if (typeof setup === 'function') setup(db, threadId)
+    else db.exec(setup)
+  })
+  return directory
 }
 
 test('redaction covers credentials and complete multiline environment values without swallowing later logs', () => {
@@ -146,11 +164,8 @@ function seedConversation(db, directory) {
 }
 
 test('v43 仅在确认后串行补录未接入的旧会话，处理用户消息与完整最终回复，失败保留进度和原因', async t => {
-  const directory = tempDirectory(t)
-  const old = openDatabase(directory)
-  try {
-    seedConversation(old.db, directory)
-    old.db.exec(`
+  const directory = prepareLegacy(t, db => {
+    db.exec(`
       ALTER TABLE thread DROP COLUMN memoryHistoryThrough;
       ALTER TABLE episodeStream DROP COLUMN failureReason;
       ALTER TABLE thread ADD COLUMN memoryMode TEXT NOT NULL DEFAULT 'enabled' CHECK(memoryMode IN ('enabled','disabled'));
@@ -165,16 +180,16 @@ test('v43 仅在确认后串行补录未接入的旧会话，处理用户消息�
       PRAGMA user_version=43;
     `)
     for (const id of ['other','off','enrolled','failed','retry','disabledLater']) {
-      old.db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,memoryMode)
+      db.prepare(`INSERT INTO thread(id,projectId,provider,draft,updatedAt,memoryMode)
         SELECT ?,projectId,provider,'',updatedAt,? FROM thread WHERE id=?`).run(id, id === 'off' ? 'disabled' : 'enabled', uuidA)
-      old.db.prepare(`INSERT INTO turn(id,threadId,inputId,status,updatedAt,retrySuggested)
+      db.prepare(`INSERT INTO turn(id,threadId,inputId,status,updatedAt,retrySuggested)
         SELECT ?,?,?,?,updatedAt,? FROM turn WHERE id='turn-memory-test'`)
         .run(id,id,id,id === 'failed' ? 'failed' : 'completed',Number(id === 'retry'))
-      old.db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,'user','',?,'completed')")
+      db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,'user','',?,'completed')")
         .run(id,id,id,id)
     }
-    old.db.exec("INSERT INTO episodeStream(id,threadId) VALUES('enrolled','enrolled')")
-  } finally { old.close() }
+    db.exec("INSERT INTO episodeStream(id,threadId) VALUES('enrolled','enrolled')")
+  }, { seed: true })
   const calls = []
   let offline = true, running = 0, maximum = 0
   const textGeneration = { async runPrompt(_, prompt) {
@@ -235,10 +250,8 @@ test('v43 仅在确认后串行补录未接入的旧会话，处理用户消息�
 })
 
 test('schema 30 preserves conversations without replaying history or creating retired memory jobs', t => {
-  const directory = tempDirectory(t, 'cf-memory-migration-', () => migrated.close())
-  const store = openDatabase(directory)
-  const threadId = seedConversation(store.db, directory)
-  store.close()
+  const directory = tempDirectory(t, 'cf-memory-migration-')
+  const threadId = withDatabase(directory, ({ db }) => seedConversation(db, directory))
 
   const databasePath = join(directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore)
   const legacy = new DatabaseSync(databasePath)
@@ -250,22 +263,21 @@ test('schema 30 preserves conversations without replaying history or creating re
   `)
   legacy.close()
 
-  const migrated = openDatabase(directory)
-  assert.equal(migrated.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
-  assert.equal(migrated.db.prepare('SELECT draft FROM thread WHERE id=?').get(threadId).draft, 'preserve this draft')
-  assert.equal(migrated.db.prepare('SELECT text FROM message WHERE id=?').get('message-memory-test').text, 'preserve this message')
-  assert.equal(migrated.db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode'), false)
-  assert.equal(migrated.db.prepare('SELECT useMemories FROM settings').get().useMemories, 1)
-  assert.equal(migrated.db.prepare('SELECT count(*) n FROM episodeInput').get().n, 0)
-  assert.equal(migrated.db.prepare('SELECT count(*) n FROM episodeStream').get().n, 0)
-  assert.equal(migrated.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name IN ('memoryStage1','memoryJob')").get().n, 0)
-  assert.equal(migrated.db.prepare("SELECT count(*) n FROM pragma_table_info('turn') WHERE name LIKE 'memory%'").get().n, 0)
+  withDatabase(directory, ({ db }) => {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
+    assert.equal(db.prepare('SELECT draft FROM thread WHERE id=?').get(threadId).draft, 'preserve this draft')
+    assert.equal(db.prepare('SELECT text FROM message WHERE id=?').get('message-memory-test').text, 'preserve this message')
+    assert.equal(db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode'), false)
+    assert.equal(db.prepare('SELECT useMemories FROM settings').get().useMemories, 1)
+    assert.equal(db.prepare('SELECT count(*) n FROM episodeInput').get().n, 0)
+    assert.equal(db.prepare('SELECT count(*) n FROM episodeStream').get().n, 0)
+    assert.equal(db.prepare("SELECT count(*) n FROM sqlite_schema WHERE name IN ('memoryStage1','memoryJob')").get().n, 0)
+    assert.equal(db.prepare("SELECT count(*) n FROM pragma_table_info('turn') WHERE name LIKE 'memory%'").get().n, 0)
+  })
 })
 
 test('升级旧工作库保留原文件和停用选择，不把旧摘要转成新记忆', t => {
-  const directory = tempDirectory(t, 'cf-memory-legacy-', () => migrated.close())
-  const old = openDatabase(directory)
-  old.db.exec(`
+  const directory = prepareLegacy(t, `
     DROP TABLE episodeInput;
     DROP TABLE episodeStream;
     ALTER TABLE settings ADD COLUMN generateMemories INTEGER NOT NULL DEFAULT 1;
@@ -273,50 +285,40 @@ test('升级旧工作库保留原文件和停用选择，不把旧摘要转成�
     CREATE TABLE memoryStage1(threadId TEXT, rawMemory TEXT);
     INSERT INTO memoryStage1 VALUES('legacy', 'untouched');
     PRAGMA user_version=40;
-  `)
-  old.close()
-  const migrated = openDatabase(directory)
-  assert.equal(migrated.db.prepare('SELECT useMemories FROM settings').get().useMemories, 0)
-  assert.equal(migrated.db.prepare('SELECT rawMemory FROM memoryStage1').get().rawMemory, 'untouched')
-  for (const table of ['episodeStream', 'episodeInput']) {
-    assert.equal(migrated.db.prepare('SELECT count(*) n FROM ' + table).get().n, 0)
-  }
+  `, { prefix: 'cf-memory-legacy-' })
+  withDatabase(directory, ({ db }) => {
+    assert.equal(db.prepare('SELECT useMemories FROM settings').get().useMemories, 0)
+    assert.equal(db.prepare('SELECT rawMemory FROM memoryStage1').get().rawMemory, 'untouched')
+    for (const table of ['episodeStream', 'episodeInput']) {
+      assert.equal(db.prepare('SELECT count(*) n FROM ' + table).get().n, 0)
+    }
+  })
 })
 
 test('schema 40 preserves the opt-out from automatic generation even when reading was enabled', t => {
-  const directory = tempDirectory(t)
-  const old = openDatabase(directory)
-  try {
-    old.db.exec(`
-      DROP TABLE episodeInput;
-      DROP TABLE episodeStream;
-      ALTER TABLE settings ADD COLUMN generateMemories INTEGER NOT NULL DEFAULT 1;
-      UPDATE settings SET useMemories=1,generateMemories=0;
-      PRAGMA user_version=40;
-    `)
-  } finally { old.close() }
-  const migrated = openDatabase(directory)
-  try {
-    assert.equal(migrated.db.prepare('SELECT useMemories FROM settings').get().useMemories, 0)
-  } finally { migrated.close() }
+  const directory = prepareLegacy(t, `
+    DROP TABLE episodeInput;
+    DROP TABLE episodeStream;
+    ALTER TABLE settings ADD COLUMN generateMemories INTEGER NOT NULL DEFAULT 1;
+    UPDATE settings SET useMemories=1,generateMemories=0;
+    PRAGMA user_version=40;
+  `)
+  withDatabase(directory, ({ db }) => {
+    assert.equal(db.prepare('SELECT useMemories FROM settings').get().useMemories, 0)
+  })
 })
 
 test('schema 41 applies the legacy opt-out once and drops only unbound extraction references', t => {
-  const directory = tempDirectory(t)
-  const old = openDatabase(directory)
-  try {
-    const threadId = seedConversation(old.db, directory)
-    old.db.prepare("INSERT INTO episodeStream(id,threadId,count) VALUES('stream',?,2)").run(threadId)
-    old.db.exec(`
+  const directory = prepareLegacy(t, (db, threadId) => {
+    db.prepare("INSERT INTO episodeStream(id,threadId,count) VALUES('stream',?,2)").run(threadId)
+    db.exec(`
       ALTER TABLE settings ADD COLUMN generateMemories INTEGER NOT NULL DEFAULT 1;
       UPDATE settings SET useMemories=1,generateMemories=0;
       INSERT INTO episodeInput(messageId,stream) VALUES('message-memory-test','stream');
       PRAGMA user_version=41;
     `)
-  } finally { old.close() }
-  const migrated = openDatabase(directory)
-  try {
-    const { db } = migrated
+  }, { seed: true })
+  withDatabase(directory, ({ db }) => {
     assert.equal(db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
     assert.equal(db.prepare('SELECT useMemories FROM settings').get().useMemories, 0)
     assert.equal(db.prepare('SELECT count(*) n FROM episodeInput').get().n, 0)
@@ -326,21 +328,17 @@ test('schema 41 applies the legacy opt-out once and drops only unbound extractio
       UPDATE settings SET useMemories=1;
       INSERT INTO episodeInput(messageId,stream) VALUES('message-memory-test','stream');
     `)
-  } finally { migrated.close() }
-  const reopened = openDatabase(directory)
-  try {
-    assert.equal(reopened.db.prepare('SELECT useMemories FROM settings').get().useMemories, 1)
-    assert.equal(reopened.db.prepare('SELECT messageId FROM episodeInput').get().messageId, 'message-memory-test')
-  } finally { reopened.close() }
+  })
+  withDatabase(directory, ({ db }) => {
+    assert.equal(db.prepare('SELECT useMemories FROM settings').get().useMemories, 1)
+    assert.equal(db.prepare('SELECT messageId FROM episodeInput').get().messageId, 'message-memory-test')
+  })
 })
 
 test('v42 升级后保留排队原话，移除路由字段，不自动整理仅供引用或提示重试的输入', t => {
-  const directory = tempDirectory(t)
-  const old = openDatabase(directory)
-  try {
-    const thread = seedConversation(old.db, directory)
-    old.db.prepare("INSERT INTO episodeStream(id,threadId) VALUES('stream',?)").run(thread)
-    old.db.exec(`
+  const directory = prepareLegacy(t, (db, thread) => {
+    db.prepare("INSERT INTO episodeStream(id,threadId) VALUES('stream',?)").run(thread)
+    db.exec(`
       ALTER TABLE episodeInput ADD COLUMN generation TEXT;
       ALTER TABLE episodeInput ADD COLUMN model TEXT;
       INSERT INTO episodeInput VALUES('message-memory-test','stream','old-generation','old-model');
@@ -354,82 +352,65 @@ test('v42 升级后保留排队原话，移除路由字段，不自动整理仅�
       INSERT INTO episodeInput VALUES('quote','stream',NULL,NULL);
       PRAGMA user_version=42;
     `)
-  } finally { old.close() }
-  const migrated = openDatabase(directory)
-  try {
-    const { db } = migrated
+  }, { seed: true })
+  withDatabase(directory, ({ db }) => {
     assert.deepEqual(db.prepare('PRAGMA table_info(episodeInput)').all().map(c => c.name), ['messageId', 'stream'])
     assert.deepEqual(db.prepare('SELECT messageId FROM episodeInput').all().map(r => r.messageId), ['message-memory-test'])
     assert.equal(db.prepare('SELECT count(*) n FROM message').get().n, 3)
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0)
-  } finally { migrated.close() }
+  })
 })
 
 test('v44 升级创建严格的注入计量表，历史轮次不补造数据，删除轮次级联清理', t => {
-  const directory = tempDirectory(t, 'cf-turn-context-', () => migrated.close())
-  const old = openDatabase(directory)
-  try {
-    seedConversation(old.db, directory)
-    old.db.exec('DROP TABLE turnContext; PRAGMA user_version=44')
-  } finally { old.close() }
-  const migrated = openDatabase(directory)
-  const { db } = migrated
-  assert.equal(db.prepare("SELECT strict FROM pragma_table_list WHERE name='turnContext'").get().strict, 1)
-  assert.equal(db.prepare('SELECT count(*) n FROM turnContext').get().n, 0)
-  db.exec('INSERT INTO turnContext(turnId,projectId) SELECT id,threadId FROM turn')
-  assert.deepEqual(Object.values(db.prepare('SELECT residentChars,memoryToolChars,workbenchChars,otherChars FROM turnContext').get()), [0, 0, 0, 0])
-  db.exec('DELETE FROM turn')
-  assert.equal(db.prepare('SELECT count(*) n FROM turnContext').get().n, 0)
+  const directory = prepareLegacy(t, 'DROP TABLE turnContext; PRAGMA user_version=44', { prefix: 'cf-turn-context-', seed: true })
+  withDatabase(directory, ({ db }) => {
+    assert.equal(db.prepare("SELECT strict FROM pragma_table_list WHERE name='turnContext'").get().strict, 1)
+    assert.equal(db.prepare('SELECT count(*) n FROM turnContext').get().n, 0)
+    db.exec('INSERT INTO turnContext(turnId,projectId) SELECT id,threadId FROM turn')
+    assert.deepEqual(Object.values(db.prepare('SELECT residentChars,memoryToolChars,workbenchChars,otherChars FROM turnContext').get()), [0, 0, 0, 0])
+    db.exec('DELETE FROM turn')
+    assert.equal(db.prepare('SELECT count(*) n FROM turnContext').get().n, 0)
+  })
 })
 
 test('v48 新库无 memoryMode 列；v47 旧库移除该列、不回溯禁用期历史或恢复已分离记忆，且原禁用会话参与后续读写', async t => {
-  const freshDir = tempDirectory(t, 'cf-memory-v48-fresh-')
-  const fresh = openDatabase(freshDir)
-  try {
-    assert.equal(DESKTOP.work.schema, 53)
-    assert.equal(fresh.db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
-    const cols = new Set(fresh.db.prepare('PRAGMA table_info(thread)').all().map(c => c.name))
+  withDatabase(tempDirectory(t, 'cf-memory-v48-fresh-'), ({ db }) => {
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
+    const cols = new Set(db.prepare('PRAGMA table_info(thread)').all().map(c => c.name))
     assert.equal(cols.has('memoryMode'), false)
     assert.equal(cols.has('memoryHistoryThrough'), true)
-    assert.equal(fresh.db.prepare('SELECT useMemories FROM settings').get().useMemories, 1)
-  } finally { fresh.close() }
+    assert.equal(db.prepare('SELECT useMemories FROM settings').get().useMemories, 1)
+  })
 
-  const directory = tempDirectory(t, 'cf-memory-v47-upgrade-')
-  const legacy = openDatabase(directory)
-  try {
-    const enabledId = seedConversation(legacy.db, directory)
-    legacy.db.exec(`
+  const directory = prepareLegacy(t, (db, enabledId) => {
+    db.exec(`
       ALTER TABLE thread ADD COLUMN memoryMode TEXT NOT NULL DEFAULT 'enabled' CHECK(memoryMode IN ('enabled','disabled'));
       UPDATE thread SET memoryHistoryThrough=(SELECT seq FROM message WHERE id='message-memory-test') WHERE id='${enabledId}';
       INSERT INTO episodeStream(id,threadId,count) VALUES('s-enabled','${enabledId}',1);
       INSERT INTO episodeInput(messageId,stream) VALUES('message-memory-test','s-enabled');
-
-      INSERT INTO thread(id,projectId,provider,draft,updatedAt,title,memoryMode)
-        VALUES('disabled-stale','project-memory-test','codex','keep stale draft','2026-12-22T10:01:00.000Z','Disabled stale','disabled');
-      INSERT INTO turn(id,threadId,inputId,status,error,updatedAt)
-        VALUES('turn-disabled-stale','disabled-stale','in-stale','completed','','2026-12-22T10:01:00.000Z');
-      INSERT INTO message(id,threadId,turnId,role,title,text,status)
-        VALUES('msg-disabled-stale','disabled-stale','turn-disabled-stale','user','','old disabled text','completed');
+    `)
+    for (const [id, draft, updatedAt, title, turnId, inputId, messageId, text] of [
+      ['disabled-stale', 'keep stale draft', '2026-12-22T10:01:00.000Z', 'Disabled stale', 'turn-disabled-stale', 'in-stale', 'msg-disabled-stale', 'old disabled text'],
+      ['disabled-detached', 'keep detached draft', '2026-12-22T10:02:00.000Z', 'Disabled detached', 'turn-disabled-detached', 'in-detached', 'msg-disabled-detached', 'detached period chat'],
+    ]) {
+      db.prepare("INSERT INTO thread(id,projectId,provider,draft,updatedAt,title,memoryMode) VALUES(?,'project-memory-test','codex',?,?,?,'disabled')")
+        .run(id, draft, updatedAt, title)
+      db.prepare("INSERT INTO turn(id,threadId,inputId,status,error,updatedAt) VALUES(?,?,?,'completed','',?)")
+        .run(turnId, id, inputId, updatedAt)
+      db.prepare("INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,'user','',?,'completed')")
+        .run(messageId, id, turnId, text)
+    }
+    db.exec(`
       UPDATE thread SET memoryHistoryThrough=(SELECT seq FROM message WHERE id='msg-disabled-stale') WHERE id='disabled-stale';
       INSERT INTO episodeStream(id,threadId,count) VALUES('s-disabled-stale','disabled-stale',2);
       INSERT INTO episodeInput(messageId,stream) VALUES('msg-disabled-stale','s-disabled-stale');
-
-      INSERT INTO thread(id,projectId,provider,draft,updatedAt,title,memoryMode)
-        VALUES('disabled-detached','project-memory-test','codex','keep detached draft','2026-12-22T10:02:00.000Z','Disabled detached','disabled');
-      INSERT INTO turn(id,threadId,inputId,status,error,updatedAt)
-        VALUES('turn-disabled-detached','disabled-detached','in-detached','completed','','2026-12-22T10:02:00.000Z');
-      INSERT INTO message(id,threadId,turnId,role,title,text,status)
-        VALUES('msg-disabled-detached','disabled-detached','turn-disabled-detached','user','','detached period chat','completed');
       INSERT INTO episodeStream(id,threadId,count) VALUES('s-detached',NULL,5);
-
       PRAGMA user_version = 47;
     `)
-  } finally { legacy.close() }
+  }, { prefix: 'cf-memory-v47-upgrade-', seed: true })
 
   for (let i = 0; i < 2; i++) {
-    const opened = openDatabase(directory)
-    try {
-      const { db } = opened
+    withDatabase(directory, ({ db }) => {
       assert.equal(db.prepare('PRAGMA user_version').get().user_version, DESKTOP.work.schema)
       assert.equal(db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryMode'), false)
       assert.equal(db.prepare('PRAGMA table_info(thread)').all().some(c => c.name === 'memoryHistoryThrough'), true)
@@ -444,7 +425,7 @@ test('v48 新库无 memoryMode 列；v47 旧库移除该列、不回溯禁用期
       assert.deepEqual(db.prepare('SELECT messageId, stream FROM episodeInput').all().map(r => ({ ...r })), [
         { messageId: 'message-memory-test', stream: 's-enabled' },
       ])
-    } finally { opened.close() }
+    })
   }
 
   const database = openDatabase(directory)

@@ -16,8 +16,7 @@ import { buildWorkPage } from '../../desktop/ui/work/build.mjs'
 import { openWorkspace } from '../../desktop/work/store.js'
 import { buildWorkBrowser } from '../../desktop/work/tools/build-work-browser.mjs'
 import { buildWorkIssue } from '../../desktop/work/tools/build-work-issue.mjs'
-import { buildWorkShell } from '../build-work-shell.mjs'
-import { buildWorkVisual } from '../build-work-visual.mjs'
+import { buildWorkShell, buildWorkVisual } from '../build-work-helpers.mjs'
 import { petBuildConfig } from '../native-plugin-config.mjs'
 
 if (process.platform !== 'darwin') {

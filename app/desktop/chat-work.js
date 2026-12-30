@@ -8,24 +8,50 @@ const settleLimits = limits.settle
 const retentionLimits = DESKTOP.work.settledRetention
 const WRITE_OPS = new Set(['session_create', 'session_send', 'session_settle'])
 
-const scheduleTool = {
+const defineTool = (name, description, properties, required) => Object.freeze({
   type: 'function',
   function: {
-    name: 'work_schedule_create',
-    description: '仅当主人本轮明确要求安排工作台定时任务时使用。先查询当前轮项目引用，默认每次新建会话，指定未收尾会话须再提供同项目 sessionRef。只代建，不执行、不读写其他任务、不主动汇报。禁止带入私聊、记忆、路径和凭据。',
+    name,
+    description,
     parameters: {
-      type: 'object', additionalProperties: false, required: ['projectRef', 'title', 'prompt', 'recurrence', 'at'],
-      properties: {
-        projectRef: { type: 'string' }, sessionRef: { type: 'string' }, title: { type: 'string' }, prompt: { type: 'string' },
-        recurrence: { type: 'string', enum: ['once', 'daily', 'weekly'] },
-        at: { type: 'string', description: '单次 YYYY-MM-DDTHH:mm，周期 HH:mm' }, timezone: { type: 'string' },
-        daysOfWeek: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 6 }, description: '每周必填，0 为周日' },
-        misfirePolicy: { type: 'string', enum: ['skip', 'catchup_latest'] },
-        itemIndex: { type: 'integer', minimum: 1, maximum: limits.maxItemsPerTurn },
-      },
+      type: 'object',
+      properties,
+      ...(required ? { required } : {}),
+      additionalProperties: false,
     },
   },
-}
+})
+
+const strProp = (maxLength, description) => ({ type: 'string', maxLength, description })
+const refProp = description => strProp(limits.maxRefChars, description)
+const enumProp = (values, description) => ({ type: 'string', enum: values, description })
+const intProp = (maximum, description, minimum = 1) => ({ type: 'integer', minimum, maximum, description })
+const settleRefsProp = description => ({
+  type: 'array',
+  minItems: 1,
+  maxItems: settleLimits.maxBatchSize,
+  items: { type: 'string', maxLength: limits.maxRefChars },
+  description,
+})
+const HANDOFF_ITEM_INDEX_DESC = '可选，本条主人消息中第几个独立交办项（默认 1，仅同一条消息包含多个彼此独立的需求时递增；重试同一次交办必须保持原值或省略）。'
+
+const scheduleTool = defineTool(
+  'work_schedule_create',
+  '仅当主人本轮明确要求安排工作台定时任务时使用。先查询当前轮项目引用，默认每次新建会话，指定未收尾会话须再提供同项目 sessionRef。只代建，不执行、不读写其他任务、不主动汇报。禁止带入私聊、记忆、路径和凭据。',
+  {
+    projectRef: { type: 'string' },
+    sessionRef: { type: 'string' },
+    title: { type: 'string' },
+    prompt: { type: 'string' },
+    recurrence: { type: 'string', enum: ['once', 'daily', 'weekly'] },
+    at: { type: 'string', description: '单次 YYYY-MM-DDTHH:mm，周期 HH:mm' },
+    timezone: { type: 'string' },
+    daysOfWeek: { type: 'array', items: { type: 'integer', minimum: 0, maximum: 6 }, description: '每周必填，0 为周日' },
+    misfirePolicy: { type: 'string', enum: ['skip', 'catchup_latest'] },
+    itemIndex: { type: 'integer', minimum: 1, maximum: limits.maxItemsPerTurn },
+  },
+  ['projectRef', 'title', 'prompt', 'recurrence', 'at'],
+)
 
 const TOOL_TO_OP = Object.freeze({
   work_project_list: 'project_list',
@@ -43,160 +69,85 @@ const STATUS_FILTER_VALUES = ['all', 'active', 'waiting', 'completed', 'failed',
 const SETTLE_RULE_VALUES = [...settleLimits.rules]
 
 export const workHandoffToolDefs = Object.freeze([
-  Object.freeze({
-    type: 'function',
-    function: {
-      name: 'work_project_list',
-      description: '只读列出工作台已有项目（不接受任意目录路径，不返回本地路径）。用于定位项目引用、确认是否同名歧义及项目是否有可用执行器。',
-      parameters: {
-        type: 'object',
-        properties: {
-          query: { type: 'string', maxLength: limits.maxQueryChars, description: '可选的项目名称关键词。' },
-          cursor: { type: 'string', maxLength: limits.maxCursorChars, description: '上一页返回的游标。' },
-          limit: { type: 'integer', minimum: 1, maximum: limits.maxPageSize, description: '每页数量，默认 20。' },
-        },
-        additionalProperties: false,
-      },
+  defineTool(
+    'work_project_list',
+    '只读列出工作台已有项目（不接受任意目录路径，不返回本地路径）。用于定位项目引用、确认是否同名歧义及项目是否有可用执行器。',
+    {
+      query: strProp(limits.maxQueryChars, '可选的项目名称关键词。'),
+      cursor: strProp(limits.maxCursorChars, '上一页返回的游标。'),
+      limit: intProp(limits.maxPageSize, '每页数量，默认 20。'),
     },
-  }),
-  Object.freeze({
-    type: 'function',
-    function: {
-      name: 'work_session_list',
-      description: '只读列出所有项目或指定项目下的工作台用户会话（包含主人手动发起的会话），返回标题、状态、更新时间、待处理/后台/排队计数和引用；不包含消息正文和草稿内容。',
-      parameters: {
-        type: 'object',
-        properties: {
-          projectRef: { type: 'string', maxLength: limits.maxRefChars, description: '可选，来自 work_project_list 的项目引用（p_ 开头）。' },
-          query: { type: 'string', maxLength: limits.maxQueryChars, description: '可选的项目名或会话标题关键词。' },
-          status: { type: 'string', enum: STATUS_FILTER_VALUES, description: '可选状态筛选，默认 all。' },
-          includeSettled: { type: 'boolean', description: '是否包含已收尾会话，默认 true。' },
-          cursor: { type: 'string', maxLength: limits.maxCursorChars, description: '上一页返回的游标。' },
-          limit: { type: 'integer', minimum: 1, maximum: limits.maxPageSize, description: '每页数量，默认 20。' },
-        },
-        additionalProperties: false,
-      },
+  ),
+  defineTool(
+    'work_session_list',
+    '只读列出所有项目或指定项目下的工作台用户会话（包含主人手动发起的会话），返回标题、状态、更新时间、待处理/后台/排队计数和引用；不包含消息正文和草稿内容。',
+    {
+      projectRef: refProp('可选，来自 work_project_list 的项目引用（p_ 开头）。'),
+      query: strProp(limits.maxQueryChars, '可选的项目名或会话标题关键词。'),
+      status: enumProp(STATUS_FILTER_VALUES, '可选状态筛选，默认 all。'),
+      includeSettled: { type: 'boolean', description: '是否包含已收尾会话，默认 true。' },
+      cursor: strProp(limits.maxCursorChars, '上一页返回的游标。'),
+      limit: intProp(limits.maxPageSize, '每页数量，默认 20。'),
     },
-  }),
-  Object.freeze({
-    type: 'function',
-    function: {
-      name: 'work_session_read',
-      description: '只读查看指定工作台会话的当前状态、待确认计数、后台等待计数、排队计数和必要的公开问答/最终回复（已脱敏、不含绝对路径/凭据/内部步骤/审批详情）。不会标记已读，也不会改变工作台草稿或选中会话。',
-      parameters: {
-        type: 'object',
-        properties: {
-          sessionRef: { type: 'string', maxLength: limits.maxRefChars, description: '来自 work_session_list / work_session_create 的会话引用（s_ 开头）。' },
-          turnRef: { type: 'string', maxLength: limits.maxRefChars, description: '可选，只看某一轮的公开问答或最终回复（t_ 开头）。' },
-          cursor: { type: 'string', maxLength: limits.maxCursorChars, description: '向前翻页的游标。' },
-          limit: { type: 'integer', minimum: 1, maximum: limits.maxReadLimit, description: '返回消息条数，默认 8，最大 12。' },
-        },
-        required: ['sessionRef'],
-        additionalProperties: false,
-      },
+  ),
+  defineTool(
+    'work_session_read',
+    '只读查看指定工作台会话的当前状态、待确认计数、后台等待计数、排队计数和必要的公开问答/最终回复（已脱敏、不含绝对路径/凭据/内部步骤/审批详情）。不会标记已读，也不会改变工作台草稿或选中会话。',
+    {
+      sessionRef: refProp('来自 work_session_list / work_session_create 的会话引用（s_ 开头）。'),
+      turnRef: refProp('可选，只看某一轮的公开问答或最终回复（t_ 开头）。'),
+      cursor: strProp(limits.maxCursorChars, '向前翻页的游标。'),
+      limit: intProp(limits.maxReadLimit, '返回消息条数，默认 8，最大 12。'),
     },
-  }),
-  Object.freeze({
-    type: 'function',
-    function: {
-      name: 'work_session_create',
-      description: '仅当主人明确交办新的工作需求且项目唯一明确时调用：在指定已有项目中原子创建新会话并首发纯文本需求（失败不留空会话，不改变工作台前台选中会话）。禁止用于闲聊、讨论、「先别做」或模糊目标。只能传普通纯文本，不支持内部命令或附件引用。',
-      parameters: {
-        type: 'object',
-        properties: {
-          projectRef: { type: 'string', maxLength: limits.maxRefChars, description: '已通过 work_project_list 核实的项目引用（p_ 开头，仅本轮有效）。' },
-          text: { type: 'string', maxLength: limits.maxMessageChars, description: '整理后的纯文本工作需求（保留范围、限制条件和验收要求，不要附带无关闲聊或本地路径凭据）。' },
-          itemIndex: { type: 'integer', minimum: 1, maximum: limits.maxItemsPerTurn, description: '可选，本条主人消息中第几个独立交办项（默认 1，仅同一条消息包含多个彼此独立的需求时递增；重试同一次交办必须保持原值或省略）。' },
-        },
-        required: ['projectRef', 'text'],
-        additionalProperties: false,
-      },
+    ['sessionRef'],
+  ),
+  defineTool(
+    'work_session_create',
+    '仅当主人明确交办新的工作需求且项目唯一明确时调用：在指定已有项目中原子创建新会话并首发纯文本需求（失败不留空会话，不改变工作台前台选中会话）。禁止用于闲聊、讨论、「先别做」或模糊目标。只能传普通纯文本，不支持内部命令或附件引用。',
+    {
+      projectRef: refProp('已通过 work_project_list 核实的项目引用（p_ 开头，仅本轮有效）。'),
+      text: strProp(limits.maxMessageChars, '整理后的纯文本工作需求（保留范围、限制条件和验收要求，不要附带无关闲聊或本地路径凭据）。'),
+      itemIndex: intProp(limits.maxItemsPerTurn, HANDOFF_ITEM_INDEX_DESC),
     },
-  }),
-  Object.freeze({
-    type: 'function',
-    function: {
-      name: 'work_session_send',
-      description: '仅当主人明确要求向已核实的既有工作台会话继续发需求时调用：空闲时开启新轮，忙时排队并保留主人未发草稿。禁止用于闲聊、问进度或替主人审批。收到 outcome 为 accepted/queued 回执前不能称已交接。',
-      parameters: {
-        type: 'object',
-        properties: {
-          sessionRef: { type: 'string', maxLength: limits.maxRefChars, description: '已核实的会话引用（s_ 开头，仅本轮有效）。' },
-          text: { type: 'string', maxLength: limits.maxMessageChars, description: '要追加的纯文本需求（不含内部命令或附件引用）。' },
-          itemIndex: { type: 'integer', minimum: 1, maximum: limits.maxItemsPerTurn, description: '可选，本条主人消息中第几个独立交办项（默认 1，仅同一条消息包含多个彼此独立的需求时递增；重试同一次交办必须保持原值或省略）。' },
-        },
-        required: ['sessionRef', 'text'],
-        additionalProperties: false,
-      },
+    ['projectRef', 'text'],
+  ),
+  defineTool(
+    'work_session_send',
+    '仅当主人明确要求向已核实的既有工作台会话继续发需求时调用：空闲时开启新轮，忙时排队并保留主人未发草稿。禁止用于闲聊、问进度或替主人审批。收到 outcome 为 accepted/queued 回执前不能称已交接。',
+    {
+      sessionRef: refProp('已核实的会话引用（s_ 开头，仅本轮有效）。'),
+      text: strProp(limits.maxMessageChars, '要追加的纯文本需求（不含内部命令或附件引用）。'),
+      itemIndex: intProp(limits.maxItemsPerTurn, HANDOFF_ITEM_INDEX_DESC),
     },
-  }),
-  Object.freeze({
-    type: 'function',
-    function: {
-      name: 'work_session_settle_preview',
-      description: `只读预览（dry-run，不写库、不自动扫荡）显式指定的 1~${settleLimits.maxBatchSize} 个工作台会话是否允许收尾（沿用 settled）。仅已结束（completed/cancelled/failed）且无待确认、无后台等待/任务/脚本、无排队/挂起/未确认消息的会话可收尾；运行、待确认、后台、排队、空会话及不明态均会分别拒绝。支持 rule: "inactive_days"（默认 ${settleLimits.defaultInactiveDays} 天，可配 ${settleLimits.minInactiveDays}~${settleLimits.maxInactiveDays} 天），旧会话仍须满足全部准入。返回 previewId 与工作台「收尾会话清理」实际设置（默认满 ${retentionLimits.defaultDays} 天物理删除会话记录，填 ${retentionLimits.disabledValue} 关闭）。`,
-      parameters: {
-        type: 'object',
-        properties: {
-          sessionRefs: {
-            type: 'array',
-            minItems: 1,
-            maxItems: settleLimits.maxBatchSize,
-            items: { type: 'string', maxLength: limits.maxRefChars },
-            description: `显式指定的会话引用列表（s_ 开头，仅本轮有效，不可重复，最多 ${settleLimits.maxBatchSize} 个）；不会自动扫荡未列出的会话。`,
-          },
-          rule: {
-            type: 'string',
-            enum: SETTLE_RULE_VALUES,
-            description: '可选收尾规则：explicit_refs（默认，仅按显式引用准入）或 inactive_days（按最后活动严格超过 inactiveDays 天且满足全部准入）。',
-          },
-          inactiveDays: {
-            type: 'integer',
-            minimum: settleLimits.minInactiveDays,
-            maximum: settleLimits.maxInactiveDays,
-            description: `仅当 rule 为 inactive_days 时允许传入：最后活动严格超过多少天才可收尾（默认 ${settleLimits.defaultInactiveDays} 天，范围 ${settleLimits.minInactiveDays}~${settleLimits.maxInactiveDays}）。`,
-          },
-        },
-        required: ['sessionRefs'],
-        additionalProperties: false,
-      },
+    ['sessionRef', 'text'],
+  ),
+  defineTool(
+    'work_session_settle_preview',
+    `只读预览（dry-run，不写库、不自动扫荡）显式指定的 1~${settleLimits.maxBatchSize} 个工作台会话是否允许收尾（沿用 settled）。仅已结束（completed/cancelled/failed）且无待确认、无后台等待/任务/脚本、无排队/挂起/未确认消息的会话可收尾；运行、待确认、后台、排队、空会话及不明态均会分别拒绝。支持 rule: "inactive_days"（默认 ${settleLimits.defaultInactiveDays} 天，可配 ${settleLimits.minInactiveDays}~${settleLimits.maxInactiveDays} 天），旧会话仍须满足全部准入。返回 previewId 与工作台「收尾会话清理」实际设置（默认满 ${retentionLimits.defaultDays} 天物理删除会话记录，填 ${retentionLimits.disabledValue} 关闭）。`,
+    {
+      sessionRefs: settleRefsProp(`显式指定的会话引用列表（s_ 开头，仅本轮有效，不可重复，最多 ${settleLimits.maxBatchSize} 个）；不会自动扫荡未列出的会话。`),
+      rule: enumProp(SETTLE_RULE_VALUES, '可选收尾规则：explicit_refs（默认，仅按显式引用准入）或 inactive_days（按最后活动严格超过 inactiveDays 天且满足全部准入）。'),
+      inactiveDays: intProp(settleLimits.maxInactiveDays, `仅当 rule 为 inactive_days 时允许传入：最后活动严格超过多少天才可收尾（默认 ${settleLimits.defaultInactiveDays} 天，范围 ${settleLimits.minInactiveDays}~${settleLimits.maxInactiveDays}）。`, settleLimits.minInactiveDays),
     },
-  }),
-  Object.freeze({
-    type: 'function',
-    function: {
-      name: 'work_session_settle',
-      description: `执行工作台会话收尾（沿用 settled，可同消息多会话批量并逐个返回结果）。必须先调用 work_session_settle_preview，且仅在主人当次明确要求/确认收尾对应会话并知悉当前「收尾会话清理」到期影响（默认满 ${retentionLimits.defaultDays} 天物理删除会话记录，填 ${retentionLimits.disabledValue} 关闭）与 stopOnSettle/runOnSettle 副作用后调用。收尾本身不删数据，在到期清理前可在工作台侧栏「已收尾」→「恢复会话」恢复；每次实际收尾写持久审计（含操作者、时间、会话、规则与阈值）、幂等；写入事务内逐条重查，不会误影响已恢复会话或预览中未准入/已失效的会话。`,
-      parameters: {
-        type: 'object',
-        properties: {
-          previewId: { type: 'string', maxLength: limits.maxRefChars, description: '本轮 work_session_settle_preview 返回的 previewId（sp_ 开头，一次性绑定当前消息范围/规则/保留天数）。' },
-          sessionRefs: {
-            type: 'array',
-            minItems: 1,
-            maxItems: settleLimits.maxBatchSize,
-            items: { type: 'string', maxLength: limits.maxRefChars },
-            description: '必须与预览时完全一致的 sessionRefs（同成员同顺序，s_ 开头，不可重复）。',
-          },
-          rule: {
-            type: 'string',
-            enum: SETTLE_RULE_VALUES,
-            description: '必须与预览时完全一致的收尾规则（默认 explicit_refs）。',
-          },
-          inactiveDays: {
-            type: 'integer',
-            minimum: settleLimits.minInactiveDays,
-            maximum: settleLimits.maxInactiveDays,
-            description: '必须与预览时完全一致的阈值（仅 rule 为 inactive_days 时可传）。',
-          },
-          itemIndex: { type: 'integer', minimum: 1, maximum: limits.maxItemsPerTurn, description: '可选，本条主人消息中第几个独立收尾批次（默认 1；重试同一批次必须保持原值或省略）。' },
-        },
-        required: ['previewId', 'sessionRefs'],
-        additionalProperties: false,
-      },
+    ['sessionRefs'],
+  ),
+  defineTool(
+    'work_session_settle',
+    `执行工作台会话收尾（沿用 settled，可同消息多会话批量并逐个返回结果）。必须先调用 work_session_settle_preview，且仅在主人当次明确要求/确认收尾对应会话并知悉当前「收尾会话清理」到期影响（默认满 ${retentionLimits.defaultDays} 天物理删除会话记录，填 ${retentionLimits.disabledValue} 关闭）与 stopOnSettle/runOnSettle 副作用后调用。收尾本身不删数据，在到期清理前可在工作台侧栏「已收尾」→「恢复会话」恢复；每次实际收尾写持久审计（含操作者、时间、会话、规则与阈值）、幂等；写入事务内逐条重查，不会误影响已恢复会话或预览中未准入/已失效的会话。`,
+    {
+      previewId: refProp('本轮 work_session_settle_preview 返回的 previewId（sp_ 开头，一次性绑定当前消息范围/规则/保留天数）。'),
+      sessionRefs: settleRefsProp('必须与预览时完全一致的 sessionRefs（同成员同顺序，s_ 开头，不可重复）。'),
+      rule: enumProp(SETTLE_RULE_VALUES, '必须与预览时完全一致的收尾规则（默认 explicit_refs）。'),
+      inactiveDays: intProp(settleLimits.maxInactiveDays, '必须与预览时完全一致的阈值（仅 rule 为 inactive_days 时可传）。', settleLimits.minInactiveDays),
+      itemIndex: intProp(limits.maxItemsPerTurn, '可选，本条主人消息中第几个独立收尾批次（默认 1；重试同一批次必须保持原值或省略）。'),
     },
-  }),
+    ['previewId', 'sessionRefs'],
+  ),
 ])
+
+const TOOL_ALLOWED_KEYS = Object.fromEntries(
+  workHandoffToolDefs.map(def => [def.function.name, Object.keys(def.function.parameters.properties)]),
+)
 
 export const workHandoffInstructions = [
   '- 含定时工作轮次的会话只在工作台查看，私聊不读取、代发或主动汇报这些会话。',
@@ -228,55 +179,40 @@ function unknownWriteError(message = '未收到工作台确认回执，无法确
 
 function validateArgs(name, args) {
   if (!isPlainObject(args)) return '参数必须是对象。'
-  const keys = Object.keys(args)
-  const checkOptionalRef = (value, prefix) => value === undefined || (typeof value === 'string' && value.length <= limits.maxRefChars && REF_PATTERN.test(value) && value[0] === prefix)
+  const allowed = Object.hasOwn(TOOL_ALLOWED_KEYS, name) ? TOOL_ALLOWED_KEYS[name] : null
+  if (!allowed) return '不支持的工具。'
+  if (!Object.keys(args).every(k => allowed.includes(k))) return '包含未允许的参数。'
+  const isRef = (value, prefix) => typeof value === 'string' && REF_PATTERN.test(value) && value[0] === prefix
+  const checkOptionalRef = (value, prefix) => value === undefined || (isRef(value, prefix) && value.length <= limits.maxRefChars)
   const checkOptionalString = (value, max) => value === undefined || (typeof value === 'string' && value.length <= max)
   const checkOptionalInt = (value, max) => value === undefined || (Number.isInteger(value) && value >= 1 && value <= max)
 
   if (name === 'work_project_list') {
-    if (!keys.every(k => k === 'query' || k === 'cursor' || k === 'limit')) return '包含未允许的参数。'
     if (!checkOptionalString(args.query, limits.maxQueryChars)) return 'query 无效。'
     if (!checkOptionalString(args.cursor, limits.maxCursorChars)) return 'cursor 无效。'
-    if (!checkOptionalInt(args.limit, limits.maxPageSize)) return 'limit 无效。'
-    return null
+    return checkOptionalInt(args.limit, limits.maxPageSize) ? null : 'limit 无效。'
   }
   if (name === 'work_session_list') {
-    if (!keys.every(k => ['projectRef', 'query', 'status', 'includeSettled', 'cursor', 'limit'].includes(k))) return '包含未允许的参数。'
     if (!checkOptionalRef(args.projectRef, 'p')) return 'projectRef 无效，请先调用 work_project_list 获取。'
     if (!checkOptionalString(args.query, limits.maxQueryChars)) return 'query 无效。'
     if (args.status !== undefined && !STATUS_FILTER_VALUES.includes(args.status)) return 'status 无效。'
     if (args.includeSettled !== undefined && typeof args.includeSettled !== 'boolean') return 'includeSettled 必须是布尔值。'
     if (!checkOptionalString(args.cursor, limits.maxCursorChars)) return 'cursor 无效。'
-    if (!checkOptionalInt(args.limit, limits.maxPageSize)) return 'limit 无效。'
-    return null
+    return checkOptionalInt(args.limit, limits.maxPageSize) ? null : 'limit 无效。'
   }
   if (name === 'work_session_read') {
-    if (!keys.every(k => ['sessionRef', 'turnRef', 'cursor', 'limit'].includes(k))) return '包含未允许的参数。'
-    if (typeof args.sessionRef !== 'string' || !REF_PATTERN.test(args.sessionRef) || args.sessionRef[0] !== 's') {
-      return 'sessionRef 无效，请先调用 work_session_list 获取。'
-    }
+    if (!isRef(args.sessionRef, 's')) return 'sessionRef 无效，请先调用 work_session_list 获取。'
     if (!checkOptionalRef(args.turnRef, 't')) return 'turnRef 无效。'
     if (!checkOptionalString(args.cursor, limits.maxCursorChars)) return 'cursor 无效。'
-    if (!checkOptionalInt(args.limit, limits.maxReadLimit)) return 'limit 无效。'
-    return null
+    return checkOptionalInt(args.limit, limits.maxReadLimit) ? null : 'limit 无效。'
   }
-  if (name === 'work_session_create') {
-    if (!keys.every(k => k === 'projectRef' || k === 'text' || k === 'itemIndex')) return '包含未允许的参数。'
-    if (typeof args.projectRef !== 'string' || !REF_PATTERN.test(args.projectRef) || args.projectRef[0] !== 'p') {
-      return 'projectRef 无效，请先调用 work_project_list 获取。'
-    }
+  if (name === 'work_session_create' || name === 'work_session_send') {
+    const [field, prefix, listTool] = name === 'work_session_create'
+      ? ['projectRef', 'p', 'work_project_list']
+      : ['sessionRef', 's', 'work_session_list']
+    if (!isRef(args[field], prefix)) return `${field} 无效，请先调用 ${listTool} 获取。`
     if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > limits.maxMessageChars) return 'text 无效或过长。'
-    if (!checkOptionalInt(args.itemIndex, limits.maxItemsPerTurn)) return 'itemIndex 无效。'
-    return null
-  }
-  if (name === 'work_session_send') {
-    if (!keys.every(k => k === 'sessionRef' || k === 'text' || k === 'itemIndex')) return '包含未允许的参数。'
-    if (typeof args.sessionRef !== 'string' || !REF_PATTERN.test(args.sessionRef) || args.sessionRef[0] !== 's') {
-      return 'sessionRef 无效，请先调用 work_session_list 获取。'
-    }
-    if (typeof args.text !== 'string' || !args.text.trim() || args.text.length > limits.maxMessageChars) return 'text 无效或过长。'
-    if (!checkOptionalInt(args.itemIndex, limits.maxItemsPerTurn)) return 'itemIndex 无效。'
-    return null
+    return checkOptionalInt(args.itemIndex, limits.maxItemsPerTurn) ? null : 'itemIndex 无效。'
   }
   const validateSettleCommon = () => {
     if (!Array.isArray(args.sessionRefs) || args.sessionRefs.length < 1 || args.sessionRefs.length > settleLimits.maxBatchSize) {
@@ -284,9 +220,7 @@ function validateArgs(name, args) {
     }
     const seen = new Set()
     for (const ref of args.sessionRefs) {
-      if (typeof ref !== 'string' || !REF_PATTERN.test(ref) || ref[0] !== 's') {
-        return 'sessionRefs 包含无效会话引用，请先调用 work_session_list 获取。'
-      }
+      if (!isRef(ref, 's')) return 'sessionRefs 包含无效会话引用，请先调用 work_session_list 获取。'
       if (seen.has(ref)) return 'sessionRefs 不能包含重复引用。'
       seen.add(ref)
     }
@@ -307,23 +241,11 @@ function validateArgs(name, args) {
     }
     return null
   }
-  if (name === 'work_session_settle_preview') {
-    if (!keys.every(k => k === 'sessionRefs' || k === 'rule' || k === 'inactiveDays')) return '包含未允许的参数。'
-    return validateSettleCommon()
+  if (name === 'work_session_settle_preview') return validateSettleCommon()
+  if (typeof args.previewId !== 'string' || args.previewId.length > limits.maxRefChars || !PREVIEW_ID_PATTERN.test(args.previewId)) {
+    return 'previewId 无效，请先调用 work_session_settle_preview 获取。'
   }
-  if (name === 'work_session_settle') {
-    if (!keys.every(k => k === 'previewId' || k === 'sessionRefs' || k === 'rule' || k === 'inactiveDays' || k === 'itemIndex')) {
-      return '包含未允许的参数。'
-    }
-    if (typeof args.previewId !== 'string' || args.previewId.length > limits.maxRefChars || !PREVIEW_ID_PATTERN.test(args.previewId)) {
-      return 'previewId 无效，请先调用 work_session_settle_preview 获取。'
-    }
-    const commonErr = validateSettleCommon()
-    if (commonErr) return commonErr
-    if (!checkOptionalInt(args.itemIndex, limits.maxItemsPerTurn)) return 'itemIndex 无效。'
-    return null
-  }
-  return '不支持的工具。'
+  return validateSettleCommon() || (checkOptionalInt(args.itemIndex, limits.maxItemsPerTurn) ? null : 'itemIndex 无效。')
 }
 
 export function createWorkHandoffBridge({
@@ -345,11 +267,13 @@ export function createWorkHandoffBridge({
     entry.resolve(result)
   }
 
+  const failPending = (op, code, message, unknownMessage) => WRITE_OPS.has(op)
+    ? unknownWriteError(unknownMessage)
+    : errorResult(code, message)
+
   function failAll(reason) {
     for (const [requestId, entry] of [...pending]) {
-      settle(requestId, WRITE_OPS.has(entry.op)
-        ? unknownWriteError()
-        : errorResult('WORK_UNAVAILABLE', reason))
+      settle(requestId, failPending(entry.op, 'WORK_UNAVAILABLE', reason))
     }
   }
 
@@ -375,16 +299,15 @@ export function createWorkHandoffBridge({
       }
       return new Promise(resolve => {
         const timer = setTimeout(() => {
-          settle(requestId, WRITE_OPS.has(op)
-            ? unknownWriteError()
-            : errorResult('WORK_TIMEOUT', '查询工作台超时，请稍后再试。'))
+          settle(requestId, failPending(op, 'WORK_TIMEOUT', '查询工作台超时，请稍后再试。'))
         }, timeoutMs)
         timer.unref?.()
         let cleanupAbort
         if (signal) {
-          const onAbort = () => settle(requestId, WRITE_OPS.has(op)
-            ? unknownWriteError('本轮对话已中断，无法确认需求是否已受理。请先查询核实，不要自动重发。')
-            : errorResult('CANCELLED', '本轮对话已中止。'))
+          const onAbort = () => settle(requestId, failPending(
+            op, 'CANCELLED', '本轮对话已中止。',
+            '本轮对话已中断，无法确认需求是否已受理。请先查询核实，不要自动重发。',
+          ))
           signal.addEventListener('abort', onAbort, { once: true })
           cleanupAbort = () => signal.removeEventListener('abort', onAbort)
         }
@@ -395,9 +318,7 @@ export function createWorkHandoffBridge({
             settle(requestId, errorResult('WORK_UNAVAILABLE', '工作台桥接暂时不可用。'))
           }
         } catch {
-          settle(requestId, WRITE_OPS.has(op)
-            ? unknownWriteError()
-            : errorResult('WORK_UNAVAILABLE', '工作台桥接发送失败。'))
+          settle(requestId, failPending(op, 'WORK_UNAVAILABLE', '工作台桥接发送失败。'))
         }
       })
     },

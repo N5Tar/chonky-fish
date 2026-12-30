@@ -6,7 +6,7 @@ import { requiresNewTurn } from './algorithms/follow-up.js'
 // a receipt from that turn can move it into the conversation.
 export function followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue, onQueueUnblocked }) {
   const get = db.prepare('SELECT * FROM followUp WHERE id=?')
-  const list = db.prepare('SELECT id,text,state,savedDraft FROM followUp WHERE threadId=? ORDER BY seq')
+  const listAll = db.prepare('SELECT threadId,id,text,state,savedDraft FROM followUp ORDER BY seq')
   const consume = db.prepare("DELETE FROM followUp WHERE id=? AND turnId=? AND state='steering' RETURNING id,text,source")
   const remove = db.prepare('DELETE FROM followUp WHERE id=?')
   const state = db.prepare('UPDATE followUp SET state=? WHERE id=?')
@@ -23,8 +23,7 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
 
   // Receipt hints belong to the live writer. Keep the row locked as steering
   // until the ordered display event, including after the soft timeout.
-  function snapshot({ id, turnId }) {
-    const items = list.all(id)
+  function attachReceipts(items, turnId) {
     const receipts = live.get(turnId)?.steerReceipts
     if (!receipts?.size) return items
     for (const item of items) {
@@ -32,6 +31,19 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
       if (status) item.receipt = status
     }
     return items
+  }
+  function snapshotAll(threads) {
+    const grouped = new Map()
+    for (const { threadId, ...item } of listAll.iterate()) {
+      let items = grouped.get(threadId)
+      if (!items) grouped.set(threadId, items = [])
+      items.push(item)
+    }
+    for (const row of threads) {
+      const items = grouped.get(row.id)
+      if (items) attachReceipts(items, row.turnId)
+    }
+    return grouped
   }
 
   function accepted(task, id) {
@@ -249,5 +261,5 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
     return { threadId, turnId, outcome: 'queued', duplicate: false }
   }
 
-  return { request, enqueueExternal, ready, accepted, receipt, settle, advance, snapshot, canSteer, editing: id => !!editing.get(id) }
+  return { request, enqueueExternal, ready, accepted, receipt, settle, advance, snapshotAll, canSteer, editing: id => !!editing.get(id) }
 }

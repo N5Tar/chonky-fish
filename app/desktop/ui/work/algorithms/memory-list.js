@@ -2,7 +2,6 @@ import { sidebarFilter } from './sidebar.js'
 
 export const MEMORY_ZONES = ['preferences', 'pitfalls', 'workflows', 'episodes']
 export const WORK_TOPIC_FILTER_PREFIX = 'topic:'
-export const WORK_TOPIC_SCOPES = ['all', 'general', 'unassigned']
 const DEFAULT_QUICK_TOPIC_LIMIT = 6
 
 export function zoneOf(item) {

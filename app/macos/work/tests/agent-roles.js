@@ -7,8 +7,8 @@
 
   const defaultRoles = () => [
     { id: 'coding', title: '编码', providerId: '', model: '', effort: '', whenToUse: '实现与修复' },
-    { id: 'ui', title: '界面', providerId: '', model: '', effort: '', whenToUse: '交互与样式' },
-    { id: 'review', title: '审查', providerId: '', model: '', effort: '', whenToUse: '检查问题' },
+    { id: 'ui', title: '界面', providerId: '', model: '', effort: '', whenToUse: '交互与样式', avatarId: '' },
+    { id: 'review', title: '审查', providerId: '', model: '', effort: '', whenToUse: '检查问题', avatarId: 'shark' },
     { id: 'fast', title: '速查', providerId: '', model: '', effort: '', whenToUse: '快速检索' },
   ]
   const providers = [
@@ -67,6 +67,15 @@
           respond(msg, { ok: true, data: roleSnapshot(), state: structuredClone(state) })
         } else if (msg.input.action === 'setMaxConcurrent') {
           maxConcurrent = msg.input.maxConcurrent
+          respond(msg, { ok: true, data: roleSnapshot(), state: structuredClone(state) })
+        } else if (msg.input.action === 'save') {
+          const role = structuredClone(msg.input.role)
+          const existing = roles.findIndex(item => item.id === role.id)
+          if (existing >= 0) roles[existing] = role
+          else roles.push(role)
+          respond(msg, { ok: true, data: roleSnapshot(), state: structuredClone(state) })
+        } else if (msg.input.action === 'delete') {
+          roles = roles.filter(item => item.id !== msg.input.id)
           respond(msg, { ok: true, data: roleSnapshot(), state: structuredClone(state) })
         } else {
           respond(msg, { ok: true, data: roleSnapshot(), state: structuredClone(state) })
@@ -127,7 +136,34 @@
     const triggerColor = getComputedStyle(trigger).color
     check(cardBg !== 'rgba(0, 0, 0, 0)' && cardBg !== labelColor, theme + ': card bg/text indistinct')
     check(triggerBg !== 'rgba(0, 0, 0, 0)' && triggerBg !== triggerColor, theme + ': trigger bg/text indistinct')
+    const avatarCard = query('.ar-avatar-card')
+    const selectedOpt = query('.ar-avatar-option.is-selected')
+    const optName = selectedOpt?.querySelector('.ar-avatar-name')
+    if (avatarCard && selectedOpt && optName) {
+      const avCardBg = getComputedStyle(avatarCard).backgroundColor
+      const optBg = getComputedStyle(selectedOpt).backgroundColor
+      const optColor = getComputedStyle(optName).color
+      check(avCardBg !== 'rgba(0, 0, 0, 0)' && optBg !== 'rgba(0, 0, 0, 0)' && optBg !== optColor, theme + ': avatar option bg/text indistinct')
+    }
     delete document.documentElement.dataset.fish
+  }
+
+  function assertAvatarPickerBounds(label) {
+    const pane = query('.agent-roles')
+    const card = query('.ar-avatar-card')
+    const picker = query('.ar-avatar-picker')
+    check(pane && card && picker, label + ': missing avatar picker elements')
+    check(pane.scrollWidth <= pane.clientWidth + 1, label + ': pane overflow with avatar picker')
+    const cardRect = card.getBoundingClientRect()
+    const pickerRect = picker.getBoundingClientRect()
+    check(pickerRect.left >= cardRect.left - 1 && pickerRect.right <= cardRect.right + 1, label + ': picker escaped card bounds')
+    const options = Array.from(picker.querySelectorAll('.ar-avatar-option'))
+    check(options.length === 7, label + ': expected auto + 6 avatar options, got ' + options.length)
+    for (const opt of options) {
+      const r = opt.getBoundingClientRect()
+      check(r.width > 0 && r.height > 0, label + ': zero size avatar option')
+      check(r.left >= pickerRect.left - 1 && r.right <= pickerRect.right + 1, label + ': avatar option escaped picker bounds: ' + opt.dataset.avatar)
+    }
   }
 
   await settle()
@@ -184,7 +220,9 @@
   descInput.dispatchEvent(new Event('input', { bubbles: true }))
   providerSelect.value = 'codex'
   providerSelect.dispatchEvent(new Event('change', { bubbles: true }))
+  query('.ar-avatar-option[data-avatar="whale"]').click()
   check(!roleSaveBtn.disabled, 'role save button should be enabled when draft is dirty')
+  check(query('.ar-avatar-option[data-avatar="whale"]').getAttribute('aria-checked') === 'true', 'whale draft should be checked')
 
   // Hold the setMaxConcurrent call to test immediate save, optimistic display, duplicate prevention, and draft preservation.
   seenAgentRoleCalls.length = 0
@@ -230,6 +268,8 @@
   check(query('.ar-detail input.ar-input').value === '代码工程师（草稿）', 'role name draft was lost after save')
   check(query('.ar-detail textarea.ar-textarea').value === '负责复杂重构', 'role whenToUse draft was lost after save')
   check(query('.agent-role-route select[aria-label="提供方"]').value === 'codex', 'role provider draft was lost after save')
+  check(query('.ar-avatar-option[data-avatar="whale"]').getAttribute('aria-checked') === 'true', 'role avatar draft was lost after save')
+  check(query('.ar-detail-avatar')?.dataset.character === 'whale', 'role detail avatar preview was lost after save')
   check(!query('.ar-save-btn').disabled, 'role save button should remain enabled for dirty draft')
 
   // 4. Verify authoritative server echo when backend returns a clamped/different maxConcurrent.
@@ -265,6 +305,7 @@
   check(query('.ar-detail input.ar-input').value === '代码工程师（草稿）', 'role name draft was lost after failed save')
   check(query('.ar-detail textarea.ar-textarea').value === '负责复杂重构', 'role whenToUse draft was lost after failed save')
   check(query('.agent-role-route select[aria-label="提供方"]').value === 'codex', 'role provider draft was lost after failed save')
+  check(query('.ar-avatar-option[data-avatar="whale"]').getAttribute('aria-checked') === 'true', 'role avatar draft was lost after failed save')
   check(!query('.ar-save-btn').disabled, 'role save button should remain enabled after failed concurrency save')
 
   // 6. Verify role reset flow is unaffected and preserves concurrency setting.
@@ -315,5 +356,123 @@
   check(query('.agent-role-empty'), 'expected empty state when roles=[]')
   check(get('agentRoleMaxConcurrent')?.value === '4' && concurrencyTrigger()?.textContent.trim() === '4 个', 'concurrency control should still render and work in empty state')
   assertNoOverflow('empty')
+  // 10. Verify role avatar list indicators, legacy default-auto, theme CSS vars, keyboard navigation, save & add flows, dark & narrow layouts.
+  roles = defaultRoles()
+  get('closeSettings').click()
+  await settle()
+  get('settings').click()
+  await settle()
+
+  const listItems = () => Array.from(document.querySelectorAll('.ar-list-items .ar-item'))
+  const byRoleId = id => listItems().find(btn => btn.querySelector('strong')?.textContent === id)
+  check(listItems().length === 4, 'expected 4 roles')
+  const codingItem = byRoleId('编码')
+  const uiItem = byRoleId('界面')
+  const reviewItem = byRoleId('审查')
+  const fastItem = byRoleId('速查')
+  check(codingItem?.dataset.avatar === 'auto' && codingItem.querySelector('.ar-avatar-tag.is-auto')?.textContent === '自动', 'legacy coding without avatarId should show auto badge')
+  check(uiItem?.dataset.avatar === 'auto' && uiItem.querySelector('.ar-avatar-tag.is-auto')?.textContent === '自动', 'empty avatarId ui should show auto badge')
+  check(fastItem?.dataset.avatar === 'auto' && fastItem.querySelector('.ar-avatar-tag.is-auto')?.textContent === '自动', 'legacy fast without avatarId should show auto badge')
+  check(reviewItem?.dataset.avatar === 'shark' && !reviewItem.querySelector('.ar-avatar-tag.is-auto') && reviewItem.querySelector('.ar-item-avatar')?.dataset.character === 'shark', 'review with shark avatarId should show shark portrait without auto badge')
+
+  // Help text clearly explains auto non-duplicating and fixed-for-future-tasks semantics.
+  const avatarHelp = query('#agentRoleAvatarHelp')?.textContent || ''
+  check(avatarHelp.includes('不重复') && avatarHelp.includes('新任务'), 'missing Chinese avatar help text: ' + avatarHelp)
+  check(query('.ar-avatar-option[data-avatar=""]')?.getAttribute('aria-checked') === 'true', 'legacy coding should default auto radio checked')
+  check(query('.ar-save-btn').disabled === true, 'initial legacy role should not be dirty')
+  assertAvatarPickerBounds('zh-wide')
+
+  // Confirm avatars read from --agent-avatar-<id> and thumbnails honor --fish-avatar-surface without covering art.
+  reviewItem.click()
+  await settle()
+  check(query('.ar-detail-avatar')?.dataset.character === 'shark', 'detail header should show shark portrait')
+  const thumb = query('.ar-picker-avatar[data-character="shark"]')
+  const art = thumb?.querySelector('.agent-avatar-art')
+  check(thumb && art, 'missing shark picker thumb/art')
+  check(getComputedStyle(art).backgroundImage !== 'none', 'shark art should resolve from --agent-avatar-shark CSS variable')
+  const prevSurface = document.documentElement.style.getPropertyValue('--fish-avatar-surface')
+  const testGradient = 'linear-gradient(135deg, rgb(12, 34, 56), rgb(78, 90, 112))'
+  document.documentElement.style.setProperty('--fish-avatar-surface', testGradient)
+  check(getComputedStyle(thumb).backgroundImage.includes('linear-gradient'), 'thumb should apply --fish-avatar-surface')
+  check(getComputedStyle(art).backgroundImage !== 'none', '--fish-avatar-surface must not clear portrait art')
+  if (prevSurface) document.documentElement.style.setProperty('--fish-avatar-surface', prevSurface)
+  else document.documentElement.style.removeProperty('--fish-avatar-surface')
+
+  // Keyboard navigation with roving tabindex inside radiogroup (no premature form submit).
+  seenAgentRoleCalls.length = 0
+  const sendKey = (el, key) => el.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+  const radioOf = id => query(`.ar-avatar-option[data-avatar="${id}"]`)
+  radioOf('shark').focus()
+  sendKey(radioOf('shark'), 'ArrowRight')
+  check(document.activeElement === radioOf('puffer') && radioOf('puffer').getAttribute('aria-checked') === 'true' && radioOf('puffer').tabIndex === 0 && radioOf('shark').tabIndex === -1, 'ArrowRight should move focus and check puffer')
+  sendKey(radioOf('puffer'), 'ArrowRight')
+  check(document.activeElement === radioOf('') && radioOf('').getAttribute('aria-checked') === 'true', 'ArrowRight should wrap puffer to auto')
+  sendKey(radioOf(''), 'ArrowLeft')
+  check(document.activeElement === radioOf('puffer') && radioOf('puffer').getAttribute('aria-checked') === 'true', 'ArrowLeft should wrap auto to puffer')
+  sendKey(radioOf('puffer'), 'Home')
+  check(document.activeElement === radioOf('') && radioOf('').getAttribute('aria-checked') === 'true', 'Home should select auto')
+  sendKey(radioOf(''), 'End')
+  check(document.activeElement === radioOf('puffer') && radioOf('puffer').getAttribute('aria-checked') === 'true', 'End should select last avatar puffer')
+  sendKey(radioOf('puffer'), ' ')
+  sendKey(radioOf('puffer'), 'Enter')
+  check(!seenAgentRoleCalls.some(c => c.input.action === 'save'), 'keyboard radio navigation must not prematurely submit form')
+
+  // Save fixed avatar change without altering routing/model/effort.
+  radioOf('whale').click()
+  check(query('.ar-detail-avatar')?.dataset.character === 'whale' && !query('.ar-save-btn').disabled, 'whale click should live-preview and dirty form')
+  seenAgentRoleCalls.length = 0
+  query('.ar-save-btn').click()
+  await settle()
+  const saveWhale = seenAgentRoleCalls.find(c => c.input.action === 'save')
+  check(saveWhale && Object.keys(saveWhale.input.role).sort().join(',') === 'avatarId,effort,id,model,providerId,title,whenToUse', 'unexpected save role payload keys: ' + JSON.stringify(saveWhale?.input?.role))
+  check(saveWhale.input.role.avatarId === 'whale' && saveWhale.input.role.providerId === '' && saveWhale.input.role.model === '' && saveWhale.input.role.effort === '', 'save whale altered routing fields')
+  check(byRoleId('审查')?.dataset.avatar === 'whale' && byRoleId('审查').querySelector('.ar-item-avatar')?.dataset.character === 'whale', 'saved review should display whale in list')
+  check(query('.ar-save-btn').disabled === true, 'save button should reset clean after save')
+
+  // Switch back to Auto and confirm avatarId === '' persists.
+  radioOf('').click()
+  seenAgentRoleCalls.length = 0
+  query('.ar-save-btn').click()
+  await settle()
+  const saveAuto = seenAgentRoleCalls.find(c => c.input.action === 'save')
+  check(saveAuto?.input.role.avatarId === '', 'saving Auto must send empty avatarId string')
+  check(byRoleId('审查')?.dataset.avatar === 'auto' && byRoleId('审查').querySelector('.ar-avatar-tag.is-auto')?.textContent === '自动', 'review should return to Auto badge')
+
+  // Add new role sends avatarId: '' and lets user immediately pick and save a fixed avatar.
+  seenAgentRoleCalls.length = 0
+  query('.ar-add-btn').click()
+  await settle()
+  const addCall = seenAgentRoleCalls.find(c => c.input.action === 'save')
+  check(addCall?.input.role.avatarId === '', 'adding role should send avatarId: ""')
+  check(query('.ar-avatar-option[data-avatar=""]')?.getAttribute('aria-checked') === 'true', 'new role should default to Auto')
+  radioOf('starfish').click()
+  seenAgentRoleCalls.length = 0
+  query('.ar-save-btn').click()
+  await settle()
+  const saveNew = seenAgentRoleCalls.find(c => c.input.action === 'save')
+  check(saveNew?.input.role.avatarId === 'starfish', 'new role should save picked avatar starfish')
+  check(query('.ar-list-items .ar-item[data-active="true"]')?.dataset.avatar === 'starfish', 'new role row should show starfish')
+
+  // Verify English i18n, dark theme contrast, and narrow layout bounds with no horizontal overflow.
+  await setLocale('en')
+  const enAvatarHelp = query('#agentRoleAvatarHelp')?.textContent || ''
+  check(enAvatarHelp.includes('duplicates') && enAvatarHelp.includes('future tasks'), 'missing English avatar help text: ' + enAvatarHelp)
+  check(query('.ar-avatar-option[data-avatar="headphones"] .ar-avatar-name')?.textContent === 'Headphones', 'English avatar label mismatch')
+  assertDistinctTheme('light')
+  assertDistinctTheme('dark')
+  assertAvatarPickerBounds('en-wide')
+
+  const panelEl = query('.prefs-body > [data-panel="agentRoles"]')
+  const prevWidth = panelEl.style.width
+  const prevMaxWidth = panelEl.style.maxWidth
+  panelEl.style.width = '360px'
+  panelEl.style.maxWidth = '360px'
+  await settle(4)
+  assertAvatarPickerBounds('en-narrow-360')
+  await setLocale('zh-CN')
+  assertAvatarPickerBounds('zh-narrow-360')
+  panelEl.style.width = prevWidth
+  panelEl.style.maxWidth = prevMaxWidth
+
   return true
 })()

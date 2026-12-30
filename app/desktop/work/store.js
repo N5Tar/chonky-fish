@@ -8,8 +8,9 @@ import { isDeepStrictEqual } from 'node:util'
 import { DESKTOP } from '../../../core/contracts/spec.js'
 import { createI18n, isLocalePreference } from '../../shared/i18n/index.js'
 import { readResolvedLocale, writeLocalePreference } from '../../shared/i18n/storage.js'
-import { bindProject, validateProject } from './project.js'
+import { bindProject, createProjectValidator, validateProject } from './project.js'
 import { decodeDraft } from './algorithms/composer.js'
+import { HANDOFF_INPUT_PREFIX } from './algorithms/companion-handoff.js'
 import { plainDraftText } from './algorithms/citations.js'
 import { correctMessage, forkThread, installHistoryViews } from './forks.js'
 import { checkouts } from './checkouts.js'
@@ -32,6 +33,7 @@ import { workIssues } from './issues.js'
 import { createMemories } from './memories/index.js'
 import { scheduledWork } from './scheduled-tasks.js'
 import { applyThreadSettle, createCompanionHandoff, notifyThreadSettled } from './companion-handoff.js'
+import { isFixedAgentAvatarId } from './algorithms/agent-avatars.js'
 import { defaultAgentRoles, isValidAgentConcurrency, normalizeAgentRole } from './algorithms/agent-routing.js'
 import { monitorCalls, monitorContext } from './algorithms/call-monitor.js'
 
@@ -59,6 +61,76 @@ function localDeviceName(onChange) {
 import { commands } from './commands.js'
 const identifier = value => typeof value === 'string' && value.length <= limits.maxRequestIdChars && /^[A-Za-z0-9_.:-]+$/.test(value)
 const size = value => Buffer.byteLength(JSON.stringify(value))
+const PAGE_TRUE_BYTES = size({ messages: [], historyTruncated: true, completedTurns: {} })
+const PAGE_FALSE_BYTES = size({ messages: [], historyTruncated: false, completedTurns: {} })
+const RECENT_COLUMNS = `SELECT m.id,m.turnId,m.role,m.title,m.status,m.steeredAt,m.phase,t.provider,
+  CASE WHEN m.role='user' AND m.steeredAt IS NULL AND t.source='workbench'
+    AND NOT EXISTS(SELECT 1 FROM message u WHERE u.turnId=m.turnId AND u.role='user' AND u.steeredAt IS NULL AND u.seq<m.seq)
+    THEN t.inputId END AS inputId,
+  coalesce(src.instanceId,src.provider) fromProvider,src.selectedModel fromModel,
+  coalesce(t.instanceId,t.provider) toProvider,t.selectedModel toModel,
+  t.startedAt AS turnStart,CASE WHEN t.status='completed' THEN t.updatedAt END AS turnEnd,
+  ${legacyAgent} AS agentHistory, a.revision agentRevision,a.instanceId agentInstanceId,a.model agentModel,a.roleId agentRole,a.avatar agentAvatar,
+  CASE WHEN s.kind='agent' THEN '' WHEN m.role='step' AND s.kind!='compaction' AND m.status!='running' AND length(m.text)>${limits.inlineStepChars}
+    THEN NULL ELSE m.text END AS text, s.kind,s.summary,s.startedAt,s.exitCode,s.durationMs,s.viewedImagePath,s.appId
+  FROM message m JOIN turn t ON t.id=m.turnId LEFT JOIN stepInfo s ON s.messageId=m.id
+  LEFT JOIN turn src ON src.id=t.forkHandoffFrom AND m.role='user' AND m.steeredAt IS NULL
+  LEFT JOIN agentThread a ON a.messageId=m.id`
+
+function installHistoryCache(db) {
+  const markId = expr => `INSERT INTO temp._histDirty(id) SELECT ${expr} WHERE NOT EXISTS(SELECT 1 FROM temp._histDirty WHERE id=${expr});`
+  const markQuery = sql => `INSERT INTO temp._histDirty(id) SELECT DISTINCT x FROM (${sql}) WHERE NOT EXISTS(SELECT 1 FROM temp._histDirty WHERE id=x);`
+  const markMsg = expr => markQuery(`SELECT m.threadId x FROM message m WHERE m.id=${expr} UNION SELECT h.threadId x FROM message m JOIN forkHistory h ON h.turnId=m.turnId WHERE m.id=${expr}`)
+  const markHandoff = expr => markQuery(`SELECT c.threadId x FROM turn c WHERE c.forkHandoffFrom=${expr} UNION SELECT h.threadId x FROM turn c JOIN forkHistory h ON h.turnId=c.id WHERE c.forkHandoffFrom=${expr}`)
+  const triggers = [
+    ['message', 'i', `${markId('NEW.threadId')} ${markQuery('SELECT threadId x FROM forkHistory WHERE turnId=NEW.turnId')}`],
+    ['message', 'u', `${markId('OLD.threadId')} ${markId('NEW.threadId')} ${markQuery('SELECT threadId x FROM forkHistory WHERE turnId IN (OLD.turnId,NEW.turnId)')}`],
+    ['message', 'd', `${markId('OLD.threadId')} ${markQuery('SELECT threadId x FROM forkHistory WHERE turnId=OLD.turnId')}`],
+    ['turn', 'i', `${markId('NEW.threadId')} ${markQuery('SELECT threadId x FROM forkHistory WHERE turnId=NEW.id')}`],
+    ['turn', 'u', `${markId('OLD.threadId')} ${markId('NEW.threadId')} ${markQuery('SELECT threadId x FROM forkHistory WHERE turnId IN (OLD.id,NEW.id)')} ${markHandoff('OLD.id')} ${markHandoff('NEW.id')}`],
+    ['turn', 'd', `${markId('OLD.threadId')} ${markQuery('SELECT threadId x FROM forkHistory WHERE turnId=OLD.id')} ${markHandoff('OLD.id')}`],
+    ['stepInfo', 'i', markMsg('NEW.messageId')],
+    ['stepInfo', 'u', `${markMsg('OLD.messageId')} ${markMsg('NEW.messageId')}`],
+    ['stepInfo', 'd', markMsg('OLD.messageId')],
+    ['agentThread', 'i', markMsg('NEW.messageId')],
+    ['agentThread', 'u', `${markMsg('OLD.messageId')} ${markMsg('NEW.messageId')}`],
+    ['agentThread', 'd', markMsg('OLD.messageId')],
+    ['forkHistory', 'i', markId('NEW.threadId')],
+    ['forkHistory', 'u', `${markId('OLD.threadId')} ${markId('NEW.threadId')}`],
+    ['forkHistory', 'd', markId('OLD.threadId')],
+  ]
+  const events = { i: 'INSERT', u: 'UPDATE', d: 'DELETE' }
+  // Avoid OR IGNORE inside triggers: SQLite lets an outer statement's ON CONFLICT
+  // clause (e.g. stepInfo's DO UPDATE) override trigger-level conflict resolution.
+  db.exec('CREATE TEMP TABLE _histDirty(id TEXT PRIMARY KEY) WITHOUT ROWID;\n' +
+    triggers.map(([t, e, body]) => `CREATE TEMP TRIGGER _hd_${t}_${e} AFTER ${events[e]} ON ${t} BEGIN ${body} END;`).join('\n'))
+}
+
+function projectRow({ turnStart, turnEnd, fromProvider, fromModel, toProvider, toModel, ...item }) {
+  if (fromProvider) item.forkHandoff = {
+    from: { provider: fromProvider, model: fromModel }, to: { provider: toProvider, model: toModel },
+  }
+  // A manual steer can change a companion turn's source to workbench.
+  if (!identifier(item.inputId) || item.inputId.startsWith(DESKTOP.scheduledTasks.workInputPrefix) || item.inputId.startsWith(HANDOFF_INPUT_PREFIX)) {
+    delete item.inputId
+  }
+  if (item.agentHistory) { item.agentHistory = true; item.role = 'agent' }
+  else delete item.agentHistory
+  if (!item.agentInstanceId) { delete item.agentInstanceId; delete item.agentModel }
+  if (!item.agentRole) delete item.agentRole
+  if (!isFixedAgentAvatarId(item.agentAvatar)) delete item.agentAvatar
+  for (const key of ['kind', 'summary', 'startedAt', 'exitCode', 'durationMs', 'viewedImagePath', 'appId', 'agentRevision', 'steeredAt', 'phase']) {
+    if (item[key] === null) delete item[key]
+  }
+  return { item, itemBytes: size(item), turnStart, turnEnd }
+}
+
+function cloneItem(item) {
+  return item.forkHandoff
+    ? { ...item, forkHandoff: { from: { ...item.forkHandoff.from }, to: { ...item.forkHandoff.to } } }
+    : { ...item }
+}
+
 const disabled = {
   inspect: () => ({ available: false, reason: '未启用执行器。', model: '' }),
   notices: () => false,
@@ -127,6 +199,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   const database = openDatabase(directory)
   const { db, transaction } = database
   installHistoryViews(db)
+  installHistoryCache(db)
   const policy = { protectedRoots: [...protectedRoots, directory] }
   const localeFile = join(directory, DESKTOP.files.locale)
   const translate = (key, values) => createI18n(readResolvedLocale(localeFile).resolvedLocale).t(key, values)
@@ -205,18 +278,22 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
           !isValidAgentConcurrency(input.maxConcurrent, limits.crossAgents)) reject('分工配置无效。')
       db.prepare('UPDATE settings SET maxConcurrentAgents=?').run(input.maxConcurrent)
     } else if (action === 'save') {
-      if (Object.keys(input).length !== 2 || !input.role || typeof input.role !== 'object' || Array.isArray(input.role) ||
-          Object.keys(input.role).length !== 6 ||
-          !['id','title','providerId','model','effort','whenToUse'].every(key => Object.hasOwn(input.role,key))) reject('分工配置无效。')
+      const requiredKeys = ['id','title','providerId','model','effort','whenToUse']
+      const allowedKeys = new Set([...requiredKeys, 'avatarId'])
+      const roleKeys = input.role && typeof input.role === 'object' && !Array.isArray(input.role) ? Object.keys(input.role) : null
+      if (Object.keys(input).length !== 2 || !roleKeys ||
+          !requiredKeys.every(key => Object.hasOwn(input.role, key)) ||
+          roleKeys.some(key => !allowedKeys.has(key))) reject('分工配置无效。')
       const normalized = normalizeRole(input.role)
       if (!normalized) reject('分工配置无效。')
       if (normalized.providerId && !settings?.has(normalized.providerId)) reject('请选择已登记的提供方实例。')
-      const exists = db.prepare('SELECT id FROM agentRole WHERE id=?').get(normalized.id)
+      const exists = db.prepare('SELECT id,avatarId FROM agentRole WHERE id=?').get(normalized.id)
       if (!exists && db.prepare('SELECT count(*) count FROM agentRole').get().count >= maxRoles) reject('分工角色数量已达到上限。')
-      db.prepare(`INSERT INTO agentRole(id,title,providerId,model,effort,whenToUse,updatedAt) VALUES(?,?,?,?,?,?,?)
+      const avatarId = Object.hasOwn(normalized, 'avatarId') ? normalized.avatarId : (exists?.avatarId ?? '')
+      db.prepare(`INSERT INTO agentRole(id,title,providerId,model,effort,whenToUse,avatarId,updatedAt) VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET title=excluded.title,providerId=excluded.providerId,model=excluded.model,
-        effort=excluded.effort,whenToUse=excluded.whenToUse,updatedAt=excluded.updatedAt`)
-        .run(normalized.id,normalized.title,normalized.providerId,normalized.model,normalized.effort,normalized.whenToUse,normalized.updatedAt)
+        effort=excluded.effort,whenToUse=excluded.whenToUse,avatarId=excluded.avatarId,updatedAt=excluded.updatedAt`)
+        .run(normalized.id,normalized.title,normalized.providerId,normalized.model,normalized.effort,normalized.whenToUse,avatarId,normalized.updatedAt)
     } else if (action === 'delete') {
       if (Object.keys(input).length !== 2 || typeof input.id !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,31}$/.test(input.id)) reject('分工配置无效。')
       if (db.prepare('SELECT 1 FROM agentRole WHERE id=?').get(input.id)) {
@@ -241,7 +318,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     if (!input || !['read', 'save'].includes(input.action)) reject('仅支持读取或保存分工配置。')
     const result = transaction(() => agentRoles(input))
     if (input.action === 'save') push()
-    return result
+    return { ...result, roles: result.roles.map(({ avatarId: _avatarId, ...role }) => role) }
   }
   const workspaces = checkouts({ ...database, directory, policy, scratch, available, push, runner, generators })
   workspaces.generators = generators
@@ -271,19 +348,63 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
   })
   runner.onHealthChange?.(() => push())
   // Stream live output. Once settled, fetch longer logs only on expansion.
-  const recent = db.prepare(`SELECT m.id,m.turnId,m.role,m.title,m.status,m.steeredAt,m.phase,t.provider,
-    coalesce(src.instanceId,src.provider) fromProvider,src.selectedModel fromModel,
-    coalesce(t.instanceId,t.provider) toProvider,t.selectedModel toModel,
-    t.startedAt AS turnStart,CASE WHEN t.status='completed' THEN t.updatedAt END AS turnEnd,
-    ${legacyAgent} AS agentHistory, a.revision agentRevision,a.instanceId agentInstanceId,a.model agentModel,a.roleId agentRole,
-    CASE WHEN s.kind='agent' THEN '' WHEN m.role='step' AND s.kind!='compaction' AND m.status!='running' AND length(m.text)>${limits.inlineStepChars}
-      THEN NULL ELSE m.text END AS text, s.kind,s.summary,s.startedAt,s.exitCode,s.durationMs,s.viewedImagePath,s.appId
-    FROM message m JOIN turn t ON t.id=m.turnId LEFT JOIN stepInfo s ON s.messageId=m.id
-    LEFT JOIN turn src ON src.id=t.forkHandoffFrom AND m.role='user' AND m.steeredAt IS NULL
-    LEFT JOIN agentThread a ON a.messageId=m.id
+  const recentOwned = db.prepare(`${RECENT_COLUMNS}
+    WHERE m.threadId=? AND m.seq<? ORDER BY m.seq DESC LIMIT ?`)
+  const recentForked = db.prepare(`${RECENT_COLUMNS}
     -- Limit the indexed merge before fetching message bodies and step data.
     WHERE m.seq IN (SELECT seq FROM visibleMessage WHERE viewId=? AND seq<? ORDER BY seq DESC LIMIT ?)
     ORDER BY m.seq DESC`)
+  const hasForkStmt = db.prepare('SELECT 1 FROM forkHistory WHERE threadId=? LIMIT 1')
+  const hasVisibleOwned = db.prepare('SELECT 1 FROM message WHERE threadId=? LIMIT 1')
+  const hasVisibleForked = db.prepare(`SELECT 1 FROM message WHERE threadId=?
+    UNION ALL SELECT 1 FROM forkHistory h JOIN message m ON m.turnId=h.turnId WHERE h.threadId=? LIMIT 1`)
+  const dataVersionStmt = db.prepare('PRAGMA data_version')
+  const dirtyRowsStmt = db.prepare('SELECT id FROM temp._histDirty')
+  const clearDirtyStmt = db.prepare('DELETE FROM temp._histDirty')
+  const providerHistoryOwned = db.prepare(`SELECT coalesce(instanceId,provider) provider FROM turn WHERE threadId=?
+    GROUP BY coalesce(instanceId,provider) ORDER BY min(rowid)`)
+  const providerHistoryForked = db.prepare(`SELECT coalesce(instanceId,provider) provider FROM visibleTurn WHERE viewId=?
+    GROUP BY coalesce(instanceId,provider) ORDER BY min(ordinal)`)
+  const MAX_CACHE_BYTES = limits.maxTimelineBytes * 2
+  const historyCache = new Map()
+  let cachedBytes = 0, cachedDataVersion = dataVersionStmt.get().data_version, hasThreads = false
+  const evictEntry = id => {
+    const entry = historyCache.get(id)
+    if (!entry) return
+    cachedBytes -= entry.cacheBytes
+    historyCache.delete(id)
+  }
+  const clearHistoryCache = () => {
+    historyCache.clear()
+    cachedBytes = 0
+  }
+  const putHistoryCache = (id, entry) => {
+    if (db.isTransaction || entry.cacheBytes > MAX_CACHE_BYTES) return
+    evictEntry(id)
+    while (historyCache.size >= limits.maxEntries || cachedBytes + entry.cacheBytes > MAX_CACHE_BYTES) {
+      evictEntry(historyCache.keys().next().value)
+    }
+    historyCache.set(id, entry)
+    cachedBytes += entry.cacheBytes
+  }
+  const touchHistoryCache = (id, entry) => {
+    if (db.isTransaction) return
+    historyCache.delete(id)
+    historyCache.set(id, entry)
+  }
+  function syncHistoryCache() {
+    const version = dataVersionStmt.get().data_version
+    if (version !== cachedDataVersion) {
+      clearHistoryCache()
+      cachedDataVersion = version
+    }
+    const dirty = dirtyRowsStmt.all()
+    if (!dirty.length) return null
+    if (db.isTransaction) return new Set(dirty.map(row => row.id))
+    for (const { id } of dirty) evictEntry(id)
+    clearDirtyStmt.run()
+    return null
+  }
   function cursor(threadId, before) {
     const seq = before === 'latest' ? Number.MAX_SAFE_INTEGER :
       db.prepare('SELECT seq FROM visibleMessage WHERE viewId=? AND id=?').get(threadId, before)?.seq
@@ -314,34 +435,93 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     return { items: items.reverse(), more: false }
   }
 
-  function history(threadId, before, bytes) {
-    const seq = cursor(threadId, before)
-    const messages = [], completedTurns = {}
-    let historyTruncated = false
-    for (const { turnStart, turnEnd, fromProvider, fromModel, toProvider, toModel, ...item } of recent.iterate(threadId, seq, limits.historyRows + 1)) {
-      if (fromProvider) item.forkHandoff = {
-        from: { provider: fromProvider, model: fromModel }, to: { provider: toProvider, model: toModel },
+  function readHistory(threadId, seq, hasFork, budget) {
+    const stmt = hasFork ? recentForked : recentOwned
+    const rows = [], seenTurns = new Set()
+    let remaining = budget, usedBytes = 0, hasMore = false, cachedLimit = limits.maxTimelineBytes, cacheBytes = 64
+    for (const raw of stmt.iterate(threadId, seq, limits.historyRows + 1)) {
+      const { item, itemBytes, turnStart, turnEnd } = projectRow(raw)
+      // Every smaller page is a prefix of this newest-first list.
+      const timing = turnEnd && !seenTurns.has(item.turnId) ? { startedAt: turnStart, completedAt: turnEnd } : null
+      const timingPairBytes = timing ? size({ [item.turnId]: timing }) - 2 : 0
+      const length = itemBytes + 1 + (timing ? timingPairBytes + 2 : 0)
+      if (length > remaining || rows.length >= limits.historyRows) {
+        hasMore = true
+        if (rows.length < limits.historyRows) cachedLimit = usedBytes + length - 1
+        break
       }
-      if (item.agentHistory) { item.agentHistory = true; item.role = 'agent' }
-      else delete item.agentHistory
-      if (!item.agentInstanceId) { delete item.agentInstanceId; delete item.agentModel }
-      if (!item.agentRole) delete item.agentRole
-      for (const key of ['kind', 'summary', 'startedAt', 'exitCode', 'durationMs', 'viewedImagePath', 'appId', 'agentRevision', 'steeredAt', 'phase']) if (item[key] === null) delete item[key]
-      const timing = turnEnd && !completedTurns[item.turnId] ? { startedAt: turnStart, completedAt: turnEnd } : null
-      const length = size(item) + 1 + (timing ? size({ [item.turnId]: timing }) : 0)
-      if (length > bytes || messages.length >= limits.historyRows) { historyTruncated = true; break }
-      if (timing) completedTurns[item.turnId] = timing
-      messages.push(item)
-      bytes -= length
+      if (timing) seenTurns.add(item.turnId)
+      rows.push({ item, itemBytes, timing, timingPairBytes })
+      cacheBytes += itemBytes + timingPairBytes + 24
+      usedBytes += length
+      remaining -= length
     }
-    return { messages: messages.reverse(), historyTruncated, completedTurns }
+    return { rows, hasMore, hasVisible: rows.length > 0 || hasMore, cachedLimit, cacheBytes }
   }
 
-  const providerHistory = db.prepare(`SELECT coalesce(instanceId,provider) provider FROM visibleTurn WHERE viewId=?
-    GROUP BY coalesce(instanceId,provider) ORDER BY min(ordinal)`)
-  let sidebar = new Map()
-  const deviceName = localDeviceName(() => { if (sidebar.size) push() })
+  function sliceRows(rows, hasMore, bytes, clone = true) {
+    const messages = [], completedTurns = {}
+    let remaining = bytes, itemSum = 0, timingSum = 0, timingCount = 0, historyTruncated = false
+    for (const row of rows) {
+      const { timing } = row
+      const length = row.itemBytes + 1 + (timing ? row.timingPairBytes + 2 : 0)
+      if (length > remaining || messages.length >= limits.historyRows) { historyTruncated = true; break }
+      if (timing) {
+        completedTurns[row.item.turnId] = clone ? { ...timing } : timing
+        timingSum += row.timingPairBytes
+        timingCount++
+      }
+      messages.push(clone ? cloneItem(row.item) : row.item)
+      itemSum += row.itemBytes
+      remaining -= length
+    }
+    if (!historyTruncated && hasMore) historyTruncated = true
+    messages.reverse()
+    const pageBytes = (historyTruncated ? PAGE_TRUE_BYTES : PAGE_FALSE_BYTES) +
+      itemSum + (messages.length > 1 ? messages.length - 1 : 0) +
+      timingSum + (timingCount > 1 ? timingCount - 1 : 0)
+    return { page: { messages, historyTruncated, completedTurns }, pageBytes }
+  }
+
+  function latestHistoryPage(threadId, hasFork, bytes, dirtySet) {
+    const canUseCache = !dirtySet?.has(threadId)
+    const entry = canUseCache ? historyCache.get(threadId) : undefined
+    if (bytes < 3) {
+      let hasVisible = entry?.hasVisible
+      if (hasVisible === null || hasVisible === undefined) {
+        hasVisible = !!(hasFork ? hasVisibleForked.get(threadId, threadId) : hasVisibleOwned.get(threadId))
+        if (canUseCache && !db.isTransaction) {
+          if (entry) entry.hasVisible = hasVisible
+          else putHistoryCache(threadId, { rows: null, hasMore: false, hasVisible, cachedLimit: 0, providers: null, cacheBytes: 64 })
+        }
+      }
+      return {
+        page: { messages: [], historyTruncated: hasVisible, completedTurns: {} },
+        pageBytes: hasVisible ? PAGE_TRUE_BYTES : PAGE_FALSE_BYTES,
+      }
+    }
+    if (bytes <= limits.maxTimelineBytes && entry?.rows && (!entry.hasMore || bytes <= entry.cachedLimit)) {
+      touchHistoryCache(threadId, entry)
+      return sliceRows(entry.rows, entry.hasMore, bytes)
+    }
+    const cacheable = bytes <= limits.maxTimelineBytes && canUseCache && !db.isTransaction
+    const loaded = readHistory(threadId, Number.MAX_SAFE_INTEGER, hasFork, bytes)
+    if (cacheable) putHistoryCache(threadId, { ...loaded, providers: entry?.providers ?? null })
+    return sliceRows(loaded.rows, loaded.hasMore, bytes, cacheable)
+  }
+
+  function history(threadId, before, bytes) {
+    const seq = cursor(threadId, before)
+    const hasFork = !!hasForkStmt.get(threadId)
+    if (before === 'latest') return latestHistoryPage(threadId, hasFork, bytes, syncHistoryCache()).page
+    const loaded = readHistory(threadId, seq, hasFork, bytes)
+    return sliceRows(loaded.rows, loaded.hasMore, bytes, false).page
+  }
+
+  const deviceName = localDeviceName(() => { if (hasThreads) push() })
   function snapshot() {
+    const dirtySet = syncHistoryCache()
+    const checkAvailable = createProjectValidator(policy)
     const meta = db.prepare(`SELECT revision,noticeLevel,followUpMode,providerRefreshSeconds,useMemories,settledRetentionDays
       FROM settings`).get()
     const health = settings?.health() ?? Object.fromEntries(Object.keys(providers).map(name => [name, runner.inspect(name)]))
@@ -350,41 +530,69 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       if (row.displayName) health[row.id] = { ...health[row.id], displayName: row.displayName }
     }
     const projects = db.prepare('SELECT * FROM project ORDER BY rowid').all().map(row => ({
-      id: row.id, name: row.scratch ? '无项目' : row.name, path: row.path, unavailable: !available(row),
+      id: row.id, name: row.scratch ? '无项目' : row.name, path: row.path, unavailable: !checkAvailable(row),
       ...(row.scratch && { scratch: true }), ...(row.pinned && { pinned: true }),
     }))
-    const questions = db.prepare('SELECT body FROM pending WHERE turnId=? ORDER BY rowid')
-    const projectThread = workspaces.projectThreads(projects)
-    const nextSidebar = new Map()
-    const threads = db.prepare(`SELECT t.id,t.projectId,coalesce(t.instanceId,t.provider) provider,t.draft,t.title,t.updatedAt,t.settledAt,t.model,t.effort,t.turnId,t.unread,t.agyPermission,
+    const pendingByTurn = new Map()
+    for (const { turnId, body } of db.prepare('SELECT turnId,body FROM pending ORDER BY rowid').iterate()) {
+      let list = pendingByTurn.get(turnId)
+      if (!list) pendingByTurn.set(turnId, list = [])
+      list.push(JSON.parse(body))
+    }
+    const projectThread = workspaces.projectThreads(projects, checkAvailable)
+    const rawThreads = db.prepare(`SELECT t.id,t.projectId,coalesce(t.instanceId,t.provider) provider,t.draft,t.title,t.updatedAt,t.settledAt,t.model,t.effort,t.turnId,t.unread,t.agyPermission,
       EXISTS(SELECT 1 FROM modelReconfirm WHERE scope='thread' AND target=t.id) reconfirm,
+      EXISTS(SELECT 1 FROM forkHistory WHERE threadId=t.id) hasFork,
       CASE WHEN turn.status IN ('completed','background') THEN coalesce(turn.instanceId,turn.provider)
+        WHEN turn.id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM forkHistory WHERE threadId=t.id) THEN
+          (SELECT coalesce(instanceId,provider) FROM turn pt WHERE pt.threadId=t.id AND pt.status IN ('completed','background') ORDER BY pt.rowid DESC LIMIT 1)
         WHEN turn.id IS NOT NULL THEN
-          (SELECT coalesce(instanceId,provider) FROM visibleTurn WHERE viewId=t.id AND status IN ('completed','background') ORDER BY ordinal DESC LIMIT 1)
+          (SELECT coalesce(instanceId,provider) FROM (
+            SELECT pt.rowid ordinal,pt.instanceId,pt.provider FROM turn pt WHERE pt.threadId=t.id AND pt.status IN ('completed','background')
+            UNION ALL
+            SELECT vt.rowid ordinal,vt.instanceId,vt.provider FROM forkHistory fh JOIN turn vt ON vt.id=fh.turnId
+              WHERE fh.threadId=t.id AND vt.status IN ('completed','background')
+          ) ORDER BY ordinal DESC LIMIT 1)
       END lastProvider,
       coalesce(turn.status,'idle') status,coalesce(turn.error,'') error,turn.startedAt turnStart,turn.retrySuggested,
       f.sourceThreadId,f.turnId AS forkPoint,u.used,u.size FROM thread t LEFT JOIN turn ON t.turnId=turn.id
       LEFT JOIN threadFork f ON f.threadId=t.id
       LEFT JOIN contextUsage u ON u.threadId=t.id AND u.provider=coalesce(t.instanceId,t.provider) AND u.model=t.model
-      ORDER BY t.updatedAt DESC,t.rowid DESC`).all().map(({ turnStart, used, size, sourceThreadId, forkPoint, unread, ...row }) => {
+      ORDER BY t.updatedAt DESC,t.rowid DESC`).all()
+    const followUpsByThread = turns.followUpsAll(rawThreads)
+    const forkFlags = new Array(rawThreads.length)
+    hasThreads = false
+    const threads = rawThreads.map(({ turnStart, used, size, sourceThreadId, forkPoint, unread, hasFork, ...row }, index) => {
+      const forked = !!hasFork
+      forkFlags[index] = forked
       if (row.reconfirm) row.reconfirm = true
       else delete row.reconfirm
       if (unread) row.unread = true
       if (sourceThreadId) row.forkedFrom = { threadId: sourceThreadId, turnId: forkPoint }
-      const approvals = row.turnId ? questions.all(row.turnId).map(r => JSON.parse(r.body)) : []
-      const cached = sidebar.get(row.turnId)
+      const approvals = row.turnId ? (pendingByTurn.get(row.turnId) ?? []) : []
       const startedAt = ['starting', 'running', 'waiting', 'cancelling'].includes(row.status) ? turnStart : null
-      const usedProviders = cached?.usedProviders ?? (row.turnId
-        ? providerHistory.all(row.id).map(r => r.provider).filter(id => Object.hasOwn(health, id)) : [])
-      if (row.turnId) nextSidebar.set(row.turnId, { usedProviders })
+      let usedProviders = []
+      if (row.turnId) {
+        hasThreads = true
+        const canUseCache = !dirtySet?.has(row.id)
+        const entry = canUseCache ? historyCache.get(row.id) : undefined
+        let allProviders = entry?.providers
+        if (!allProviders) {
+          allProviders = (forked ? providerHistoryForked : providerHistoryOwned).all(row.id).map(r => r.provider)
+          if (canUseCache && !db.isTransaction) {
+            if (entry) entry.providers = allProviders
+            else putHistoryCache(row.id, { rows: null, hasMore: false, hasVisible: null, providers: allProviders, cacheBytes: 64 })
+          }
+        }
+        usedProviders = allProviders.filter(id => Object.hasOwn(health, id))
+      }
       const checkout = projectThread(row)
       if (detailsEnabled && !detailsEnabled() && checkout.canDeleteWorktree) checkout.canDeleteWorktree = false
-      return { ...row, ...turns.background(row.id), ...(used != null && { contextUsage: { used, size } }), ...checkout, approvals, followUps: turns.followUps(row),
+      return { ...row, ...turns.background(row.id), ...(used != null && { contextUsage: { used, size } }), ...checkout, approvals, followUps: followUpsByThread.get(row.id) ?? [],
         ...((row.status === 'failed' || row.retrySuggested) && turns.canRetry(row) && { canRetry: true }),
         canSteer: turns.canSteer(row), startedAt, usedProviders, isDraft: row.turnId === null,
         title: row.title || titleOf(row.draft) || '新会话' }
     })
-    sidebar = nextSidebar
     const state = { ...meta, ...readResolvedLocale(localeFile), projects, threads, deviceName: deviceName(), providers: health,
       supportsWorktrees: !detailsEnabled || !!detailsEnabled(), supportsSettlement: true, noticeEnabled: runner.notices() }
     state.memoryStatus = memories.status()
@@ -400,10 +608,11 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     let stateBytes = size(state)
     if (stateBytes > limits.maxRequestBytes) stateBytes = size(packCatalogs({ state }).state)
     let bytes = Math.min(limits.maxTimelineBytes, limits.maxResponseBytes - stateBytes - limits.maxRequestBytes)
-    for (const thread of threads) {
-      const page = history(thread.id, 'latest', bytes)
+    for (let i = 0; i < threads.length; i++) {
+      const thread = threads[i]
+      const { page, pageBytes } = latestHistoryPage(thread.id, forkFlags[i], bytes, dirtySet)
       Object.assign(thread, page)
-      bytes -= size(page)
+      bytes -= pageBytes
     }
     return state
   }
@@ -454,6 +663,8 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
     const result = type === 'deleteThread' ? db.prepare('DELETE FROM thread WHERE id=?').run(threadId)
       : db.prepare('DELETE FROM project WHERE id=?').run(projectId)
     if (!result.changes) reject('此记录已不存在。')
+    if (type === 'deleteThread') evictEntry(threadId)
+    else clearHistoryCache()
     return ids
   }
 
@@ -741,6 +952,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
         return workspaces.update(request)
           .then(result => {
             if (removingThread) {
+              evictEntry(request.threadId)
               panel?.removed([request.threadId])
               memories.cleanupDetached()
             }

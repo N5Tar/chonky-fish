@@ -1,5 +1,5 @@
 import { workspacePath } from '../workspace-path.js'
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { currentLocale, t, useLocale } from '../../i18n.js'
 import { fileManagerLabel, shortcutLabel } from '../algorithms/shortcut.js'
@@ -10,6 +10,7 @@ import { Copy, Laptop, Folder, FolderGit2, ChevronDown, Check, Plus, GitBranch, 
 import { resolveAgentPersona } from '../algorithms/agent-persona.js'
 import { contextMeter } from '../algorithms/context.js'
 import { cardLayout, gitOptions, groupAgents, keyChord } from '../algorithms/details.js'
+import { createDetailsCache, makeSessionKeys } from './cache.js'
 import { actions, Counts, DetailsDialog } from './dialogs.jsx'
 
 const get = id=>document.getElementById(id)
@@ -21,8 +22,8 @@ const optionKeys = {
   changes: 'details.option.changes', servers: 'details.option.servers', agents: 'details.option.agents',
   usage: 'details.option.usage', context: 'details.option.context',
 }
+const allOptions = Object.keys(optionKeys)
 const defaults = ['usage']
-const empty = {servers:[],jobs:[]}
 const agentStatusKeys = {failed:'details.agents.failed',cancelled:'details.agents.cancelled',unknown:'details.agents.unknown'}
 const agentLabel = item=>{
   const fallback = t('agent.defaultName')
@@ -40,6 +41,11 @@ const ports = window.webkit?.messageHandlers
 const native = body=>ports.workDetails.postMessage(body)
 const asset = editor=><img src={editor.icon} alt="" width="16" height="16"/>
 const cut = value=><span className="truncate">{value}</span>
+const measureConversation = ()=>{
+  const box = get('conversation')
+  return box ? cardLayout(box.clientWidth,box.clientHeight,limits) : {inline:false,inset:0}
+}
+const agentSig = list=>list.map(m=>JSON.stringify([m.id,m.title,m.summary,m.status,m.agentRevision,m.provider,m.agentInstanceId,m.agentModel,m.agentRole,m.agentAvatar])).join('')
 
 function Menu({menu,dismiss,children}) {
   const node = useRef()
@@ -87,49 +93,44 @@ function Servers({items,open,execute}) {
   </section>
 }
 
-function Agents({items,open}) {
+const Agents = React.memo(function Agents({items,open}) {
   useLocale()
-  const {running,finished} = groupAgents(items)
   const [expanded,setExpanded] = useState({running:true,finished:false})
-  const toggle = key=>setExpanded(prev=>({...prev,[key]:!prev[key]}))
-  const groups = [
-    running.length>0 && {key:'running',title:t('details.agents.running'),items:running},
-    finished.length>0 && {key:'finished',title:t('details.agents.finished'),items:finished},
-  ].filter(Boolean)
+  const groups = useMemo(()=>{
+    const {running,finished} = groupAgents(items)
+    const build = list=>{
+      const entries = list.map(item=>({item,persona:resolveAgentPersona(item)}))
+      return {entries,same:entries.length>1 && new Set(entries.map(e=>e.persona.character)).size===1}
+    }
+    return [running.length>0 && {key:'running',title:'details.agents.running',...build(running)},
+      finished.length>0 && {key:'finished',title:'details.agents.finished',...build(finished)}].filter(Boolean)
+  },[items])
   return <section className="dt-agents">
     <h4>{t('details.option.agents')}</h4>
     {groups.map(group=>{
       const isOpen = expanded[group.key]
       return <div className="dt-agent-group" key={group.key} data-group={group.key}>
-        <button type="button" className="dt-agent-toggle" aria-expanded={isOpen} onClick={()=>toggle(group.key)}>
-          {isOpen ? <ChevronDown/> : <ChevronRight/>}
-          {cut(group.title)}
-          <small>{group.items.length}</small>
+        <button type="button" className="dt-agent-toggle" aria-expanded={isOpen}
+          onClick={()=>setExpanded(prev=>({...prev,[group.key]:!prev[group.key]}))}>
+          {isOpen ? <ChevronDown/> : <ChevronRight/>}{cut(t(group.title))}<small>{group.entries.length}</small>
         </button>
         {isOpen && <div className="dt-agent-list">
-          {(()=>{
-            const entries = group.items.map(item=>({ item, persona: resolveAgentPersona(item) }))
-            const peerSame = entries.length > 1 && new Set(entries.map(e=>e.persona.character)).size === 1
-            return entries.map(({ item: m, persona })=>{
-              const label = agentLabel(m)
-              const model = m.agentModel || ''
-              const title = [label,m.agentInstanceId,model].filter(Boolean).join(' · ')
-              return <Row leading={agentAvatar(m, persona, peerSame)} character={persona.character} key={m.id} label={label} title={title}
-                onClick={e=>open(e.currentTarget,m)}>
-                {model && <small>{model}</small>}
-                {m.status==='running'
-                  ? <span className="dt-agent-dot" aria-hidden="true"/>
-                  : agentStatusKeys[m.status] && <small>{t(agentStatusKeys[m.status])}</small>}
-              </Row>
-            })
-          })()}
+          {group.entries.map(({item:m,persona})=>{
+            const label = agentLabel(m), model = m.agentModel || ''
+            return <Row leading={agentAvatar(m,persona,group.same)} character={persona.character} key={m.id} label={label}
+              title={[label,m.agentInstanceId,model].filter(Boolean).join(' · ')} onClick={e=>open(e.currentTarget,m)}>
+              {model && <small>{model}</small>}
+              {m.status==='running' ? <span className="dt-agent-dot" aria-hidden="true"/>
+                : agentStatusKeys[m.status] && <small>{t(agentStatusKeys[m.status])}</small>}
+            </Row>
+          })}
         </div>}
       </div>
     })}
   </section>
-}
+})
 
-function Repositories({items,canPin,go,request,execute,busy,open,fail}) {
+function Repositories({items,repoSeq,canPin,go,request,execute,busy,open,fail}) {
   useLocale()
   const [expanded,select] = useState('')
   const [more,show] = useState(false)
@@ -138,9 +139,9 @@ function Repositories({items,canPin,go,request,execute,busy,open,fail}) {
   useEffect(()=>{
     if (!expanded) return
     let live = true
-    request({action:'info',repository:expanded}).then(data=>{if(live) update(data)},e=>{if(live) fail(e.message)})
+    request({action:'info',repository:expanded}).then(data=>{if(live) update(data)},e=>{if(live && !e.stale) fail(e.message)})
     return ()=>{live=false}
-  },[expanded,items])
+  },[expanded,repoSeq])
   const git = current?.git
   return <section className="dt-repositories">
     <h4>{t('details.repositories')}</h4>
@@ -163,202 +164,262 @@ function Repositories({items,canPin,go,request,execute,busy,open,fail}) {
   </section>
 }
 
-function ThreadDetails({view,workspace,branches,timeline,prefs,button,terminalOnly}) {
+function ThreadDetails({view,workspace,branches,timeline,prefs,button,keys,cache,agents}) {
   useLocale()
   const {thread,project,state} = view
+  const {sessionKey,gitKey,projectId,cwd,terminalOnly} = keys
   const [settings,changeSettings] = useState(prefs.settings)
-  const [layout,resize] = useState({inline:false})
+  const [layout,resize] = useState(measureConversation)
   const [popup,show] = useState(false)
   const [menu,pop] = useState(null)
   const [modal,dialog] = useState(null)
-  const [info,setInfo] = useState(null)
-  const [runtime,update] = useState(empty)
   const [error,fail] = useState('')
-  const [busy,lock] = useState(false)
-  const [revision,refresh] = useState(0)
-  const root = useRef()
-  const live = useRef(true)
-  const closed = settings[thread.id]
-  const visible = layout.inline ? !closed : popup
+  const [busyKeys,setBusyKeys] = useState(()=>new Set())
+  const [,setTick] = useState(0)
+  const [forceTick,setForceTick] = useState(0)
+  const root = useRef(), live = useRef(true), prevKey = useRef(sessionKey), cur = useRef(), handlers = useRef()
+  const notify = ()=>setTick(n=>n+1)
+  cur.current = {sessionKey,gitKey,projectId,modal}
+
+  // Synchronously reset transient per-session UI state on switch (no stale frame).
+  const switched = prevKey.current !== sessionKey
+  if (switched) prevKey.current = sessionKey
+  useLayoutEffect(()=>{ show(false); pop(null); dialog(null); fail('') },[sessionKey])
+  useEffect(()=>cache.subscribe(ev=>{
+    if (ev?.type!=='invalidate') return
+    if (ev.sessionKey===cur.current.sessionKey || (ev.gitKey && ev.gitKey===cur.current.gitKey) ||
+      (ev.projectId===cur.current.projectId && !ev.gitKey)) setForceTick(x=>x+1)
+  }),[cache])
+
+  const busy = busyKeys.has(sessionKey), info = cache.readInfo(keys), runtime = cache.readRuntime(keys)
+  const repoSeq = cache.readRepoSeq(keys), closed = settings[thread.id]
+  const shownPopup = switched ? false : popup, shownMenu = switched ? null : menu
+  const shownModal = switched ? null : modal, shownError = switched ? '' : error
+  const visible = layout.inline ? !closed : shownPopup
   const hidden = settings.hidden || defaults
-  const available = terminalOnly ? {terminal:t(optionKeys.terminal)} : Object.fromEntries(Object.entries(optionKeys).map(([k,key])=>[k,t(key)]))
-  const has = key=>Object.hasOwn(available,key) && !hidden.includes(key)
+  const has = key=>(!terminalOnly || key==='terminal') && !hidden.includes(key)
   const {editors} = prefs
   const preferred = editors.find(e=>e.id===settings.preferred) || editors[0]
   const terminal = editors.find(e=>e.terminal || e.id==='com.apple.Terminal')
   const showEditor = has('openIn') && preferred
   const showTerminal = has('terminal') && terminal && !(showEditor && preferred===terminal)
-  const git = info?.git
-  const scripts = info?.scripts || []
-  const mainScript = scripts[0]
-  const jobs = runtime.jobs
-  const agents = (thread.messages || []).filter(m=>m.role==='agent')
-  const cwd = terminalOnly ? project.path : thread.worktreePath || project.path
+  const git = info?.git, scripts = info?.scripts || [], mainScript = scripts[0], jobs = runtime.jobs
   const base = thread.envMode==='worktree' && !thread.worktreePath
-  const changes = git?.repo && has('changes')
-  const active = !terminalOnly && (visible || !!modal)
-  useEffect(()=>{
-    const resume = ()=>{ if (!document.hidden && active) refresh(x=>x+1) }
-    document.addEventListener('visibilitychange',resume)
-    return ()=>document.removeEventListener('visibilitychange',resume)
-  },[active])
-  const request = input=>{
-    const current = workspace.view().thread
-    if (!live.current || current?.id!==thread.id || current?.workspaceId!==thread.workspaceId) return Promise.reject(new Error(t('details.threadSwitched')))
+  const changes = git?.repo && has('changes'), active = !terminalOnly && (visible || !!modal)
+  const request = (input, target = keys)=>{
+    const c = workspace.view().thread
+    if (!live.current || c?.projectId!==target.projectId || c?.id!==target.threadId ||
+      (c?.workspaceId || '')!==target.workspaceId || !!(c?.worktreeUnavailable || c?.worktreeCleaned)!==target.terminalOnly) {
+      const err = new Error(t('details.threadSwitched')); err.stale = true; return Promise.reject(err)
+    }
     return workspace.details(input)
   }
+  const bumpBusy = (key,on)=>setBusyKeys(prev=>{
+    if (prev.has(key)===on) return prev
+    const next = new Set(prev); if (on) next.add(key); else next.delete(key); return next
+  })
+  const forceRefresh = opts=>{ cache.forceRefresh(keys,opts); setForceTick(x=>x+1) }
   function save(key,value) {
     prefs.settings = {...prefs.settings,[key]:value}
     changeSettings(prefs.settings)
-    native({action:'save',key,value}).catch(e=>fail(e.message))
+    native({action:'save',key,value}).catch(e=>{ if (cur.current.sessionKey===sessionKey) fail(e.message) })
   }
   function dismiss() { dialog(null); fail('') }
   function go(next) { pop(null); fail(''); dialog(next) }
   function toggle() {
-    pop(null)
-    branches.close()
-    if (layout.inline) save(thread.id,!closed)
-    else show(!popup)
+    pop(null); branches.close()
+    if (layout.inline) save(thread.id,!closed); else show(!popup)
   }
-  function menuFor(type) {
-    return event=>{
-      event.preventDefault()
-      event.stopPropagation()
-      const anchor = event.currentTarget
-      pop(menu?.type===type ? null : {type,anchor,...(['custom','directory'].includes(type) && {x:event.clientX,y:event.clientY})})
-    }
+  const menuFor = type=>event=>{
+    event.preventDefault(); event.stopPropagation()
+    const anchor = event.currentTarget
+    pop(shownMenu?.type===type ? null : {type,anchor,...(['custom','directory'].includes(type) && {x:event.clientX,y:event.clientY})})
   }
   function open(url,e) {
-    if (e?.metaKey || e?.ctrlKey || e?.button===1 || !ports.workBrowser) native({action:'external',url}).catch(e=>fail(e.message))
+    if (e?.metaKey || e?.ctrlKey || e?.button===1 || !ports.workBrowser) native({action:'external',url}).catch(e=>{ if (cur.current.sessionKey===sessionKey) fail(e.message) })
     else { show(false); window.openWorkPreview?.(url) }
   }
-  function openDirectory(id) {
-    native({action:'openEditor',id,cwd}).catch(e=>fail(e.message))
-  }
+  const openDirectory = id=>native({action:'openEditor',id,cwd}).catch(e=>{ if (cur.current.sessionKey===sessionKey) fail(e.message) })
   function editor(app) {
     if (!app) return
     if (app!==preferred) save('preferred',app.id)
     openDirectory(app.id)
   }
   async function execute(input,keep=false) {
-    if (busy) return
-    pop(null); lock(true); fail('')
+    if (busyKeys.has(sessionKey)) return
+    const target = keys, targetModal = cur.current.modal
+    const isCurrent = ()=>live.current && cur.current.sessionKey===target.sessionKey
+    pop(null); bumpBusy(target.sessionKey,true); fail('')
     try {
-      const result = await request(modal?.repository ? {...input,repository:modal.repository} : input)
+      const result = await request(targetModal?.repository ? {...input,repository:targetModal.repository} : input,target)
       if (!live.current) return
-      if (input.action==='imports') go({type:'script',imports:result.scripts,script:result.scripts[0]})
-      else if (input.action==='run') {
-        if (result.preview) open(result.preview)
-        else go({type:'terminal',id:result.id,name:scripts.find(s=>s.id===input.id)?.name})
-      } else if (!keep) dismiss()
-      if (input.action==='git' && !modal?.repository) workspace.loadRefs(true)
-    } catch (e) { fail(e.message) }
-    finally { lock(false);refresh(x=>x+1) }
+      if (isCurrent()) {
+        if (input.action==='imports') go({type:'script',imports:result.scripts,script:result.scripts[0]})
+        else if (input.action==='run') {
+          if (result.preview) open(result.preview)
+          else go({type:'terminal',id:result.id,name:scripts.find(s=>s.id===input.id)?.name})
+        } else if (!keep) dismiss()
+        if (input.action==='git' && !targetModal?.repository) workspace.loadRefs(true)
+      }
+    } catch (e) { if (isCurrent() && !e.stale) fail(e.message) }
+    finally {
+      bumpBusy(target.sessionKey,false)
+      cache.invalidateAction(target,input.action,!!targetModal?.repository)
+      if (input.action!=='imports' && isCurrent()) setForceTick(x=>x+1)
+    }
   }
 
   useLayoutEffect(()=>{
+    live.current = true
     const conversation = get('conversation')
-    const measure = ()=>resize(cardLayout(conversation.clientWidth,conversation.clientHeight,limits))
+    const measure = ()=>resize(prev=>{
+      const next = cardLayout(conversation.clientWidth,conversation.clientHeight,limits)
+      return prev.inline===next.inline && prev.inset===next.inset ? prev : next
+    })
     const observer = new ResizeObserver(measure)
-    observer.observe(conversation)
-    measure()
+    observer.observe(conversation); measure()
     return ()=>{ observer.disconnect(); live.current=false; conversation.style.removeProperty('--details-inset') }
   },[])
-  useLayoutEffect(()=>{ show(false);pop(null) },[layout.inline])
+  useLayoutEffect(()=>{ show(false); pop(null) },[layout.inline])
+  const densityKey = visible && layout.inline ? JSON.stringify([
+    hidden, info?.cwd, git?.repo, git?.branch, git?.dirty, git?.pr?.number, info?.repositories?.length,
+    scripts.length, jobs.filter(j=>!j.finished).length, runtime.servers.length, agents.length,
+    thread.contextUsage?.used, thread.contextUsage?.size, info?.usage?.total, info?.usage?.primary, info?.gitError, shownError,
+  ]) : ''
   useLayoutEffect(()=>{
     button.setAttribute('aria-expanded',String(visible))
     get('conversation').style.setProperty('--details-inset',(layout.inline && visible ? layout.inset : 0)+'px')
-    if (!root.current) return
     const card = root.current
-    card.dataset.density='full'
+    if (!card) return
+    card.dataset.density = 'full'
     if (layout.inline && card.scrollHeight>card.clientHeight+1) {
-      card.dataset.density='compact'
-      if (card.scrollHeight>card.clientHeight+1) card.dataset.density='essential'
+      card.dataset.density = 'compact'
+      if (card.scrollHeight>card.clientHeight+1) card.dataset.density = 'essential'
     }
-  })
+  },[button,visible,layout.inline,layout.inset,densityKey])
+  useEffect(()=>{
+    const resume = ()=>{ if (!document.hidden && active) forceRefresh({info:true,runtime:true,scripts:true}) }
+    document.addEventListener('visibilitychange',resume)
+    return ()=>document.removeEventListener('visibilitychange',resume)
+  },[active,sessionKey,gitKey,projectId,terminalOnly])
   useEffect(()=>{
     if (terminalOnly) return
     let current = true, timer
     if (!active) {
-      request({action:'shortcuts'}).then(data=>{ if (current) setInfo(previous=>({...previous,...data})) },()=>{})
-      return ()=>{current=false}
-    }
-    async function read() {
-      if (!timer || !document.hidden) {
-        try {
-          const next = await request({action:'info'})
-          if (current) setInfo(next)
-        } catch (e) { if (current) fail(e.message) }
+      if (cache.needsShortcuts(keys) && !cache.getInflight('shortcuts',projectId)) {
+        const tok = cache.begin('shortcuts',keys,projectId,true)
+        cache.attachInflight(tok,request({action:'shortcuts'},keys).then(data=>{
+          const res = cache.finish(tok,data)
+          if (live.current && res.scriptsUpdated && cur.current.projectId===projectId) notify()
+          return res.scriptsUpdated
+        },()=>{ cache.fail(tok); return false }))
       }
-      if (current && active) timer=setTimeout(read,limits.statusIntervalMs)
+      return ()=>{ current=false }
     }
-    read()
-    return ()=>{ current=false;clearTimeout(timer) }
-  },[revision,view.state.panelRevision,active,thread.status,view.git?.currentBranch,terminalOnly])
+    const schedule = ms=>{ if (current && active) timer=setTimeout(read,ms) }
+    async function read() {
+      if (!current) return
+      if (timer && document.hidden) return schedule(limits.statusIntervalMs)
+      const waitMs = cache.infoDelay(keys,limits.statusIntervalMs)
+      if (waitMs>0) return schedule(waitMs)
+      const pending = cache.getInflight('info',sessionKey)
+      if (pending?.promise) return pending.promise.then(ok=>schedule(ok ? Math.max(0,cache.infoDelay(keys,limits.statusIntervalMs)) : limits.statusIntervalMs))
+      const tok = cache.begin('info',keys,sessionKey,true)
+      const p = request({action:'info'},keys).then(next=>{
+        const res = cache.finish(tok,next)
+        if (live.current && res.applied && (cur.current.sessionKey===sessionKey || (res.gitUpdated && cur.current.gitKey===gitKey) ||
+          (res.scriptsUpdated && cur.current.projectId===projectId))) notify()
+        return true
+      },e=>{ if (cache.fail(tok) && current && !e.stale) fail(e.message); return false })
+      cache.attachInflight(tok,p)
+      await p; schedule(limits.statusIntervalMs)
+    }
+    const waitMs = cache.infoDelay(keys,limits.statusIntervalMs)
+    if (waitMs>0) schedule(waitMs); else read()
+    return ()=>{ current=false; clearTimeout(timer) }
+  },[sessionKey,gitKey,projectId,active,terminalOnly,forceTick,state.panelRevision,view.git?.currentBranch,thread.status,thread.turnId])
   useEffect(()=>{
     if (!active) return
-    let current = true, timer, lastScan = 0
+    let current = true, timer
+    const modalId = shownModal?.type==='terminal' ? shownModal.id : '', isTerminal = !!modalId
+    const schedule = ms=>{ if (current) timer=setTimeout(tick,ms) }
     async function tick() {
-      if (!timer || !document.hidden) {
-        try {
-          const logOnly = Date.now()-lastScan < limits.statusIntervalMs
-          const next = await request({action:'runtime',id:modal?.id || '',logOnly})
-          if (!logOnly) lastScan = Date.now()
-          if (current) update(prior=>({...prior,...next}))
-        } catch (e) { if (current) fail(e.message) }
+      if (!current) return
+      if (timer && document.hidden) return schedule(isTerminal ? limits.terminalIntervalMs : limits.statusIntervalMs)
+      const waitMs = isTerminal ? 0 : cache.runtimeDelay(keys,limits.statusIntervalMs)
+      if (waitMs>0) return schedule(waitMs)
+      const logOnly = Date.now()-cache.lastScanAt(keys) < limits.statusIntervalMs
+      if (!isTerminal && !logOnly) {
+        const pending = cache.getInflight('runtime',sessionKey)
+        if (pending?.promise) return pending.promise.then(ok=>schedule(ok ? Math.max(0,cache.runtimeDelay(keys,limits.statusIntervalMs)) : limits.statusIntervalMs))
       }
-      if (current) timer=setTimeout(tick,modal?.type==='terminal'?limits.terminalIntervalMs:limits.statusIntervalMs)
+      const tok = cache.begin('runtime',keys,isTerminal?'':sessionKey,!isTerminal)
+      const p = request({action:'runtime',id:modalId,logOnly},keys).then(next=>{
+        const res = cache.finish(tok,next,{logOnly})
+        if (live.current && res.applied && cur.current.sessionKey===sessionKey) notify()
+        return true
+      },e=>{ if (cache.fail(tok) && current && !e.stale) fail(e.message); return false })
+      if (!isTerminal) cache.attachInflight(tok,p)
+      await p; schedule(isTerminal ? limits.terminalIntervalMs : limits.statusIntervalMs)
     }
-    tick()
-    return ()=>{current=false;clearTimeout(timer)}
-  },[revision,view.state.panelRevision,active,modal?.id,thread.status])
-  useEffect(()=>{
-    const outside = e=>{
+    const waitMs = isTerminal ? 0 : cache.runtimeDelay(keys,limits.statusIntervalMs)
+    if (waitMs>0) schedule(waitMs); else tick()
+    return ()=>{ current=false; clearTimeout(timer) }
+  },[sessionKey,active,shownModal?.id,shownModal?.type,forceTick,state.panelRevision,thread.status,thread.turnId])
+
+  handlers.current = {
+    toggle, editor, preferred, scripts, execute, menu:shownMenu, popup:shownPopup, terminalOnly, menuFor,
+    outside(e) {
       if (e.target.closest('.dt-menu,.dt-dialog,#workspaceMenu,#branchMenu')) return
-      if (!menu?.anchor.contains(e.target)) pop(null)
+      if (!shownMenu?.anchor.contains(e.target)) pop(null)
       if (!button.contains(e.target) && !root.current?.contains(e.target)) show(false)
-    }
-    const key = e=>{
+    },
+  }
+  useEffect(()=>{
+    const custom = e=>handlers.current.menuFor('custom')(e)
+    const onToggle = ()=>handlers.current.toggle()
+    const onOutside = e=>handlers.current.outside(e)
+    const onKey = e=>{
+      const h = handlers.current
       if (document.querySelector('dialog:modal') || e.isComposing || e.repeat || e.defaultPrevented) return
       const chord = keyChord(e)
-      if (chord==='cmd+shift+b') toggle()
-      else if (chord==='cmd+o' && !terminalOnly) editor(preferred)
-      else if (e.key==='Escape' && (menu || popup) && get('branchMenu').hidden && get('workspaceMenu').hidden) {
-        if (menu) { menu.anchor.focus();pop(null) }
+      if (chord==='cmd+shift+b') h.toggle()
+      else if (chord==='cmd+o' && !h.terminalOnly) h.editor(h.preferred)
+      else if (e.key==='Escape' && (h.menu || h.popup) && get('branchMenu').hidden && get('workspaceMenu').hidden) {
+        if (h.menu) { h.menu.anchor.focus(); pop(null) }
         else show(false)
       } else {
-        const script = scripts.find(s=>s.shortcut===chord)
+        const script = h.scripts.find(s=>s.shortcut===chord)
         if (!script) return
-        execute({action:'run',id:script.id})
+        h.execute({action:'run',id:script.id})
       }
-      e.preventDefault()
-      e.stopPropagation()
+      e.preventDefault(); e.stopPropagation()
     }
-    const custom = menuFor('custom')
-    button.addEventListener('click',toggle)
+    button.addEventListener('click',onToggle)
     button.addEventListener('contextmenu',custom)
-    document.addEventListener('pointerdown',outside,true)
-    document.addEventListener('keydown',key,true)
+    document.addEventListener('pointerdown',onOutside,true)
+    document.addEventListener('keydown',onKey,true)
     return ()=>{
-      button.removeEventListener('click',toggle)
+      button.removeEventListener('click',onToggle)
       button.removeEventListener('contextmenu',custom)
-      document.removeEventListener('pointerdown',outside,true)
-      document.removeEventListener('keydown',key,true)
+      document.removeEventListener('pointerdown',onOutside,true)
+      document.removeEventListener('keydown',onKey,true)
     }
-  })
+  },[button])
 
-  const extra = (type,label)=><button title={label} aria-label={label} aria-expanded={menu?.type===type}
+  const extra = (type,label)=><button title={label} aria-label={label} aria-expanded={shownMenu?.type===type}
     onClick={menuFor(type)}><ChevronDown/></button>
   const gitAction = op=>go({type:'git',op,git})
-  const choices = git ? gitOptions(git) : []
+  const choices = useMemo(()=>git ? gitOptions(git) : [],[git])
   const quick = actions[git?.quick]
   const usage = info?.usage
-  const meter = contextMeter(thread.contextUsage)
+  const meter = useMemo(()=>contextMeter(thread.contextUsage),[thread.contextUsage?.used,thread.contextUsage?.size])
   const run = s=>execute({action:'run',id:s.id})
   const canBranch = git?.repo && !get('branchPicker').disabled && !get('branchToolbar').hidden
   const nested = info?.repositories?.length>0 && has('gitActions')
   const showGit = git && (git.repo || !nested) && ((git.repo && has('branch')) || changes || has('gitActions'))
-  const pending = (text)=> <small>{text}</small>
+  const openAgent = useMemo(()=>(trigger,m)=>{ timeline.openAgent(trigger,m); show(false) },[timeline])
+  const activeJobs = jobs.filter(j=>!j.finished)
   return <>
     {visible && <aside aria-label={t('details.panel')} ref={root} onContextMenu={menuFor('custom')}
       className={'dt-card '+(layout.inline?'inline':'popover')}>
@@ -386,7 +447,7 @@ function ThreadDetails({view,workspace,branches,timeline,prefs,button,terminalOn
         {git.repo && has('branch') && <Row icon={GitBranch} label={base ? get('branchLabel').textContent : git.branch || 'HEAD'}
           title={canBranch?t('details.switchBranchTitle',{key:shortcutLabel('⌘⇧G')}):t('details.currentBranch')} disabled={!canBranch}
           onClick={e=>branches.openBranch(e.currentTarget)}>{(git.ahead>0 || git.behind>0) &&
-            pending([git.ahead?'↑'+git.ahead:'',git.behind?'↓'+git.behind:''].join(' '))}<ChevronDown/></Row>}
+            <small>{[git.ahead?'↑'+git.ahead:'',git.behind?'↓'+git.behind:''].join(' ')}</small>}<ChevronDown/></Row>}
         {has('gitActions') && <Row label={quick[0]} icon={quick[1]} disabled={busy || base || !choices.includes(git.quick)}
           onClick={()=>gitAction(git.quick)} extra={!base && extra('git',t('details.moreGit'))}/>}
         {changes && <Row icon={FileDiff} label={<>{t('details.changes')} <small>{git.compare==='HEAD'?t('details.workingTree'):t('details.compareWith',{base:git.compare})}</small></>}
@@ -395,48 +456,47 @@ function ThreadDetails({view,workspace,branches,timeline,prefs,button,terminalOn
         {git.pr && has('branch') && <Row icon={GitPullRequest} label={'#'+git.pr.number+' '+git.pr.title}
           onClick={e=>open(git.pr.url,e)}><ExternalLink/></Row>}
       </section>}
-      {nested && <Repositories items={info.repositories} canPin={view.persisted}
+      {nested && <Repositories key={'r:'+sessionKey} items={info.repositories} repoSeq={repoSeq} canPin={view.persisted}
         {...{go,request,execute,busy,open,fail}}/>}
-      {has('scripts') && jobs.some(j=>!j.finished) && <section>
-        {jobs.filter(j=>!j.finished).map(job=><Row key={job.id} icon={Terminal} label={job.name}
+      {has('scripts') && activeJobs.length>0 && <section>
+        {activeJobs.map(job=><Row key={job.id} icon={Terminal} label={job.name}
           onClick={()=>go({type:'terminal',...job})} extra={<button title={t('details.stopScript')}
             onClick={()=>execute({action:'stopJob',id:job.id})}><Square/></button>}/>)}
       </section>}
-      {has('servers') && runtime.servers.length>0 && <Servers items={runtime.servers} open={open} execute={execute}/>}
-      {has('agents') && agents.length>0 && <Agents items={agents}
-        open={(trigger,m)=>{timeline.openAgent(trigger,m);show(false)}}/>}
+      {has('servers') && runtime.servers.length>0 && <Servers key={'s:'+sessionKey} items={runtime.servers} open={open} execute={execute}/>}
+      {has('agents') && agents.length>0 && <Agents key={'a:'+sessionKey} items={agents} open={openAgent}/>}
       {(usage || meter) && <section className="dt-stats">
         {has('context') && meter && <div className="dt-context" title={meter.title} data-tone={meter.tone}>
           <ChartPie size={16}/>{t('details.context')}
           {meter.percent != null ? <><span><i style={{width:meter.percent+'%'}}/></span>{meter.percent}%</> : meter.label}
         </div>}
-        {has('usage') && usage?.total!=null && <Row icon={Gauge} label={t('details.usage')} disabled>{pending(usage.total.toLocaleString()+' tokens')}</Row>}
-        {has('usage') && usage?.primary!=null && <Row icon={Gauge} label={t('details.quotaUsed')} disabled>{pending([usage.primary,usage.secondary].filter(n=>n!=null).map(n=>n+'%').join(' · '))}</Row>}
+        {has('usage') && usage?.total!=null && <Row icon={Gauge} label={t('details.usage')} disabled><small>{usage.total.toLocaleString()+' tokens'}</small></Row>}
+        {has('usage') && usage?.primary!=null && <Row icon={Gauge} label={t('details.quotaUsed')} disabled><small>{[usage.primary,usage.secondary].filter(n=>n!=null).map(n=>n+'%').join(' · ')}</small></Row>}
       </section>}
-      {!terminalOnly && !info?.cwd && !error && <p className="dt-muted">{t('details.loadingProject')}</p>}
-      {info?.gitError && <button className="dt-error" title={t('details.reloadGit')} onClick={()=>refresh(x=>x+1)}><RefreshCw/>{info.gitError}</button>}
-      {error && !modal && <button className="dt-error" onClick={()=>{fail('');refresh(x=>x+1)}}><RefreshCw/>{error}</button>}
-      {Object.keys(available).every(k=>!has(k)) && <button className="dt-more" onClick={menuFor('custom')}>{t('details.customize')}</button>}
+      {!terminalOnly && !info?.cwd && !shownError && <p className="dt-muted">{t('details.loadingProject')}</p>}
+      {info?.gitError && <button className="dt-error" title={t('details.reloadGit')} onClick={()=>forceRefresh({info:true,scripts:false})}><RefreshCw/>{info.gitError}</button>}
+      {shownError && !shownModal && <button className="dt-error" onClick={()=>{fail('');forceRefresh({info:true,runtime:true,scripts:true})}}><RefreshCw/>{shownError}</button>}
+      {(terminalOnly ? !has('terminal') : allOptions.every(k=>!has(k))) && <button className="dt-more" onClick={menuFor('custom')}>{t('details.customize')}</button>}
     </aside>}
-    {menu && <Menu menu={menu} dismiss={()=>pop(null)}>
-      {menu.type==='directory' && <button onClick={()=>navigator.clipboard.writeText(cwd).catch(e=>fail(e.message))}>
+    {shownMenu && <Menu menu={shownMenu} dismiss={()=>pop(null)}>
+      {shownMenu.type==='directory' && <button onClick={()=>navigator.clipboard.writeText(cwd).catch(e=>fail(e.message))}>
         <Copy/>{t('details.copyPath')}</button>}
-      {menu.type==='custom' && <>
-        {Object.entries(available).map(([k,label])=><button role="menuitemcheckbox" aria-checked={has(k)} key={k}
+      {shownMenu.type==='custom' && <>
+        {(terminalOnly ? ['terminal'] : allOptions).map(k=><button role="menuitemcheckbox" aria-checked={has(k)} key={k}
           onClick={()=>save('hidden',has(k)?[...hidden,k]:hidden.filter(x=>x!==k))}>
-          {has(k)?<Check/>:<span className="dt-gap"/>}{label}</button>)}
+          {has(k)?<Check/>:<span className="dt-gap"/>}{t(optionKeys[k])}</button>)}
         <hr/><button onClick={()=>{save('hidden',defaults);pop(null)}}>{t('details.restoreDefaults')}</button>
       </>}
-      {menu.type==='editors' && editors.map(app=><button key={app.id} onClick={()=>editor(app)}>
+      {shownMenu.type==='editors' && editors.map(app=><button key={app.id} onClick={()=>editor(app)}>
         {asset(app)}{cut(app.label)}{app.id===preferred?.id && <Check/>}</button>)}
-      {menu.type==='git' && <>
+      {shownMenu.type==='git' && <>
         {choices.map(op=>{
           const [label,Icon] = actions[op]
           return <button key={op} disabled={busy} onClick={()=>gitAction(op)}><Icon/>{label}</button>
         })}
-        <hr/><button onClick={()=>{workspace.loadRefs(true);refresh(x=>x+1)}}><RefreshCw/>{t('details.refreshGit')}</button>
+        <hr/><button onClick={()=>{workspace.loadRefs(true);forceRefresh({info:true,scripts:false})}}><RefreshCw/>{t('details.refreshGit')}</button>
       </>}
-      {menu.type==='scripts' && <>
+      {shownMenu.type==='scripts' && <>
         {scripts.map(s=><div className="dt-line" key={s.id}>
           <button title={s.command} onClick={()=>run(s)}><Play/>{cut(s.name)}<small>{s.shortcut}</small></button>
           <button title={t('details.editScript')} onClick={()=>go({type:'script',script:s})}><Pencil/></button>
@@ -449,9 +509,9 @@ function ThreadDetails({view,workspace,branches,timeline,prefs,button,terminalOn
           <small>{j.finished?t('details.exitCode',{code:j.code}):t('details.running')}</small></button>)}
       </>}
     </Menu>}
-    {modal && <DetailsDialog {...{modal,execute,busy,dismiss,error,runtime}}
-      info={modal.cwd?{...info,cwd:modal.cwd}:info}
-      request={input=>request(modal.repository ? {...input,repository:modal.repository} : input)}/>}
+    {shownModal && <DetailsDialog {...{modal:shownModal,execute,busy,dismiss,error:shownError,runtime}}
+      info={shownModal.cwd?{...info,cwd:shownModal.cwd}:info}
+      request={input=>request(shownModal.repository ? {...input,repository:shownModal.repository} : input,keys)}/>}
   </>
 }
 
@@ -459,30 +519,41 @@ export function createThreadDetails(workspace,branches,timeline) {
   const button = get('toggleDetails')
   if (!ports?.workDetails) return {sync(){}}
   const root = createRoot(get('threadDetails'))
-  let prefs,loading,latest,signature
+  const cache = createDetailsCache(limits)
+  let prefs,loading,latest,scalarSig,scalarSigAgent='',prevMessages,prevAgents=[],prevAgentSig='',mounted=false
   function sync(view) {
-    latest=view
+    latest = view
+    if (!view.state?.details || view.disconnected || !view.project || view.project.unavailable) cache.clear()
     button.hidden = !(view.ready && view.state.details && view.thread && view.project && !view.project.unavailable &&
       workspacePath(view.project, view.thread) && !get('conversation').hidden)
-    if (button.hidden) { signature=null;return root.render(null) }
+    if (button.hidden) {
+      scalarSig = null
+      if (mounted) { mounted = false; root.render(null) }
+      return
+    }
     if (!prefs) {
       loading ||= native({action:'settings'}).then(value=>{prefs=value;sync(latest)},()=>{loading=null;button.hidden=true})
       return
     }
-    // Streaming message bodies do not affect the panel. Avoid measuring
-    // its layout and replacing event listeners for every token.
     const t = view.thread
     // A removed checkout can retain its old path. Only Terminal falls back
     // to the project root. Never redirect Git actions or scripts there.
     const terminalOnly = !!(t.worktreeUnavailable || t.worktreeCleaned)
-    const next = JSON.stringify([currentLocale(),view.project.id,view.project.path,t.id,t.workspaceId,terminalOnly,t.contextUsage,t.envMode,t.worktreePath,t.status,t.turnId,t.isDraft,
+    const keys = makeSessionKeys(view.project,t,terminalOnly ? view.project.path : t.worktreePath || view.project.path,terminalOnly)
+    cache.sync(view,keys)
+    // Skip scanning streaming message bodies when the messages reference is unchanged.
+    if (t.messages !== prevMessages) {
+      prevMessages = t.messages
+      const nextAgents = (t.messages || []).filter(m=>m.role==='agent')
+      const nextSig = agentSig(nextAgents)
+      if (nextSig !== prevAgentSig) { prevAgentSig = nextSig; prevAgents = nextAgents }
+    }
+    const next = JSON.stringify([currentLocale(),keys.sessionKey,t.contextUsage?.used,t.contextUsage?.size,t.envMode,t.status,t.turnId,t.isDraft,
       view.persisted,view.state.panelRevision,view.state.deviceName,view.git?.currentBranch,get('branchLabel').textContent,
-      get('branchToolbar').hidden,get('branchPicker').disabled,get('workspacePicker').disabled,
-      t.messages?.filter(m=>m.role==='agent').map(m=>[m.id,m.title,m.summary,m.status,m.agentRevision,m.provider,m.agentInstanceId,m.agentModel,m.agentRole])])
-    if (signature===next) return
-    signature=next
-    root.render(<ThreadDetails key={view.project.id+t.id+t.workspaceId+terminalOnly}
-      {...{view,workspace,branches,timeline,prefs,button,terminalOnly}}/>)
+      get('branchToolbar').hidden,get('branchPicker').disabled,get('workspacePicker').disabled])
+    if (mounted && scalarSig===next && prevAgentSig===scalarSigAgent) return
+    scalarSig = next; scalarSigAgent = prevAgentSig; mounted = true
+    root.render(<ThreadDetails {...{view,workspace,branches,timeline,prefs,button,keys,cache,agents:prevAgents}}/>)
   }
   return {sync}
 }

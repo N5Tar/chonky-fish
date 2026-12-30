@@ -4,55 +4,27 @@
  * 视觉与动效遵循桌面端统一设计系统。
  */
 
-import { desktopUiHeadTags, renderDesktopWindow } from './ui/shell.js'
+import { renderDesktopDocument, safeJsonScript } from './ui/shell.js'
+import { SHARED_CLIENT_CORE_JS, SHARED_PAGE_CSS } from './pages/page-shell.js'
 
 export function absPageHtml({ notice, hostContext = null, routes, actionViews = {} }) {
   const absEndpoint = routes?.abs || '/chonkyfish/abs'
   const activitiesEndpoint = routes?.absActivities || '/chonkyfish/abs/activities'
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>ABS 实验台 · 大肥鱼</title>
-${desktopUiHeadTags()}
-<style>
-  @keyframes riseIn { from { opacity: 0; transform: translateY(var(--rise, 7px)); } to { opacity: 1; transform: translateY(0); } }
-
-  main {
-    width: min(1040px, 100%);
-    margin: 0 auto;
-    padding: 24px 28px 60px;
-    display: grid;
-    gap: 18px;
+  const headExtra = `<style>
+${SHARED_PAGE_CSS}
+  main { padding-bottom: 60px; }
+  h2 { font-size: 15.5px; }
+  button.btn:disabled { opacity: 0.55; cursor: wait; }
+  .card-head { margin-bottom: 16px; }
+  .tabs-seg { border-radius: 10px; background: rgba(23, 43, 70, 0.05); }
+  .tab-btn {
+    height: 30px; padding: 0 12px; border-radius: 7px;
+    transition: transform 140ms var(--ease-out), background-color 150ms ease, color 150ms ease;
   }
-
-  .page-head {
-    --rise: 7px;
-    display: flex;
-    justify-content: space-between;
-    align-items: flex-end;
-    gap: 16px;
-    flex-wrap: wrap;
-    animation: riseIn 220ms var(--ease-out) 0ms both;
-  }
-  .eyebrow {
-    font-size: 11px; font-weight: 650; letter-spacing: 0.08em;
-    text-transform: uppercase; color: var(--ink-tertiary); margin-bottom: 4px;
-  }
-  h1 {
-    margin: 0; font-size: 28px; font-weight: 700;
-    line-height: 1.15; letter-spacing: -0.025em;
-  }
-  h2 {
-    margin: 0; font-size: 15.5px; font-weight: 660; letter-spacing: -0.015em;
-  }
-  .lead {
-    margin: 6px 0 0; font-size: 13.5px; color: var(--ink-secondary); line-height: 1.5;
-  }
-  .head-controls {
-    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
-  }
+  .summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 14px; }
+  .summary-stat strong { font-size: 20px; }
+  .empty-state { padding: 26px 16px; }
+  .toast { transition: opacity 400ms ease, transform 400ms ease; }
 
   .mode-group {
     display: inline-flex; padding: 3px; gap: 3px; border-radius: 11px;
@@ -70,51 +42,12 @@ ${desktopUiHeadTags()}
   }
   .mode-btn[data-mode="active"].is-active { color: var(--success); }
   .mode-btn:active { transform: scale(0.97); }
+  .mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .mode-btn:disabled { opacity: 0.5; cursor: wait; transform: none; }
 
-  button.btn {
-    font: inherit; font-size: 12.5px; font-weight: 600; height: 34px; padding: 0 13px;
-    border-radius: 10px; border: 1px solid transparent; cursor: pointer;
-    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    white-space: nowrap;
-    transition: transform 160ms var(--ease-out), background-color 150ms ease, border-color 150ms ease, color 150ms ease;
-  }
-  button.btn:active { transform: scale(0.97); }
-  button.btn:focus-visible, .mode-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  button.btn:disabled { opacity: 0.55; cursor: wait; transform: none; }
-  .btn-primary { background: var(--accent); color: #fff; box-shadow: 0 1px 2px rgba(23, 43, 70, 0.12), inset 0 1px 0 rgba(255,255,255,0.18); }
-  .btn-ghost { background: #ffffff; color: var(--ink-secondary); border-color: var(--ring-strong); }
-  .btn-compact { height: 29px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
-
-  .error-banner {
-    padding: 12px 15px; border-radius: 14px;
-    background: var(--danger-bg); color: var(--danger);
-    box-shadow: inset 0 0 0 1px rgba(180, 60, 68, 0.20);
-    font-size: 13px; font-weight: 560;
-  }
-
-  .card {
-    border-radius: 18px;
-    background: var(--surface);
-    box-shadow: var(--shadow-card);
-    padding: 20px 22px;
-  }
   .section-states { --rise: 5px; animation: riseIn 200ms var(--ease-out) 35ms both; }
   .section-lower { --rise: 4px; animation: riseIn 200ms var(--ease-out) 65ms both; display: grid; gap: 16px; }
-
-  .card-head {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    margin-bottom: 16px;
-  }
   .meta-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .pill {
-    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
-    border-radius: 999px; font-size: 11.5px; font-weight: 600;
-    background: rgba(23, 43, 70, 0.055); color: var(--ink-secondary);
-  }
-  .pill.is-ok { background: var(--success-bg); color: var(--success); }
-  .pill.is-warn { background: var(--warn-bg); color: var(--warn); }
-  .pill-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 
   /* Drives & action signals grid */
   .metrics-grid {
@@ -204,32 +137,6 @@ ${desktopUiHeadTags()}
     display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
     margin-bottom: 14px;
   }
-  .tabs-seg {
-    display: inline-flex; padding: 3px; gap: 3px; border-radius: 10px;
-    background: rgba(23, 43, 70, 0.05);
-  }
-  .tab-btn {
-    height: 30px; padding: 0 12px; border: 0; border-radius: 7px;
-    background: transparent; color: var(--ink-secondary);
-    font: inherit; font-size: 12.5px; font-weight: 580; cursor: pointer;
-    transition: transform 140ms var(--ease-out), background-color 150ms ease, color 150ms ease;
-  }
-  .tab-btn[aria-selected="true"] {
-    background: #ffffff; color: var(--ink); font-weight: 640;
-    box-shadow: 0 1px 2px rgba(23, 43, 70, 0.08), 0 0 0 1px rgba(23, 43, 70, 0.04);
-  }
-  .tab-btn:active { transform: scale(0.97); }
-
-  .summary-strip {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
-    margin-bottom: 14px;
-  }
-  .summary-stat {
-    padding: 12px 14px; border-radius: 12px; background: var(--surface-subtle);
-    box-shadow: inset 0 0 0 1px rgba(23, 43, 70, 0.06);
-  }
-  .summary-stat span { display: block; font-size: 11.5px; color: var(--ink-tertiary); }
-  .summary-stat strong { display: block; font-size: 20px; font-weight: 700; margin-top: 2px; color: var(--ink); }
 
   .record-list { display: grid; gap: 10px; }
   .record-item {
@@ -252,10 +159,6 @@ ${desktopUiHeadTags()}
     background: #eaf3ff; border-color: rgba(44, 109, 178, 0.35); color: var(--accent); font-weight: 640;
   }
   .tag-btn:active { transform: scale(0.96); }
-  .empty-state {
-    padding: 26px 16px; text-align: center; border-radius: 14px;
-    background: var(--surface-subtle); color: var(--ink-tertiary); font-size: 13px;
-  }
 
   /* Confirmation dialog */
   .confirm-backdrop {
@@ -273,28 +176,11 @@ ${desktopUiHeadTags()}
   .confirm-card p { margin: 0 0 18px; font-size: 13px; color: var(--ink-secondary); line-height: 1.6; }
   .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
-  .toast {
-    position: fixed; left: 50%; bottom: 24px; z-index: 130;
-    padding: 10px 16px; border-radius: 999px;
-    background: rgba(23, 43, 70, 0.92); color: #fff;
-    font-size: 12.5px; font-weight: 560; pointer-events: none;
-    box-shadow: 0 12px 32px -8px rgba(15, 30, 52, 0.34);
-    opacity: 0; transform: translate(-50%, 100%);
-    transition: opacity 400ms ease, transform 400ms ease;
-  }
-  .toast.is-visible { opacity: 1; transform: translate(-50%, 0); }
-
   @media (hover: hover) and (pointer: fine) {
     .btn-primary:hover { background: var(--cf-accent-hover); }
     .btn-ghost:hover { background: #f4f8fd; color: var(--ink); }
     .preset-chip:hover, .tag-btn:hover { background: #f4f8fd; border-color: rgba(10, 102, 214, 0.28); color: var(--ink); }
     details.settings-card > summary:hover { background: rgba(20, 38, 63, 0.025); }
-  }
-  .card {
-    border-radius: var(--cf-radius-lg);
-    background: var(--cf-surface);
-    box-shadow: var(--cf-specular), var(--cf-shadow-card);
-    padding: 20px 22px;
   }
   @media (max-width: 780px) {
     .settings-grid, .summary-strip { grid-template-columns: 1fr; }
@@ -305,15 +191,8 @@ ${desktopUiHeadTags()}
     button:active, .desktop-back:active, .desktop-nav-pill:active, .mode-btn:active, .tab-btn:active, .preset-chip:active, .tag-btn:active { transform: none !important; }
     .toast { transform: translate(-50%, 0); transition: opacity 200ms ease; }
   }
-</style>
-</head>
-<body class="cf-app-body">
-${renderDesktopWindow({
-  activeId: 'abs',
-  title: 'ABS 实验台',
-  notice,
-  hostContext,
-  bodyHtml: `<main class="cf-page-shell">
+</style>`
+  const bodyHtml = `<main class="cf-page-shell">
   <header class="page-head">
     <div>
       <div class="eyebrow">Autonomous Behavior System</div>
@@ -418,9 +297,8 @@ ${renderDesktopWindow({
     </section>
   </div>
 </main>`
-})}
 
-<div id="abs-confirm" class="confirm-backdrop" hidden>
+  const tailHtml = `<div id="abs-confirm" class="confirm-backdrop" hidden>
   <div class="confirm-card" role="dialog" aria-modal="true" aria-labelledby="abs-confirm-title">
     <h3 id="abs-confirm-title">切换到投递模式？</h3>
     <p>投递模式会在审查到期时，把内部状态提示交给桌面端${hostContext?.shell?.noticeLabel ? '陪伴' : '全权限'}会话，由大肥鱼自主决定是否发起消息或调用工具。确认开启吗？</p>
@@ -435,9 +313,9 @@ ${renderDesktopWindow({
 
 <script>
 (function () {
-  var ABS_URL = ${JSON.stringify(absEndpoint)}
-  var ACTIVITIES_URL = ${JSON.stringify(activitiesEndpoint)}
-  var ACTION_LABELS = ${JSON.stringify(actionViews)}
+  var ABS_URL = ${safeJsonScript(absEndpoint)}
+  var ACTIVITIES_URL = ${safeJsonScript(activitiesEndpoint)}
+  var ACTION_LABELS = ${safeJsonScript(actionViews)}
   var WORDS = {
     off: '已关闭', shadow: '观察模式', active: '投递模式',
     timer: '定时审查', manual: '手动审查', transition: '模式切换',
@@ -454,10 +332,6 @@ ${renderDesktopWindow({
     ['repetitive', '有点重复'],
     ['follow_up_worthy', '值得跟进'],
   ]
-  var TIME_FMT = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-  })
   var DATE_FMT = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
   })
@@ -468,25 +342,13 @@ ${renderDesktopWindow({
   var busy = false
   var scaleDirty = false
   var restDirty = false
-  var toastTimer = null
 
-  function esc(value) {
-    return String(value == null ? '' : value)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-  }
+  ${SHARED_CLIENT_CORE_JS}
   function word(value) {
     return Object.prototype.hasOwnProperty.call(WORDS, value) ? WORDS[value] : String(value == null ? '—' : value)
   }
   function pct(value) {
     return typeof value === 'number' && Number.isFinite(value) ? (value * 100).toFixed(1) + '%' : '暂无'
-  }
-  function fmtTime(value) {
-    if (!value) return '—'
-    var d = new Date(value)
-    if (!Number.isFinite(d.getTime())) return String(value)
-    var p = {}
-    TIME_FMT.formatToParts(d).forEach(function (part) { p[part.type] = part.value })
-    return p.year + '-' + p.month + '-' + p.day + ' ' + p.hour + ':' + p.minute + ':' + p.second
   }
   function fmtWait(clock) {
     if (!clock) return '—'
@@ -495,24 +357,8 @@ ${renderDesktopWindow({
     var sec = Math.ceil(clock.realWaitMs / 1000)
     return sec <= 0 ? '已到期' : sec < 60 ? '约 ' + sec + ' 秒' : '约 ' + (sec / 60).toFixed(1) + ' 分钟'
   }
-  function showToast(text, kind) {
-    if (!text) return
-    if (window.ChonkyFishUI && typeof window.ChonkyFishUI.toast === 'function') {
-      window.ChonkyFishUI.toast(text, kind)
-      return
-    }
-    var el = document.getElementById('toast')
-    if (!el) return
-    el.textContent = text
-    el.classList.add('is-visible')
-    clearTimeout(toastTimer)
-    toastTimer = setTimeout(function () { el.classList.remove('is-visible') }, 2400)
-  }
   function setError(msg) {
-    var box = document.getElementById('abs-error')
-    if (!box) return
-    box.textContent = msg || ''
-    box.hidden = !msg
+    setGlobalError(msg, 'abs-error')
   }
 
   async function api(url, body) {
@@ -780,7 +626,17 @@ ${renderDesktopWindow({
   refreshAll()
   setInterval(refreshAll, 15000)
 })()
-</script>
-</body>
-</html>`
+</script>`
+
+  return renderDesktopDocument({
+    activeId: 'abs',
+    title: 'ABS 实验台',
+    documentTitle: 'ABS 实验台 · 大肥鱼',
+    lang: 'zh-CN',
+    notice,
+    hostContext,
+    headExtra,
+    bodyHtml,
+    tailHtml,
+  })
 }

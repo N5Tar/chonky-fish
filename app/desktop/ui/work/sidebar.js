@@ -21,6 +21,86 @@ function projectAction(className, title, icon, disabled, click) {
   return button
 }
 
+const EMPTY = []
+function sameStrings(a, b) {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+function sameSidebarSnap(prev, view, locale, inConversation) {
+  if (!prev) return false
+  const { state, thread, ready, drafts, pendingSettlements } = view
+  if (prev.locale !== locale || prev.ready !== ready || prev.threadId !== thread?.id ||
+      prev.inConversation !== inConversation || prev.deviceName !== state.deviceName ||
+      prev.supportsSettlement !== state.supportsSettlement) return false
+  const pendingSize = pendingSettlements?.size || 0
+  if (prev.pending.length !== pendingSize) return false
+  for (let i = 0; i < pendingSize; i++) {
+    const [id, settled, startedAt] = prev.pending[i]
+    const entry = pendingSettlements.get(id)
+    if (!entry || entry.settled !== settled || entry.startedAt !== startedAt) return false
+  }
+  if (prev.drafts.length !== drafts.length) return false
+  for (let i = 0; i < drafts.length; i++) {
+    const a = prev.drafts[i], b = drafts[i]
+    if (a[0] !== b.id || a[1] !== b.projectId || a[2] !== b.title) return false
+  }
+  const projects = state.projects
+  if (prev.projects.length !== projects.length) return false
+  for (let i = 0; i < projects.length; i++) {
+    const a = prev.projects[i], b = projects[i]
+    if (a[0] !== b.id || a[1] !== b.name || a[2] !== b.path ||
+        a[3] !== !!b.unavailable || a[4] !== !!b.scratch || a[5] !== !!b.pinned) return false
+  }
+  const issues = state.issues || EMPTY
+  if (prev.issues.length !== issues.length) return false
+  for (let i = 0; i < issues.length; i++) {
+    const a = prev.issues[i], b = issues[i]
+    if (a[0] !== b.id || a[1] !== b.title || !sameStrings(a[2], b.threadIds)) return false
+  }
+  const threads = state.threads
+  let j = 0
+  for (let i = 0; i < threads.length; i++) {
+    const t = threads[i]
+    if (t.isDraft) continue
+    const a = prev.threads[j++]
+    if (!a || a[0] !== t.id || a[1] !== t.projectId || a[2] !== t.title || a[3] !== t.provider ||
+        a[4] !== t.lastProvider || !sameStrings(a[5], t.usedProviders) || a[6] !== t.status ||
+        a[7] !== t.unread || a[8] !== t.approvals?.length || a[9] !== !!t.background ||
+        a[10] !== t.backgroundWaiting || a[11] !== t.backgroundHolding || a[12] !== t.backgroundStopping ||
+        a[13] !== t.worktreePath || a[14] !== t.branch || a[15] !== t.preparingWorktree ||
+        a[16] !== t.worktreeCleaned || a[17] !== t.updatedAt || a[18] !== t.startedAt || a[19] !== t.settledAt) {
+      return false
+    }
+  }
+  return j === prev.threads.length
+}
+function captureSidebarSnap(view, locale, inConversation) {
+  const { state, thread, ready, drafts, pendingSettlements } = view
+  const threads = []
+  for (const t of state.threads) {
+    if (t.isDraft) continue
+    threads.push([
+      t.id, t.projectId, t.title, t.provider, t.lastProvider,
+      t.usedProviders ? t.usedProviders.slice() : t.usedProviders,
+      t.status, t.unread, t.approvals?.length, !!t.background,
+      t.backgroundWaiting, t.backgroundHolding, t.backgroundStopping,
+      t.worktreePath, t.branch, t.preparingWorktree, t.worktreeCleaned,
+      t.updatedAt, t.startedAt, t.settledAt,
+    ])
+  }
+  return {
+    locale, ready, threadId: thread?.id, inConversation,
+    deviceName: state.deviceName, supportsSettlement: state.supportsSettlement,
+    pending: pendingSettlements?.size ? Array.from(pendingSettlements, ([id, v]) => [id, v.settled, v.startedAt]) : EMPTY,
+    drafts: drafts.length ? drafts.map(d => [d.id, d.projectId, d.title]) : EMPTY,
+    projects: state.projects.length ? state.projects.map(p => [p.id, p.name, p.path, !!p.unavailable, !!p.scratch, !!p.pinned]) : EMPTY,
+    issues: state.issues?.length ? state.issues.map(i => [i.id, i.title, i.threadIds.slice()]) : EMPTY,
+    threads,
+  }
+}
+
 export function createSidebar(workspace, { select, newSession, drawer }) {
   const list = get('projects'), search = get('findThread')
   const rows = document.createElement('div')
@@ -30,7 +110,7 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
   const scope = new Set(), collapsed = new Set()
   const restore = get('restoreIssueFilters')
   let priorFilters
-  let limit = Number(list.dataset.page), last = '', selected, timer
+  let limit = Number(list.dataset.page), prevSnap = null, selected, timer
   let listDisabled = null, menuDisabled = null, optionButtons = []
 
   function close() {
@@ -45,7 +125,7 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
   }
 
   function resetSearch() {
-    last = ''
+    prevSnap = null
     search.value = ''
     limit = Number(list.dataset.page)
   }
@@ -64,7 +144,7 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
       section = sectionFor(sidebarSections(view, scope, ''))
     }
     collapsed.delete(section)
-    last = ''
+    prevSnap = null
     select(thread.projectId, thread.id)
     list.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
   }
@@ -128,7 +208,7 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
       const folded = !searching && collapsed.has(section)
       const paged = !searching && section === 'settled'
       for (const [index, entry] of entries.entries()) {
-        if ((folded || (paged && index >= limit)) && entry.item.id !== view.thread?.id && entry.item.id !== rename.threadId) continue
+        if ((folded || (paged && index >= limit)) && !entry.pendingSettle && entry.item.id !== view.thread?.id && entry.item.id !== rename.threadId) continue
         fragment.append(threadItem(entry, view, open, settle, owners.get(entry.item.id)))
       }
       if (paged && !folded && entries.slice(limit).some(entry => entry.item.id !== view.thread?.id)) {
@@ -241,27 +321,22 @@ export function createSidebar(workspace, { select, newSession, drawer }) {
     get('new').disabled = !ready
     // Streaming output changes messages constantly, but rarely changes a row.
     // Busy only toggles action disabled states; patch them in place instead of rebuilding rows.
-    const key = JSON.stringify([currentLocale(), ready, thread?.id, view.drafts, state.deviceName, get('issuePage').hidden,
-      state.supportsSettlement, state.issues, state.projects, state.threads.filter(t => !t.isDraft).map(t => [
-        t.id, t.projectId, t.title, t.provider, t.lastProvider, t.usedProviders, t.status, t.unread, t.approvals?.length,
-        !!t.background, t.backgroundWaiting, t.backgroundHolding, t.backgroundStopping,
-        t.worktreePath, t.branch, t.preparingWorktree, t.worktreeCleaned, t.updatedAt, t.startedAt, t.settledAt,
-      ])])
-    if (last === key) {
+    const locale = currentLocale(), inConversation = get('issuePage').hidden
+    if (sameSidebarSnap(prevSnap, view, locale, inConversation)) {
       if (listDisabled !== disabled) {
         listDisabled = disabled
-        for (const button of rows.querySelectorAll('.settle-thread')) button.disabled = disabled
+        for (const button of rows.querySelectorAll('.settle-thread')) button.disabled = disabled || Boolean(button.dataset.pending)
       }
       if (!menu.hidden && menuDisabled !== disabled) syncOptionDisabled(disabled)
       return
     }
-    last = key
+    prevSnap = captureSidebarSnap(view, locale, inConversation)
     if (!menu.hidden) renderOptions(view)
     renderList(view)
   }
 
   function redraw() {
-    last = ''
+    prevSnap = null
     sync(workspace.view())
   }
 

@@ -62,7 +62,7 @@ export function checkouts({ db, transaction, directory, policy, scratch, availab
     UNION ALL SELECT path FROM project`)
   const all = db.prepare('SELECT * FROM checkout')
 
-  function projectThreads(projects) {
+  function projectThreads(projects, check = available) {
     // A streamed turn produces many snapshots. Read checkout ownership once
     // per snapshot and validate a shared directory only once per identity.
     const rows = all.all()
@@ -73,8 +73,8 @@ export function checkouts({ db, transaction, directory, policy, scratch, availab
     return item => {
       const row = byThread.get(item.id)
       if (!row) return {}
-      const key = JSON.stringify([row.path, row.device, row.inode])
-      if (row.path && !row.cleaned && !valid.has(key)) valid.set(key, available(directoryOf({}, row)))
+      const key = `${row.path}\0${row.device}\0${row.inode}`
+      if (row.path && !row.cleaned && !valid.has(key)) valid.set(key, check(directoryOf({}, row)))
       const missing = !!row.path && !row.cleaned && !valid.get(key)
       return { workspaceId: row.id, envMode: row.mode, branch: row.branch, isRemote: !!row.isRemote,
         startFromOrigin: !pendingTree(row) || !!row.startFromOrigin, worktreePath: row.path, worktreeUnavailable: missing,

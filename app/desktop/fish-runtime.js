@@ -684,7 +684,6 @@ export function createFishRuntime({
         tools: definitions(),
         refreshTools: definitions,
         executeTool: executeAuthorizedTool,
-        maxSteps: limits.maxToolSteps,
         signal,
         ...baseCallbacks,
       })
@@ -754,7 +753,6 @@ export function createFishRuntime({
       tools: definitions(),
       refreshTools: definitions,
       executeTool: executeAuthorizedTool,
-      maxSteps: limits.maxToolSteps,
       fetchImpl: checkedFetch,
       signal,
       loadSdk: loadPiSdk,

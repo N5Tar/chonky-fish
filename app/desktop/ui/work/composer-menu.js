@@ -5,8 +5,10 @@ import { apiId } from '../../providers/algorithms/catalog.js'
 export function createComposerMenu({ editor, menu, attachments, voice, workspace, add, citeIssue, notice, newSession, draftEditor }) {
   let generation = 0, timer, selected = 0, items = [], token
   const commands = [
-    ['compact', '压缩当前上下文', () => draftEditor().replace('/compact', 0, 0)],
+    ['compact', '压缩当前上下文', '/compact'],
     ['new', '新建会话', () => newSession(workspace.view().project.id)],
+    ['poteto', '急急如律令，恭请土豆姐降临！', '/poteto '],
+    ['bloodlust', '开嗜血！爆发全交，今晚就过！', '/bloodlust '],
     ['model', '选择模型和思考强度', () => document.getElementById('modelPicker').click()],
     ...(attachments ? [['attach', '添加文件或文件夹', () => document.getElementById('attach').click()]] : []),
     ...(voice ? [['voice', '开始语音输入', () => document.getElementById('dictate').click()]] : []),
@@ -28,6 +30,11 @@ export function createComposerMenu({ editor, menu, attachments, voice, workspace
     close()
     if (item.issue) {
       citeIssue(item.issue, start, end)
+    } else if (typeof item.run === 'string') {
+      const text = /^\s/.test(editor.value.slice(end)) ? item.run.trimEnd() : item.run
+      draftEditor().replace(text, start, end)
+      // Replacing the token emits input synchronously and may reopen the menu.
+      close()
     } else if (item.run) {
       if (draftEditor().replace('', start, end)) item.run()
     } else {
