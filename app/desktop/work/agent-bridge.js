@@ -67,7 +67,7 @@ function liveInstructions(item, signal, record) {
   }
   return {
     ready(writer) { if (steer === undefined) steer = writer },
-    receipt(event) { pending.get(event.id)?.(event.type === 'steered' ? 'completed' : 'failed') },
+    receipt(event) { pending.get(event.id)?.(event.type === 'steerFailed' ? 'failed' : 'completed') },
     close,
   }
 }
@@ -393,7 +393,7 @@ export function createAgentBridge({ agentPath, db, runner, inspect, providerRost
       background:undefined, subagent:true, canApprove:()=>false, approve:undefined, ask:undefined,
       onSteerReady: instructions.ready,
       onProcess() {}, onEvent(event) {
-        if (event.type === 'steered' || event.type === 'steerFailed') return instructions.receipt(event)
+        if (event.type === 'steerAccepted' || event.type === 'steered' || event.type === 'steerFailed') return instructions.receipt(event)
         if (event.type === 'session') { nativeSessionId = event.sessionId; sessionAccepted=true; notify({ type:'agent', agentId, invocationId, instanceId:providerId, model, nativeSessionId,
         name:safeName, status:'running', helper:true, awaited:true }) } else {
         if (event.type === 'agent' || event.type === 'step' && ['approval','question'].includes(event.kind)) return

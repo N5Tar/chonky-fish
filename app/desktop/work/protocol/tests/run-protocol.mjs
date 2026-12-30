@@ -1239,6 +1239,30 @@ test('agy publishes the last analysis chunk during a pause, before tools or a fi
   assert.equal(new Set(rows.map(row => row.id)).size, 1)
 })
 
+test('agy confirms the matching steer during a command before the next reply boundary', async t => {
+  let steer
+  const f = await openAgy(t, { onSteerReady: fn => { steer = fn } }, modernAgy)
+  const tool = { toolCallId: 'command', kind: 'execute', title: '检查', status: 'in_progress' }
+  const progress = update({ sessionUpdate: 'tool_call_update', ...tool })
+  const usage = update({ sessionUpdate: 'usage_update' })
+  f.send(update({ sessionUpdate: 'tool_call', ...tool }), permission('started'))
+  await f.take()
+  steer('input', '补充')
+  const extra = await f.take('session/prompt')
+  const receipts = () => f.events.filter(e => e.type.startsWith('steer'))
+  f.send(progress, usage, permission('waiting'))
+  await f.take()
+  assert.deepEqual(receipts(), [])
+  f.reply(extra, { stopReason: 'end_turn' })
+  f.send(progress, usage, permission('received'))
+  await f.take()
+  assert.deepEqual(receipts(), [{ type: 'steerAccepted', id: 'input' }])
+  f.send(update({ sessionUpdate: 'tool_call_update', ...tool, status: 'completed' }), textChunk('之后'))
+  f.reply(f.prompt, { stopReason: 'end_turn' })
+  assert.equal((await f.done).status, 'completed')
+  assert.deepEqual(f.events.slice(-2), [{ type: 'steered', id: 'input' }, { type: 'delta', id: 1, text: '之后' }])
+})
+
 for (const reverse of [false, true]) test('agy steers on the same session across usage_update, reverse=' + reverse, async t => {
   let steer
   const f = await openAgy(t, { onSteerReady: fn => { steer = fn } }, modernAgy)
@@ -1246,18 +1270,20 @@ for (const reverse of [false, true]) test('agy steers on the same session across
   steer('input', '补充')
   const extra = await f.take('session/prompt')
   assert.deepEqual(extra.params, { sessionId, prompt: [{ type: 'text', text: '补充' }] })
+  if (reverse) f.reply(extra, { stopReason: 'end_turn' })
   f.send(textChunk('还有'), update({ sessionUpdate: 'usage_update' }))
-  f.reply(reverse ? extra : f.prompt, { stopReason: 'end_turn' })
+  if (!reverse) f.reply(f.prompt, { stopReason: 'end_turn' })
   f.send(textChunk('之后'))
   f.reply(reverse ? f.prompt : extra, { stopReason: 'end_turn' })
   assert.equal((await f.done).status, 'completed')
-  assert.deepEqual(f.events.slice(1), [
+  assert.deepEqual(f.events[reverse ? 2 : 3], { type: 'steerAccepted', id: 'input' })
+  assert.deepEqual(f.events.slice(1).filter(e => e.type !== 'steerAccepted'), [
     { type: 'delta', id: 1, text: '之前' }, { type: 'delta', id: 1, text: '还有' }, { type: 'steered', id: 'input' },
     { type: 'delta', id: 2, text: '之后' },
   ])
 })
 
-test('agy late rejection leaves the original reply intact and never confirms the steer', async t => {
+for (const refusal of [false, true]) test('agy late rejection preserves reply text without confirmation, refusal=' + refusal, async t => {
   let steer
   const f = await openAgy(t, { onSteerReady: fn => { steer = fn }, approve: () => 'yes' }, modernAgy)
   f.send(textChunk('开始'))
@@ -1266,9 +1292,10 @@ test('agy late rejection leaves the original reply intact and never confirms the
   f.send(update({ sessionUpdate: 'usage_update' }), textChunk('继续'), permission('permission'))
   assert.equal((await f.take()).result.outcome.optionId, 'yes')
   assert.equal(f.events.some(event => event.type === 'steered'), false)
-  f.send({ id: extra.id, error: { code: -32600 } })
+  if (refusal) f.reply(extra, { stopReason: 'refusal' })
+  else f.send({ id: extra.id, error: { code: -32600 } })
   f.reply(f.prompt, { stopReason: 'end_turn' })
-  assert.equal((await f.done).status, 'completed')
+  assert.equal((await f.done).status, refusal ? 'failed' : 'completed')
   assert.deepEqual(f.events.filter(e => e.type.startsWith('steer')), [{ type: 'steerFailed', id: 'late' }])
   assert.deepEqual(f.events.filter(e => e.type === 'delta').map(e => e.text), ['开始', '继续'])
 })
@@ -1288,6 +1315,7 @@ test('agy steers settle individually in submission order across reversed respons
   f.reply(first, { stopReason: 'end_turn' })
   assert.equal((await f.done).status, 'completed')
   assert.deepEqual(f.events.filter(e => e.type === 'steerFailed'), [{ type: 'steerFailed', id: 'rejected' }])
+  assert.deepEqual(f.events.filter(e => e.type === 'steerAccepted').map(e => e.id), ['last', 'first'])
   assert.deepEqual(f.events.filter(e => e.type === 'delta' || e.type === 'steered').map(e => e.text ?? e.id),
     ['之前', 'first', '中间', 'last', '之后'])
 })

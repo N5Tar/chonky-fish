@@ -249,9 +249,22 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
       }
       push()
     }
+    function recordSteer(item) {
+      if (!item) return
+      assistant = null
+      message.run(item.id, threadId, turnId, 'user', '', item.text, '')
+      db.prepare('UPDATE message SET steeredAt=? WHERE id=?').run(now(), item.id)
+      // Manual steering takes over the turn so it won't emit companion reports.
+      if (item.source !== 'companion') {
+        db.prepare("UPDATE turn SET source='workbench' WHERE id=?").run(turnId)
+        task.source = 'workbench'
+      }
+      memory?.input(item)
+    }
     function onEvent(event, hostAgentEvent = false) {
       if (signal.aborted) return
       if (task.background?.detached && !task.background.accepts(event)) return
+      if (event.type === 'steerAccepted') return follow.accepted(task, event.id)
       if (task.background?.stopping && event.status && event.status !== 'running') {
         event = { ...event, status: 'cancelled' }
       }
@@ -273,19 +286,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
           if (!model && event.model) db.prepare('UPDATE turn SET selectedModel=? WHERE id=?').run(event.model, turnId)
           setStatus.run(running(turnId), '', now(), turnId)
         } else if (type === 'steered' || type === 'steerFailed') {
-          const item = follow.receipt(task, event)
-          if (item) {
-            assistant = null
-            message.run(item.id, threadId, turnId, 'user', '', item.text, '')
-            db.prepare('UPDATE message SET steeredAt=? WHERE id=?').run(now(), item.id)
-            // Any manual Workbench steering input accepted into a live turn
-            // takes over the turn so it will not emit proactive companion reports.
-            if (item.source !== 'companion') {
-              db.prepare("UPDATE turn SET source='workbench' WHERE id=?").run(turnId)
-              task.source = 'workbench'
-            }
-            memory?.input(item)
-          }
+          recordSteer(follow.receipt(task, event))
         } else if (type === 'visual') {
           // One immutable page, kept outside the text replay sent across providers.
           if (!text || Buffer.byteLength(text) > limits.visualMaxBytes) throw new Error()
@@ -552,9 +553,9 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     let heldRows = []
     try {
       transaction(() => {
+        heldRows = follow.settle(task, advance, recordSteer)
         memory?.end(advance && !result.retrySuggested, final?.ids)
         clearPending(turnId)
-        heldRows = follow.settle(turnId, advance)
         db.prepare(`UPDATE message SET status=? WHERE turnId=? AND status='running'
           AND id IN (SELECT messageId FROM stepInfo WHERE kind='compaction')`)
           .run(result.status === 'cancelled' ? 'cancelled' : result.status === 'completed' ? 'completed' : 'failed', turnId)
@@ -630,7 +631,7 @@ export function timeline({ db, transaction, available, runner, resolveApi, trans
     for (const task of live.values()) task.controller.abort()
     await Promise.allSettled([...live.values()].map(task => task.done))
   }
-  return { start, retry, canRetry, control, background: background.snapshot, followUp: follow.request, followUpExternal: follow.enqueueExternal, canSteer: follow.canSteer, assertIdle, hasLive: turnId => live.has(turnId) || background.has(turnId), shutdown }
+  return { start, retry, canRetry, control, background: background.snapshot, followUps: follow.snapshot, followUp: follow.request, followUpExternal: follow.enqueueExternal, canSteer: follow.canSteer, assertIdle, hasLive: turnId => live.has(turnId) || background.has(turnId), shutdown }
 }
 
 function* segments(value) {

@@ -188,6 +188,8 @@ export default Object.freeze({
 
   'followUp.queued': 'Queued',
   'followUp.steering': 'Delivering',
+  'followUp.accepted': 'Received',
+  'followUp.delayed': 'Not yet confirmed',
   'followUp.held': 'Not sent',
   'followUp.unconfirmed': 'Unconfirmed',
   'followUp.editing': 'Editing',

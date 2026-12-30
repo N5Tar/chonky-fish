@@ -13,6 +13,7 @@ import { memoryView, normalizeWorkTopicFilter, workTopicFilterValue, workTopicIn
 import { projectIdentity, sidebarSections, sidebarTime } from '../algorithms/sidebar.js'
 import { buildWorkPage } from '../build.mjs'
 import { createWorkspace } from '../workspace.js'
+import { createFollowUpControls } from '../follow-ups.js'
 import { createIntake } from '../composer-files.js'
 import { localImagePath } from '../../../work/algorithms/image-path.js'
 import { viewedImages } from '../algorithms/viewed-images.js'
@@ -2394,6 +2395,32 @@ test('对话消息头像按真实协议区分主人、会话绑定主智能体�
   assert.notEqual(messageSpeakerSignature(beforeResolve), messageSpeakerSignature(afterResolve))
 })
 
+test('插话仅回执变化也刷新跟进条，中英文均保留原文且不开放操作', t => {
+  const node = () => ({ dataset: {}, setAttribute() {}, append(...children) { this.children = children } })
+  const nodes = {
+    send: { ...node(), querySelector: node }, draft: node(),
+    followUps: { replaceChildren(row) { this.row = row } },
+  }
+  globalThis.window = new EventTarget()
+  globalThis.document = Object.assign(new EventTarget(), { documentElement: {}, createElement: node, getElementById: id => nodes[id] })
+  t.after(() => {
+    delete globalThis.document
+    delete globalThis.window
+    syncLocale({ resolvedLocale: 'zh-CN' })
+  })
+  const item = { id: 's', text: '补充约束', state: 'steering' }
+  const view = { thread: { followUps: [item] }, running: true, ready: true, draft: '', state: { followUpMode: 'steer' } }
+  const controls = createFollowUpControls({}, () => false)
+  for (const [locale, delayed, accepted] of [['zh-CN', '尚未确认接收', '已接收'], ['en', 'Not yet confirmed', 'Received']]) {
+    syncLocale({ resolvedLocale: locale })
+    for (const [receipt, label] of [['delayed', delayed], ['accepted', accepted]]) {
+      item.receipt = receipt
+      controls.render(view)
+      assert.deepEqual(nodes.followUps.row.children.map(child => child.textContent), [label, item.text])
+    }
+  }
+})
+
 test('已有线程仅改正文时单请求直发 startTurn 与 followUp，不启动自动保存定时器', async () => {
   const sent = [], events = []
   const current = { ...thread('a'), status: 'idle', draft: '' }
@@ -2890,7 +2917,7 @@ test('切换模型或权限后 retryTurn 先同步元数据再重试；失败不
   }
 })
 
-test('工作台窄栏与陪伴侧一致，切换失败时不中断运行任务且保留项目、会话与草稿', () => {
+test('工作台窄栏与陪伴侧一致，反复切换定时任务和陪伴或切换失败时保留会话、草稿和操作能力', () => {
   const body = readFileSync(new URL('../body.html', import.meta.url), 'utf8')
   assert.match(body, /<div class="activity-rail" aria-label="导航与工具" data-i18n-aria="sidebar\.rail">/)
   assert.match(body, /<button class="rail-btn is-active" id="sessionsNav" type="button" aria-current="page" title="工作台" data-i18n-title="nav\.work" aria-label="工作台" data-i18n-aria="nav\.work">/)
@@ -2908,11 +2935,11 @@ test('工作台窄栏与陪伴侧一致，切换失败时不中断运行任务�
     threads: [{ ...thread('a'), status: 'running', turnId: 't-1', draft: '' }],
     providers,
   }
-  let shouldThrow = true
+  let shouldThrow = false
   const posted = []
   const model = createWorkspace({
     post(command) {
-      if (command.type === 'openCompanion' && shouldThrow) throw new Error('bridge unavailable')
+      if (shouldThrow) throw new Error('bridge unavailable')
       posted.push(command)
     },
     prefix: 'nav',
@@ -2925,19 +2952,35 @@ test('工作台窄栏与陪伴侧一致，切换失败时不中断运行任务�
   model.action('snapshot')
   model.receive({ requestId: posted.shift().requestId, ok: true, state: structuredClone(state) })
   model.editDraft('正在写的草稿')
-  model.action('openCompanion')
-  assert.equal(model.view().disconnected, false)
-  assert.equal(model.view().error, '无法切换到宠物陪伴。')
-  assert.equal(model.view().project.id, project.id)
-  assert.equal(model.view().thread.id, 'a')
-  assert.equal(model.view().thread.status, 'running')
-  assert.equal(model.view().draft, '正在写的草稿')
-  assert.deepEqual(posted, [])
+  for (const type of ['openScheduledTasks', 'openScheduledTasks', 'openCompanion']) {
+    model.action(type)
+    const command = posted.shift()
+    assert.equal(command.type, type)
+    assert.deepEqual(Object.keys(command).sort(), ['requestId', 'type'])
+    // 两端原生导航均无回执，返回后应能直接渲染和操作当前会话。
+    const view = model.view()
+    assert.equal(view.busy, false)
+    assert.equal(view.canChooseModel, true)
+    assert.equal(view.draft, '正在写的草稿')
+  }
 
+  shouldThrow = true
+  for (const [type, message] of [['openCompanion', '无法切换到宠物陪伴。'], ['openScheduledTasks', '无法切换到定时任务。']]) {
+    model.action(type)
+    const view = model.view()
+    assert.equal(view.disconnected, false)
+    assert.equal(view.error, message)
+    assert.equal(view.project.id, project.id)
+    assert.equal(view.thread.id, 'a')
+    assert.equal(view.thread.status, 'running')
+    assert.equal(view.draft, '正在写的草稿')
+    assert.deepEqual(posted, [])
+  }
   shouldThrow = false
-  model.action('openCompanion')
-  assert.deepEqual(posted.map(c => c.type), ['openCompanion'])
-  assert.equal(Object.keys(posted[0]).sort().join(','), 'requestId,type')
+  model.editDraft('回来后继续输入')
+  assert.equal(model.view().draft, '回来后继续输入')
+  model.action('loadModels')
+  assert.deepEqual(posted.map(c => c.type), ['loadModels'])
 })
 
 test('worktree-session 纯算法覆盖可用性、菜单 allowlist、本地化与缓存匹配', () => {

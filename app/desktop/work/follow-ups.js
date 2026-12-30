@@ -1,3 +1,4 @@
+import { DESKTOP } from '../../../core/contracts/spec.js'
 import { now, reject } from './database.js'
 import { requiresNewTurn } from './algorithms/follow-up.js'
 
@@ -5,12 +6,13 @@ import { requiresNewTurn } from './algorithms/follow-up.js'
 // a receipt from that turn can move it into the conversation.
 export function followUps({ db, transaction, live, push, prepareFollowIssue, referencedIssue, onQueueUnblocked }) {
   const get = db.prepare('SELECT * FROM followUp WHERE id=?')
+  const list = db.prepare('SELECT id,text,state,savedDraft FROM followUp WHERE threadId=? ORDER BY seq')
+  const consume = db.prepare("DELETE FROM followUp WHERE id=? AND turnId=? AND state='steering' RETURNING id,text,source")
   const remove = db.prepare('DELETE FROM followUp WHERE id=?')
   const state = db.prepare('UPDATE followUp SET state=? WHERE id=?')
   const editing = db.prepare('SELECT id FROM followUp WHERE threadId=? AND savedDraft IS NOT NULL')
   const blocking = db.prepare("SELECT 1 FROM followUp WHERE threadId=? AND (state IN ('queued','steering') OR savedDraft IS NOT NULL) LIMIT 1")
   const saveDraft = db.prepare('UPDATE thread SET draft=?,updatedAt=? WHERE id=?')
-  const waiting = db.prepare("SELECT * FROM followUp WHERE turnId=? AND state='steering' ORDER BY seq")
   const stale = () => reject('本轮或待发消息已变化，请核对后再操作。')
 
   function canSteer(thread) {
@@ -19,31 +21,64 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
       task.model === thread.model && task.effort === thread.effort
   }
 
-  function deliver(task, item) {
-    if (task.steer === undefined || task.controller.signal.aborted || live.get(task.turnId) !== task) return
-    let issueId
-    try { issueId = referencedIssue(item.text) } catch {
-      transaction(() => state.run('held', item.id))
-      return push()
+  // Receipt hints belong to the live writer. Keep the row locked as steering
+  // until the ordered display event, including after the soft timeout.
+  function snapshot({ id, turnId }) {
+    const items = list.all(id)
+    const receipts = live.get(turnId)?.steerReceipts
+    if (!receipts?.size) return items
+    for (const item of items) {
+      const status = receipts.get(item.id)?.status
+      if (status) item.receipt = status
     }
-    try {
-      if (task.steer) {
-        if (issueId) task.issueIds.set(item.id, issueId)
-        return task.steer(item.id, item.text)
-      }
-      // A known unsupported driver can safely queue before any write.
-      transaction(() => state.run('queued', item.id))
-    } catch {
-      task.issueIds.delete(item.id)
-      transaction(() => state.run('unconfirmed', item.id))
-    }
+    return items
+  }
+
+  function accepted(task, id) {
+    const entry = task.steerReceipts?.get(id)
+    if (!entry || entry.pendingText !== null || entry.status === 'accepted' || live.get(task.turnId) !== task) return
+    clearTimeout(entry.timer)
+    entry.status = 'accepted'
     push()
+  }
+
+  function submit(task, { id, text }) {
+    // Start the clock at submission, including the handshake. Keep the draft
+    // reference only until the writer is ready, in submission order.
+    const entries = task.steerReceipts ??= new Map()
+    const entry = { pendingText: text }
+    entries.set(id, entry)
+    entry.timer = setTimeout(() => {
+      entry.status = 'delayed'
+      push()
+    }, DESKTOP.work.steerReceiptMs).unref()
+    if (task.steer !== undefined) deliver(task, id, entry)
+  }
+
+  function deliver(task, id, entry) {
+    if (entry.pendingText === null || task.controller.signal.aborted || live.get(task.turnId) !== task) return
+    const text = entry.pendingText
+    entry.pendingText = null
+    function stop(status) {
+      if (entry.status === 'accepted' || !task.steerReceipts.delete(id)) return
+      clearTimeout(entry.timer)
+      task.issueIds.delete(id)
+      transaction(() => state.run(status, id))
+      push()
+    }
+    let issueId
+    try { issueId = referencedIssue(text) } catch { return stop('held') }
+    // Only fall back to Queue before a write and before a timeout warning.
+    if (!task.steer) return stop(entry.status === 'delayed' ? 'held' : 'queued')
+    if (issueId) task.issueIds.set(id, issueId)
+    try { task.steer(id, text) } catch { stop('unconfirmed') }
   }
 
   function ready(task, steer) {
     if (live.get(task.turnId) !== task || task.steer !== undefined) return
     task.steer = steer
-    for (const item of waiting.all(task.turnId)) deliver(task, item)
+    if (!task.steerReceipts) return
+    for (const [id, entry] of task.steerReceipts) deliver(task, id, entry)
   }
 
   function request({ type, mode, threadId, turnId, inputId, draft, expectedDraft, action }) {
@@ -75,7 +110,7 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
         if (!active || prior.turnId !== turnId || prior.state !== 'queued' || requiresNewTurn(prior.text) || !canSteer(thread)) stale()
         prepareFollowIssue(threadId, thread, prior.text)
         state.run('steering', inputId)
-        return { threadId, turnId, afterCommit: () => deliver(task, prior) }
+        return { threadId, turnId, afterCommit: () => submit(task, prior) }
       }
       if (action === 'edit') {
         if (editing.get(threadId)) stale()
@@ -116,24 +151,36 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
     db.prepare('INSERT INTO followUp(id,threadId,turnId,text,state,source) VALUES(?,?,?,?,?,?)')
       .run(inputId, threadId, turnId, draft, steer ? 'steering' : 'queued', 'workbench')
     db.prepare("UPDATE thread SET draft='',updatedAt=? WHERE id=?").run(now(), threadId)
-    return { threadId, turnId, afterCommit: steer ? () => deliver(task, { id: inputId, text: draft }) : undefined }
+    return { threadId, turnId, afterCommit: steer ? () => submit(task, { id: inputId, text: draft }) : undefined }
   }
 
   function receipt(task, event) {
-    const item = get.get(event.id)
-    if (!item || item.turnId !== task.turnId || item.state !== 'steering') return
+    const entry = task.steerReceipts?.get(event.id)
+    if (!entry || entry.pendingText !== null || (entry.status === 'accepted' && event.type === 'steerFailed')) return
+    clearTimeout(entry.timer)
+    task.steerReceipts.delete(event.id)
     if (event.type === 'steerFailed') {
-      task.issueIds.delete(item.id)
-      state.run('held', item.id)
-    } else {
-      remove.run(item.id)
-      return item
-    }
+      task.issueIds.delete(event.id)
+      state.run('held', event.id)
+    } else return consume.get(event.id, task.turnId)
   }
 
-  function settle(turnId, completed) {
+  function settle(task, completed, record) {
+    const { turnId, steerReceipts } = task
+    // Cancellation or transport loss may bypass the last display boundary.
+    // Map insertion order is the actual send order, even for promoted items.
+    if (steerReceipts) {
+      for (const [id, entry] of steerReceipts) {
+        clearTimeout(entry.timer)
+        if (entry.status === 'accepted') record(consume.get(id, turnId))
+      }
+      steerReceipts.clear()
+    }
     db.prepare("UPDATE followUp SET state='unconfirmed' WHERE turnId=? AND state='steering'").run(turnId)
-    if (completed) return []
+    return completed ? [] : holdQueue(turnId)
+  }
+
+  function holdQueue(turnId) {
     const heldRows = db.prepare("SELECT id,threadId,turnId,source FROM followUp WHERE turnId=? AND state='queued' ORDER BY seq").all(turnId)
     if (heldRows.length) db.prepare("UPDATE followUp SET state='held' WHERE turnId=? AND state='queued'").run(turnId)
     return heldRows
@@ -143,7 +190,7 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
     const next = db.prepare("SELECT * FROM followUp WHERE turnId=? AND state='queued' ORDER BY seq LIMIT 1").get(turnId)
     if (!next) return { continued: false, source: null, held: [], heldReason: null }
     if (next.savedDraft !== null) {
-      const held = transaction(() => settle(turnId, false))
+      const held = transaction(() => holdQueue(turnId))
       return { continued: false, source: null, held, heldReason: 'waiting_edit' }
     }
     const nextSource = next.source === 'companion' ? 'companion' : 'workbench'
@@ -157,7 +204,7 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
       })
     } catch {
       // A changed checkout, model or unavailable provider must never lose input.
-      const held = transaction(() => settle(turnId, false))
+      const held = transaction(() => holdQueue(turnId))
       return { continued: false, source: null, held, heldReason: 'advance_failed' }
     }
     result.afterCommit()
@@ -202,5 +249,5 @@ export function followUps({ db, transaction, live, push, prepareFollowIssue, ref
     return { threadId, turnId, outcome: 'queued', duplicate: false }
   }
 
-  return { request, enqueueExternal, ready, receipt, settle, advance, canSteer, editing: id => !!editing.get(id) }
+  return { request, enqueueExternal, ready, accepted, receipt, settle, advance, snapshot, canSteer, editing: id => !!editing.get(id) }
 }

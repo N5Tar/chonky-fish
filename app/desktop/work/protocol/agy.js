@@ -315,7 +315,9 @@ function steeringDisplay(rpc) {
     },
     settle(receipt, response) {
       receipt.accepted = !response.error && response.result?.stopReason === 'end_turn'
-      if (response.error) rpc.emit({ type: 'steerFailed', id: receipt.id })
+      // Acknowledge this write now. Only flush() places it in reply order.
+      if (receipt.accepted) rpc.emit({ type: 'steerAccepted', id: receipt.id })
+      else if (response.error || response.result?.stopReason === 'refusal') rpc.emit({ type: 'steerFailed', id: receipt.id })
       flush()
     },
     boundary(closing = false) {

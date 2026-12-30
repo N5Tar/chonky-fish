@@ -1894,6 +1894,7 @@ test('v7 升级保留原生会话和旧版标题，后续步骤能按新结构�
 })
 
 test('插话在启动期间等待，回执分开前后消息，重复请求与回执不重复写入', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const { create, request, thread, calls, draft } = fixture(t)
   const id = create()
   const start = draft(id)
@@ -1904,6 +1905,9 @@ test('插话在启动期间等待，回执分开前后消息，重复请求与�
   await setImmediate()
   const sent = []
   const call = calls[0]
+  call.onEvent({ type: 'steerAccepted', id: input.inputId })
+  t.mock.timers.tick(DESKTOP.work.steerReceiptMs)
+  assert.equal(thread(id).followUps[0].receipt, 'delayed')
   call.onSteerReady((...args) => sent.push(args))
   assert.deepEqual(sent, [[input.inputId, input.draft]])
   assert.equal(thread(id).followUps[0].state, 'steering')
@@ -1920,6 +1924,76 @@ test('插话在启动期间等待，回执分开前后消息，重复请求与�
   assert.deepEqual(thread(id).followUps, [])
   assert.equal(calls.length, 1)
   call.finish()
+})
+
+test('插话超时只刷新跟进条，迟到接收和拒绝分别结算，原回复不断段', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { create, request, thread, calls, draft, frames } = fixture(t)
+  const threadId = create(undefined, 'agy')
+  const { turnId } = request('startTurn', draft(threadId))
+  await setImmediate()
+  const call = calls[0], sent = []
+  call.onSteerReady(id => sent.push(id))
+  call.onEvent({ type: 'delta', id: 1, text: '原' })
+  const send = text => {
+    const input = { ...draft(threadId, text), mode: 'steer', turnId }
+    request('followUp', input)
+    return input
+  }
+  const first = send('迟到拒绝'), second = send('迟到成功')
+  const latest = () => frames.at(-1).state.threads.find(item => item.id === threadId)
+  const tick = ms => t.mock.timers.tick(ms)
+  assert.equal(DESKTOP.work.steerReceiptMs, 30_000)
+  tick(DESKTOP.work.steerReceiptMs - 1)
+  assert.equal(thread(threadId).followUps[0].receipt, undefined)
+  tick(1)
+  tick(DESKTOP.work.pushDelayMs)
+  assert.deepEqual(latest().followUps.map(row => [row.text, row.state, row.receipt]), [
+    [first.draft, 'steering', 'delayed'], [second.draft, 'steering', 'delayed'],
+  ])
+  for (const action of ['edit', 'promote', 'remove']) {
+    request('manageFollowUp', { threadId, turnId, inputId: first.inputId, action }, false)
+  }
+  request('followUp', first)
+  call.onSteerReady(() => assert.fail('不能重发'))
+  call.onEvent({ type: 'steerAccepted', id: second.inputId })
+  tick(DESKTOP.work.pushDelayMs)
+  assert.deepEqual(latest().followUps.map(row => row.receipt), ['delayed', 'accepted'])
+  assert.deepEqual(latest().messages.map(row => row.text), ['工作内容', '原'])
+  call.onEvent({ type: 'steerFailed', id: second.inputId })
+  call.onEvent({ type: 'delta', id: 1, text: '回复' })
+  call.onEvent({ type: 'steerFailed', id: first.inputId })
+  call.onEvent({ type: 'steered', id: second.inputId })
+  call.onEvent({ type: 'delta', id: 2, text: '之后' })
+  call.finish()
+  await setImmediate()
+  assert.deepEqual(thread(threadId).messages.map(row => row.text), ['工作内容', '原回复', second.draft, '之后'])
+  assert.deepEqual(thread(threadId).followUps.map(row => [row.text, row.state]), [[first.draft, 'held']])
+  assert.deepEqual(sent, [first.inputId, second.inputId])
+  assert.equal(calls.length, 1)
+})
+
+test('插话启动超时后不支持写入或写入失败，保留原文且不转队列', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { create, request, thread, calls, draft } = fixture(t)
+  let writes = 0
+  const fail = () => { writes++; throw new Error('write failed') }
+  for (const [writer, state] of [[null, 'held'], [fail, 'unconfirmed']]) {
+    const id = create(undefined, 'agy')
+    const { turnId } = request('startTurn', draft(id))
+    const input = { ...draft(id, '保留原文'), mode: 'steer', turnId }
+    request('followUp', input)
+    await setImmediate()
+    const call = calls.at(-1)
+    t.mock.timers.tick(DESKTOP.work.steerReceiptMs)
+    call.onSteerReady(writer)
+    call.finish()
+    await setImmediate()
+    assert.deepEqual(thread(id).followUps.map(row => [row.state, row.text, row.receipt]), [[state, input.draft, undefined]])
+    assert.equal(thread(id).messages.length, 1)
+  }
+  assert.equal(writes, 1)
+  assert.equal(calls.length, 2)
 })
 
 test('超过 32 条的待发队列保持顺序，断开后仍可查看', async t => {
@@ -1977,7 +2051,7 @@ test('排队、提前插话、移除，正常结束后按顺序执行且不清�
 
 test('中止后未确认的插话与队列不重发，重启可恢复文字和默认行为', async t => {
   const { create, request, thread, calls, draft, close, open } = fixture(t)
-  const threadId = create()
+  const threadId = create(undefined, 'agy')
   request('setFollowUpMode', { mode: 'queue' })
   const { turnId } = request('startTurn', draft(threadId))
   await setImmediate()
@@ -1985,11 +2059,18 @@ test('中止后未确认的插话与队列不重发，重启可恢复文字和�
   const one = { ...draft(threadId, '未确认'), mode: 'steer', turnId }
   request('followUp', { ...one, turnId: 'wrong' }, false)
   request('followUp', one)
+  const confirmed = ['已接收一', '已接收二'].map(text => {
+    const input = { ...draft(threadId, text), mode: 'steer', turnId }
+    request('followUp', input)
+    return input
+  })
+  for (const item of confirmed.toReversed()) calls[0].onEvent({ type: 'steerAccepted', id: item.inputId })
   request('followUp', { ...draft(threadId, '还没发'), mode: 'queue', turnId })
   request('cancel', { threadId, turnId })
   await close()
   open()
   assert.equal(request('snapshot').state.followUpMode, 'queue')
+  assert.deepEqual(thread(threadId).messages.map(row => row.text), ['工作内容', ...confirmed.map(item => item.draft)])
   assert.deepEqual(thread(threadId).followUps.map(item => item.state), ['unconfirmed', 'held'])
   request('manageFollowUp', { threadId, turnId, inputId: one.inputId, action: 'edit' })
   assert.equal(thread(threadId).draft, one.draft)

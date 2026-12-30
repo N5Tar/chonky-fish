@@ -360,7 +360,6 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       id: row.id, name: row.scratch ? '无项目' : row.name, path: row.path, unavailable: !available(row),
       ...(row.scratch && { scratch: true }), ...(row.pinned && { pinned: true }),
     }))
-    const followUps = db.prepare('SELECT id,text,state,savedDraft FROM followUp WHERE threadId=? ORDER BY seq')
     const questions = db.prepare('SELECT body FROM pending WHERE turnId=? ORDER BY rowid')
     const projectThread = workspaces.projectThreads(projects)
     const nextSidebar = new Map()
@@ -387,7 +386,7 @@ export function openWorkspace({ directory, protectedRoots, runner = disabled, de
       if (row.turnId) nextSidebar.set(row.turnId, { usedProviders })
       const checkout = projectThread(row)
       if (detailsEnabled && !detailsEnabled() && checkout.canDeleteWorktree) checkout.canDeleteWorktree = false
-      return { ...row, ...turns.background(row.id), ...(used != null && { contextUsage: { used, size } }), ...checkout, approvals, followUps: followUps.all(row.id),
+      return { ...row, ...turns.background(row.id), ...(used != null && { contextUsage: { used, size } }), ...checkout, approvals, followUps: turns.followUps(row),
         ...((row.status === 'failed' || row.retrySuggested) && turns.canRetry(row) && { canRetry: true }),
         canSteer: turns.canSteer(row), startedAt, usedProviders, isDraft: row.turnId === null,
         title: row.title || titleOf(row.draft) || '新会话' }

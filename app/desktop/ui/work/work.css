@@ -285,7 +285,7 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
 }
 .follow-up { display: flex; gap: 5px; align-items: center; min-height: 30px; font-size: 13px; padding-left: 5px; }
 .follow-up small { color: var(--cf-accent); font-size: 11px; flex: none; margin-right: 4px; }
-.follow-up[data-state=held] small, .follow-up[data-state=unconfirmed] small { color: var(--cf-warn); }
+.follow-up[data-state=held] small, .follow-up[data-state=unconfirmed] small, .follow-up[data-state=delayed] small { color: var(--cf-warn); }
 .follow-up span { flex: 1; }
 .follow-up .tool-icon { flex: none; width: 24px; height: 24px; }
 .follow-up .tool-icon svg { width: 15px; height: 15px; }

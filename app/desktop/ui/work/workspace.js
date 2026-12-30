@@ -126,12 +126,11 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
 
   function send(task) {
     const requestId = prefix + '-' + ++serial
-    if (task.type !== 'openCompanion') pending.set(requestId, task)
+    pending.set(requestId, task)
     try {
       post({ requestId, type: task.type, ...task.body })
     } catch {
-      if (task.type !== 'openCompanion') receive({ type: 'disconnected' })
-      else { error = '无法切换到宠物陪伴。'; changed() }
+      receive({ type: 'disconnected' })
     }
   }
 
@@ -485,7 +484,15 @@ export function createWorkspace({ post, changed, prefix, maxDraftChars, maxTitle
   }
 
   function action(type, value) {
-    if (type === 'openCompanion' || type === 'openScheduledTasks') { send({ type }); return }
+    if (type === 'openCompanion' || type === 'openScheduledTasks') {
+      // 原生页面切换没有回执，不进入工作请求队列。
+      try { post({ requestId: prefix + '-' + ++serial, type }) }
+      catch {
+        error = type === 'openCompanion' ? '无法切换到宠物陪伴。' : '无法切换到定时任务。'
+        changed()
+      }
+      return
+    }
     if (ready && type === 'newSession') {
       if (value && typeof value === 'object') return newWorktreeSession(value)
       return select(value ?? projectId)

@@ -188,6 +188,8 @@ export default Object.freeze({
 
   'followUp.queued': '已排队',
   'followUp.steering': '等待接收',
+  'followUp.accepted': '已接收',
+  'followUp.delayed': '尚未确认接收',
   'followUp.held': '未发送',
   'followUp.unconfirmed': '未确认接收',
   'followUp.editing': '正在编辑',

@@ -502,6 +502,7 @@ export const DESKTOP = Object.freeze({
     cliStartTimeoutMs: 180000,
     cliStartRetryDelaysMs: Object.freeze([100, 200, 400, 800]),
     cliStopTimeoutMs: 15000,
+    steerReceiptMs: 30_000,
     fileHelperTimeoutMs: 10000,
     cliIdleMs: 5 * 60 * 1000,
     cancelTimeoutMs: 3000,

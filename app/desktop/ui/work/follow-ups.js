@@ -55,16 +55,17 @@ export function createFollowUpControls(workspace, composing, refresh, selection)
       : running ? t('composer.placeholder.running') : thread?.isDraft ? t('composer.placeholder.draft') : t('composer.placeholder.continue')
 
     const items = thread?.followUps || []
-    const key = JSON.stringify([currentLocale(), thread?.id, editing?.id, items.map(item => [item.id, item.state, item.text]), ready, busy, !!draft, active, thread?.canSteer])
+    const key = JSON.stringify([currentLocale(), thread?.id, editing?.id, items.map(item => [item.id, item.state, item.receipt, item.text]), ready, busy, !!draft, active, thread?.canSteer])
     if (key === previous) return
     previous = key
     panel.hidden = !items.length
     panel.replaceChildren(...items.map(item => {
       const row = element('div', '', 'follow-up')
-      row.dataset.state = item.state
+      const displayState = item.receipt ?? item.state
+      row.dataset.state = displayState
       const text = element('span', draftSummary(item.text), 'truncate')
       text.title = text.textContent
-      row.append(element('small', item === editing ? t('followUp.editing') : stateLabel(item.state)), text)
+      row.append(element('small', item === editing ? t('followUp.editing') : stateLabel(displayState)), text)
       function button(type, icon, title, disabled = false) {
         const node = element('button', '', 'tool-icon')
         node.title = title
