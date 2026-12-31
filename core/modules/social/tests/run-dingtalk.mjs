@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
-import { createDingTalkRouteStore } from '../../../../app/shared/storage/social/index.js'
-import { validateDingTalkRoute } from '../dingtalk-routes.js'
-import { writeJson } from '../../../../app/shared/storage/social/json.js'
-import { createDingTalkDriver, DINGTALK_ROBOT_TOPIC, normalizeDingTalkEvent } from '../../../../app/shared/channels/social/dingtalk.js'
+import { createDingTalkRouteStore } from '../../../../app/shared/storage/social/index.ts'
+import { validateDingTalkRoute } from '../dingtalk-routes.ts'
+import { writeJson } from '../../../../app/shared/storage/social/json.ts'
+import { createDingTalkDriver, DINGTALK_ROBOT_TOPIC, normalizeDingTalkEvent } from '../../../../app/shared/channels/social/dingtalk.ts'
 
 const config = { id: 'ding', platform: 'dingtalk', provider: 'dingtalk-stream', clientId: 'application', robotCode: 'robot' }
 const clock = { value: 1700000000000 }

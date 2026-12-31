@@ -12,7 +12,9 @@
     } })
   }
   const commit = 'ce93ce107c70b3a385073b91cea71647c750bdc4'
-  const url = 'https://github.com/N5Tar/dsh-chonky-fish/commit/' + commit
+  // With avatar spacing the original URL fits exactly above the first row.
+  // Force another wrapped line while keeping the commit selectable at the end.
+  const url = 'https://example.org/' + 'long-project-name/'.repeat(7) + 'commit/' + commit
   const thread = { id: 'a', projectId: 'p', title: '链接', status: 'completed', provider: 'codex', draft: '', messages: [
     { id: 'm', role: 'assistant', text: '最新提交 [`ce93ce1`](' + url + ')\n\n查看 [源码](src/app.js:82)' },
     { id: 's', role: 'step', kind: 'read', title: '读取文件', summary: 'src/说明.md', text: 'ok' },

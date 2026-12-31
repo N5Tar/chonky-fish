@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { MAX_TIME_SCALE, validateTimeScale, validateClockSnapshot, createAbsClock } from '../clock.js';
-import { createAbsStore } from '../../../../app/shared/storage/abs/store.js';
-import { platform } from '../../../../app/shared/platform/index.js';
-import { createState } from '../core.js';
+import { MAX_TIME_SCALE, validateTimeScale, validateClockSnapshot, createAbsClock } from '../clock.ts';
+import { createAbsStore } from '../../../../app/shared/storage/abs/store.ts';
+import { platform } from '../../../../app/shared/platform/index.ts';
+import { createState } from '../core.ts';
 let checks = 0;
 async function test(name, run) { await run(); console.log(`ok ${++checks} - ${name}`); }
 await test('strict finite scale range', () => {

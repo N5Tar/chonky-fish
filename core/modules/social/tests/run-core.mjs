@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createConfigStore, createIdentityStore } from '../../../../app/shared/storage/social/index.js'
-import { validateConfig } from '../config.js'
-import { PROVIDERS } from '../providers.js'
-import { createScopeAuthority, acceptMessage } from '../policy.js'
-import { normalizeEvent, createOneBotDriver } from '../../../../app/shared/channels/social/onebot.js'
+import { createConfigStore, createIdentityStore } from '../../../../app/shared/storage/social/index.ts'
+import { validateConfig } from '../config.ts'
+import { PROVIDERS } from '../providers.ts'
+import { createScopeAuthority, acceptMessage } from '../policy.ts'
+import { normalizeEvent, createOneBotDriver } from '../../../../app/shared/channels/social/onebot.ts'
 
 const target = { type: 'direct', id: '20002' }
 const connection = { id: 'discord-main', platform: 'discord', provider: 'onebots-discord', endpoint: 'ws://127.0.0.1:3001/' }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { resolveConfig } from '../config.js';
-import { classifyApp, computeWindowStats, buildIntervals, analyzeActivity, computeFreshness, shouldPersistSummary } from '../core.js';
+import { resolveConfig } from '../config.ts';
+import { classifyApp, computeWindowStats, buildIntervals, analyzeActivity, computeFreshness, shouldPersistSummary } from '../core.ts';
 
 const base = 1800000000000;
 const sample = (i, extra = {}) => ({ schemaVersion: 1, runId: 'run-1', seq: i, observedAtMs: base + i * 5000, receivedAtMs: base + i * 5000, monotonicMs: i * 5000, foregroundApp: { platform: 'macos', id: 'com.microsoft.VSCode', name: 'VSCode' }, idleSeconds: 0, sessionState: 'unknown', continuityBreak: false, missing: ['lockState'], ...extra });

@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { createSkillService, SKILL_LIMITS } from '../core.js'
-import { createSkillFileStorage } from '../../../../app/shared/storage/skills-file.js'
-import { LIMITS } from '../../../contracts/spec.js'
+import { createSkillService, SKILL_LIMITS } from '../core.ts'
+import { createSkillFileStorage } from '../../../../app/shared/storage/skills-file.ts'
+import { LIMITS } from '../../../contracts/spec.ts'
 import { Readable } from 'node:stream'
 import { createServer } from 'node:http'
-import { handleSkillsRequest, registerSkillsRoute } from '../../../../app/shared/adapters/skills/http.js'
+import { handleSkillsRequest, registerSkillsRoute } from '../../../../app/shared/adapters/skills/http.ts'
 const parent = await realpath(tmpdir())
 const root = await mkdtemp(join(parent, 'fish-skills-http-'))
 const service = createSkillService({ storage: createSkillFileStorage({ directory: root }) })

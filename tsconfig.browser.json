@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": []
+  },
+  "include": [
+    "app/desktop/voice/**/*.ts",
+    "app/windows/ui/**/*.ts",
+    "app/desktop/work/algorithms/browser-page.ts",
+    "app/shared/audio/**/*.ts",
+    "app/desktop/ui/**/*.ts",
+    "app/desktop/ui/**/*.tsx",
+    "app/desktop/ui/**/*.mts",
+    "app/desktop/ui/**/*.cts"
+  ]
+}

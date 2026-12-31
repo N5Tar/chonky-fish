@@ -22,7 +22,7 @@
 
 - **本机输入**只在桌面会话中显示，不向钉钉广播。
 - **绑定主人的私聊**：原文进入当前小鱼塘主会话。新开主会话后，新消息跟随新会话；已有 turn 的返回目标不变。
-- **访客和群聊**不会进入主人会话。当前[桌面桥](../../../app/desktop/modules/social-tools.js)对非主人私聊返回 `SOCIAL_PEER_SESSION_UNAVAILABLE`，保持待处理。
+- **访客和群聊**不会进入主人会话。当前[桌面桥](../../../app/desktop/modules/social-tools.ts)对非主人私聊返回 `SOCIAL_PEER_SESSION_UNAVAILABLE`，保持待处理。
 - 会话忙时入站排队，不把外部消息插入正在运行的 turn。每条消息逐轮处理。可能产生模型调用费用。
 - 模型只收到普通 user 正文，没有 JSON/notice/发送者/渠道前缀。Host 为该 turn 登记附加返回目标，最终文本既保留在 桌面 对应会话，也投递原渠道。
 - 不发送 reasoning、工具输出、中断回复；最后一条 assistant 消息必须是最终纯文本。若用户在运行中追加 桌面 输入导致混合来源，不外发该轮，面板给出诊断；不能靠“只发送 assistant 文本”保证混排隐私。

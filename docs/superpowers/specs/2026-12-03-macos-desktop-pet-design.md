@@ -10,7 +10,7 @@ macOS 游戏的第一块是桌宠本身：一块透明窗口，停在主屏幕�
 
 接进来的是 `assets/avatar/random/`。41 张 192×208 的透明 PNG，动作是 idle、running、waiting、review、waving、jumping、failed。播放规则已经写在 [player.js](/Users/jinyan/workspace/chonkyFish/app/dsh/ui/avatar/player.js) 和 [README](/Users/jinyan/workspace/chonkyFish/app/dsh/ui/avatar/README.md)：待机第 0 帧，停 2～5 秒，按权重选一个和上次不同的动作，循环到登记的次数，半速播放（`playbackRate` 0.5），再回到停顿。失落只是随机表情。
 
-`core/contracts/spec.js` 里的 `ASSETS.poses`（idle、eat、think、happy、blush、sleep）是小鱼塘立绘，不是这套桌宠。这一期不读那六张图。
+`core/contracts/spec.ts` 里的 `ASSETS.poses`（idle、eat、think、happy、blush、sleep）是小鱼塘立绘，不是这套桌宠。这一期不读那六张图。
 
 ## 2. 播放器是状态机
 

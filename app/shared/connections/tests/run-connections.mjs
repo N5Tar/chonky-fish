@@ -9,13 +9,13 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
-import { ROUTES } from '../../../../core/contracts/spec.js'
-import { streamCompletion } from '../../models/agent-loop.js'
-import { listProviders, publicProvider, saveModelsState, saveProviders } from '../../models/store.js'
-import { listMcpTools } from '../../mcp/client.js'
-import { listServers, readSession, saveGoogleClient, saveServers, saveSession } from '../../mcp/store.js'
-import { createConnectionHandler } from '../http.js'
-import { GOOGLE_MCP, MODEL_SHORTCUTS } from '../presets.js'
+import { ROUTES } from '../../../../core/contracts/spec.ts'
+import { streamCompletion } from '../../models/agent-loop.ts'
+import { listProviders, publicProvider, saveModelsState, saveProviders } from '../../models/store.ts'
+import { listMcpTools } from '../../mcp/client.ts'
+import { listServers, readSession, saveGoogleClient, saveServers, saveSession } from '../../mcp/store.ts'
+import { createConnectionHandler } from '../http.ts'
+import { GOOGLE_MCP, MODEL_SHORTCUTS } from '../presets.ts'
 
 const results = []
 function test(name, fn) {
@@ -47,7 +47,7 @@ await test('快捷接入带上 OpenAI、DeepSeek 和谷歌 MCP', () => {
 })
 
 await test('Google 登录使用离线授权和 PKCE', async () => {
-  const { beginGoogleLogin } = await import('../../mcp/google-oauth.js')
+  const { beginGoogleLogin } = await import('../../mcp/google-oauth.ts')
   let opened = ''
   const login = await beginGoogleLogin({
     clientId: 'client',

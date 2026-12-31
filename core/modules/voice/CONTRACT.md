@@ -170,9 +170,9 @@ task audio. A call reset never retargets an old task or notice.
 
 ## Host scheduling and task boundaries
 
-[Desktop voice](../../../app/desktop/voice/bootstrap.js) uses the native speech bridge and the desktop conversation adapter. The host manages interruption, ownership and cancellation. Never replay an input with an uncertain receipt.
+[Desktop voice](../../../app/desktop/voice/bootstrap.ts) uses the native speech bridge and the desktop conversation adapter. The host manages interruption, ownership and cancellation. Never replay an input with an uncertain receipt.
 
-`core/modules/tasks/service.js` is a separate portable lifecycle coordinator.
+`core/modules/tasks/service.ts` is a separate portable lifecycle coordinator.
 Its injected repository owns durable namespace/conversation identity,
 operation receipts, versions, resource locks and event outbox. External
 adapters explicitly define execution scope, status, cancellation and recovery.

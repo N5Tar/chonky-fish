@@ -4,11 +4,11 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createAgentBridge } from '../agent-bridge.js'
-import { openWorkspace } from '../store.js'
+import { createAgentBridge } from '../agent-bridge.ts'
+import { openWorkspace } from '../store.ts'
 import { buildWorkAgent } from '../tools/build-work-agent.mjs'
-import { defaults } from '../algorithms/provider-settings.js'
-import { providerRuntime } from '../provider-runtime.js'
+import { defaults } from '../algorithms/provider-settings.ts'
+import { providerRuntime } from '../provider-runtime.ts'
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-agent-roles-cli-')))

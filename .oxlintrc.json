@@ -6,6 +6,7 @@
   "ignorePatterns": ["**/vendor/**", "**/*.min.js", "**/.build/**", "**/.build-cache/**"],
   "rules": {
     "fish/layers": "error",
+    "fish/no-use-effect": "error",
     "fish/review": "warn",
     "no-undef": "error",
     "no-unreachable": "error",
@@ -24,7 +25,7 @@
   },
   "overrides": [
     {
-      "files": ["app/desktop/ui/companion/client.js"],
+      "files": ["app/desktop/ui/companion/client.ts"],
       "globals": { "__COMPANION_CSS__": "readonly", "__COMPANION_ICONS__": "readonly" }
     },
     {
@@ -54,15 +55,19 @@
       }
     },
     {
-      "files": ["app/desktop/ui/scheduled-tasks/client.js"],
+      "files": ["app/desktop/ui/scheduled-tasks/client.ts"],
       "globals": { "__SCHEDULED_TASKS_CSS__": "readonly" }
     },
     {
-      "files": ["app/desktop/ui/welcome/client.js", "app/desktop/ui/appearance/client.js"],
-      "globals": { "__WELCOME_FRAMES__": "readonly", "__WELCOME__": "readonly", "__APPEARANCE__": "readonly" }
+      "files": ["app/desktop/ui/welcome/client.ts"],
+      "globals": { "__WELCOME_FRAMES__": "readonly", "__WELCOME__": "readonly" }
     },
     {
-      "files": ["app/shared/audio/web/capture.worklet.js"],
+      "files": ["app/desktop/ui/appearance/client.ts"],
+      "globals": { "__APPEARANCE__": "readonly", "__APPEARANCE_CATALOG__": "readonly", "__APPEARANCE_AVATARS__": "readonly" }
+    },
+    {
+      "files": ["app/shared/audio/web/capture.worklet.ts"],
       "globals": { "AudioWorkletProcessor": "readonly", "registerProcessor": "readonly" }
     },
     {

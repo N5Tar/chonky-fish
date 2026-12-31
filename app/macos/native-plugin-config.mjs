@@ -1,15 +1,15 @@
 import { fileURLToPath } from 'node:url'
-import { readFileSync } from 'node:fs'
-import { DESKTOP, EPISODES, LIMITS, ROUTES } from '../../core/contracts/spec.js'
+import { DESKTOP, EPISODES, LIMITS, ROUTES } from '../../core/contracts/spec.ts'
+import { browserPage } from '../desktop/work/algorithms/browser-page.ts'
 import { visualHead } from '../desktop/ui/work/visual-head.mjs'
-import { drivers } from '../desktop/work/drivers.js'
-import { mcpRoutes, workMcpRoutes } from '../desktop/modules/mcp-routes.js'
-import { cuaRoutes } from '../desktop/modules/cua-routes.js'
-import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.js'
-import { desktopPlugins } from '../desktop/modules/index.js'
-import { activationRequirements } from '../desktop/plugin-host.js'
-import { MENUS } from '../desktop/nav.js'
-import { FULL_ACCESS_NOTICE } from '../desktop/pi-host.js'
+import { drivers } from '../desktop/work/drivers.ts'
+import { mcpRoutes, workMcpRoutes } from '../desktop/modules/mcp-routes.ts'
+import { cuaRoutes } from '../desktop/modules/cua-routes.ts'
+import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.ts'
+import { desktopPlugins } from '../desktop/modules/index.ts'
+import { activationRequirements } from '../desktop/plugin-host.ts'
+import { MENUS } from '../desktop/nav.ts'
+import { FULL_ACCESS_NOTICE } from '../desktop/pi-host.ts'
 
 // Only native factories compiled into this shell can be bound by a desktop manifest.
 const factories = {
@@ -106,7 +106,7 @@ export function petBuildConfig() {
     WELCOME_SCRIPT: DESKTOP.welcome.script,
     WELCOME_SCHEMA: DESKTOP.welcome.schema,
     WELCOME_STATE_BYTES: DESKTOP.welcome.maxStateBytes,
-    PAGE_SERVER: fileURLToPath(new URL('../desktop/page-server.js', import.meta.url)),
+    PAGE_SERVER: fileURLToPath(new URL('../desktop/page-server.ts', import.meta.url)),
     MCP_REQUEST_BYTES: DESKTOP.mcp.requestBytes,
     MCP_SETTINGS_TIMEOUT: DESKTOP.mcp.settingsTimeoutSeconds,
     CUA_REQUEST_BYTES: DESKTOP.cua.requestBytes,
@@ -117,7 +117,7 @@ export function petBuildConfig() {
     ROUTE_MIGRATION_EXPORT: ROUTES.migrationExport,
     ROUTE_MIGRATION_INSPECT: ROUTES.migrationImportInspect,
     ROUTE_VOICE_PREVIEW: ROUTES.voicePreview,
-    WORK_SERVER: fileURLToPath(new URL('../desktop/work/host.js', import.meta.url)),
+    WORK_SERVER: fileURLToPath(new URL('../desktop/work/host.ts', import.meta.url)),
     WORK_MAX_REQUEST_BYTES: DESKTOP.work.maxRequestBytes,
     WORK_MAX_RESPONSE_BYTES: DESKTOP.work.maxResponseBytes,
     WORK_MAX_REQUEST_ID: DESKTOP.work.maxRequestIdChars,
@@ -145,7 +145,7 @@ export function petBuildConfig() {
     WORK_PANEL_TOOL: DESKTOP.files.workPanel,
     WORK_BROWSER_TOOL: DESKTOP.files.workBrowser,
     WORK_JEV_TOOL: DESKTOP.files.workJev,
-    WORK_BROWSER_SCRIPT: readFileSync(new URL('../desktop/work/algorithms/browser-page.js', import.meta.url), 'utf8'),
+    WORK_BROWSER_SCRIPT: browserPage.toString(),
     WORK_BROWSER_LIMITS: JSON.stringify(DESKTOP.work.browserControl),
     WORK_BROWSER_WIDTH: DESKTOP.work.browserControl.screenshotWidth,
     WORK_MAX_BROWSER_BYTES: DESKTOP.work.browserControl.maxBytes,

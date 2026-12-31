@@ -33,10 +33,10 @@
 | runtime.js | 表单发送忙时直接返回并清草稿；真实发送失败后有 sendDemo 降级 | 语音使用独立投递用例；不调用表单、不退回假回复 |
 | build.mjs 的 createFishChat | ensure 可回退最近工作区；send 只检查 prompt 的 ok；render 列表丢弃身份 | 暴露严格目标校验及原始事件端口；语音禁止工作区回退 |
 | 同一构建文件 | 插件 apply 持有唯一 chatBridge；现有 shell.overlay 可跨页面 | 在同一生命周期装配核心与全局通话条，路由卸载只释放视图 |
-| [social/policy.js](../core/modules/social/policy.js) | 外部消息也可能是 source.kind=user，使用 Host 分配的 social-id 识别 | 来源分类在 DSH 适配器复用现有判定，禁止核心猜渠道 |
-| [resources/index.js](../app/shared/resources/index.js) | 已有配置串行写链、expectedRevision 检查与迁移写屏障 | voice 纳入现有 sanitize / merge / CAS，不另建竞争写入口 |
+| [social/policy.ts](../core/modules/social/policy.ts) | 外部消息也可能是 source.kind=user，使用 Host 分配的 social-id 识别 | 来源分类在 DSH 适配器复用现有判定，禁止核心猜渠道 |
+| [resources/index.ts](../app/shared/resources/index.ts) | 已有配置串行写链、expectedRevision 检查与迁移写屏障 | voice 纳入现有 sanitize / merge / CAS，不另建竞争写入口 |
 | migration/http.js | 已使用 ctx.connection.requestRejection 对接宿主认证 | 新 voice Host 路由采用同一认证接入，不把“无插件私有 token”写成“无宿主认证” |
-| [平台入口](../app/shared/platform/index.js) | 文件系统只分 posix/win32，但原生能力还需 os/arch | TTS 新增单独能力选择，不能因 posix 就假定 macOS 语音可用 |
+| [平台入口](../app/shared/platform/index.ts) | 文件系统只分 posix/win32，但原生能力还需 os/arch | TTS 新增单独能力选择，不能因 posix 就假定 macOS 语音可用 |
 
 上游以 `39163dd30f703a79079e2d2446545cff3c453738` 为核对基线：[Speech Remote](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/experimental/api-speech-to-text/src/index.ts)、[挂载实现](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/experimental/client-ui-voice-input/src/client/mount.ts)、[WAV 校验](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/experimental/speech-to-text/src/wave.ts)、[Session 契约](https://github.com/deepseek-ai/deepseek-harness/blob/39163dd30f703a79079e2d2446545cff3c453738/packages/api/session-controller/src/client/contract/session.ts)。已有源码核对不等于当前安装版本兼容；阶段 A 必须对实际版本验证。
 
@@ -215,7 +215,7 @@ Windows TTS 使用独立共享平台适配器：系统 Windows PowerShell 5.1 / 
 
 输出返回 Client 播放，helper 不向系统扬声器发声。Host 校验 WAV 结构、声道、采样率、帧数及长度，Client 预留解码预算再解码。合成超时、音色不存在或策略阻止启动都报告具体能力失败；不改系统策略，不隐式换云端提供方。
 
-拟新增路由在 `core/contracts/spec.js` 声明，由 resources 投影；此处名称是设计，不是现有接口：
+拟新增路由在 `core/contracts/spec.ts` 声明，由 resources 投影；此处名称是设计，不是现有接口：
 
 | 方法与路由 | 用途 | 关键输入 |
 | --- | --- | --- |

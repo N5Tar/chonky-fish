@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { setImmediate as settle } from 'node:timers/promises'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
-import { totalBytes } from '../installer.js'
-import { quickDecisions } from '../manager.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { totalBytes } from '../installer.ts'
+import { quickDecisions } from '../manager.ts'
 
 const config = DESKTOP.work.jevModel
 const command = (manager, action) => manager.handle({ requestId:'settings-1', action })

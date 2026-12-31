@@ -46,6 +46,13 @@
   show('src/main.js', text('const i = 1;\r\nlet b = i;'), 2)
   await wait(() => query('[data-line="2"].is-selected .line span'), 'source highlighting')
   check(query('[data-line="2"]').textContent === 'let b = i;', 'line contents')
+  for (const [resolvedLocale, lines, copy] of [['en', '2 lines', 'Copy file contents'], ['zh-CN', '2 行', '复制文件内容']]) {
+    state.resolvedLocale = resolvedLocale
+    state.revision++
+    window.receiveWork({ type: 'update', state: structuredClone(state) })
+    await wait(() => query('.preview-tools .truncate')?.textContent === lines, 'localized line count')
+    check(query(`[aria-label="${copy}"]`) && query('[data-line="2"].is-selected')?.textContent === 'let b = i;', 'locale change lost the selection or copy label')
+  }
   press('复制文件内容')
   check(writes.pop() === 'const i = 1;\r\nlet b = i;', 'copy should preserve line endings')
   show('src/main.js', null, 1)
@@ -108,6 +115,10 @@
   show('fast.txt', text('ready'))
   finishRead(text('stale'))
   await wait(() => query('.preview-source')?.textContent === 'ready', 'stale read after tab switch')
+  show('bad-dir', { kind: 'directory', entries: 'broken' })
+  await wait(() => query('.preview-empty')?.textContent.includes('无法读取文件'), 'malformed directory payload')
+  show('bad-text', { kind: 'text', text: 123 })
+  await wait(() => query('.preview-empty')?.textContent.includes('无法读取文件'), 'malformed text payload')
   check(document.getElementById('draft').value === '' && !window.calls.length, 'no legacy draft backfill or unexpected RPC')
   check(handlers === window.webkit.messageHandlers, 'test bridge replaced')
   channel.port1.close()

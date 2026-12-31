@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createVoiceRepository } from '../repository.js'
+import { createVoiceRepository } from '../repository.ts'
 
 const root = await mkdtemp(join(tmpdir(), 'chonkyfish-voice-repository-'))
 const now = { value: 100000 }

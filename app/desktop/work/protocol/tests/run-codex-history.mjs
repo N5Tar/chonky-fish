@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readAgentHistory } from '../codex-history.js'
+import { readAgentHistory } from '../codex-history.ts'
 
 function fixture() {
   const root = { id: 'parent', cwd: '/project' }

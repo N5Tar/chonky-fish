@@ -6,8 +6,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DESKTOP } from '../../../core/contracts/spec.js'
-import { createVisualSession } from '../../desktop/work/visuals.js'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
+import { createVisualSession } from '../../desktop/work/visuals.ts'
 import { buildWorkVisual } from '../build-work-helpers.mjs'
 
 if (process.platform !== 'darwin') {

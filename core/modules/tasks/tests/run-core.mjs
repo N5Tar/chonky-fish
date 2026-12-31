@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createTaskService } from '../service.js'
+import { createTaskService } from '../service.ts'
 
 function repository() {
   const rows = new Map()

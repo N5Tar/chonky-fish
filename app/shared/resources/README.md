@@ -1,10 +1,10 @@
 # 桌面资源管理
 
-[规格](../../../core/contracts/spec.js)定义目录名、文件名、路由、限额与配置默认值。[资源管理器](index.js)负责布局、配置读写和页面所需的路径投影。
+[规格](../../../core/contracts/spec.ts)定义目录名、文件名、路由、限额与配置默认值。[资源管理器](index.ts)负责布局、配置读写和页面所需的路径投影。
 
 ## 资料布局
 
-`createResources({ homeRoot, env })` 使用[统一解析器](../platform/desktop-home.js)。显式 `homeRoot` 优先于 `env.CHONKYFISH_DESKTOP_HOME`，未指定时 macOS 使用 `~/.chonkyfish/`，Windows 使用 `%LOCALAPPDATA%\ChonkyFish`。传入产品根即可，勿预先追加 `companion/`。`DSH_HOME` 只影响独立 CLI 和目录保护。
+`createResources({ homeRoot, env })` 使用[统一解析器](../platform/desktop-home.ts)。显式 `homeRoot` 优先于 `env.CHONKYFISH_DESKTOP_HOME`，未指定时 macOS 使用 `~/.chonkyfish/`，Windows 使用 `%LOCALAPPDATA%\ChonkyFish`。传入产品根即可，勿预先追加 `companion/`。`DSH_HOME` 只影响独立 CLI 和目录保护。
 
 ```text
 <产品根>/
@@ -23,7 +23,7 @@
       workspace.sqlite  工作台数据库
 ```
 
-[桌面装配](../../desktop/page-server.js)为主动消息单独提供私有目录中的运行态路径。启用记录和偏好也属于桌面私有目录。应用不会自动搬迁、导入或回退到其他资料根。
+[桌面装配](../../desktop/page-server.ts)为主动消息单独提供私有目录中的运行态路径。启用记录和偏好也属于桌面私有目录。应用不会自动搬迁、导入或回退到其他资料根。
 
 旧版留下的 `companion/events.db` 原地保留。桌面宿主不再创建、读取、写入、迁移或删除该库。
 

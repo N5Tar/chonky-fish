@@ -7,14 +7,14 @@ import { mock } from 'node:test'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createTurnExecutor } from '../turn-executor.js'
-import { backgroundGroup } from '../background.js'
-import { workAutomation, workMemories } from '../manifest.js'
-import { encodeDraft } from '../algorithms/composer.js'
+import { createTurnExecutor } from '../turn-executor.ts'
+import { backgroundGroup } from '../background.ts'
+import { workAutomation, workMemories } from '../manifest.ts'
+import { encodeDraft } from '../algorithms/composer.ts'
 import { buildWorkAgent } from '../tools/build-work-agent.mjs'
 import { buildWorkIssue } from '../tools/build-work-issue.mjs'
 import { buildWorkMemory } from '../tools/build-work-tools.mjs'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 
 async function peer() {
   const { createInterface } = await import('node:readline')
@@ -252,7 +252,7 @@ try {
       if (env.CHONKYFISH_AGENT_SOCKET) agentSockets.push(env.CHONKYFISH_AGENT_SOCKET)
       paths.push(env.CHONKYFISH_VISUAL_DIR)
       const child = spawn(process.execPath, ['-e', '(' + peer.toString() + ')()'], {
-        cwd, env: { ...env, provider, TEST_TOOL_SOCKET: new URL('../tool-socket.js', import.meta.url).href },
+        cwd, env: { ...env, provider, TEST_TOOL_SOCKET: new URL('../tool-socket.ts', import.meta.url).href },
         stdio: browserEnabled ? 'pipe' : ['pipe', 'pipe', 'pipe', 'ipc'],
       })
       if (!browserEnabled) child.on('message', async message => {

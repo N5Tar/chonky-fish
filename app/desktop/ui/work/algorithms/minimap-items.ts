@@ -1,8 +1,8 @@
 // Adapted from T3 Code v0.1.13, timelineMinimapItems.ts (MIT). See ../T3-LICENSE.txt.
 import type { Nodes } from 'hast'
 import { wordsHast } from '../markdown/algorithms/t3/wordsHast.ts'
-import { decodeDraft } from '../../../work/algorithms/composer.js'
-import { plainDraftText } from '../../../work/algorithms/citations.js'
+import { decodeDraft } from '../../../work/algorithms/composer.ts'
+import { plainDraftText } from '../../../work/algorithms/citations.ts'
 
 declare const __MINIMAP_PREVIEW_CHARS__: number
 

@@ -14,6 +14,12 @@
 - 遵循根目录 `tsconfig.json` 的严格检查。类型放在所属模块，跨模块复用已有契约，纯类型依赖用 `import type`。保留外部输入的运行时校验，避免用 `any`、忽略报错或扩大排除范围绕过检查。
 - `tsc` 只做类型检查。桌面 UI 沿用 esbuild 打包。迁移 Node 直接执行的模块前，核对测试入口和双端发布包能否加载目标文件。迁移时同步更新引用和打包清单，移除旧实现。
 
+## React 状态与副作用
+
+- **Agent 禁止在产品代码中新增或改写 React `useEffect`**。避免用副作用在两份状态间同步数据，或让一次用户操作在重新挂载时重复执行。不要用别名、封装、`useLayoutEffect` 或禁用 lint 绕过规则。
+- 能从 props 或 state 推导的值在渲染时计算。点击、提交等操作在对应事件中执行。订阅外部状态用 `useSyncExternalStore`，绑定 DOM 用带清理的回调 ref，长连接等资源交给已有的生命周期管理层。
+- `fish/no-use-effect` 在 lint 和架构检查中报错。存量调用按文件、组件或 Hook、调用原文逐处登记在 `scripts/quality/use-effect-baseline.json`，只减不增。移除旧调用时一并删除对应记录，不要刷新基线来放行改动。
+
 ## 怎么跑
 
 - macOS 构建用 `npm run build:macos`，Windows x64 构建和打包用 `npm run build:windows` / `npm run package:windows`。
@@ -75,7 +81,7 @@ app/windows/               Windows 原生壳、构建脚本与系统适配桥接
 
 | 内容 | 放哪里 |
 | --- | --- |
-| 路径 / 路由 / 限额 / 文件名等纯数据 | `core/contracts/spec.js`（单一事实源） |
+| 路径 / 路由 / 限额 / 文件名等纯数据 | `core/contracts/spec.ts`（单一事实源） |
 | 业务规则 | `core/modules/<name>/` |
 | 登记（身份、绑定、参数） | 拥有该能力的登记文件。业务在 `core/modules/<name>/`，应用自己的计算留在对应的 `app/` 目录 |
 | 可替换的计算公式 | 同一目录下的 `algorithms/`。全项目适用，登记只绑定算法和参数 |
@@ -83,7 +89,7 @@ app/windows/               Windows 原生壳、构建脚本与系统适配桥接
 | 跨平台桌面服务与共享工作台 UI | `app/desktop/**`（macOS / Windows 共用，通过平台桥注入原生差异） |
 | 单平台原生壳、进程入口与系统适配 | `app/macos/**` 或 `app/windows/**`（不放跨平台编排） |
 
-新增 home 文件名、HTTP 路由、限额、schema 版本、preset 名：**只改** `core/contracts/spec.js`（再经 `app/shared/resources` 消费），禁止在各 APP 里再硬编码一套。
+新增 home 文件名、HTTP 路由、限额、schema 版本、preset 名：**只改** `core/contracts/spec.ts`（再经 `app/shared/resources` 消费），禁止在各 APP 里再硬编码一套。
 
 macOS 与 Windows 桌面端共享 `app/desktop/ui/` 并通过原生桥保持双端对等。不在 `core/` 或 `app/shared/` 放页面或前端组件。
 
@@ -102,7 +108,7 @@ macOS 与 Windows 桌面端共享 `app/desktop/ui/` 并通过原生桥保持双�
 
 - **不要**让 `core/` 依赖 `app/`，或在核心里直接使用宿主 `ctx` / Agent / HTTP / DOM。
 - **不要**把可替换的计算公式写进登记、编排、存储或 UI。这是全项目规则：公式放在拥有该能力的 `algorithms/`，登记只保留绑定和参数。
-- **不要**在业务代码里硬编码产品资料根、路由路径、文件名；走 `spec.js` / resources。
+- **不要**在业务代码里硬编码产品资料根、路由路径、文件名；走 `spec.ts` / resources。
 - **不要**把 `/chonkyfish/*` 无保护暴露到公网；本机 HTTP 接口**没有**插件私有 token，靠宿主边界保护。
 - **不要**恢复或新加 `x-chonkyfish-token` 一类私有鉴权，除非产品明确要求并改文档。
 - **不要**主动消息乱投会话：无面板 `activeSessionId` 时拒绝，**禁止**猜其它会话或新建会话。
@@ -110,7 +116,7 @@ macOS 与 Windows 桌面端共享 `app/desktop/ui/` 并通过原生桥保持双�
 - **不要**自动搬迁、导入或回退到旧资料目录。保留独立 CLI 目录、账号和密钥保护。
 - **不要**提交 `.ai/`（评估草稿、chrome-profile、任务现场）、密钥、真实 `config`/凭证、本机 home 数据。
 - **不要**把页面/组件塞进 `app/shared/` 或让 `core/` 直接引入 `ws` / HTTP 服务器 / `app/`。
-- **不要**让 `app/desktop/` 反向 import `app/macos/` 或 `app/windows/`，也不要把跨平台桌面工作台的配置、编排或模型管理写进 `app/macos/` 或 `app/windows/`，不要在 `app/desktop/` 里用 `process.platform === 'win32'` / `'darwin'` 门控共享功能；通用规格放 `core/contracts/spec.js`（非单系统节点），共享编排放 `app/desktop/`，平台目录只放原生桥接与系统适配，并双向保持 macOS / Windows 对等（见 `docs/workbench-feature-parity.md`）。
+- **不要**让 `app/desktop/` 反向 import `app/macos/` 或 `app/windows/`，也不要把跨平台桌面工作台的配置、编排或模型管理写进 `app/macos/` 或 `app/windows/`，不要在 `app/desktop/` 里用 `process.platform === 'win32'` / `'darwin'` 门控共享功能；通用规格放 `core/contracts/spec.ts`（非单系统节点），共享编排放 `app/desktop/`，平台目录只放原生桥接与系统适配，并双向保持 macOS / Windows 对等（见 `docs/workbench-feature-parity.md`）。
 - **不要**改用户本机 DSH 或其他 CLI 配置、profile、正在运行的宿主，除非用户明确授权相应操作。
 - **不要**对 `main`/`master` 强推或未经确认直推；上主干优先 PR。未要求时不要随意 `git commit` / `push`。
 - **不要**扩大鱼鱼会话的 `danger-full-access` 行为范围，或在文档/能力说明里隐瞒全权限含义。
@@ -119,11 +125,11 @@ macOS 与 Windows 桌面端共享 `app/desktop/ui/` 并通过原生桥保持双�
 
 | 想改… | 动这里 |
 | --- | --- |
-| 陪伴页面 / 语音组件 | `app/desktop/ui/sections/`、`app/desktop/ui/companion/`、`app/desktop/embedded-page.js` |
-| 桌面宿主 / 插件装配 | `app/desktop/page-server.js`、`app/desktop/plugin-host.js`、`app/desktop/modules/` |
+| 陪伴页面 / 语音组件 | `app/desktop/ui/sections/`、`app/desktop/ui/companion/`、`app/desktop/embedded-page.ts` |
+| 桌面宿主 / 插件装配 | `app/desktop/page-server.ts`、`app/desktop/plugin-host.ts`、`app/desktop/modules/` |
 | 业务规则 | `core/modules/<module>/**` + 旁路测试 |
 | 任何模块里的计算公式 | 该能力目录下的 `algorithms/`；登记文件只改绑定和参数。规则见架构文档 6.4 |
-| 路径路由常量 | `core/contracts/spec.js` |
+| 路径路由常量 | `core/contracts/spec.ts` |
 | 平台 / 存储适配 | `app/shared/**` |
 | 目录与依赖边界 | `docs/architecture-refactoring-design-v1.md` |
 | 个人协作偏好 | `docs/preferences.md` |

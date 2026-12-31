@@ -11,11 +11,11 @@
 
 ## 当前实现
 
-[macOS](../app/macos/README.md) 与 [Windows](../app/windows/README.md) 使用说明记录构建、启用和登录方式。[工作插件清单](../app/desktop/work/manifest.js)声明各项权限、依赖和启用关系。[内置目录](../app/desktop/modules/index.js)与原生构建共用插件标识和工厂键。新安装默认开启工作台、文件预览、内嵌浏览器和网页自动化。五种本机执行器默认开启，保留用户已有的开关设置。鱼鱼工作提醒和 Pi 兼容驱动仍需单独启用。用户更改开关后重启应用生效。
+[macOS](../app/macos/README.md) 与 [Windows](../app/windows/README.md) 使用说明记录构建、启用和登录方式。[工作插件清单](../app/desktop/work/manifest.ts)声明各项权限、依赖和启用关系。[内置目录](../app/desktop/modules/index.ts)与原生构建共用插件标识和工厂键。新安装默认开启工作台、文件预览、内嵌浏览器和网页自动化。五种本机执行器默认开启，保留用户已有的开关设置。鱼鱼工作提醒和 Pi 兼容驱动仍需单独启用。用户更改开关后重启应用生效。
 
-[原生工作页](../app/macos/Sources/Pet/WorkWindow.m)通过私有管道连接[工作进程](../app/desktop/work/host.js)。[工作库](../app/desktop/work/database.js)在首次打开时升级旧草稿。每条线程绑定一个项目，每轮使用一种执行器，同一执行器的线程共用本机已有的登录状态。任务只使用本轮激活且已授权的执行器。已完成的记录和本机草稿可以离线查看。
+[原生工作页](../app/macos/Sources/Pet/WorkWindow.m)通过私有管道连接[工作进程](../app/desktop/work/host.ts)。[工作库](../app/desktop/work/database.ts)在首次打开时升级旧草稿。每条线程绑定一个项目，每轮使用一种执行器，同一执行器的线程共用本机已有的登录状态。任务只使用本轮激活且已授权的执行器。已完成的记录和本机草稿可以离线查看。
 
-[启动器](../app/desktop/work/cli.js)检查默认安装位置或用户指定的可执行文件，验证官方签名标识和发布者，在所选项目目录直接启动本机 CLI。认证由 CLI 自己管理。发送消息时无需预读账号。显式检查账号和授权用量查询可读取对应提供方的本机凭据。工作台默认使用当前用户的全权限。CLI 可以直接执行命令、联网、读写项目外的文件并向服务端发送内容，无需逐次确认。请只打开可信项目。
+[启动器](../app/desktop/work/cli.ts)检查默认安装位置或用户指定的可执行文件，验证官方签名标识和发布者，在所选项目目录直接启动本机 CLI。认证由 CLI 自己管理。发送消息时无需预读账号。显式检查账号和授权用量查询可读取对应提供方的本机凭据。工作台默认使用当前用户的全权限。CLI 可以直接执行命令、联网、读写项目外的文件并向服务端发送内容，无需逐次确认。请只打开可信项目。
 
 ## 1. 主人看到什么
 
@@ -71,12 +71,12 @@ flowchart LR
 
 | 观察到的事实 | 设计影响 |
 | --- | --- |
-| [模块装配](../app/desktop/modules/index.js)既有 `OPTIONAL_MODULES`、`install/close`，也有日记、日程、技能、感知和迁移的直接安装。模块可拿到完整上下文 | 在原入口演进为唯一插件目录。只给可选模块加清单会漏掉直接安装 |
-| [页面宿主](../app/desktop/page-server.js)创建聊天、Pi 兜底、社交、ABS、模型和 MCP，先匹配模块路由再走内联分支。[导航](../app/desktop/nav.js)与[页面路由](../app/desktop/modules/pages.js)另有静态列表 | 入口、页面资源、工具、后台进程和持久化副作用都要有同一个插件所有者。只隐藏菜单无法停用 |
+| [模块装配](../app/desktop/modules/index.ts)既有 `OPTIONAL_MODULES`、`install/close`，也有日记、日程、技能、感知和迁移的直接安装。模块可拿到完整上下文 | 在原入口演进为唯一插件目录。只给可选模块加清单会漏掉直接安装 |
+| [页面宿主](../app/desktop/page-server.ts)创建聊天、Pi 兜底、社交、ABS、模型和 MCP，先匹配模块路由再走内联分支。[导航](../app/desktop/nav.ts)与[页面路由](../app/desktop/modules/pages.ts)另有静态列表 | 入口、页面资源、工具、后台进程和持久化副作用都要有同一个插件所有者。只隐藏菜单无法停用 |
 | [原生入口](../app/macos/Sources/Pet/PetApp.m)、[窗口](../app/macos/Sources/Pet/PetMenu.m)、[气泡](../app/macos/Sources/Pet/PetBubbleController.m)及[构建](../app/macos/build.mjs)直接绑定桌宠、对话、偏好与宿主进程 | 插件清单必须覆盖原生能力。仅改 Node 模块会留下独立启动的气泡和快捷入口 |
-| [陪伴运行时](../app/desktop/fish-runtime.js)拥有持久会话、工具和消息事件。[现有任务](../app/desktop/modules/tasks.js)会将结果经 `runtime.deliver` 投给鱼鱼。[记忆](../app/desktop/modules/memory.js)订阅消息 | 隐藏旁白仍进入上下文。工作不用这条消息链，也不注册成鱼鱼工具 |
-| [产品根解析](../app/shared/platform/desktop-home.js)与[桌面单实例锁](../app/desktop/plugin-host.js) | 陪伴用 `companion/`，桌面和工作台用 `desktop/`。插件清单、适配器与 UI 由两端桌面构建消费 |
-| [内置工具](../app/desktop/modules/builtin-tools.js)有文件和命令能力，[Pi 权限说明](../app/desktop/pi-host.js)明确全权限 | 插件间的 API 限制不能阻止同一系统用户的任意读写。必须区分产品数据流和真实进程权限 |
+| [陪伴运行时](../app/desktop/fish-runtime.ts)拥有持久会话、工具和消息事件。[现有任务](../app/desktop/modules/tasks.ts)会将结果经 `runtime.deliver` 投给鱼鱼。[记忆](../app/desktop/modules/memory.ts)订阅消息 | 隐藏旁白仍进入上下文。工作不用这条消息链，也不注册成鱼鱼工具 |
+| [产品根解析](../app/shared/platform/desktop-home.ts)与[桌面单实例锁](../app/desktop/plugin-host.ts) | 陪伴用 `companion/`，桌面和工作台用 `desktop/`。插件清单、适配器与 UI 由两端桌面构建消费 |
+| [内置工具](../app/desktop/modules/builtin-tools.ts)有文件和命令能力，[Pi 权限说明](../app/desktop/pi-host.ts)明确全权限 | 插件间的 API 限制不能阻止同一系统用户的任意读写。必须区分产品数据流和真实进程权限 |
 
 | 可选结构 | 优点 | 代价与结论 |
 | --- | --- | --- |
@@ -93,11 +93,11 @@ flowchart LR
 借鉴 [Codex 插件打包](https://developers.openai.com/plugins/build/plugins)和[发现及使用流程](https://learn.chatgpt.com/docs/plugins)的清单、目录、依赖、安装与授权分离。大肥鱼插件有自己的桌面接口。现有鱼鱼技能、MCP 服务和 CLI 自己安装的扩展各有原所有者，均不会自动获得桌面插件权限。
 
 - **目录**　以 `app/desktop/modules/index.js` 为组装入口，改由桌面内置清单生成唯一目录，替换可选数组和内联安装分支。每个插件有稳定 ID、版本、宿主 API 范围、适用平台、必需和可选依赖、权限、贡献及启动时机。内置目录随应用安装，首版不扫描项目目录，不执行外部清单里的脚本。
-- **绑定**　构建时将声明的服务、页面和原生工厂键映射到源码中的受信实现。macOS 构建消费同一清单生成原生登记。清单无任意命令、算法名、路径或动态下载地址。路径、版本、限额、路由键对应值仍由 [spec.js](../core/contracts/spec.js) 定义，经 [resources](../app/shared/resources/index.js) 消费。可替换计算在能力自己的 `algorithms/`，插件只决定是否装配。
+- **绑定**　构建时将声明的服务、页面和原生工厂键映射到源码中的受信实现。macOS 构建消费同一清单生成原生登记。清单无任意命令、算法名、路径或动态下载地址。路径、版本、限额、路由键对应值仍由 [spec.ts](../core/contracts/spec.ts) 定义，经 [resources](../app/shared/resources/index.ts) 消费。可替换计算在能力自己的 `algorithms/`，插件只决定是否装配。
 - **权限**　有效能力取声明、宿主策略和用户授权的交集。清单声明不构成授权。按插件注入受限接口和注销函数，禁止传递整个 `runtime`、`ctx`、`installed`、凭证集合或数据库连接池。兼容包装器留在装配侧，按现有调用裁剪。只有随应用审查的代码可以进程内运行。
 - **位置**　业务归 `core/modules/`，非 UI 技术适配归 `app/shared/`，共享装配、进程编排和页面归 `app/desktop/`。`app/macos/`、`app/windows/` 分别负责原生桥和构建。
 
-日程插件的工具、依赖和页面以[内置插件登记](../app/desktop/modules/index.js)为准。用户可只读查看日程，调整通过 `fish_schedule` 完成。
+日程插件的工具、依赖和页面以[内置插件登记](../app/desktop/modules/index.ts)为准。用户可只读查看日程，调整通过 `fish_schedule` 完成。
 
 清单只描述最大能力。`prepare(ports, scope)` 登记资源，`start()` 才允许产生副作用，`close(reason)` 可重复调用。`scope` 记录每个路由、事件订阅、计时器、视图、原生项与连接的清理函数。已有 `install` 经包装器接入，必须把立即启动的行为推迟到 `start`。保留现有工具、路由和消息事件实现，按用途从鱼鱼运行时拆出宿主通用登记部分，不保留两套匹配器。
 
@@ -155,7 +155,7 @@ sequenceDiagram
 外壳只实例化获准的原生贡献。目录决定依赖，宿主决定权限，插件持有资源，原有存储仍是业务事实来源。启动屏障沿用现有 `ready` 语义，准备阶段不等待自己才能释放的屏障。必需依赖决定拓扑顺序，可选服务通过就绪通知绑定，撤销时降级，不能互等。图中省略按需插件的延迟实例化，它们在首次使用时走同样的准备和回收流程。
 
 - **数据准备**　桌面宿主先取得单实例锁。在业务开库前检查未完成的导入，恢复失败时冻结相关业务。停用导入页面不能绕过恢复检查。
-- **启动**　先静态校验重复 ID、版本、依赖环、路由重叠、工具和原生键冲突，冲突双方均不发布。首次安装判定沿用 [Hello 检查](../app/desktop/modules/hello.js)，空目录、插件偏好与新建数据库不能把新用户误判成老用户。
+- **启动**　先静态校验重复 ID、版本、依赖环、路由重叠、工具和原生键冲突，冲突双方均不发布。首次安装判定沿用 [Hello 检查](../app/desktop/modules/hello.ts)，空目录、插件偏好与新建数据库不能把新用户误判成老用户。
 - **失败**　准备异常立即逆序清理局部资源，阻断必需下游，移除其入口，其他分支可用。原生握手代号不一致时撤回相应贡献。启动后失败同样撤销并提供手动重试。管理或基础校验失败只进恢复界面。停用时先停止新请求，处理在途工作，再释放资源，旧代回调丢弃。
 - **兼容**　启用选择及授权版本仅存桌面私有偏好，原子替换，保留最后可用版本。全新安装与升级在旧功能上沿用各自默认值和用户选择，不自动开启感知、投递或新增授权。原数据路径、schema、工具名、消息来源及 `.fishpack` 范围不变。损坏配置进入恢复入口，不默认重开敏感功能。
 - **渐进替换**　先以测试列出旧入口与行为基线，再按表中依赖逐组迁移。每组切换时同步删除对应旧装配和直通分支，禁止双注册或双写。原生和 Node 共用同一版本目录。回退只用能识别既有撤权记录的兼容版本，不兼容则进入恢复界面，不搬旧目录、不恢复第二个写入者。
@@ -176,8 +176,8 @@ sequenceDiagram
 | 检查 | 通过标准 |
 | --- | --- |
 | 全量对照 | INF-04～06、MOD-01～17 和桌面独有项均有清单、唯一工厂、停用路径和对应测试。空目录模式只剩恢复入口、通用窗口与退出，零业务进程。第一阶段没有工作插件注册、CLI 探测或工作数据目录 |
-| 逐个停用 | 自动遍历插件并重启。路由、深链、工具、提示词、菜单、首页徽标、后台、缓存和原生项同时失效。重点测 [内联兜底](../app/desktop/page-server.js)、[嵌入页](../app/desktop/embedded-page.js)语音包、[人格能力说明](../core/modules/persona/modules.js)和记忆模块绕开技能插件写库。停用桌宠仍可由菜单栏管理插件 |
-| 异常与升级 | 必需依赖缺失、重复 ID、动态 MCP 同名、激活半途抛错、重复启停和旧代回调均不覆盖已有贡献。升级旧存档不重走 Hello，空机仍可首次设置。验证[模型与 MCP 写入口](../app/shared/connections/http.js)在停用或明确限制写入时拒绝操作 |
+| 逐个停用 | 自动遍历插件并重启。路由、深链、工具、提示词、菜单、首页徽标、后台、缓存和原生项同时失效。重点测 [内联兜底](../app/desktop/page-server.ts)、[嵌入页](../app/desktop/embedded-page.ts)语音包、[人格能力说明](../core/modules/persona/modules.ts)和记忆模块绕开技能插件写库。停用桌宠仍可由菜单栏管理插件 |
+| 异常与升级 | 必需依赖缺失、重复 ID、动态 MCP 同名、激活半途抛错、重复启停和旧代回调均不覆盖已有贡献。升级旧存档不重走 Hello，空机仍可首次设置。验证[模型与 MCP 写入口](../app/shared/connections/http.ts)在停用或明确限制写入时拒绝操作 |
 | 生命周期 | 原生退出先请求宿主排空，再逆依赖逐层等待，最后关闭存储与进程。启动时写入运行标记，排空成功后清除，强退留下标记供下次恢复。气泡 SSE 不重连，电源断言已释放，无重复日程、社交投递和采集。停用模型或撤回授权后，用替身验证 Pi 零启动。旧 [PetHostProcess](../app/macos/Sources/Pet/PetHostProcess.m) 的端口与偏好输出不能充当退出确认 |
 | 回归证据 | 在隔离临时目录执行 `npm run test:desktop`、`test:connections`、`test:resources`、`test:platform`、`test:avatar` 和各迁移能力对应的行为组，补插件契约测试。用 `node app/macos/build.mjs` 构建后实测窗口、气泡、授权、升级、退出。核对两端资源和 `npm run test:parity`。单测、构建和实机记录分别留证 |
 
@@ -206,27 +206,27 @@ sequenceDiagram
 
 工作台可在陪伴聊天、语音、通知插件全部停用时使用。没有可用执行器时仍可浏览本地历史。工作进程归工作插件托管，窗口关闭不终止任务。退出应用、停用执行器或移除项目时，若仍有活动轮次，提供“继续保留”和“请求停止后退出”，未知结果不显示为已停止。
 
-[授权记录](../app/desktop/plugin-host.js)按插件标识、版本、API 和权限分别计算指纹。旧版已启用工作台且没有附属项记录时，桌面宿主在启动锁内一次性补齐默认项。停用的工作台、已保存的可选项、损坏记录和失效指纹不会被默认值覆盖。工作进程只读取已保存的授权。
+[授权记录](../app/desktop/plugin-host.ts)按插件标识、版本、API 和权限分别计算指纹。旧版已启用工作台且没有附属项记录时，桌面宿主在启动锁内一次性补齐默认项。停用的工作台、已保存的可选项、损坏记录和失效指纹不会被默认值覆盖。工作进程只读取已保存的授权。
 
 工作台与两个必需附属项（`follows`）一起加载，任一指纹失效时，工作台需重新授权。文件、浏览器和自动化（`defaultWith`）各自保留授权和停用选择。单项权限变化只影响该项及其依赖方。原生端和工作进程都按清单核对依赖，浏览器不可用时不向 CLI 提供自动化工具。
 
-[侧栏](../app/desktop/ui/work/inspector.jsx)按原生入口加载[文件](../app/desktop/ui/work/file-panel.jsx)、[浏览器](../app/desktop/ui/work/browser-panel.jsx)和[自动化](../app/desktop/ui/work/browser-automation.js)。两种面板都未启用时不注册侧栏交互。断开时释放标签、监听和读取任务。自动化停用时不向 CLI 注入 FishBrowser，不创建虚拟鼠标或小窗。小窗和侧栏以原生挂载成功为可见条件。弹窗遮挡或挂载失败时报告不可见，新的打开请求可在原标签上重试。
+[侧栏](../app/desktop/ui/work/inspector.tsx)按原生入口加载[文件](../app/desktop/ui/work/file-panel.tsx)、[浏览器](../app/desktop/ui/work/browser-panel.tsx)和[自动化](../app/desktop/ui/work/browser-automation.ts)。两种面板都未启用时不注册侧栏交互。断开时释放标签、监听和读取任务。自动化停用时不向 CLI 注入 FishBrowser，不创建虚拟鼠标或小窗。小窗和侧栏以原生挂载成功为可见条件。弹窗遮挡或挂载失败时报告不可见，新的打开请求可在原标签上重试。
 
 **新建会话**　按 T3 Code 的[添加项目](https://github.com/pingdotgg/t3code/blob/a04b3b470ad11a74379435fb88bae9cb90701a6b/apps/web/src/components/CommandPalette.tsx#L715-L760)与[新建会话](https://github.com/pingdotgg/t3code/blob/a04b3b470ad11a74379435fb88bae9cb90701a6b/apps/web/src/hooks/useHandleNewThread.ts#L277-L444)流程，添加新文件夹直接进入居中的草稿输入区并聚焦。重选已添加的项目时优先打开最近的正式会话。侧栏「新建会话」、文件夹菜单中的项目新建按钮与 ⌘N 共用同一逻辑。复用当前项目的空白草稿，已输入内容的草稿停放在会话列表顶部。标题里的项目选择器可将当前草稿移到已有或新添加的项目。首发前可切换 Codex 和 agy，各自复用本机登录。
 
 **会话侧栏**　参照 T3 Code 的[三行布局](https://github.com/pingdotgg/t3code/blob/18890592b7090a6e89a36efdc97f11cc642090bb/packages/client-runtime/src/state/threadRowLayout.ts#L80-L98)和[列表分组](https://github.com/pingdotgg/t3code/blob/18890592b7090a6e89a36efdc97f11cc642090bb/packages/client-runtime/src/state/threadList.ts#L216-L286)。项目名与时间、标题、本机名称与 CLI 图标各占一行。无需先展开项目，项目筛选、新建和移除都在顶部文件夹菜单。正在执行的会话单独分组，待确认和执行结束的会话保留在主列表。工作库 v12 新增可空的 `thread.settledAt`，只有手动收尾的会话进入单行列表。恢复或新一轮受理时清空该标记。升级不会自动归档已有会话。
 
-**工作对话渲染**　沿用 T3 Code 的 [ChatMarkdown](https://github.com/pingdotgg/t3code/blob/18890592b7090a6e89a36efdc97f11cc642090bb/apps/web/src/components/ChatMarkdown.tsx#L2026-L2112) 和 [Words 解析流程](https://github.com/pingdotgg/t3code/blob/18890592b7090a6e89a36efdc97f11cc642090bb/apps/web/src/markdown/wordsHast.ts)。[工作台渲染器](../app/desktop/ui/work/markdown/message.jsx)使用上游随仓分发的 Pierre Words 分支包（`7c04b7f1`），将解析结果转换为 HAST，过滤后交给 React。流式消息按完整块复用，完成后保留选区与代码块状态。Pierre Highlights 增量高亮，Pierre Trees 提供文件图标，Pele 绘制 Mermaid。主对话、只读子智能体与展开的分析共用同一套渲染组件。命令输出和文件差异保留原文。
+**工作对话渲染**　沿用 T3 Code 的 [ChatMarkdown](https://github.com/pingdotgg/t3code/blob/18890592b7090a6e89a36efdc97f11cc642090bb/apps/web/src/components/ChatMarkdown.tsx#L2026-L2112) 和 [Words 解析流程](https://github.com/pingdotgg/t3code/blob/18890592b7090a6e89a36efdc97f11cc642090bb/apps/web/src/markdown/wordsHast.ts)。[工作台渲染器](../app/desktop/ui/work/markdown/message.tsx)使用上游随仓分发的 Pierre Words 分支包（`7c04b7f1`），将解析结果转换为 HAST，过滤后交给 React。流式消息按完整块复用，完成后保留选区与代码块状态。Pierre Highlights 增量高亮，Pierre Trees 提供文件图标，Pele 绘制 Mermaid。主对话、只读子智能体与展开的分析共用同一套渲染组件。命令输出和文件差异保留原文。
 
 工作台页面将脚本、WASM 和图标打包在本地。用户消息对 HTML 转义，助手正文仅保留许可的结构和属性，普通 HTML 代码片段按源码显示。原生窗口校验链接点击来源和本机文件范围。
 
 **对话索引与进度**　参照 T3 Code 的 [TimelineMinimap](https://github.com/pingdotgg/t3code/blob/v0.1.13/apps/web/src/components/chat/TimelineMinimap.tsx) 和 [TimelineWorkGroupRows](https://github.com/pingdotgg/t3code/blob/v0.1.13/apps/web/src/components/chat/TimelineWorkGroupRows.tsx)。至少有两条提问时，对话左侧每条短线对应一条用户消息。悬停预览问题和该轮最后一条回复，点击跳转。历史索引只读取文本摘要，跳转时按需加载消息。执行时从本轮受理时间起按整秒计时，插话不重置。最近一组连续步骤优先显示仍在执行的操作，点击展开原始记录，完成后沿用工作过程折叠规则。
 
-**右侧栏**　参照 T3 Code 的 [FileBrowserPanel](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/apps/web/src/components/files/FileBrowserPanel.tsx)、[FilePreviewPanel](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/apps/web/src/components/files/FilePreviewPanel.tsx) 和 [HostedBrowserWebview](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/apps/web/src/browser/HostedBrowserWebview.tsx)。[侧栏](../app/desktop/ui/work/inspector.jsx)按会话保留文件和网页标签。对话、子智能体、文件操作和差异共用链接入口，默认在窗口内查看。相对路径从当前工作树或项目目录解析，[原生读取器](../app/macos/Sources/Pet/WorkPreviewFiles.m)在用户主动打开时遵循 macOS 账户的读取权限。项目外的绝对路径、隐藏文件和符号链接均可查看。超过 16 MiB 的文件通过内嵌 QLPreviewView 读取。对话内自动加载的缩略图仍校验工作目录，内置 HTML 文件预览沿用离线看板沙箱。
+**右侧栏**　参照 T3 Code 的 [FileBrowserPanel](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/apps/web/src/components/files/FileBrowserPanel.tsx)、[FilePreviewPanel](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/apps/web/src/components/files/FilePreviewPanel.tsx) 和 [HostedBrowserWebview](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/apps/web/src/browser/HostedBrowserWebview.tsx)。[侧栏](../app/desktop/ui/work/inspector.tsx)按会话保留文件和网页标签。对话、子智能体、文件操作和差异共用链接入口，默认在窗口内查看。相对路径从当前工作树或项目目录解析，[原生读取器](../app/macos/Sources/Pet/WorkPreviewFiles.m)在用户主动打开时遵循 macOS 账户的读取权限。项目外的绝对路径、隐藏文件和符号链接均可查看。超过 16 MiB 的文件通过内嵌 QLPreviewView 读取。对话内自动加载的缩略图仍校验工作目录，内置 HTML 文件预览沿用离线看板沙箱。
 
 [浏览器](../app/macos/Sources/Pet/WorkBrowser.m)按标签创建独立的 WKWebView，使用临时网站数据存储，不注册工作台的脚本消息接口，阻止对陪伴宿主端口的请求。参考 T3 Code 的 [preview 操作](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/apps/server/src/mcp/toolkits/preview/handlers.ts)、[会话与标签绑定](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/apps/server/src/mcp/PreviewAutomationBroker.ts)和[设备尺寸](https://github.com/pingdotgg/t3code/blob/fdc395d273183b97767df56a567509480dec4ae0/packages/shared/src/previewViewport.ts)。工作台与网页分别持有独立的 WebKit 配置。网页没有工作台的本机文件读取、CLI 或控制通道。
 
-工作宿主按轮次为 Codex、agy 提供 [FishBrowser](../app/desktop/work/tools/browser-cli.js) 的命令路径。macOS 通过临时 Unix 域套接字通信，Windows 通过带会话凭据的命名管道通信。Windows 版 Codex 还可直接使用动态工具。Codex 通过应用上下文、agy 通过 ACP 消息获取操作说明。[请求转发](../app/desktop/work/browser.js)复用原生宿主的标准输入输出，无需 MCP、TCP 服务或全局技能。浏览器指令以工作线程、当前轮次和标签 ID 定位。工作台只在当前会话显示网页，后台会话可以创建和操作自己的标签。切换会话、收起小窗或隐藏工作台只卸载显示区域。工作台页面重新加载时，原生端在内存中保留本轮控制的网页，收到新快照后按会话和轮次重新绑定。等待恢复的请求沿用原超时，已派发的操作不自动重放。退出应用或工作进程断开后释放网页。页面快照生成元素引用，换页、再次快照或接管后应重新定位。浏览器操作没有逐步确认，接管时保留状态查询、快照和等待，暂停写操作及脚本执行。临时截图和控制套接字在本轮结束或取消时清理，显式保存的截图保留。
+工作宿主按轮次为 Codex、agy 提供 [FishBrowser](../app/desktop/work/tools/browser-cli.ts) 的命令路径。macOS 通过临时 Unix 域套接字通信，Windows 通过带会话凭据的命名管道通信。Windows 版 Codex 还可直接使用动态工具。Codex 通过应用上下文、agy 通过 ACP 消息获取操作说明。[请求转发](../app/desktop/work/browser.ts)复用原生宿主的标准输入输出，无需 MCP、TCP 服务或全局技能。浏览器指令以工作线程、当前轮次和标签 ID 定位。工作台只在当前会话显示网页，后台会话可以创建和操作自己的标签。切换会话、收起小窗或隐藏工作台只卸载显示区域。工作台页面重新加载时，原生端在内存中保留本轮控制的网页，收到新快照后按会话和轮次重新绑定。等待恢复的请求沿用原超时，已派发的操作不自动重放。退出应用或工作进程断开后释放网页。页面快照生成元素引用，换页、再次快照或接管后应重新定位。浏览器操作没有逐步确认，接管时保留状态查询、快照和等待，暂停写操作及脚本执行。临时截图和控制套接字在本轮结束或取消时清理，显式保存的截图保留。
 
 浏览器小窗参照 T3 Code 的 [agentOpenedPreviews](https://github.com/pingdotgg/t3code/blob/cbbafdc59cb278ec7524739c5f649c1ef6f4c0f8/apps/web/src/components/preview/agentOpenedPreviews.ts)、[ThreadPreviewMiniPlayer](https://github.com/pingdotgg/t3code/blob/cbbafdc59cb278ec7524739c5f649c1ef6f4c0f8/apps/web/src/components/preview/ThreadPreviewMiniPlayer.tsx) 和 [previewMiniPlayerLayout](https://github.com/pingdotgg/t3code/blob/cbbafdc59cb278ec7524739c5f649c1ef6f4c0f8/apps/web/src/components/preview/previewMiniPlayerLayout.ts)。工作台按会话分别记录当前轮次的目标标签和用户选中的侧栏标签。两者 ID 一致且侧栏可见时，目标网页只在侧栏出现。其余情况下，[原生小窗](../app/macos/Sources/Pet/WorkMiniPlayer.m)复用同一个 WKWebView，默认锚定消息区右下角，避开输入框。切换侧栏、缩放和拖动均不重新加载网页。手动收起小窗后保留标签，重新打开该页可恢复预览。本轮结束时清除跟随目标。
 
@@ -240,7 +240,7 @@ sequenceDiagram
 
 历史助手回复中的完整 HTML 文档、含完整页面的 `html` 围栏和显式的 `fish-html` 围栏在 Markdown 解析前识别，原文不改写。工作台通过一次性本地地址在独立沙箱里加载页面，允许内嵌 CSS、脚本、SVG、Canvas 和数据图片，禁止访问网络、任意本地文件和宿主接口。每页最多 512,000 字节。用户可在原窗口内全屏、缩放、刷新、查看源码、复制和保存原始 HTML。
 
-**智能体提供方**　在工作台左下角的设置中管理本机 Codex、Antigravity、DeepSeek Harness、Grok 和 Cursor。参考 T3 Code 的[实例编辑器](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/settings/ProviderInstanceCard.tsx)。各项目可以单独覆盖启用状态。名称、颜色、启动参数、环境、模型排序与可见性由本机上的同一实例共享。启用实例仍需对应执行器插件已获授权。工作库按实例区分原生会话与模型缓存。v23 移除了表结构中固定的执行器名单。新请求根据[执行器登记](../app/desktop/work/drivers.js)校验，缺失的插件不会影响历史会话和草稿读取。配置损坏时仅停用该实例，可以在设置中单独重置。修改启动环境会解除该实例的原生会话绑定，保留工作台历史。
+**智能体提供方**　在工作台左下角的设置中管理本机 Codex、Antigravity、DeepSeek Harness、Grok 和 Cursor。参考 T3 Code 的[实例编辑器](https://github.com/pingdotgg/t3code/blob/main/apps/web/src/components/settings/ProviderInstanceCard.tsx)。各项目可以单独覆盖启用状态。名称、颜色、启动参数、环境、模型排序与可见性由本机上的同一实例共享。启用实例仍需对应执行器插件已获授权。工作库按实例区分原生会话与模型缓存。v23 移除了表结构中固定的执行器名单。新请求根据[执行器登记](../app/desktop/work/drivers.ts)校验，缺失的插件不会影响历史会话和草稿读取。配置损坏时仅停用该实例，可以在设置中单独重置。修改启动环境会解除该实例的原生会话绑定，保留工作台历史。
 
 默认沿用本机登录。切换账号、退出登录和更新 CLI 会影响使用同一安装或配置的其它应用。敏感变量在工作库中加密保存，密钥文件仅当前用户可读写。运行时会把变量交给选定的 CLI，拥有同一用户权限的进程也能访问这些数据。启动参数和普通变量按明文保存。后台检查和额外用量访问默认关闭。
 
@@ -272,7 +272,7 @@ sequenceDiagram
 项目绑定用户明确选择并经规范化的目录。空白草稿只在窗口中预留 UUID。输入内容后通过 `saveSessionDraft` 存为本地草稿，`moveSessionDraft` 校验原项目和目标目录。保存草稿不会启动 CLI。每次发送时原生端绑定当前项目、执行器、模型和思考强度，工作宿主在受理事务中核对这些选择及草稿内容。受理后线程固定项目，本轮固定执行器。每次发送生成不可变的 `inputId`，同一线程一次只跑一轮。不同线程的保存和发送独立排队。同一目录和嵌套目录均可并行工作。重新选择已被替换的项目目录后保留历史并清空旧 CLI 绑定。
 
 - **界面到工作宿主**　原生选择文件夹后提交 `openProject`。页面可新建线程、保存草稿、发送、答复、取消、分页和设置提醒。审批绑定当前连接、线程、轮次、待决标识和允许选项。主进程只在匹配成功后向执行器返回原始选项一次。
-- **任务与时间线**　沿用[托管任务契约](../core/modules/tasks/CONTRACT.md)对外部任务的终态要求。工作台在同一个 SQLite 写事务中保存消息、更新草稿并记录受理回执。[工作调度器](../app/desktop/work/timeline.js)独立跟踪执行、待决、取消和未知结果。CLI 会话引用不下发到页面。
+- **任务与时间线**　沿用[托管任务契约](../core/modules/tasks/CONTRACT.md)对外部任务的终态要求。工作台在同一个 SQLite 写事务中保存消息、更新草稿并记录受理回执。[工作调度器](../app/desktop/work/timeline.ts)独立跟踪执行、待决、取消和未知结果。CLI 会话引用不下发到页面。
 - **投影**　同一数据库内为消息分配单调序号。状态变更提交后推送带修订号的快照，界面按消息标识更新行，旧消息按游标回读。历史不触发审批、执行或提醒。
 - **恢复**　相同输入标识和相同正文返回原轮次。五种 CLI 在提交正文前遇到临时连接错误，按 100、200、400、800 毫秒的间隔重试启动或恢复。已取得新会话标识后，如果设置模型遇到临时错误，只恢复该会话。执行器不支持恢复时停止自动重试。认证要求和参数错误直接提示。正文提交后连接中断或无法确认停止时标记「结果未知」，旧审批作废。重连后可直接发新消息、收尾或删除会话。工作台不会自动重发。
 
@@ -313,9 +313,9 @@ flowchart TD
 | 待决与停止 | 转发当前轮及其子智能体的命令、文件、额外权限和 MCP 确认请求，`turn/interrupt` | `session/request_permission`，`session/cancel`。只在主动停止时取消会话 |
 | 判定结果 | 校验匹配的 `turn/completed` 及其 status，区分失败、中断与完成 | 按 prompt 返回原因、错误与工具状态判定。截断、拒绝、后台仍运行分别显示，不以退出码推断成功 |
 
-[Computer Use 适配](../app/desktop/work/algorithms/codex-computer.js)仅由 Codex 协议加载。可用性由本机 Codex 配置和系统权限决定。工作台不注入额外提示词、不覆盖插件开关，也不安装服务。全权限会话直接调用本机工具。工作台对当前轮次的 Computer Use 请求自动回复单次允许，不弹出选项，不设置会话或永久授权。仅支持持久授权、需输入数据或需访问 URL 的请求返回取消。屏幕内容可能发送给模型。主会话和子智能体的电脑操作步骤仅保留动作、应用与执行状态等展示信息，不将工具脚本、截图和原始输出写入步骤详情。工作库 v26 保存应用标识，图标由 macOS 查询。内嵌浏览器及其自动化仍由各自的工作台插件提供。
+[Computer Use 适配](../app/desktop/work/algorithms/codex-computer.ts)仅由 Codex 协议加载。可用性由本机 Codex 配置和系统权限决定。工作台不注入额外提示词、不覆盖插件开关，也不安装服务。全权限会话直接调用本机工具。工作台对当前轮次的 Computer Use 请求自动回复单次允许，不弹出选项，不设置会话或永久授权。仅支持持久授权、需输入数据或需访问 URL 的请求返回取消。屏幕内容可能发送给模型。主会话和子智能体的电脑操作步骤仅保留动作、应用与执行状态等展示信息，不将工具脚本、截图和原始输出写入步骤详情。工作库 v26 保存应用标识，图标由 macOS 查询。内嵌浏览器及其自动化仍由各自的工作台插件提供。
 
-[执行器](../app/desktop/work/turn-executor.js)在首次使用 Codex 时启动本机 app-server。同一实例、账号环境、执行器版本、项目目录身份和启动配置兼容时，多个工作线程可在同一进程里并发运行。每个线程有独立的原生会话、工具绑定、审批和停止信号。每轮重新检查插件授权。无法安全传递工具环境时使用独占进程，工作台派发的子智能体也走独占路径。
+[执行器](../app/desktop/work/turn-executor.ts)在首次使用 Codex 时启动本机 app-server。同一实例、账号环境、执行器版本、项目目录身份和启动配置兼容时，多个工作线程可在同一进程里并发运行。每个线程有独立的原生会话、工具绑定、审批和停止信号。每轮重新检查插件授权。无法安全传递工具环境时使用独占进程，工作台派发的子智能体也走独占路径。
 
 最多保留四个空闲会话，空闲五分钟后释放。仍有后台任务的会话不参与空闲回收。释放共享会话时取消其线程订阅，保留原生历史和常驻进程，下一轮按会话标识恢复。共享进程也受空闲容量限制，切换实例配置或关闭宿主时清理。停止一轮只中断对应轮次。共享进程异常退出会影响其上的所有会话，已提交的请求不会自动重发。其他 CLI 仍按会话复用进程。
 
@@ -364,7 +364,7 @@ FishAgent 和 FishWait 由工作台宿主管理。等待期间父连接断开，
 | 项目、线程、输入、CLI 回复、待决记录、回执、Diff 与产物索引 | 桌面工作插件私有存储。与外部 CLI、陪伴工作区、技能、日记和记忆分开保存。默认仅本机保留，删除线程时清理相应记录与缓存，活动线程先结束。日志只记错误码和不可逆关联标识 |
 | 工作文件与 CLI 原生历史 | 文件仍归用户项目，原生历史和凭证由 CLI 管理。除非单独选择清理工作树，删除记录保留项目文件。删除不会撤销已执行操作，也不保证抹掉 CLI 端历史。使用云模型时输入和文件可能发给对应服务，启用执行器时明示 |
 | 桌面启用选择、工作提醒偏好 | 桌面私有。停用保留，升级不得扩大权限。跨域提醒需要独立授权 |
-| 现有迁移包及个人资料 | 沿用[迁移范围](../core/modules/migration/core.js)，不包含工作数据、候选、CLI 认证与控制设置。双向测试导出和恢复，不只检查文件后缀 |
+| 现有迁移包及个人资料 | 沿用[迁移范围](../core/modules/migration/core.ts)，不包含工作数据、候选、CLI 认证与控制设置。双向测试导出和恢复，不只检查文件后缀 |
 
 ### 5.3 鱼鱼实际收到什么
 

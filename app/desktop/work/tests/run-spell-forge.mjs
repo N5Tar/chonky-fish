@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { apiConnections } from '../../providers/api.js'
-import { citationMark } from '../algorithms/citations.js'
-import { encodeDraft } from '../algorithms/composer.js'
-import { codePointLength } from '../algorithms/spells.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { apiConnections } from '../../providers/api.ts'
+import { citationMark } from '../algorithms/citations.ts'
+import { encodeDraft } from '../algorithms/composer.ts'
+import { codePointLength } from '../algorithms/spells.ts'
 import {
   buildForgeContext,
   buildForgePrompt,
@@ -19,12 +19,12 @@ import {
   redactSpellText,
   truncateMiddle,
   validateForgeInput,
-} from '../algorithms/spell-forge.js'
-import { openDatabase, WorkError } from '../database.js'
-import { installHistoryViews } from '../forks.js'
-import { bindProject } from '../project.js'
-import { forgeSpell } from '../spell-forge.js'
-import { textGeneration } from '../text-generation.js'
+} from '../algorithms/spell-forge.ts'
+import { openDatabase, WorkError } from '../database.ts'
+import { installHistoryViews } from '../forks.ts'
+import { bindProject } from '../project.ts'
+import { forgeSpell } from '../spell-forge.ts'
+import { textGeneration } from '../text-generation.ts'
 
 const LIMITS = DESKTOP.work.composer.spells
 

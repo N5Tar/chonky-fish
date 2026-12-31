@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { splitVisualBlocks } from '../markdown/algorithms/visual-blocks.js'
+import { splitVisualBlocks } from '../markdown/algorithms/visual-blocks.ts'
 
 const page = `<!doctype html>
 <html lang="zh-CN">

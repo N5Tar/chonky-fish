@@ -18,7 +18,7 @@
 
 - macOS 已有独立桌宠窗口、气泡、快捷对话视图与菜单栏控制（[PetApp.m](../app/macos/Sources/Pet/PetApp.m)、[PetMenu.m](../app/macos/Sources/Pet/PetMenu.m)）；Windows 有对应桌宠与托盘通知（见[双端对等清单](workbench-feature-parity.md)）。
 - 工作台已有闭合无正文提醒 `work.notice`（`{ v: 1, kind }`：`needs_attention` / `completed` / `failed`）与独立开关 `work.handoff.report`。
-- 已有 [ABS 驱动与时钟模型](../core/modules/abs/store.js)（当前维护 `social` 驱动快照）、内部日程 `fish_schedule` 以及 `companion.wallet`（贝壳余额、小卖部与收支账本）。
+- 已有 [ABS 驱动与时钟模型](../core/modules/abs/store.ts)（当前维护 `social` 驱动快照）、内部日程 `fish_schedule` 以及 `companion.wallet`（贝壳余额、小卖部与收支账本）。
 - **尚未实现**：应用内自由活动层、统一锚点与避让、桌面/工作台形象交接与连续姿态同步、统一固定/免打扰控制。
 
 ## 3. 交互与存在感设计（建议及未定）

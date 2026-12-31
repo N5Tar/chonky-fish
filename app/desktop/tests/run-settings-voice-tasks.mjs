@@ -6,9 +6,9 @@
 import assert from 'node:assert/strict'
 import { rmSync } from 'node:fs'
 import { test } from 'node:test'
-import { DESKTOP, ROUTES } from '../../../core/contracts/spec.js'
-import { runToolLoop } from '../../shared/models/agent-loop.js'
-import { startPageServer } from '../page-server.js'
+import { DESKTOP, ROUTES } from '../../../core/contracts/spec.ts'
+import { runToolLoop } from '../../shared/models/agent-loop.ts'
+import { startPageServer } from '../page-server.ts'
 import { makeTempDir, sendSse, sendToolCall, startFakeOpenAi, waitFor } from './test-helpers.mjs'
 
 async function withPageServer(prefix, options, fn) {

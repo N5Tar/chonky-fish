@@ -40,7 +40,7 @@
 
 - **原生确认弹窗**（[PetMenu.m](../app/macos/Sources/Pet/PetMenu.m)）：启用任意含 `cua.use` / `cua.manage` 的插件时，显式说明：
   > 桌面操控通过本机 `CuaDriver.app` 读取窗口无障碍树与屏幕画面，并向本机应用发送点击、输入或快捷键。屏幕内容与界面结构可能发送给当前所选模型。请仅在可信场景启用，可随时在插件管理或设置页关闭。
-- **跨站与入口保护**：`connections.cua` 的 HTTP 管理路由沿用 [desktop-services.js](../app/desktop/modules/desktop-services.js) 的 loopback + 同源校验，原生设置弹窗通过可信主文档桥转发，不暴露无保护公网接口。
+- **跨站与入口保护**：`connections.cua` 的 HTTP 管理路由沿用 [desktop-services.ts](../app/desktop/modules/desktop-services.ts) 的 loopback + 同源校验，原生设置弹窗通过可信主文档桥转发，不暴露无保护公网接口。
 - **数据隔离**：屏幕截图与无障碍树仅作为当轮工具输出返回给调用方模型，**不落盘**到工作库、陪伴记忆或日记；`cua.json` 只存用户偏好（启停状态、投递模式、禁用工具列表、Codex 防冲突策略、自定义二进制路径）。
 
 ---
@@ -51,7 +51,7 @@
 
 ```text
 core/
-  contracts/spec.js                          单一事实源：插件 schema、路由、文件名、限额、工具前缀
+  contracts/spec.ts                          单一事实源：插件 schema、路由、文件名、限额、工具前缀
   modules/cua/                               业务无关宿主的纯规则
     registry.js                              登记：驱动能力、工具分类、默认参数、算法绑定
     algorithms/
@@ -118,34 +118,34 @@ flowchart LR
   Daemon -->|Accessibility / CGWindow| Target["本机 macOS 应用"]
 ```
 
-- **注入方式**：在工作台启动/恢复 CLI 会话时（与 [mcp.js](../app/desktop/work/mcp.js) 的 `workMcpPlan` 并行），若 `work.cua` 已激活且用户开启了工作台作用域，则向会话追加一条名为 `chonkyfish_cua` 的 stdio MCP 声明，命令指向 `node cua-bridge.js <cuaConfigFile>`。
+- **注入方式**：在工作台启动/恢复 CLI 会话时（与 [mcp.ts](../app/desktop/work/mcp.ts) 的 `workMcpPlan` 并行），若 `work.cua` 已激活且用户开启了工作台作用域，则向会话追加一条名为 `chonkyfish_cua` 的 stdio MCP 声明，命令指向 `node cua-bridge.js <cuaConfigFile>`。
 - **Codex 防冲突策略**（`policy.js`）：
   - 若当前会话提供方为 `codex`，且 `inventory('codex', ...)` 检测到用户已启用 Codex 原生 `computer-use` / `unified-computer-use` / `cua_repl`：
     - 默认策略 `auto`：**不重复注入** `chonkyfish_cua`，避免模型同时看到两套桌面控制工具造成混淆；
     - 用户也可在设置页切换为 `prefer_cua`（强制注入，供需要后台无焦点操控的场景使用）。
   - 对于 **agy / Cursor / Grok / DSH**，直接注入 `chonkyfish_cua`。
 - **桥接层职责（`cua-bridge.js`）**：
-  - 实时读取 `cua.json`，在 `tools/list` 和 `tools/call` 两阶段执行工作台作用域的开关与单工具禁用过滤（类似 [mcp-bridge.js](../app/desktop/work/mcp-bridge.js)）；
+  - 实时读取 `cua.json`，在 `tools/list` 和 `tools/call` 两阶段执行工作台作用域的开关与单工具禁用过滤（类似 [mcp-bridge.ts](../app/desktop/work/mcp-bridge.ts)）；
   - 当用户在设置中固定「后台投递优先」且调用参数未显式指定 `delivery_mode` 时，为支持的交互工具补齐默认 `delivery_mode: "background"`；
   - 工作台会话取消或父进程断开 stdin 时，立即向子进程发送退出信号并在超时后强杀，不留孤儿进程。
 
 ### 4.3 陪伴对话接入链路（`companion.cua-tools`）
 
-陪伴对话（[agent-loop.js](../app/shared/models/agent-loop.js)）与工作台 CLI 有两个本质差异，设计上必须专门处理：
+陪伴对话（[agent-loop.ts](../app/shared/models/agent-loop.ts)）与工作台 CLI 有两个本质差异，设计上必须专门处理：
 
 1. **复用型长连接会话（`app/shared/cua/session.js`）**：
-   - 现有外部 MCP（[client.js](../app/shared/mcp/client.js)）每次工具调用都会新建并销毁一个 stdio 子进程；而桌面操作通常在单轮内连续执行 5–15 步（列窗口 → 读状态 → 点击 → 输入 → 校验）。
+   - 现有外部 MCP（[client.ts](../app/shared/mcp/client.ts)）每次工具调用都会新建并销毁一个 stdio 子进程；而桌面操作通常在单轮内连续执行 5–15 步（列窗口 → 读状态 → 点击 → 输入 → 校验）。
    - `companion.cua-tools` 维护一个按需拉起的 `cua-driver mcp` 持久会话，连续多步复用同一管道，空闲超过 `idleTimeoutMs`（如 60 秒）或关闭插件时自动回收；连接异常时自动重建一次。
 2. **截图多模态载荷保护（避免撑爆上下文）**：
-   - 现有 [mcp-tools.js](../app/desktop/modules/mcp-tools.js) 对 `image` 类型内容块会走 `JSON.stringify(block)`，若 `cua-driver` 返回 PNG base64 截图会直接把几十万字符塞进文本上下文。
+   - 现有 [mcp-tools.ts](../app/desktop/modules/mcp-tools.ts) 对 `image` 类型内容块会走 `JSON.stringify(block)`，若 `cua-driver` 返回 PNG base64 截图会直接把几十万字符塞进文本上下文。
    - `companion.cua-tools` 在 `formatCuaResult` 中显式处理 `block.type === 'image'`：
      - 优先在工具说明中引导模型默认传 `include_screenshot: false`，优先使用轻量无障碍树；
-     - 当返回 `image` 块且字节数在限额内（由 `spec.js` 定义）时：若当前陪伴模型支持视觉输入，按多模态结构透传；否则剥离原始 base64，只保留 `[已捕获截图 WxH，当前模型不支持视觉输入，请使用无障碍树字段]` 提示。
+     - 当返回 `image` 块且字节数在限额内（由 `spec.ts` 定义）时：若当前陪伴模型支持视觉输入，按多模态结构透传；否则剥离原始 base64，只保留 `[已捕获截图 WxH，当前模型不支持视觉输入，请使用无障碍树字段]` 提示。
    - 陪伴侧可单独禁用高风险工具（例如默认将 `kill_app` 设为可按需勾选关闭）。
 
 ### 4.4 用户界面设计
 
-1. **统一设置面板**（`cua-panel.js`，同时挂载到工作台设置与陪伴设置弹窗，类似 [mcp-panel.js](../app/desktop/ui/mcp-panel.js)）：
+1. **统一设置面板**（`cua-panel.js`，同时挂载到工作台设置与陪伴设置弹窗，类似 [mcp-panel.ts](../app/desktop/ui/mcp-panel.ts)）：
    - **驱动状态卡**：展示 `cua-driver` 版本、守护进程、`辅助功能`、`录屏` 4 项实时状态点，配「重新检测」与「授权引导」按钮；未安装时显示官方安装命令与复制按钮。
    - **作用域与策略**：
      - 当前端（工作台 / 陪伴）独立启停开关；
@@ -153,13 +153,13 @@ flowchart LR
      - Codex 冲突策略（仅工作台端显示）：「Codex 已有原生 Computer Use 时自动让位（默认）」/「始终使用 Cua」。
    - **工具列表与单工具开关**：拉取 `cua-driver` 实际暴露的工具列表，按「窗口感知 / 界面操作 / 应用生命周期」分组，支持逐项开关。
 2. **工作台对话步骤卡片**：
-   - 在 [codex-computer.js](../app/desktop/work/algorithms/codex-computer.js) 与 [computer.js](../app/desktop/ui/work/computer.js) 中识别 `chonkyfish_cua` / `cua-driver` 调用，展示目标应用图标（经原生 `workCodexAppIcon` 读取真实 macOS App Icon）与简洁动作说明（如 `Finder · 点击「下载」`、`Safari · 读取窗口状态`），不把大段无障碍树 JSON 摊在主消息流里。
+   - 在 [codex-computer.ts](../app/desktop/work/algorithms/codex-computer.ts) 与 [computer.js](../app/desktop/ui/work/computer.js) 中识别 `chonkyfish_cua` / `cua-driver` 调用，展示目标应用图标（经原生 `workCodexAppIcon` 读取真实 macOS App Icon）与简洁动作说明（如 `Finder · 点击「下载」`、`Safari · 读取窗口状态`），不把大段无障碍树 JSON 摊在主消息流里。
 
 ---
 
 ## 5. 本机配置结构（`cua.json`）
 
-存放于桌面数据目录（由 `core/contracts/spec.js` 的 `DESKTOP.files.cua` 统一定义），不含任何凭证、聊天记录或截图：
+存放于桌面数据目录（由 `core/contracts/spec.ts` 的 `DESKTOP.files.cua` 统一定义），不含任何凭证、聊天记录或截图：
 
 ```json
 {
@@ -185,11 +185,11 @@ flowchart LR
 
 ### 分步实施计划
 
-1. **契约与纯算法**：更新 `core/contracts/spec.js`，落地 `core/modules/cua/registry.js`、`algorithms/policy.js`、`algorithms/projection.js` 与纯单测。
+1. **契约与纯算法**：更新 `core/contracts/spec.ts`，落地 `core/modules/cua/registry.js`、`algorithms/policy.js`、`algorithms/projection.js` 与纯单测。
 2. **共享驱动层**：落地 `app/shared/cua/store.js`、`driver.js`、`session.js`（使用 mock CLI 进程完成探测、doctor 解析、复用与空闲回收测试）。
 3. **插件与双端桥接**：
    - 登记 `connections.cua`、`work.cua`、`companion.cua-tools` 及原生工厂绑定；
-   - 实现 `app/desktop/work/cua.js`、`cua-bridge.js` 与 `app/desktop/modules/cua-tools.js`；
+   - 实现 `app/desktop/work/cua.ts`、`cua-bridge.js` 与 `app/desktop/modules/cua-tools.js`；
    - 扩展 `codex-computer.js` 支持 `cua-driver` 步骤投影。
 4. **设置面板与原生文案**：落地 `cua-panel.js` / `cua-panel.css`，挂载至工作台与陪伴设置弹窗，补充 `PetMenu.m` 权限说明。
 5. **自动化与真机验收**：

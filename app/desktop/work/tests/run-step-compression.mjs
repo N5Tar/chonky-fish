@@ -7,9 +7,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { zstdCompressSync } from 'node:zlib'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { decodeStepBody, encodeStepBody, isLazyStepText } from '../algorithms/step-codec.js'
-import { openWorkspace } from '../store.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { decodeStepBody, encodeStepBody, isLazyStepText } from '../algorithms/step-codec.ts'
+import { openWorkspace } from '../store.ts'
 
 const limits = DESKTOP.work
 const maxBytes = limits.maxStepChars * 3

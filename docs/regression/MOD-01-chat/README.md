@@ -2,7 +2,7 @@
 
 - 对应模块清单：[feature-module-inventory.md](../../feature-module-inventory.md)（`MOD-01`）
 - 回归总纲：[regression-testing-guide.md](../../regression-testing-guide.md)
-- 核心代码：[app/desktop/page-server.js](../../../app/desktop/page-server.js)、[app/desktop/fish-runtime.js](../../../app/desktop/fish-runtime.js)、[app/desktop/chat-http.js](../../../app/desktop/chat-http.js)、[app/shared/models/agent-loop.js](../../../app/shared/models/agent-loop.js)
+- 核心代码：[app/desktop/page-server.ts](../../../app/desktop/page-server.ts)、[app/desktop/fish-runtime.ts](../../../app/desktop/fish-runtime.ts)、[app/desktop/chat-http.ts](../../../app/desktop/chat-http.ts)、[app/shared/models/agent-loop.ts](../../../app/shared/models/agent-loop.ts)
 - 自动化回归：`node app/desktop/tests/run-runtime.mjs && node app/desktop/tests/run-page.mjs`
 
 ---
@@ -28,5 +28,5 @@
   2. 发送对话与工具闭环：点击发送后停留在 `/page?view=chat`，模型在约 9 秒内完成多轮工具调用（先 `fish_skill` 查记忆规范，再 `write` 写入 `memory/facts.md` 并 `read` 回读校验）并输出完整流式回复。
   3. 切换页面持久化：切往 `/page?view=diary` 再点击「悄悄话」返回，刚才的 1 条用户消息与 2 段鱼鱼回复仍在，未发生重置。
   4. **实测揪出的问题与即时修复**：
-     - 点「新对话」时因 `pageHtml` 未包含 `build.mjs` 中的 `#dfy-confirm` 弹窗 DOM，导致未弹出确认框就直接重置会话；已在 [page-server.js](../../../app/desktop/page-server.js) 补回 `#dfy-confirm`，并在 [run-page.mjs](../../../app/desktop/tests/run-page.mjs) 加入断言。
-     - 对早先出现过的 `（没连上大脑：fetch failed）` 报错，已在 [agent-loop.js](../../../app/shared/models/agent-loop.js) 与 [fish-runtime.js](../../../app/desktop/fish-runtime.js) 透出底层 `error.cause`（连接超时、TLS/DNS 等具体原因）。
+     - 点「新对话」时因 `pageHtml` 未包含 `build.mjs` 中的 `#dfy-confirm` 弹窗 DOM，导致未弹出确认框就直接重置会话；已在 [page-server.ts](../../../app/desktop/page-server.ts) 补回 `#dfy-confirm`，并在 [run-page.mjs](../../../app/desktop/tests/run-page.mjs) 加入断言。
+     - 对早先出现过的 `（没连上大脑：fetch failed）` 报错，已在 [agent-loop.ts](../../../app/shared/models/agent-loop.ts) 与 [fish-runtime.ts](../../../app/desktop/fish-runtime.ts) 透出底层 `error.cause`（连接超时、TLS/DNS 等具体原因）。

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import vm from 'node:vm';
-import { createMemoryAudioStore } from '../clips.js';
-import { encodePcm16Wav, decodePcm16Wav } from '../wav.js';
-import { createLinearResampler } from '../resample.js';
-import { createWebCapture } from '../web/capture.js';
+import { createMemoryAudioStore } from '../clips.ts';
+import { encodePcm16Wav, decodePcm16Wav } from '../wav.ts';
+import { createLinearResampler } from '../resample.ts';
+import { createWebCapture } from '../web/capture.ts';
 
 let groups = 0;
 function test(name, run) { return Promise.resolve().then(run).then(() => { groups++; console.log(`ok ${groups} - ${name}`); }); }
@@ -86,7 +87,7 @@ await test('speaker gate preserves the sample watchdog while dropping gated PCM 
 });
 
 await test('VAD Worker serializes recurrent inference and pauses when more than 500 ms queues', async () => {
-  const source = readFileSync(new URL('../web/vad.worker.js', import.meta.url), 'utf8');
+  const source = stripTypeScriptTypes(readFileSync(new URL('../web/vad.worker.ts', import.meta.url), 'utf8'), { mode: 'strip' });
   let concurrent = 0, maximumConcurrent = 0;
   const messages = [];
   const fakeOrt = {
@@ -107,7 +108,7 @@ await test('VAD Worker serializes recurrent inference and pauses when more than 
 });
 
 await test('classic VAD Worker loads the pinned ORT UMD without a global lexical collision', async () => {
-  const workerSource = readFileSync(new URL('../web/vad.worker.js', import.meta.url), 'utf8');
+  const workerSource = stripTypeScriptTypes(readFileSync(new URL('../web/vad.worker.ts', import.meta.url), 'utf8'), { mode: 'strip' });
   const ortSource = readFileSync(new URL('../web/assets/onnxruntime-web.min.js', import.meta.url), 'utf8');
   const messages = [];
   const sandbox = { console, setTimeout, clearTimeout, BigInt64Array, Float32Array, Uint8Array, Math, Number, String, Promise, close() {}, postMessage: (message) => messages.push(message) };

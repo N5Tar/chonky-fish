@@ -62,6 +62,17 @@ test('首次提交和部分暂存只检查索引，保留工作区与未提交�
   assert.equal(readFileSync(join(cwd, file), 'utf8'), bad)
 })
 
+test('提交前检查拦住暂存的 React useEffect，即使工作区已经移除', t => {
+  const { git, ok, put } = fixture(t)
+  const file = 'app/desktop/ui/view.tsx'
+  put(file, "import { useEffect as effect } from 'react'\neffect(() => {}, [])\n")
+  ok('add', '--', file)
+  put(file, 'export const View = () => null\n')
+  const blocked = git('commit', '-qm', 'must fail')
+  assert.equal(blocked.status, 1, blocked.stderr)
+  assert.match(blocked.stderr, /fish\(no-use-effect\)/)
+})
+
 test('工作台 git commit --only 只检查本次提交，其他暂存问题保留并在普通提交时被拦截', t => {
   const { git, ok, put } = fixture(t)
   put('README.md', 'initial\n')

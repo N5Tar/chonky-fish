@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
-import { DESKTOP } from '../../../core/contracts/spec.js'
-import { startPageServer } from '../../desktop/page-server.js'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
+import { startPageServer } from '../../desktop/page-server.ts'
 import { petBuildConfig } from '../native-plugin-config.mjs'
 
 if (process.platform !== 'darwin') {
@@ -39,7 +39,7 @@ try {
   writeFileSync(join(local, DESKTOP.files.preferences), preferences)
   writeFileSync(join(temp, 'PetBuildConfig.h'), petBuildConfig())
   buildSync({
-    entryPoints: [join(root, 'core/modules/avatar/algorithms/player.js')],
+    entryPoints: [join(root, 'core/modules/avatar/algorithms/player.ts')],
     bundle: true, platform: 'neutral', format: 'iife', globalName: 'ChonkyFishAvatar',
     outfile: join(temp, 'avatar-player.js'),
   })

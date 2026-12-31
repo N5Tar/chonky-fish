@@ -1,9 +1,9 @@
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 import { buildWorkTool } from './build-work-tools.mjs'
 
 export function buildWorkWait(directory, options = {}) {
   const { setupTimeoutMs, terminateMs, background: bg } = DESKTOP.work
-  return buildWorkTool(directory, DESKTOP.files.workWait, './wait-cli.js', {
+  return buildWorkTool(directory, DESKTOP.files.workWait, './wait-cli.ts', {
     __WAIT_TIMEOUT__: String(setupTimeoutMs),
     __TERMINATE_MS__: String(terminateMs),
     __CHUNK__: String(bg.maxFrameBytes / 8),

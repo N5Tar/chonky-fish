@@ -3,9 +3,9 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
-import { readCuaConfig, writeCuaConfig } from '../store.js'
-import { parseDoctorOutput, resolveCuaBinary, runCuaDoctor, runCuaPermissionsGrant } from '../driver.js'
-import { createCuaSession } from '../session.js'
+import { readCuaConfig, writeCuaConfig } from '../store.ts'
+import { parseDoctorOutput, resolveCuaBinary, runCuaDoctor, runCuaPermissionsGrant } from '../driver.ts'
+import { createCuaSession } from '../session.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'cf-cua-shared-'))
 const mockBin = join(dir, 'cua-driver')

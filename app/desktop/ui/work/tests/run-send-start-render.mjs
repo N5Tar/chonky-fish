@@ -5,11 +5,11 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
-import { currentLocale, syncLocale } from '../../i18n.js'
-import { isPendingFollowUpVisible, isPendingStartCommitted, isSendStartLayoutOnly, pendingUserBubble } from '../algorithms/send-start-render.js'
-import { createFollowUpControls } from '../follow-ups.js'
-import { createWorkspace } from '../workspace.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { currentLocale, syncLocale } from '../../i18n.ts'
+import { isPendingFollowUpVisible, isPendingStartCommitted, isSendStartLayoutOnly, pendingUserBubble } from '../algorithms/send-start-render.ts'
+import { createFollowUpControls } from '../follow-ups.ts'
+import { createWorkspace } from '../workspace.ts'
 
 const makeSnapshot = (overrides = {}) => {
   const messages = overrides.messages ?? []
@@ -131,27 +131,27 @@ async function loadTimeline() {
   if (cachedTimeline) return cachedTimeline
   const dir = mkdtempSync(join(tmpdir(), 'fish-send-start-'))
   const stubs = {
-    'markdown/message.jsx': `export function mountMessage(host) {
+    'markdown/message.tsx': `export function mountMessage(host) {
   const body = document.createElement('div')
   body.className = 'body'
   host.append(body)
   return { update(item) { body.textContent = item.text || '' }, dispose() {} }
 }`,
-    'timeline-minimap.js': `export function createTimelineMinimap() {
+    'timeline-minimap.ts': `export function createTimelineMinimap() {
   return { update() {}, refresh() {}, revealRow() {}, navigating: () => false }
 }`,
-    'agents.js': `export function createAgentView() {
+    'agents.ts': `export function createAgentView() {
   return { sync() {}, open() {}, close() {}, card: () => ({ row: document.createElement('div'), update() {} }) }
 }`,
-    'selection-toolbar.js': `export function selectionToolbar() {
+    'selection-toolbar.ts': `export function selectionToolbar() {
   return { selecting: false, dismiss() {}, beforeUpdate() {}, syncPublication() {} }
 }`,
-    'fork-divider.jsx': `export function forkDivider() { return { row: document.createElement('div'), update() {} } }`,
-    'viewed-images.jsx': `export function createViewedImages() { return { update() {}, dispose() {} } }`,
-    'computer.js': `export function showComputer() {}`,
+    'fork-divider.tsx': `export function forkDivider() { return { row: document.createElement('div'), update() {} } }`,
+    'viewed-images.tsx': `export function createViewedImages() { return { update() {}, dispose() {} } }`,
+    'computer.ts': `export function showComputer() {}`,
   }
   const built = await build({
-    entryPoints: [fileURLToPath(new URL('../timeline.js', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('../timeline.ts', import.meta.url))],
     bundle: true, write: false, format: 'esm', platform: 'node',
     define: {
       __WORK_COMPOSER__: JSON.stringify(DESKTOP.work.composer),
@@ -162,8 +162,8 @@ async function loadTimeline() {
     plugins: [{
       name: 'stub-timeline-leaves',
       setup(b) {
-        const sharedI18n = pathToFileURL(fileURLToPath(new URL('../../i18n.js', import.meta.url))).href
-        b.onResolve({ filter: /\/i18n\.js$/ }, () => ({ path: sharedI18n, external: true }))
+        const sharedI18n = pathToFileURL(fileURLToPath(new URL('../../i18n.ts', import.meta.url))).href
+        b.onResolve({ filter: /\/i18n\.ts$/ }, () => ({ path: sharedI18n, external: true }))
         for (const name of Object.keys(stubs)) {
           const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
           b.onResolve({ filter: new RegExp(`^\\.\\/${escaped}$`) }, () => ({ path: name, namespace: 'stub' }))

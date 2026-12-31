@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { cuaRegistry, classifyCuaTool, DEFAULT_CUA_CONFIG } from '../registry.js'
+import { cuaRegistry, classifyCuaTool, DEFAULT_CUA_CONFIG } from '../registry.ts'
 
 // 1. normalizeConfig defaults and sanitization
 {

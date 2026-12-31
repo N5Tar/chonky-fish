@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { episodeInstructions, episodeSearchTool, searchEpisodes } from '../../../core/modules/memory/episode-tools.js'
+import { episodeInstructions, episodeSearchTool, searchEpisodes } from '../../../core/modules/memory/episode-tools.ts'
 import { withIsolatedModel } from './episodic-codex.mjs'
 import { model, baseInstructions } from './episodic-014/run.mjs'
 

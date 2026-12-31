@@ -3,8 +3,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { createPerceptionStore } from '../../../../app/shared/storage/perception/sqlite.js'
-import { createPerceptionService } from '../service.js'
+import { createPerceptionStore } from '../../../../app/shared/storage/perception/sqlite.ts'
+import { createPerceptionService } from '../service.ts'
 
 // Advance a synthetic clock over 90 minutes; no desktop signals or user database.
 const directory = await mkdtemp(join(tmpdir(), 'fish-perception-soak-'))

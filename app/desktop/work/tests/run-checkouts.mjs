@@ -8,8 +8,8 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout } from 'node:timers/promises'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { openWorkspace } from '../store.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { openWorkspace } from '../store.ts'
 
 async function fixture(t, protectTrees = false) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'fish-checkouts-')))

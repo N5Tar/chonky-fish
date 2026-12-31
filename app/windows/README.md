@@ -53,7 +53,7 @@ npm run test:windows
 node app/windows/tests/run-package.mjs
 ```
 
-输出为 `app/windows/.build/win-x64/`。打包器读取 [spec.js](../../core/contracts/spec.js) 和 [Windows 插件登记](host/plugins.js)，生成 `shell.json`、WPF 程序、资源目录和预构建的语音脚本。[工作台构建入口](build-work.mjs) 调用现有的页面构建器，额外内联 Windows 适配层，补齐第三方许可。运行时无需 Mac 工程或全局 Node。运行 `npm run test:parity` 可核对两端原始文档、样式、主脚本以及 Windows 适配层的内容安全策略。若仓库所在磁盘限制运行未签名的程序，请在本地用户目录验证完整副本。
+输出为 `app/windows/.build/win-x64/`。打包器读取 [spec.ts](../../core/contracts/spec.ts) 和 [Windows 插件登记](host/plugins.ts)，生成 `shell.json`、WPF 程序、资源目录和预构建的语音脚本。[工作台构建入口](build-work.mjs) 调用现有的页面构建器，额外内联 Windows 适配层，补齐第三方许可。运行时无需 Mac 工程或全局 Node。运行 `npm run test:parity` 可核对两端原始文档、样式、主脚本以及 Windows 适配层的内容安全策略。若仓库所在磁盘限制运行未签名的程序，请在本地用户目录验证完整副本。
 
 安装包需要 NSIS 3 Unicode。构建脚本优先使用 `MAKENSIS` 指定的编译器，然后查找 NSIS 默认安装目录和 PATH。`WEBVIEW2_BOOTSTRAPPER` 指向微软签名的 [Evergreen Bootstrapper](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)，构建前会验证签名。构建脚本也能识别 `%LOCALAPPDATA%\ChonkyFishBuild` 下的 `dotnet\dotnet.exe`、固定版本的 Node 目录和 `MicrosoftEdgeWebview2Setup.exe`。
 

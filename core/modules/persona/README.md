@@ -11,10 +11,10 @@ Prompt 分为两个概念：
 
 ## 装配方式
 
-[桌面提示词装配](../../../app/desktop/companion/prompt.js)合并内置行为指南、面板人格、职责协调、动态能力、常驻记忆和宿主上下文。普通聊天与 Pi 驱动复用同一份装配逻辑。
+[桌面提示词装配](../../../app/desktop/companion/prompt.ts)合并内置行为指南、面板人格、职责协调、动态能力、常驻记忆和宿主上下文。普通聊天与 Pi 驱动复用同一份装配逻辑。
 
 
-- [人格存储](../../../app/shared/storage/persona.js)提供面板补充资料，[个人档案](../../../app/shared/resources/profile-overview.js)读取常驻速览。
+- [人格存储](../../../app/shared/storage/persona.ts)提供面板补充资料，[个人档案](../../../app/shared/resources/profile-overview.ts)读取常驻速览。
 - [modules.js](<modules.js>) 汇总能力说明，按 `order` 和 `id` 稳定排序；空字符串不产生标题。
 
 保存补充人格或改变渠道状态后，下一次prompt组装读取新内容，不重写已经提交的历史模型请求。

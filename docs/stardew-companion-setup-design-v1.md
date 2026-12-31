@@ -296,7 +296,7 @@ MCP 启动成功的最低证据是握手完成且必需工具发现完成。仅�
 
 - [原生星露谷陪玩配置与验收](stardew-native-companion-2026-11-15.md)
 - [后台任务与通话集成说明](voice-call-implementation-guide.md)
-- [资源管理](../app/shared/resources/index.js)
+- [资源管理](../app/shared/resources/index.ts)
 - 原生陪玩能力门禁
 - DSH 源码：`packages/mcp/mcp-client/src/index.ts`、`src/transport.ts`、`README.zh.md`；`packages/boot/app-boot/README.zh.md`。这些文件位于独立 DSH 仓库，不属于本插件发布内容。
 - [SMAPI 官方发布与兼容说明](https://smapi.io/)：安装时以已验证兼容清单为准，不将页面上的最新版本直接固化为本方案要求。

@@ -7,7 +7,7 @@ import { cp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP, EPISODES } from '../../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../../core/contracts/spec.ts'
 import { installerPath, shellConfig } from '../build.mjs'
 
 const root = fileURLToPath(new URL('../.build/', import.meta.url))
@@ -66,13 +66,13 @@ try {
   console.log('Desktop icon and embedded application icons OK')
   assert.deepEqual(JSON.parse(readFileSync(join(app, 'shell.json'), 'utf8')), shellConfig(), 'rebuild Windows after configuration changes')
   for (const path of ['node.exe', 'ChonkyFish.exe', 'resources/app/windows/voice.js', 'resources/app/windows/companion.js',
-    'resources/app/desktop/ui/sections/page.js', 'resources/app/desktop/ui/sections/sections.css', 'resources/app/desktop/ui/sections/runtime.js',
+    'resources/app/desktop/ui/sections/page.ts', 'resources/app/desktop/ui/sections/sections.css', 'resources/app/desktop/ui/sections/runtime.ts',
     'resources/app/desktop/companion/pi-sdk.mjs', 'resources/app/windows/ui/index.html', 'resources/Welcome/welcome.js'])
     assert(existsSync(join(app, path)), path)
   const html = readFileSync(join(res, 'app/windows/ui/index.html'), 'utf8')
   for (const id of ['findThread', 'draftHeading', 'startScratch', 'showBrowser', 'modelPicker', 'memorySettings'])
     assert.ok(html.includes('id="' + id + '"'), '缺少工作台组件 ' + id)
-  for (const path of ['app/macos', 'app/desktop/ui/work/client.js', 'app/desktop/ui/conversation', 'app/desktop/ui/companion',
+  for (const path of ['app/macos', 'app/desktop/ui/work/client.ts', 'app/desktop/ui/conversation', 'app/desktop/ui/companion',
     'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/dsh', 'node_modules/esbuild', 'client.js', '.git']) assert(!existsSync(join(res, path)), path)
   assert(!readdirSync(res, { recursive: true }).some(file => /(^|[\\/])(\.env|tests|\.ai)([\\/]|$)|\.(sqlite|pem|key|pfx)$/i.test(file)))
   const env = { ...process.env, PATH: join(process.env.SystemRoot, 'System32'), TEMP: tmp, TMP: tmp, DSH_HOME: join(tmp, 'never-write') }
@@ -80,7 +80,7 @@ try {
   // Exercise the installed SDK without relying on the development dependencies or a live account.
   execFileSync(join(app, 'node.exe'), ['--input-type=module', '-e', `
     import assert from 'node:assert/strict'
-    import { runPiDirectTurn } from './app/desktop/pi-direct.js'
+    import { runPiDirectTurn } from './app/desktop/pi-direct.ts'
     const requests = []
     const result = await runPiDirectTurn({
       provider: { id: 'offline', model: 'companion-test', baseUrl: 'http://127.0.0.1:1/v1' },
@@ -104,16 +104,16 @@ try {
   assert.match(guide, /上一条答复.*最终答复/)
   assert.deepEqual(readFileSync(join(res, EPISODES.workExtractionSkill)),
     readFileSync(new URL('../../../' + EPISODES.workExtractionSkill, import.meta.url)))
-  for (const file of ['app/desktop/pi-memory-extension.js', 'app/desktop/work/memories/companion-worker.js',
-    'app/desktop/work/memories/idle-extraction.js', 'app/desktop/work/memories/algorithms/idle.js',
-    'app/desktop/work/memories/extraction.js', 'app/desktop/work/memories/pending-inputs.js', 'app/desktop/work/memories/turn-access.js',
-    'app/desktop/work/memories/history.js', 'app/desktop/work/memories/algorithms/memory-page.js',
-    'app/shared/storage/memory/episode-worker.js']) assert.ok(existsSync(join(res, file)), file)
+  for (const file of ['app/desktop/pi-memory-extension.ts', 'app/desktop/work/memories/companion-worker.ts',
+    'app/desktop/work/memories/idle-extraction.ts', 'app/desktop/work/memories/algorithms/idle.ts',
+    'app/desktop/work/memories/extraction.ts', 'app/desktop/work/memories/pending-inputs.ts', 'app/desktop/work/memories/turn-access.ts',
+    'app/desktop/work/memories/history.ts', 'app/desktop/work/memories/algorithms/memory-page.ts',
+    'app/shared/storage/memory/episode-worker.ts']) assert.ok(existsSync(join(res, file)), file)
   for (const file of ['phase1.js', 'phase2.js', 'read.js', 'sources.js', 'diagnostics.js', 'algorithms/select.js'])
     assert(!existsSync(join(res, 'app/desktop/work/memories', file)), file)
   console.log('Bundled FishMemory, Pi extension and memory workers OK')
   execFileSync(join(app, 'node.exe'), ['--input-type=module', '-e', `
-    import { matchesIssueSelection } from './app/desktop/work/algorithms/issue-selection.js'
+    import { matchesIssueSelection } from './app/desktop/work/algorithms/issue-selection.ts'
     const markdown = '**选段** &amp; [链接](https://example.invalid)'
     if (!matchesIssueSelection(markdown, { text: '选段 & 链接' }) ||
         matchesIssueSelection(markdown, { text: 'example.invalid' })) throw new Error('议题选段校验失败')

@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 import { pathToFileURL } from 'node:url'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
-import { totalBytes } from '../installer.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { totalBytes } from '../installer.ts'
 
 // Exercise the shipping code with a tiny local manifest, without allowing
 // application callers or the workbench renderer to override any source.
@@ -21,13 +21,13 @@ async function fixture(t, change = () => {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'fish-model-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const dir = join(root, 'assets')
-  const module = join(root, 'app/desktop/work/jev/installer.mjs')
+  const module = join(root, 'app/desktop/work/jev/installer.mts')
   await mkdir(join(root, 'app/desktop/work/jev'), { recursive:true })
   await mkdir(join(root, 'core/contracts'), { recursive:true })
   const conf = { ...DESKTOP.work.jevModel, files, chunkBytes:5, attempts:1, concurrency:2 }
   await writeFile(join(root, 'package.json'), '{"type":"module"}')
-  await writeFile(join(root, 'core/contracts/spec.js'), 'export const DESKTOP = ' + JSON.stringify({ work:{ jevModel:conf }, windows:{ jevModel:conf } }))
-  await copyFile(new URL('../installer.js', import.meta.url), module)
+  await writeFile(join(root, 'core/contracts/spec.ts'), 'export const DESKTOP = ' + JSON.stringify({ work:{ jevModel:conf }, windows:{ jevModel:conf } }))
+  await copyFile(new URL('../installer.ts', import.meta.url), module)
   const calls = [], updates = []
   t.mock.method(https, 'get', (url, opts, respond) => {
     const name = url.pathname.split('/').pop()

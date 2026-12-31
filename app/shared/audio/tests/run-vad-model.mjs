@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { decodePcm16Wav } from '../wav.js';
+import { decodePcm16Wav } from '../wav.ts';
 
 const root = new URL('../../../..', import.meta.url);
 const model = new Uint8Array(await readFile(new URL('app/shared/audio/web/assets/silero_vad.onnx', root)));

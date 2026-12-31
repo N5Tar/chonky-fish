@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, readFile, stat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
-import { createSocialHttpHandler } from '../../../../app/shared/adapters/social/http.js'
+import { createSocialHttpHandler } from '../../../../app/shared/adapters/social/http.ts'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createResources } from '../../../../app/shared/resources/index.js'
-import { createConfigStore, createSocialService, createPeerBindings } from '../../../../app/shared/storage/social/index.js'
+import { createResources } from '../../../../app/shared/resources/index.ts'
+import { createConfigStore, createSocialService, createPeerBindings } from '../../../../app/shared/storage/social/index.ts'
 import { createFakeDriver } from './fake-driver.js'
-import { DEFAULT_INBOX_LIMITS } from '../inbox-store.js'
+import { DEFAULT_INBOX_LIMITS } from '../inbox-store.ts'
 
 const directory = await mkdtemp(join(tmpdir(), 'social-service-'))
 const resources = createResources({ homeRoot: directory })

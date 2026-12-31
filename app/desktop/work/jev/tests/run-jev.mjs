@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { actionSteps, safeActions, webAddress } from '../../algorithms/jev-policy.js'
-import { browserDispatcher } from '../../browser.js'
-import { withQuickDecisions } from '../index.js'
-import { withWindowsTools, windowsWorkspace } from '../../../../windows/work/session.js'
+import { actionSteps, safeActions, webAddress } from '../../algorithms/jev-policy.ts'
+import { browserDispatcher } from '../../browser.ts'
+import { withQuickDecisions } from '../index.ts'
+import { withWindowsTools, windowsWorkspace } from '../../../../windows/work/session.ts'
 
 const startUrl = 'http://localhost:15173/app'
 const node = (ref, role, name, extra = {}) => ({ ref, role, name, ...extra })

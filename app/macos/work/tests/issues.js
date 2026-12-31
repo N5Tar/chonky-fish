@@ -50,7 +50,7 @@
     await settle()
   }
   function reportLinks(container) {
-    const body = query(container + ' .message > .body.chat-markdown:has(h3)')
+    const body = query(container + ' :is(.message, .message > .msg-main) > .body.chat-markdown:has(h3)')
     const file = body?.querySelector('.chat-markdown-file-link[href="file:///tmp/tree/src/run.js"][data-line="2"]')
     check(file?.querySelector('[data-pierre-icon]') &&
       body.querySelector('a[href="file:///tmp/tree/scripts/test.py"][data-line="8"]') &&
@@ -365,6 +365,88 @@
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   await settle()
   check(!query('.issue-popover'), 'Esc should dismiss the issue menu')
+  // Live English mode switch for sidebar issue list, top-left pill, popover, page, strip, and sessions.
+  const nextIssue = action => {
+    window.calls = window.calls.filter(c => c.type !== 'threadDetails')
+    return next(action)
+  }
+  issue.title = '会话搜索提速'
+  state.locale = 'en'
+  state.resolvedLocale = 'en'
+  await push()
+  check(query('#issueList .inbox-heading')?.textContent.startsWith('Issues'), 'issue list heading did not switch to English')
+  check(query('#issueList [aria-label="New issue"]'), 'new issue button aria-label did not switch to English')
+  check(query('#issuePanel [aria-label="Manage linked issue"]'), 'linked issue pill aria-label did not switch to English')
+  await click('#issuePanel [aria-label="Manage linked issue"]')
+  check(query('.issue-popover[aria-label="Link issue"]') &&
+    query('.issue-summary small')?.textContent.includes('shared items'), 'issue popover did not switch to English')
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await settle()
+
+  // Verify issue page English labels, read retry without loop, and stale read discard across issue switch.
+  const secondIssue = { id: 26, title: 'Second target', count: 1, threadIds: [] }
+  state.issues.push(secondIssue)
+  await push()
+  await click('.issue-row[data-issue-id="24"]')
+  check(get('issuePage').getAttribute('aria-label') === 'Issue details', 'issuePage aria-label did not switch to English')
+  const failRead = nextIssue('read')
+  state.revision++
+  window.receiveWork({ requestId: failRead.requestId, ok: false, error: 'TEMP_READ_FAIL' })
+  await settle()
+  check(query('.issue-empty-state[role="alert"]')?.textContent.includes('TEMP_READ_FAIL') &&
+    query('.issue-empty-state button')?.textContent === 'Retry', 'issue page error/retry did not render in English')
+  await push()
+  check(!window.calls.some(c => c.type === 'issues'), 'unrelated push must not retry-loop a failed issue read')
+  // Malformed read response must show error + Retry rather than crashing or rendering empty state.
+  await click('.issue-empty-state button')
+  const badRead = nextIssue('read')
+  window.receiveWork({ requestId: badRead.requestId, ok: true, data: { notes: [{ nope: true }] } })
+  await settle()
+  check(query('.issue-empty-state[role="alert"]')?.textContent.includes('Could not load issue.') &&
+    !query('.issue-empty-state')?.textContent.includes('No shared content yet'), 'malformed issue read showed empty state')
+  await click('.issue-empty-state button')
+  const staleRead = nextIssue('read')
+  check(staleRead.input.issueId === 24, 'retry did not re-read issue 24')
+  await click('.issue-row[data-issue-id="26"]')
+  const freshRead = nextIssue('read')
+  check(freshRead.input.issueId === 26, 'switching issue did not read issue 26')
+  window.receiveWork({ requestId: freshRead.requestId, ok: true, data: { ...secondIssue, notes: [{ id: 99, kind: 'selection', text: 'Fresh note 26', threadId: 'b' }] } })
+  await settle()
+  window.receiveWork({ requestId: staleRead.requestId, ok: true, data: { ...issue, notes: [{ id: 88, kind: 'selection', text: 'STALE_24_LEAK', threadId: 'a' }] } })
+  await settle()
+  check(query('.issue-note .issue-excerpt')?.textContent === 'Fresh note 26', 'stale issue read leaked into issue 26')
+  check(query('.issue-badge')?.textContent === 'Issue #26' &&
+    query('[aria-label="Rename issue"]') &&
+    query('[aria-label="Delete issue"]') &&
+    query('[aria-label="Back to workbench"]') &&
+    query('.issue-sessions[aria-label="Linked sessions"]'), 'issue page controls did not switch to English')
+  check(query('.issue-strip-kicker')?.textContent === 'Shared items' &&
+    query('.issue-tabs[aria-label="Shared items"]') &&
+    query('[aria-label="Remove shared content"]'), 'issue strip or note controls did not switch to English')
+  await click('[aria-label="Back to workbench"]')
+  // Verify unlinked first-screen button in English, plus cancel discards in-flight preview.
+  issue.threadIds = issue.threadIds.filter(id => id !== 'a')
+  await push()
+  check(query('#issuePanel [aria-label="Link issue"]')?.textContent.includes('Link issue'), 'unlinked pill did not switch to English')
+  issue.threadIds.push('a')
+  await push()
+  await click('.publish-answer')
+  const stalePreview = nextIssue('preview')
+  await click('.issue-dialog button[type="button"]')
+  check(!query('.issue-dialog'), 'cancel did not close publish dialog')
+  window.receiveWork({ requestId: stalePreview.requestId, ok: true, data: { visuals } })
+  await settle()
+  check(!query('.issue-dialog'), 'stale preview reopened dialog')
+
+  // Switch back to zh-CN and verify Chinese restoration.
+  state.issues.pop()
+  state.locale = 'zh-CN'
+  state.resolvedLocale = 'zh-CN'
+  await push()
+  check(query('#issueList .inbox-heading')?.textContent.startsWith('议题'), 'issue list heading did not switch back to Chinese')
+  check(query('#issuePanel [aria-label="管理关联议题"]'), 'linked pill did not switch back to Chinese')
+  check(get('issuePage').getAttribute('aria-label') === '议题详情', 'issuePage aria-label did not switch back to Chinese')
+
   delete state.issues
   await push()
   check(get('issueList').hidden && panel.hidden && !query('.publish-answer') && !query('.thread-issue'), 'stale plugin UI')

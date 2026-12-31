@@ -1,4 +1,6 @@
+import { createHash } from 'node:crypto'
 import { posix, relative } from 'node:path'
+import effectBaseline from './use-effect-baseline.json' with { type: 'json' }
 
 const hostGlobals = new Set(['fetch', 'WebSocket', 'XMLHttpRequest', 'document'])
 
@@ -68,10 +70,100 @@ function layers(context) {
   }
 }
 
+// Only untouched calls can remain. Consume each entry once, even for identical copies.
+function effectKey(code, call) {
+  let owner = call.parent
+  while (owner && !['FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression'].includes(owner.type)) {
+    owner = owner.parent
+  }
+  const name = owner?.id?.name ?? owner?.parent.id?.name
+  const text = code.getText(call).replace(/\r\n?/g, '\n')
+  return name + ':' + createHash('sha256').update(text).digest('hex').slice(0, 16)
+}
+
+function noUseEffect(context) {
+  const file = source(context)
+  if (!/^(?:app|core)\//.test(file)) return {}
+  const code = context.sourceCode
+  const remaining = new Set(effectBaseline[file])
+  function reject(node) {
+    context.report({ node, message: '禁止新增或改写 React useEffect。派生值在渲染时计算，操作放入事件处理器，外部订阅用 useSyncExternalStore。' })
+  }
+
+  function definition(node) {
+    for (let scope = code.getScope(node); scope; scope = scope.upper) {
+      const variable = scope.set.get(node.name)
+      if (variable) return variable.defs[0]
+    }
+  }
+
+  // Follow namespace bindings, including aliases, without banning unrelated .useEffect methods.
+  function reactObject(node, seen = new Set()) {
+    if (!node || seen.has(node)) return false
+    seen.add(node)
+    switch (node.type) {
+      case 'AwaitExpression': return reactObject(node.argument, seen)
+      case 'TSAsExpression': case 'TSTypeAssertion': case 'TSNonNullExpression': case 'ChainExpression':
+        return reactObject(node.expression, seen)
+      case 'ImportExpression': return literal(node.source) === 'react'
+      case 'CallExpression': return node.callee.name === 'require' && literal(node.arguments[0]) === 'react'
+      case 'MemberExpression': {
+        const key = node.computed ? literal(node.property) : node.property.name
+        if (key === 'React') return ['globalThis', 'window', 'self'].includes(node.object.name) && !definition(node.object)
+        return key === 'default' && reactObject(node.object, seen)
+      }
+      case 'Identifier': {
+        const def = definition(node)
+        if (!def) return node.name === 'React'
+        if (def.type === 'ImportBinding') return literal(def.parent?.source ?? def.node.moduleReference?.expression) === 'react'
+        return def.node.type === 'VariableDeclarator' && def.node.id.type === 'Identifier' && reactObject(def.node.init, seen)
+      }
+      default: return false
+    }
+  }
+  return {
+    ImportDeclaration(node) {
+      if (literal(node.source) !== 'react' || node.importKind === 'type') return
+      for (const spec of node.specifiers) {
+        if (spec.importKind === 'type' || (spec.imported?.name ?? literal(spec.imported)) !== 'useEffect') continue
+        const binding = code.getDeclaredVariables(node).find(v => v.name === spec.local.name)
+        if (!remaining.size || spec.local.name !== 'useEffect' || !binding?.references.length) {
+          reject(spec)
+          continue
+        }
+        for (const { identifier } of binding.references) {
+          const call = identifier.parent
+          if (call.type !== 'CallExpression' || call.callee !== identifier || !remaining.delete(effectKey(code, call))) reject(identifier)
+        }
+      }
+    },
+    ExportNamedDeclaration(node) {
+      if (literal(node.source) !== 'react' || node.exportKind === 'type') return
+      for (const spec of node.specifiers) {
+        if (spec.exportKind !== 'type' && (spec.local.name ?? literal(spec.local)) === 'useEffect') reject(spec)
+      }
+    },
+    CallExpression(node) {
+      if (node.callee.name === 'useEffect' && !definition(node.callee)) reject(node.callee)
+    },
+    MemberExpression(node) {
+      const key = node.computed ? literal(node.property) : node.property.name
+      if (key === 'useEffect' && reactObject(node.object)) reject(node.property)
+    },
+    ObjectPattern(node) {
+      const parent = node.parent
+      for (const prop of node.properties) {
+        if (prop.type !== 'Property' || (prop.computed ? literal(prop.key) : prop.key.name ?? literal(prop.key)) !== 'useEffect') continue
+        if (reactObject(parent.init ?? parent.right)) reject(prop)
+      }
+    },
+  }
+}
+
 // These decisions need context. Report them for review without blocking tests.
 function review(context) {
   const file = source(context)
-  if (!/^(?:app|core)\//.test(file) || file === 'core/contracts/spec.js') return {}
+  if (!/^(?:app|core)\//.test(file) || file === 'core/contracts/spec.ts') return {}
   return {
     BinaryExpression(node) {
       if (!file.startsWith('app/desktop/') || !['===', '!==', '==', '!='].includes(node.operator)) return
@@ -82,7 +174,7 @@ function review(context) {
     },
     Literal(node) {
       if (typeof node.value === 'string' && node.value.startsWith('/chonkyfish/')) {
-        context.report({ node, message: '请检查路由是否应统一登记到 core/contracts/spec.js' })
+        context.report({ node, message: '请检查路由是否应统一登记到 core/contracts/spec.ts' })
       }
     },
   }
@@ -90,5 +182,5 @@ function review(context) {
 
 export default {
   meta: { name: 'fish' },
-  rules: { layers: { create: layers }, review: { create: review } },
+  rules: { layers: { create: layers }, 'no-use-effect': { create: noUseEffect }, review: { create: review } },
 }

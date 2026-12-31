@@ -5,8 +5,8 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
-import { AGENT_AVATAR_IDS, resolveThreadAvatar } from '../algorithms/agent-persona.js'
-import { messageSpeaker } from '../algorithms/message-speaker.js'
+import { AGENT_AVATAR_IDS, resolveThreadAvatar } from '../algorithms/agent-persona.ts'
+import { messageSpeaker } from '../algorithms/message-speaker.ts'
 
 let cached
 async function loadThreadItem() {
@@ -17,10 +17,10 @@ export const providerLabel = { agy: 'AGY', codex: 'Codex' }
 export const statusLabel = { idle: '空闲', running: '运行中', waiting: '等待处理', completed: '已完成', failed: '失败' }
 export const element = (tag, text = '', className = '') => Object.assign(document.createElement(tag), { className, textContent: text })`
   const built = await build({
-    entryPoints: [fileURLToPath(new URL('../thread-item.js', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('../thread-item.ts', import.meta.url))],
     bundle: true, write: false, format: 'esm', platform: 'node',
     plugins: [{ name: 'stub-timeline', setup(b) {
-      b.onResolve({ filter: /^\.\/timeline\.js$/ }, () => ({ path: 'timeline', namespace: 'stub' }))
+      b.onResolve({ filter: /^\.\/timeline\.ts$/ }, () => ({ path: 'timeline', namespace: 'stub' }))
       b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: stub, loader: 'js' }))
     } }],
   })

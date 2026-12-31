@@ -2,10 +2,10 @@ import { mkdtemp, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
-import { createResources } from '../../app/shared/resources/index.js'
-import { createVoiceCredentials } from '../../app/shared/storage/voice/credentials.js'
-import { createVoiceWavHeader } from '../../app/shared/storage/voice/repository.js'
-import { createAliyunQwenTts } from '../../app/shared/voice/providers/aliyun-qwen-tts.js'
+import { createResources } from '../../app/shared/resources/index.ts'
+import { createVoiceCredentials } from '../../app/shared/storage/voice/credentials.ts'
+import { createVoiceWavHeader } from '../../app/shared/storage/voice/repository.ts'
+import { createAliyunQwenTts } from '../../app/shared/voice/providers/aliyun-qwen-tts.ts'
 
 // Real vendor request only. No fixture fetcher, no key argument, no configuration writes.
 const args = process.argv.slice(2), options = {}

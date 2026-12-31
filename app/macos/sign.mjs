@@ -33,8 +33,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { DESKTOP } from '../../core/contracts/spec.js'
-import { createResources } from '../shared/resources/index.js'
+import { DESKTOP } from '../../core/contracts/spec.ts'
+import { createResources } from '../shared/resources/index.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const signerSource = join(here, 'Sources/CodeSign/main.m')

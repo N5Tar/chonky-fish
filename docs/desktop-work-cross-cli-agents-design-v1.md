@@ -91,11 +91,11 @@ flowchart LR
   - `role` 规范化为小写 ASCII slug（`^[a-z0-9][a-z0-9_-]{0,31}$`）。
   - `providerId` 必须是本机已注册提供方实例（支持按 driver 名回退匹配默认实例），无法解析则丢弃该条。
   - `model` 对照该提供方已发现/自定义模型列表校验，不匹配时置空（运行时回退默认模型）。
-  - **`effort` 强约束**（对齐 [protocol/agy.js](../app/desktop/work/protocol/agy.js#L285-L287) 与 [store.js](../app/desktop/work/store.js#L331)）：只要 `driverOf(providerId) !== 'codex' || !model`，`effort` **强制归一化为 `''`**（仅 Codex 指定模型时允许非空思考强度）。
+  - **`effort` 强约束**（对齐 [protocol/agy.ts](../app/desktop/work/protocol/agy.ts#L432-L434) 与 [store.ts](../app/desktop/work/store.ts#L1050)）：只要 `driverOf(providerId) !== 'codex' || !model`，`effort` **强制归一化为 `''`**（仅 Codex 指定模型时允许非空思考强度）。
 - **手动编辑与记忆同步**。用户保存分工后，后续派发读取最新绑定。Stage 2 可依据新证据更新既有角色的绑定。角色创建、删除和职责编辑统一经设置入口。
 - **记忆重置与提供方删除联动**：
   - 记忆生成沿用现有 `generateMemories` 总开关。
-  - [provider-settings.js](../app/desktop/work/provider-settings.js#L232-L236) 删除自定义提供方实例时，在同一事务中执行 `UPDATE agentRole SET providerId='',model='',effort='' WHERE providerId=?`，同时在 `active()` / `releaseInstance()` 感知并中止该实例上运行中的跨 CLI 子智能体。
+  - [provider-settings.ts](../app/desktop/work/provider-settings.ts#L474-L478) 删除自定义提供方实例时，在同一事务中执行 `UPDATE agentRole SET providerId='',model='',effort='' WHERE providerId=?`，同时在 `active()` / `releaseInstance()` 感知并中止该实例上运行中的跨 CLI 子智能体。
 
 ---
 
@@ -151,7 +151,7 @@ flowchart LR
 ## 5. `$CHONKYFISH_AGENT` 工具桥接与子进程生命周期
 
 ### 5.1 宿主桥接与进程隔离（解决 `turn-executor.js` 关键接缝）
-1. **父进程桥接生命周期对齐 `waitBridge`**（[turn-executor.js](../app/desktop/work/turn-executor.js#L29,L128-L131,L144,L152,L186-L187)）：
+1. **父进程桥接生命周期对齐 `waitBridge`**（[turn-executor.ts](../app/desktop/work/turn-executor.ts#L198,L401-L405,L433,L519-L523,L665-L666)）：
    - `agentBridge` 挂载在 parked 进程对象 `entry.agent` 上跨轮复用（不随每轮重建，保证 `CHONKYFISH_AGENT_SOCKET` 在 `wake` 续跑时与 `previous` 完全一致，不会触发 `environment !== previous` 导致唤醒失败）。
    - 每轮进入 `session` 时 `entry.agent.bind(options, transport.background)`，`finally` 中 `entry.agent.bind(null)`，仅在 `closeEntry(entry)` 时关闭 Socket。
 2. **子 CLI 进程严格隔离（`subagent: true`）**：
@@ -159,12 +159,12 @@ flowchart LR
      - 强制 `threadId: undefined`：不读、不写 `idle` 进程池，结束后必 `closeEntry`，绝不覆盖父线程的 parked 进程。
      - 跳过 `visual`、`browser`、`wait`、`issue`、`agent`、`browserTool`（Windows `withWindowsTools`）与 `withQuickDecisions`。
      - 固定 `canApprove: () => false`、`approve: undefined`、`ask: undefined`（若子 CLI 意外请求交互审批，立即中止并返回清晰失败摘要）。
-3. **环境变量白名单防套娃**（[cli.js](../app/desktop/work/cli.js#L310-L315)）：
+3. **环境变量白名单防套娃**（[cli.ts](../app/desktop/work/cli.ts#L430-L435,L448-L462)）：
    - `cli.js` 采用严格白名单转发机制：将 `CHONKYFISH_AGENT`、`CHONKYFISH_AGENT_SOCKET` 加入 `spawnCli` 白名单供主协调者使用；子 CLI 调用不传入 `agent` 工具环境，天然无法获得这两个变量（深度硬锁定为 `1`）。
 
 ### 5.2 支持命令契约（支持位置参数 JSON、`--file <path>` 与 `stdin`）
 当前命令：`guide`、`models`、`roles`、`spawn`、`send`、`read`、`stop`。
-为避免 Windows `cmd.exe` 8KB 命令行上限、多行引号转义问题以及 heredoc（`<<`）在部分 shell 中挂死的风险，`FishAgent`（`app/desktop/work/tools/agent-cli.js`）支持三种输入方式：① 位置参数 JSON；② `--file <path>`（由 `agent-cli.js` 校验 `statSync().isFile()` 并按 `crossAgents.maxFrameBytes` 做有界读取后走 JSON 帧发给宿主，宿主绝不代读任意路径）；③ 省略参数或 `-` 时按 `maxFrameBytes` 做有界 `stdin` 读取：
+为避免 Windows `cmd.exe` 8KB 命令行上限、多行引号转义问题以及 heredoc（`<<`）在部分 shell 中挂死的风险，`FishAgent`（`app/desktop/work/tools/agent-cli.ts`）支持三种输入方式：① 位置参数 JSON；② `--file <path>`（由 `agent-cli.js` 校验 `statSync().isFile()` 并按 `crossAgents.maxFrameBytes` 做有界读取后走 JSON 帧发给宿主，宿主绝不代读任意路径）；③ 省略参数或 `-` 时按 `maxFrameBytes` 做有界 `stdin` 读取：
 
 1. **`guide`**：打印与当前应用版本严格匹配的内置多智能体编排指南（详见 §5.4）
    ```bash
@@ -212,13 +212,13 @@ flowchart LR
    - 从原子会话记录恢复角色 ID，读取手册的最新适用内容。主会话发来的追问与原会话上下文仍由原生续接或 `handoff` 提供。
    - 校验提供方仍可用，并遍历 `[group, ...retained]` 查找运行任务。调低上限不会停止已有任务，向运行中任务实时追加指令（`steer`）无需新名额。向已结束任务追问时和 `spawn` 共用最新并发上限。
    - 每次启动新子轮次分配独立 `invocationId`（并对写入的 `agentItem.itemKey` 加 `invocationId` 前缀），防止同轮多次追问覆写前序 `agentItem`。
-   - 若目标 ACP CLI 不支持 `session/resume` 或 `session/load`（[agy.js](../app/desktop/work/protocol/agy.js#L93-L97)），自动从 `agentItem` 组装受控长度的 `handoff` 摘要在新会话中续跑。
+   - 若目标 ACP CLI 不支持 `session/resume` 或 `session/load`（[agy.ts](../app/desktop/work/protocol/agy.ts#L145-L149)），自动从 `agentItem` 组装受控长度的 `handoff` 摘要在新会话中续跑。
 
 6. **`read`**：补读指定跨 CLI 子智能体的完整历史输出（解决唤醒摘要 4096 截断）
    ```bash
    "$CHONKYFISH_AGENT" read '{"agentId":"agt_..."}'
    ```
-   - 查询 `agentItem i JOIN agentThread a ON i.messageId=a.messageId JOIN visibleMessage m ON m.id=a.messageId WHERE m.viewId=? AND a.childId=? AND a.instanceId<>'' ORDER BY m.seq DESC, i.seq DESC`，从最新条目倒序累计至 `crossAgents.maxReadChars`（`16_000`）后再 `.reverse()` 返回（与 [agent-threads.js](../app/desktop/work/agent-threads.js#L62-L71) 一致，确保不会截掉最新回复且兼容分叉会话与多次 `send`）。
+   - 查询 `agentItem i JOIN agentThread a ON i.messageId=a.messageId JOIN visibleMessage m ON m.id=a.messageId WHERE m.viewId=? AND a.childId=? AND a.instanceId<>'' ORDER BY m.seq DESC, i.seq DESC`，从最新条目倒序累计至 `crossAgents.maxReadChars`（`16_000`）后再 `.reverse()` 返回（与 [agent-threads.ts](../app/desktop/work/agent-threads.ts#L128-L144) 一致，确保不会截掉最新回复且兼容分叉会话与多次 `send`）。
    - `status` 优先检查活跃 `[group, ...retained]` 中是否存在 `agent:<agentId>`（存在即为 `'running'`），否则取最新一条 `m.status`（`ORDER BY m.seq DESC LIMIT 1`），返回 `{ "agentId", "provider", "model", "status", "messages": [...], "truncated": boolean }`。
 
 7. **`stop`**：取消运行中的指定子智能体
@@ -233,12 +233,12 @@ flowchart LR
    - 首条 `running` 事件发出后，立即在 `group.items.get('agent:' + agentId)` 上绑定 `item.stop = () => childController.abort()`（**不依赖 `group.dispose`**，因为 `turn-executor.js:173-176` 会在轮次结束时覆写 `group.dispose`）。
    - **流式事件节流**：子 CLI 的 `delta` 在 `agent-bridge.js` 内按 `DESKTOP.work.pushDelayMs` 节流合并后再以稳定 `itemKey` 写入父 `onEvent`，防止高频 chunk 触发父轮次 `maxTurnEvents`（10,000）保护上限。
    - **结果预算、元信息透传与失败可见性**：
-     - 在 [background.js](../app/desktop/work/background.js#L36-L49) `observe` 中记录跨 CLI 任务项的 `agentId`（`event.agentId`）、`provider`（`event.instanceId`）与 `model`（`event.model`），并由 [algorithms/background.js](../app/desktop/work/algorithms/background.js#L6-L14) 输出到永不被尾部截断的 JSON `summary` 行中（不拼接到 `output` 或 `message.text`，避免被 `tailChars` 4096 尾部截断或污染 `#agentPane` 正文）；当 `output` 发生截断时在 `summary` 行显式附加 `"truncated": true`，让主协调者确定性地按需调用 `read`。
+     - 在 [background.ts](../app/desktop/work/background.ts#L92-L134) `observe` 中记录跨 CLI 任务项的 `agentId`（`event.agentId`）、`provider`（`event.instanceId`）与 `model`（`event.model`），并由 [algorithms/background.ts](../app/desktop/work/algorithms/background.ts#L412-L428) 输出到永不被尾部截断的 JSON `summary` 行中（不拼接到 `output` 或 `message.text`，避免被 `tailChars` 4096 尾部截断或污染 `#agentPane` 正文）；当 `output` 发生截断时在 `summary` 行显式附加 `"truncated": true`，让主协调者确定性地按需调用 `read`。
      - 续跑正文预算直接对齐 `DESKTOP.work.background.tailChars`（4096 字符）；子 CLI 不设固定执行超时（通过 `stop`/取消/关闭控制生命周期），失败或因未处理审批中止时，由 `agent-bridge.js` 追加一条脱敏后的 `assistant` 错误说明，确保 `item.output` 与主协调者续跑上下文始终可见清晰原因。
 2. **修复 `agent-threads.js` 与 `store.js` 的跨 CLI 写入、读取与投影**：
-   - [agent-threads.js](../app/desktop/work/agent-threads.js#L30-L43)：`recordAgents` 在 `INSERT` `agentThread` 时写入 `instanceId` 与 `model`；在 `UPDATE` 时仅当 `event.model` 为非空字符串时更新 `model`，避免 `spawn` 缺省模型由子 CLI `session` 晚到补全后被后续 `delta` 的空串覆写。
-   - [agent-threads.js](../app/desktop/work/agent-threads.js#L75-L138)：`find` 增选 `a.instanceId agentInstanceId, a.model agentModel`。当 `row.agentInstanceId` 非空时，使用独立跨 CLI 历史查询 `WHERE m.viewId=? AND a.childId=? AND a.instanceId<>'' AND m.seq<=(SELECT seq FROM message WHERE id=?) ORDER BY i.seq DESC LIMIT ?`，并在进入原生 `agy`/`codex` 回溯分支（line 112）前直接 `return local`。
-   - [store.js](../app/desktop/work/store.js#L155-L167,L212)：`recent` SQL 补查 `a.instanceId agentInstanceId, a.model agentModel`，非空时投影到返回给前端的 `agent` 消息对象中。
+   - [agent-threads.ts](../app/desktop/work/agent-threads.ts#L74-L102)：`recordAgents` 在 `INSERT` `agentThread` 时写入 `instanceId` 与 `model`；在 `UPDATE` 时仅当 `event.model` 为非空字符串时更新 `model`，避免 `spawn` 缺省模型由子 CLI `session` 晚到补全后被后续 `delta` 的空串覆写。
+   - [agent-threads.ts](../app/desktop/work/agent-threads.ts#L370-L458)：`find` 增选 `a.instanceId agentInstanceId, a.model agentModel`。当 `row.agentInstanceId` 非空时，使用独立跨 CLI 历史查询 `WHERE m.viewId=? AND a.childId=? AND a.instanceId<>'' AND m.seq<=(SELECT seq FROM message WHERE id=?) ORDER BY i.seq DESC LIMIT ?`，并在进入原生 `agy`/`codex` 回溯分支（line 112）前直接 `return local`。
+   - [store.ts](../app/desktop/work/store.ts#L378,L405)：`recent` SQL 补查 `a.instanceId agentInstanceId, a.model agentModel`，非空时投影到返回给前端的 `agent` 消息对象中。
 
 ### 5.4 内置多智能体编排 SKILL（`orchestration`）
 参考 Orca `skills/orchestration/SKILL.md` 的核心思想——**把编排方法论从常驻系统提示词剥离为按需加载的、与二进制版本严格一致的 SKILL**，同时去除 Orca 偏重的 Run / Task DAG / SSH / 子工作树部分。
@@ -246,7 +246,7 @@ flowchart LR
 1. **单一事实源与双端发现**：
    - 源文件：`app/desktop/work/skills/orchestration/SKILL.md`（macOS 拷贝至 `Contents/Resources/skills/orchestration/SKILL.md`；Windows 随 [app/windows/build.mjs](../app/windows/build.mjs#L110-L121) 已自动打包进 `resources/app/desktop/work/skills/orchestration/SKILL.md`，不做重复拷贝，开发态/测试态与打包态路径完全一致；**绝不写入用户 `~/.agents/skills` 或 `~/.codex/skills`**）。
    - **入口 A（Agent 按需自加载）**：主协调者在需要多智能体编排时执行 `"$CHONKYFISH_AGENT" guide` 一次性读取完整指南（`agent-cli.js` 自动套用 `shellInstructions()` 适配当前 OS）。
-   - **入口 B（用户显式唤起 `$orchestration`）**：当 `work.background` 启用时，macOS [WorkComposer.m](../app/macos/Sources/Pet/WorkComposer.m#L63)（经 `WorkWindow.m` 传入 `builtinSkills` 开关与 `WORK_BUILTIN_SKILLS` 宏）与 Windows [attachment-search.js](../app/desktop/work/attachment-search.js#L21-L42)（经 `session.js` 传入 `{ builtinSkills: enabled(workBackground) }`，直接扫描 `new URL('./skills', import.meta.url)`）在遍历完项目/用户技能目录后将内置技能作为兜底来源加入 `$` 补全（同名时优先用户自定义技能）。`SKILL.md` 顶部附 1 行 Windows PowerShell 命令与 `$env:TEMP` 写法说明，照顾用户直接经 `$orchestration` 让模型读文件的场景。
+   - **入口 B（用户显式唤起 `$orchestration`）**：当 `work.background` 启用时，macOS [WorkComposer.m](../app/macos/Sources/Pet/WorkComposer.m#L63)（经 `WorkWindow.m` 传入 `builtinSkills` 开关与 `WORK_BUILTIN_SKILLS` 宏）与 Windows [attachment-search.ts](../app/desktop/work/attachment-search.ts#L49-L77)（经 `session.js` 传入 `{ builtinSkills: enabled(workBackground) }`，直接扫描 `new URL('./skills', import.meta.url)`）在遍历完项目/用户技能目录后将内置技能作为兜底来源加入 `$` 补全（同名时优先用户自定义技能）。`SKILL.md` 顶部附 1 行 Windows PowerShell 命令与 `$env:TEMP` 写法说明，照顾用户直接经 `$orchestration` 让模型读文件的场景。
 
 2. **`orchestration/SKILL.md` 核心章节设计**：
    - **按职责分工**。当前会话处理简单问答和普通自查。用户请求独立工作或按团队职责适合分工时，按通讯录选角色。现有代码变更的「review」请求交给已配置的 `review`。有依赖的工作按编码、独立审查、修复、复审推进，独立工作可并行。
@@ -264,7 +264,7 @@ flowchart LR
 
 ## 6. 数据规格、SQLite 与原生壳白名单
 
-### 6.1 `core/contracts/spec.js`
+### 6.1 `core/contracts/spec.ts`
 - `DESKTOP.files` 新增：
   - `workAgent: 'FishAgent'`
   - `agentTempPrefix: 'fish-agent-'`
@@ -284,7 +284,7 @@ flowchart LR
   })
   ```
 
-### 6.2 SQLite 迁移（[database.js](../app/desktop/work/database.js)）
+### 6.2 SQLite 迁移（[database.ts](../app/desktop/work/database.ts)）
 v32 创建角色并补齐子智能体和回合字段。v33 通过 `PRAGMA table_info` 检查并移除旧 `locked` 列，保留已有角色及模型配置。当前角色表如下：
 ```sql
 CREATE TABLE IF NOT EXISTS agentRole(
@@ -308,8 +308,8 @@ ALTER TABLE turn ADD COLUMN selectedEffort TEXT;
 
 ### 6.3 RPC 命令与双端原生白名单接线清单
 统一配置命令 `agentRoles` 支持 `read`、`save`、`delete`、`reset`，以及仅设置页可用的 `{ action: 'setMaxConcurrent', maxConcurrent: n }`。写入值须为范围内的整数。所有成功操作均返回完整分工快照，恢复预置角色保留并发设置。
-- [app/desktop/work/commands.js](../app/desktop/work/commands.js)：注册 `['agentRoles', ['input']]`。
-- [app/desktop/work/store.js](../app/desktop/work/store.js)：实现 `agentRoles` 分发、输入长度/格式校验与 `effort` 强约束。
+- [app/desktop/work/commands.ts](../app/desktop/work/commands.ts)：注册 `['agentRoles', ['input']]`。
+- [app/desktop/work/store.ts](../app/desktop/work/store.ts)：实现 `agentRoles` 分发、输入长度/格式校验与 `effort` 强约束。
 - **macOS**：
   - [app/macos/Sources/Pet/WorkWindow.m](../app/macos/Sources/Pet/WorkWindow.m)：在 `ValidWorkMessage` 放行 `agentRoles` 并校验 `action` 与载荷类型，`read` 归入 `passive`，写动作走前台守卫；在调用 `WorkComposer` 时传入 `builtinSkills:[PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_BACKGROUND]`。
   - [app/macos/Sources/Pet/WorkComposer.h/.m](../app/macos/Sources/Pet/WorkComposer.m)：接收 `builtinSkills` 开关，启用时在用户/项目目录之后扫描 `[NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@CHONKYFISH_WORK_BUILTIN_SKILLS]`（同名优先用户/项目目录）。
@@ -317,8 +317,8 @@ ALTER TABLE turn ADD COLUMN selectedEffort TEXT;
   - [app/macos/build.mjs](../app/macos/build.mjs)：打包 `FishAgent`（`app/desktop/work/tools/build-work-agent.mjs`）并拷贝 `app/desktop/work/skills/` 到 `Contents/Resources/skills/`。
 - **Windows**：
   - [app/windows/native/Workspace.cs](../app/windows/native/Workspace.cs)：在请求分发中放行 `agentRoles`，`read` 免前台拦截，写动作纳入 `CanPrompt` 校验。
-  - [app/windows/work/session.js](../app/windows/work/session.js) + [app/desktop/work/attachment-search.js](../app/desktop/work/attachment-search.js)：`session.js` 调用 `attachmentSuggestions` 时传入第 4 参 `{ builtinSkills: enabled(workBackground) }`，`attachment-search.js` 在遍历完项目/用户根目录后直接扫描 `new URL('./skills', import.meta.url)`（无需在 `app/windows/build.mjs` 重复拷贝 `skills/`，沿用 `app/desktop` 自动打包）。
-  - [app/windows/work/host.js](../app/windows/work/host.js) + [app/windows/build.mjs](../app/windows/build.mjs)：同步打包 `FishAgent` 并注入 `CHONKYFISH_WORK_AGENT`。
+  - [app/windows/work/session.ts](../app/windows/work/session.ts) + [app/desktop/work/attachment-search.ts](../app/desktop/work/attachment-search.ts)：`session.js` 调用 `attachmentSuggestions` 时传入第 4 参 `{ builtinSkills: enabled(workBackground) }`，`attachment-search.js` 在遍历完项目/用户根目录后直接扫描 `new URL('./skills', import.meta.url)`（无需在 `app/windows/build.mjs` 重复拷贝 `skills/`，沿用 `app/desktop` 自动打包）。
+  - [app/windows/work/host.ts](../app/windows/work/host.ts) + [app/windows/build.mjs](../app/windows/build.mjs)：同步打包 `FishAgent` 并注入 `CHONKYFISH_WORK_AGENT`。
 - 更新 [docs/workbench-feature-parity.md](workbench-feature-parity.md) 与 [app/windows/tests/run-parity.mjs](../app/windows/tests/run-parity.mjs) 校验双端产物与清单一致。
 
 ---
@@ -351,7 +351,7 @@ ALTER TABLE turn ADD COLUMN selectedEffort TEXT;
 ## 9. 分阶段实施与验证
 
 ### 阶段 1：记忆模型偏好 + 分工配置与自动同步
-- `core/contracts/spec.js` 新增常量、`database.js` v32 幂等迁移（`agentRole`、`agentThread.instanceId/model`、`turn.selectedEffort`）。
+- `core/contracts/spec.ts` 新增常量、`database.js` v32 幂等迁移（`agentRole`、`agentThread.instanceId/model`、`turn.selectedEffort`）。
 - 纯算法：`app/desktop/work/memories/algorithms/model-preferences.js`、`app/desktop/work/algorithms/agent-routing.js`。
 - 扩展 `memories/algorithms/prompts.js`（剥离 `<fish_agents>` + Stage 1/2 提示词）、`parse.js`、`phase1.js`、`phase2.js`、`memories/index.js`、`provider-settings.js`（实例删除联动）。
 - 接入 `agentRoles` RPC（`commands.js`、`store.js`、macOS `WorkWindow.m`、Windows `Workspace.cs`）与设置页「子智能体分工」UI + `zh-CN` / `en` i18n。
@@ -359,7 +359,7 @@ ALTER TABLE turn ADD COLUMN selectedEffort TEXT;
 
 ### 阶段 2：`$CHONKYFISH_AGENT` 跨 CLI 桥接 + 内置编排 SKILL + `#agentPane` 展示
 - 编写内置多智能体编排技能 `app/desktop/work/skills/orchestration/SKILL.md`，并在 macOS（`WorkComposer.m`）与 Windows（`attachment-search.js` + `session.js`）接入 `$orchestration` 补全（受 `work.background` 门禁，同名优先用户自定义技能）。
-- 实现 `app/desktop/work/tools/agent-cli.js`（本地离线 `guide` + `shellInstructions()`、位置参数 JSON、`--file <path>` 与 `stdin` 有界读取）、`tools/build-work-agent.mjs`（esbuild 注入 `__AGENT_GUIDE__` 与 `maxFrameBytes`）与 `app/desktop/work/agent-bridge.js`（`spawn（含 tasks 批量并行）/ send（含分叉 handoff 保护）/ read（visibleMessage 倒序截取）/ stop`、`item.stop`、delta 节流、失败摘要兜底）。
+- 实现 `app/desktop/work/tools/agent-cli.ts`（本地离线 `guide` + `shellInstructions()`、位置参数 JSON、`--file <path>` 与 `stdin` 有界读取）、`tools/build-work-agent.mjs`（esbuild 注入 `__AGENT_GUIDE__` 与 `maxFrameBytes`）与 `app/desktop/work/agent-bridge.js`（`spawn（含 tasks 批量并行）/ send（含分叉 handoff 保护）/ read（visibleMessage 倒序截取）/ stop`、`item.stop`、delta 节流、失败摘要兜底）。
 - 扩展 `turn-executor.js`（`subagent: true` 隔离模式 + `entry.agent` 复用）、`cli.js`（工具白名单）、`protocol/codex.js` & `protocol/agy.js`（`<fish_agents>` 注入）、`runner.js`、`background.js` & `algorithms/background.js`（`summary` 透传 `agentId / provider / model / truncated`）、`agent-threads.js`、`store.js`。
 - 更新 `app/desktop/ui/work/agents.js` 与 `details/panel.jsx`。
 - macOS / Windows 同步打包 `FishAgent`（macOS 拷贝内置 `skills/`，Windows 复用 `app/desktop/work/skills/`）、注入 `CHONKYFISH_WORK_AGENT` 并更新 `docs/workbench-feature-parity.md` 与 `run-parity.mjs`。

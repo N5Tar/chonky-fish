@@ -2,10 +2,10 @@ import assert from 'node:assert/strict'
 import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createResources } from '../../../../app/shared/resources/index.js'
-import { createMigrationRepository } from '../../../../app/shared/storage/migration/repository.js'
-import * as archiveCodec from '../../../../app/shared/storage/migration/archive.js'
-import { createMigrationService } from '../../migration/core.js'
+import { createResources } from '../../../../app/shared/resources/index.ts'
+import { createMigrationRepository } from '../../../../app/shared/storage/migration/repository.ts'
+import * as archiveCodec from '../../../../app/shared/storage/migration/archive.ts'
+import { createMigrationService } from '../../migration/core.ts'
 
 const root = await mkdtemp(join(await realpath(tmpdir()), 'chonkyfish-memory-migration-'))
 try {

@@ -3,10 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createScheduleRepository } from '../../../storage/schedule/repository.js'
-import { createScheduleService } from '../../../../../core/modules/schedule/service.js'
-import { createScheduleHost } from '../host.js'
-import { handleScheduleRequest } from '../http.js'
+import { createScheduleRepository } from '../../../storage/schedule/repository.ts'
+import { createScheduleService } from '../../../../../core/modules/schedule/service.ts'
+import { createScheduleHost } from '../host.ts'
+import { handleScheduleRequest } from '../http.ts'
 
 const dir = await mkdtemp(join(tmpdir(), 'fish-schedule-host-'))
 const path = join(dir, 'schedule.json')

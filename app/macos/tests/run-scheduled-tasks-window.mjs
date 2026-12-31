@@ -8,12 +8,12 @@ import { join } from 'node:path'
 import { setImmediate as tick } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
-import { DESKTOP } from '../../../core/contracts/spec.js'
-import { startPageServer } from '../../desktop/page-server.js'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
+import { startPageServer } from '../../desktop/page-server.ts'
 import { buildAppearance } from '../../desktop/ui/appearance/build.mjs'
 import { buildWelcome } from '../../desktop/ui/welcome/build.mjs'
 import { buildWorkPage } from '../../desktop/ui/work/build.mjs'
-import { openWorkspace } from '../../desktop/work/store.js'
+import { openWorkspace } from '../../desktop/work/store.ts'
 import { buildWorkBrowser } from '../../desktop/work/tools/build-work-browser.mjs'
 import { buildWorkIssue } from '../../desktop/work/tools/build-work-issue.mjs'
 import { buildWorkShell, buildWorkVisual } from '../build-work-helpers.mjs'
@@ -255,7 +255,7 @@ try {
   // Wrapper around real page-server that supplies a deterministic offline sendTurn callback.
   const serverFixture = join(temp, 'server-fixture.mjs')
   writeFileSync(serverFixture, `
-    import { runDesktopParent } from ${JSON.stringify(new URL('../../desktop/page-server.js', import.meta.url).href)}
+    import { runDesktopParent } from ${JSON.stringify(new URL('../../desktop/page-server.ts', import.meta.url).href)}
     await runDesktopParent({
       sendTurn: async (text) => ({ text: '已收到日程提醒：' + text }),
     })
@@ -266,7 +266,7 @@ try {
   writeFileSync(join(temp, 'PetBuildConfig.h'), configHeader)
 
   buildSync({
-    entryPoints: [join(root, 'core/modules/avatar/algorithms/player.js')],
+    entryPoints: [join(root, 'core/modules/avatar/algorithms/player.ts')],
     bundle: true, platform: 'neutral', format: 'iife', globalName: 'ChonkyFishAvatar',
     outfile: join(temp, 'avatar-player.js'),
   })

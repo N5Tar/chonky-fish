@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { restWindow, nextAwakeTime, sanitizeRestHours } from '../rest.js'
-import { sanitizeAbsConfig, mergeAbsConfig } from '../config.js'
+import { restWindow, nextAwakeTime, sanitizeRestHours } from '../rest.ts'
+import { sanitizeAbsConfig, mergeAbsConfig } from '../config.ts'
 const at = (time) => Date.parse(time + '+08:00')
 assert.equal(restWindow(at('2026-11-07T22:59:59.999')).resting, false)
 assert.equal(restWindow(at('2026-11-07T23:00:00')).resting, true)

@@ -1,6 +1,6 @@
 # 自定义组件库规范（Components）
 
-实现文件：[app/desktop/ui/components.css](../../app/desktop/ui/components.css) 与 [app/desktop/ui/components.js](../../app/desktop/ui/components.js)，全量交互预览页见 `/desktop/ui-kit`（侧边栏「组件库」）。
+实现文件：[app/desktop/ui/components.css](../../app/desktop/ui/components.css) 与 [app/desktop/ui/components.ts](../../app/desktop/ui/components.ts)，全量交互预览页见 `/desktop/ui-kit`（侧边栏「组件库」）。
 
 ## 1. 桌面窗口布局组件
 

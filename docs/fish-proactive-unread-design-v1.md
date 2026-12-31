@@ -176,7 +176,7 @@ Client 轮询 GET /chonkyfish/proactive
 | `core/modules/proactive/store.js` | `unreadCount`；内存 `panelFocused` |
 | `core/modules/proactive/proactive.js` | send 条件 +1；setPanelFocused；clearUnread |
 | `app/dsh/host/index.js` | session body 扩展；clear 路由；inspect 字段 |
-| `core/contracts/spec.js` | clear 路由常量（若需要） |
+| `core/contracts/spec.ts` | clear 路由常量（若需要） |
 | `app/dsh/build.mjs` / client | label、轮询、选中/离开上报、label 刷新验证 |
 | 对应 tests | §8 |
 

@@ -29,18 +29,18 @@
 | 领域 | 当前源码与行为 | 接入判断 |
 |---|---|---|
 | Host 生命周期 | host/index.js 的 apply 建资源；layoutReady 等待 ensureLayout 和迁移 recover；各安装器等待 ready | Hello 等待同一屏障；必须区分初始化中和失败 |
-| 资源配置 | [resources/index.js](../app/shared/resources/index.js) 提供 getConfig、updateConfig、clientState、迁移访问屏障；updateConfig 合并后原子写文件 | 当前没有为普通配置并发更新提供 CAS 事务，需补共同写队列 |
+| 资源配置 | [resources/index.ts](../app/shared/resources/index.ts) 提供 getConfig、updateConfig、clientState、迁移访问屏障；updateConfig 合并后原子写文件 | 当前没有为普通配置并发更新提供 CAS 事务，需补共同写队列 |
 | 面板状态 | GET/HEAD 读取，缺文件返回 `{}`；PUT/POST 要求 state 对象；generation 冲突返回 STALE_TARGET；临时文件 rename | generation 检查目前在 writeState 写队列之外，不能假定其覆盖全部并发竞态 |
-| 人格 | 预设 YAML 主预设 prefix 是静态正文，含 supplement/modules 变量；[supplement.js](../core/modules/persona/supplement.js) 读 state.prompt | 现有字段是补充，不支持完整正文替换；必须新增 provider 并验证旧预设兼容 |
+| 人格 | 预设 YAML 主预设 prefix 是静态正文，含 supplement/modules 变量；[supplement.ts](../core/modules/persona/supplement.ts) 读 state.prompt | 现有字段是补充，不支持完整正文替换；必须新增 provider 并验证旧预设兼容 |
 | 客户端 | build.mjs 提取 original.html，组合 runtime、模块 CSS 和 React/Shadow DOM 页面，生成根 client.js；通过 slots 注册面板 | 不手工修改生成的 client.js；新增 Hello 页面来源与构建接线 |
 | 感知 | 安装器 加载 SQLite、探测采集器二进制、创建 preferences 并 initialize；HTTP GET action=status，POST start/pause/stop | enabled、用户采集意图、进程状态分离；不直接写 preferences 文件 |
-| 感知持久化 | [service.js](../core/modules/perception/service.js) start 先校验能力并 savePreference(true)，再 startCollector；pause/stop 同时停止并保存 false | 启动失败仍可能已保存开启意图；恢复必须读 requested 与实际状态，不盲目重试 |
-| ABS | [config.js](../core/modules/abs/config.js) 默认 shadow、timeScale=1；HTTP time-scale/rest-hours 更新配置后 syncClock；mode=active 另要求 confirmActive | 隐藏开关不等于已经启用主动执行；发布前独立处理运行策略 |
+| 感知持久化 | [service.ts](../core/modules/perception/service.ts) start 先校验能力并 savePreference(true)，再 startCollector；pause/stop 同时停止并保存 false | 启动失败仍可能已保存开启意图；恢复必须读 requested 与实际状态，不盲目重试 |
+| ABS | [config.ts](../core/modules/abs/config.ts) 默认 shadow、timeScale=1；HTTP time-scale/rest-hours 更新配置后 syncClock；mode=active 另要求 confirmActive | 隐藏开关不等于已经启用主动执行；发布前独立处理运行策略 |
 | ABS 生命周期 | 安装器 异步启动前注册诊断路由；当前返回 initialized/close，不暴露 service | Hello 需要新增最小受控配置端口，不能假定可直接拿到 service |
 | 社交 | HTTP GET 返回脱敏配置与连接/bridge 状态；POST configure/reload/pair_owner/confirm_identity/view | 没有通用发送 HTTP 接口，不能虚构“发送测试”现有路由 |
-| 社交服务 | [service.js](../core/modules/social/service.js) updateConfig 写配置后 reload；pair_owner 发绑定码；sendOwner 用 operationId 和账本防重 | configure 已触发重载，不能随后无条件再 reload；sendOwner 当前自行选择可用主人连接 |
+| 社交服务 | [service.ts](../core/modules/social/service.ts) updateConfig 写配置后 reload；pair_owner 发绑定码；sendOwner 用 operationId 和账本防重 | configure 已触发重载，不能随后无条件再 reload；sendOwner 当前自行选择可用主人连接 |
 
-HTTP 路由统一来自 [contracts/spec.js](../core/contracts/spec.js) 和 resources.routes。Hello 适配器应使用这些对象，不复制字符串路径。现有错误格式并不完全一致，新增端口负责归一化，不要求先改所有旧响应。
+HTTP 路由统一来自 [contracts/spec.ts](../core/contracts/spec.ts) 和 resources.routes。Hello 适配器应使用这些对象，不复制字符串路径。现有错误格式并不完全一致，新增端口负责归一化，不要求先改所有旧响应。
 
 ## 3. 模块结构与生命周期
 

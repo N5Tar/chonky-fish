@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, writeFile, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createHelloRepository } from '../../../../app/shared/storage/hello/repository.js'
-import { platform } from '../../../../app/shared/platform/index.js'
+import { createHelloRepository } from '../../../../app/shared/storage/hello/repository.ts'
+import { platform } from '../../../../app/shared/platform/index.ts'
 const root=await mkdtemp(join(tmpdir(),'hello-'))
 try {
  const path=join(root,'state.json'),r=createHelloRepository({path,syncDirectory:platform.syncDirectory});assert.equal(await r.read(),null)

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -137,4 +137,21 @@ test('TS/TSX 与根 tsconfig.json 预览并调用 typecheck，且保留 lint 和
   assert.match(deletedPlan, /lint 0 个文件/)
   assert.equal(deletedPlan.match(/npm run typecheck/g)?.length, 1, deletedPlan)
   assert.match(deletedPlan, /npm run test:work-ui/)
+})
+
+test('类型检查允许宿主 Node API，同时拒绝页面和传递依赖泄漏的 Node 全局', t => {
+  const { put, check } = fixture(t)
+  const root = fileURLToPath(new URL('../../../', import.meta.url))
+  const config = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'))
+  config.compilerOptions.typeRoots = [join(root, 'node_modules/@types')]
+  put('tsconfig.json', JSON.stringify(config))
+  put('tsconfig.browser.json', readFileSync(join(root, 'tsconfig.browser.json'), 'utf8'))
+  put('app/desktop/work/host.ts', "import { resolve } from 'node:path'; export const dir = resolve(process.cwd())")
+  put('app/desktop/work/shared.ts', 'export const bytes = Buffer.from("x")')
+  put('app/desktop/ui/work/page.tsx', "import { bytes } from '../../work/shared.ts'; export const value = process.pid + bytes.length")
+  const output = check(1, 'typecheck', '--pretty', 'false')
+  assert.match(output, /shared\.ts.*Buffer/)
+  assert.match(output, /page\.tsx.*process/)
+  assert.doesNotMatch(output, /host\.ts\(/)
+  assert.match(output, /tsconfig\.browser\.json.*失败/)
 })

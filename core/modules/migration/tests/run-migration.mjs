@@ -4,11 +4,11 @@ import { mkdtemp, mkdir, readFile, rm, symlink, unlink, writeFile } from 'node:f
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createResources } from '../../../../app/shared/resources/index.js'
-import { validatePreferences } from '../policy.js'
-import { createMigrationService } from '../core.js'
-import { createMigrationRepository } from '../../../../app/shared/storage/migration/repository.js'
-import * as archiveCodec from '../../../../app/shared/storage/migration/archive.js'
+import { createResources } from '../../../../app/shared/resources/index.ts'
+import { validatePreferences } from '../policy.ts'
+import { createMigrationService } from '../core.ts'
+import { createMigrationRepository } from '../../../../app/shared/storage/migration/repository.ts'
+import * as archiveCodec from '../../../../app/shared/storage/migration/archive.ts'
 
 const temporary = await mkdtemp(join(tmpdir(), 'chonkyfish-migration-'))
 try {

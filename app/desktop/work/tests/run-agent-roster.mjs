@@ -4,9 +4,9 @@ import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { backgroundGroup } from '../background.js'
-import { openDatabase } from '../database.js'
-import { createAgentBridge } from '../agent-bridge.js'
+import { backgroundGroup } from '../background.ts'
+import { openDatabase } from '../database.ts'
+import { createAgentBridge } from '../agent-bridge.ts'
 import { buildWorkAgent } from '../tools/build-work-agent.mjs'
 
 function run(agent, args, env = {}) {

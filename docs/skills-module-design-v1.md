@@ -96,11 +96,11 @@
 
 实现组织：
 
-- [技能适配器](../app/shared/adapters/skills/index.js)由[桌面模块](../app/desktop/modules/services.js)装配。
+- [技能适配器](../app/shared/adapters/skills/index.ts)由[桌面模块](../app/desktop/modules/services.ts)装配。
 - [模型工具](<../core/modules/skills/tools.js>)：参数与结构化输出。
 - [技能核心](<../core/modules/skills/core.js>)：目录、读取、记录、修订、回退与持久化。
 - 技能目录：扫描 `<skills>/` 下已创建的 JSON 文件。
-- [资源规格](<../core/contracts/spec.js>)：统一目录、默认开关与限制。
+- [资源规格](<../core/contracts/spec.ts>)：统一目录、默认开关与限制。
 
 拟运行位置（不在源码目录写运行数据）：
 

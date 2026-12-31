@@ -4,10 +4,10 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { buildSync } from 'esbuild'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
 
 const script = buildSync({
-  entryPoints: [fileURLToPath(new URL('../browser-automation.js', import.meta.url))],
+  entryPoints: [fileURLToPath(new URL('../browser-automation.ts', import.meta.url))],
   platform: 'node', packages: 'external', format: 'cjs', bundle: true, write: false,
   define: { __WORK_BROWSER_TABS__: String(DESKTOP.work.browserMaxTabs) },
 }).outputFiles[0].text

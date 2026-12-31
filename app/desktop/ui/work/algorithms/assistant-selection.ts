@@ -1,15 +1,9 @@
 // Adapted from T3 Code v0.1.13 (MIT). See ../T3-LICENSE.txt.
 import { isSelectionRectVisible, resolveSelectionActionPosition, type SelectionActionPoint } from "./selection-actions"
+import type { AssistantTextSelector } from "../../../work/composer-types.ts"
+export type { AssistantTextSelector } from "../../../work/composer-types.ts"
 declare const __WORK_COMPOSER__: { citationContextChars: number }
 const mathWrapperOf = (element: Element | null) => element?.closest("[data-markdown-math]") ?? null
-
-export type AssistantTextSelector = {
-  readonly text: string;
-  readonly start: number;
-  readonly end: number;
-  readonly prefix: string;
-  readonly suffix: string;
-};
 
 function normalizeWhitespace(text: string): string {
   return text.replace(/\s+/g, " ");

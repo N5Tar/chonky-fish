@@ -10,17 +10,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { ROUTES } from '../../../core/contracts/spec.js'
-import { sanitizeAbsConfig } from '../../../core/modules/abs/config.js'
-import { createAbsService } from '../../../core/modules/abs/service.js'
-import { createAbsStore } from '../../shared/storage/abs/store.js'
-import { createResources } from '../../shared/resources/index.js'
-import { platform } from '../../shared/platform/index.js'
-import { createAbsActivityRepository } from '../../shared/storage/abs/sqlite.js'
-import { createDesktopAbsHost } from '../abs-host.js'
-import { createFishRuntime } from '../fish-runtime.js'
-import { install as installProactive } from '../modules/proactive.js'
-import { startPageServer } from '../page-server.js'
+import { ROUTES } from '../../../core/contracts/spec.ts'
+import { sanitizeAbsConfig } from '../../../core/modules/abs/config.ts'
+import { createAbsService } from '../../../core/modules/abs/service.ts'
+import { createAbsStore } from '../../shared/storage/abs/store.ts'
+import { createResources } from '../../shared/resources/index.ts'
+import { platform } from '../../shared/platform/index.ts'
+import { createAbsActivityRepository } from '../../shared/storage/abs/sqlite.ts'
+import { createDesktopAbsHost } from '../abs-host.ts'
+import { createFishRuntime } from '../fish-runtime.ts'
+import { install as installProactive } from '../modules/proactive.ts'
+import { startPageServer } from '../page-server.ts'
 
 const results = []
 async function test(name, fn) {
@@ -329,6 +329,63 @@ await test('Proactive 模块：无活跃会话时拒绝（不猜会话）', () =
   assert.equal(result.ok, false)
   assert.equal(result.error, 'no-panel-session')
   assert.equal(installed.inspect().unreadCount, 0)
+}))
+
+await test('主动消息属性：投递完成时的焦点决定未读，面板绑定和未读跨重启保留', () => withDir('cf-nudge-', async (dir, defer) => {
+  const resources = createResources({ env: {}, homeRoot: dir })
+  await resources.ensureLayout()
+  const context = { desktopResources: resources, hostContext: { shell: { requirePanelSession: true } } }
+  const calls = []
+  let delivery
+  const runtime = {
+    sessionId: 'panel',
+    routes: { register: () => () => {} },
+    deliver(id, text, options) {
+      calls.push([id, text, options.source.kind])
+      return delivery.promise
+    },
+  }
+  let service = installProactive(runtime, context)
+  defer(() => service.close())
+  let seed = 0x0764e99
+  const draw = n => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) >>> 8) % n
+  let active = null, focused = false, unread = 0
+  function focus(value) {
+    active = runtime.sessionId
+    focused = value
+    if (value) unread = 0
+    service.registerActiveSession(active, { panelFocused: value })
+  }
+  for (let i = 0; i < 256; i++) {
+    const step = i === 0 ? 7 : draw(8)
+    if (step === 0) {
+      service.close()
+      service = installProactive(runtime, context)
+      focused = false
+    } else if (step === 1) {
+      service.clearUnread()
+      focused = true
+      unread = 0
+    } else if (step < 4) {
+      focus(step === 2)
+    } else {
+      const before = calls.length
+      const sessionId = [null, 'panel', 'other'][draw(3)]
+      const accepted = active !== null && sessionId !== 'other'
+      const success = draw(3) > 0
+      delivery = Promise.withResolvers()
+      const pending = service.send({ sessionId, narration: String(i) })
+      if (accepted && draw(2)) focus(!focused)
+      delivery.resolve(success ? { ok: true, sessionId: 'panel', messageId: String(i) } : { ok: false, error: 'offline' })
+      const result = await pending
+      assert.deepEqual(calls.slice(before), accepted ? [['panel', String(i), 'chonkyfish-nudge']] : [])
+      assert.equal(result.ok, accepted && success)
+      if (!result.ok) assert.equal(result.error, accepted ? 'offline' : 'no-panel-session')
+      if (accepted && success && !focused) unread++
+    }
+    const state = service.inspect()
+    assert.deepEqual([state.activeSessionId, state.panelFocused, state.unreadCount], [active, focused, unread], 'step ' + i)
+  }
 }))
 
 for (const item of results) {

@@ -9,38 +9,39 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { build, buildSync } from 'esbuild'
 import React from 'react'
+import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
-import { homePageHtml } from '../../../home-page.js'
-import { workWindow } from '../../../work/manifest.js'
-import { contextMonitorView, formatChars, formatDuration, monitorView } from '../algorithms/monitor.js'
-import { memoryView, normalizeWorkTopicFilter, workTopicFilterValue, workTopicInfoOf, workTopicKey, zoneOf } from '../algorithms/memory-list.js'
-import { projectIdentity, sidebarSections, sidebarTime } from '../algorithms/sidebar.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { homePageHtml } from '../../../home-page.ts'
+import { workWindow } from '../../../work/manifest.ts'
+import { contextMonitorView, formatChars, formatDuration, monitorView } from '../algorithms/monitor.ts'
+import { memoryView, normalizeWorkTopicFilter, workTopicFilterValue, workTopicInfoOf, workTopicKey, zoneOf } from '../algorithms/memory-list.ts'
+import { projectIdentity, sidebarSections, sidebarTime } from '../algorithms/sidebar.ts'
 import { buildWorkPage } from '../build.mjs'
-import { createWorkspace } from '../workspace.js'
-import { createComposerMenu } from '../composer-menu.js'
-import { encodeDraft } from '../../../work/algorithms/composer.js'
-import { BLOODLUST_NORMAL_MS, BLOODLUST_REDUCED_MOTION_MS, BLOODLUST_TEXT, createBloodlustEffect } from '../bloodlust.js'
-import { createFollowUpControls } from '../follow-ups.js'
-import { createIntake } from '../composer-files.js'
-import { localImagePath } from '../../../work/algorithms/image-path.js'
-import { viewedImages } from '../algorithms/viewed-images.js'
-import { activityRows, liveStepLabel, workingTime } from '../algorithms/activity.js'
+import { createWorkspace } from '../workspace.ts'
+import { createComposerMenu } from '../composer-menu.ts'
+import { encodeDraft } from '../../../work/algorithms/composer.ts'
+import { BLOODLUST_NORMAL_MS, BLOODLUST_REDUCED_MOTION_MS, BLOODLUST_TEXT, createBloodlustEffect } from '../bloodlust.ts'
+import { createFollowUpControls } from '../follow-ups.ts'
+import { createIntake } from '../composer-files.ts'
+import { localImagePath } from '../../../work/algorithms/image-path.ts'
+import { viewedImages } from '../algorithms/viewed-images.ts'
+import { activityRows, liveStepLabel, workingTime } from '../algorithms/activity.ts'
 import { resolveTimelineMinimapAvailableGutter, resolveTimelineMinimapCurrentIndex,
   isTimelineMinimapTurnVisible, resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapIndexFromPointer, resolveTimelineMinimapHitStrip,
   resolveTimelineMinimapNavigationInteractive } from '../algorithms/timeline-minimap.ts'
-import { isWebTab, nextTerminalNumber, tabRange, moveTabs, groupSorting, afterClosing, scrollStep, wheelDistance } from '../algorithms/inspector-tabs.js'
-import { inspectorFocusWidth, resolveWorkZone, stepInspectorSpring } from '../algorithms/inspector.js'
-import { extractIssueHeadings, summarizeIssueNote } from '../algorithms/issue-digest.js'
-import { foldTurns } from '../algorithms/turn-fold.js'
-import { isValidSettledRetentionDays } from '../../../work/algorithms/settled-retention.js'
-import { normalizeSettledRetentionDays, parseSettledRetentionDaysInput } from '../algorithms/settled-retention.js'
-import { mountSettledRetentionSettings } from '../settled-retention-settings.js'
-import { AGENT_AVATAR_IDS, normalizeAgentAvatarId, resolveAgentGroupRoster, resolveAgentPersona, resolveThreadAvatar } from '../algorithms/agent-persona.js'
-import { messageSpeaker, messageSpeakerSignature, resolveMessageAvatarLayout, resolveMessageSpeakers } from '../algorithms/message-speaker.js'
-import { syncLocale } from '../../i18n.js'
-import { cachedWorktreeMatches, isReusableWorktreeThread, normalizeThreadMenuRequest, resolveThreadWorktreeTarget, threadContextMenuSpec } from '../algorithms/worktree-session.js'
+import { isWebTab, nextTerminalNumber, tabRange, moveTabs, groupSorting, afterClosing, scrollStep, wheelDistance } from '../algorithms/inspector-tabs.ts'
+import { inspectorFocusWidth, resolveWorkZone, stepInspectorSpring } from '../algorithms/inspector.ts'
+import { extractIssueHeadings, summarizeIssueNote } from '../algorithms/issue-digest.ts'
+import { foldTurns } from '../algorithms/turn-fold.ts'
+import { isValidSettledRetentionDays } from '../../../work/algorithms/settled-retention.ts'
+import { normalizeSettledRetentionDays, parseSettledRetentionDaysInput } from '../algorithms/settled-retention.ts'
+import { mountSettledRetentionSettings } from '../settled-retention-settings.ts'
+import { AGENT_AVATAR_IDS, normalizeAgentAvatarId, resolveAgentGroupRoster, resolveAgentPersona, resolveThreadAvatar } from '../algorithms/agent-persona.ts'
+import { messageSpeaker, messageSpeakerSignature, resolveMessageAvatarLayout, resolveMessageSpeakers } from '../algorithms/message-speaker.ts'
+import { syncLocale } from '../../i18n.ts'
+import { cachedWorktreeMatches, isReusableWorktreeThread, normalizeThreadMenuRequest, resolveThreadWorktreeTarget, threadContextMenuSpec } from '../algorithms/worktree-session.ts'
 import '../details/tests/run-cache-props.mjs'
 
 test('记忆列表按项目、会话、来源和证据筛选，分页保留编号，未标注记录不猜发言者', () => {
@@ -166,8 +167,8 @@ const addDraft = (state, command) => {
 }
 function loadMemoryRecords(pageSize, includeLocale = false) {
   const exports = includeLocale
-    ? "export { MemoryList, MemoryRecords } from './memory-list.jsx'\nexport { syncLocale } from '../i18n.js'\n"
-    : "export { MemoryRecords } from './memory-list.jsx'\n"
+    ? "export { MemoryList, MemoryRecords } from './memory-list.tsx'\nexport { syncLocale } from '../i18n.ts'\n"
+    : "export { MemoryRecords } from './memory-list.tsx'\n"
   const bundle = buildSync({
     stdin: { contents: exports, resolveDir: fileURLToPath(new URL('../', import.meta.url)), sourcefile: 'memory-list-test.js' },
     platform: 'node', packages: 'external', format: 'cjs', bundle: true, write: false,
@@ -292,7 +293,7 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
       assert.match(html, new RegExp(`--agent-avatar-${avatarId}\\s*:`), 'missing theme avatar variable ' + avatarId)
     }
     assert.match(html, /--fish-avatar-surface/)
-    const roleSettingsSource = readFileSync(new URL('../agent-roles-settings.js', import.meta.url), 'utf8')
+    const roleSettingsSource = readFileSync(new URL('../agent-roles-settings.ts', import.meta.url), 'utf8')
     assert.doesNotMatch(roleSettingsSource, /assets\/agent-avatars|\.webp|\.png|data:image\//i)
     assert.match(html, /\.message\.user\s*>\s*\.body,\s*\.message\.user\s*>\s*\.msg-main\s*>\s*\.body/)
     assert.match(html, /\.msg-avatar\.is-owner/)
@@ -316,14 +317,14 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.match(html, /\.message\.work-timer\.has-avatar/)
     assert.match(html, /\.work-timer-main/)
     assert.match(html, /@media\s*\(max-width:\s*1040px\)\s*\{\s*#agentPane\s*\{[^}]*z-index:\s*5;/)
-    const personaSource = readFileSync(new URL('../algorithms/agent-persona.js', import.meta.url), 'utf8')
+    const personaSource = readFileSync(new URL('../algorithms/agent-persona.ts', import.meta.url), 'utf8')
     const threadFnBody = personaSource.slice(personaSource.indexOf('export function resolveThreadAvatar'))
     assert.doesNotMatch(threadFnBody, /AGENT_AVATAR_IDS/)
-    const timelineSource = readFileSync(new URL('../timeline.js', import.meta.url), 'utf8')
+    const timelineSource = readFileSync(new URL('../timeline.ts', import.meta.url), 'utf8')
     assert.doesNotMatch(timelineSource, /Math\.random/)
     assert.match(timelineSource, /get\('companion'\)\?\.querySelector\('img'\)\?\.getAttribute\('src'\)/)
-    assert.match(timelineSource, /\.\.\/conversation\/timeline\.js/)
-    assert.match(timelineSource, /\.\.\/conversation\/row\.js/)
+    assert.match(timelineSource, /\.\.\/conversation\/timeline\.ts/)
+    assert.match(timelineSource, /\.\.\/conversation\/row\.ts/)
     const chatPanel = html.match(/<section data-panel="chat"[^>]*>([\s\S]*?)<\/section>/)?.[1] ?? ''
     for (const id of ['settledRetentionGroup', 'settledRetentionDays', 'saveSettledRetention', 'settledRetentionWarning']) {
       assert.equal(html.split('id="' + id + '"').length - 1, 1, id)
@@ -333,6 +334,7 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.match(html, /默认开启，开启或缩短保留天数后，已有且到期的收尾会话也会被永久删除/)
     assert.match(html, /保留项目文件及 Git 工作树/)
     assert.doesNotMatch(html, /__SETTLED_RETENTION__/)
+    assert.doesNotMatch(html, /__WORK_MAX_REQUEST_(?:BYTES|ID_CHARS)__/, '请求限额未注入会导致发送前多写一次草稿')
     const toolsOrder = ['id="attach"', 'id="voiceLevel"', 'id="modelPicker"', 'id="dictate"', 'id="send"']
       .map(marker => html.indexOf(marker))
     assert.ok(toolsOrder.every((pos, idx) => pos >= 0 && (idx === 0 || pos > toolsOrder[idx - 1])), 'composer toolbar order')
@@ -350,7 +352,7 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     // separately and enforce isolation of the whole bundle through the CSP above.
     const root = new URL('../', import.meta.url)
     for (const source of readdirSync(root, { recursive: true })) {
-      if (!/\.(?:js|jsx|ts)$/.test(source) || source.startsWith('tests/')) continue
+      if (!/\.(?:js|jsx|ts|tsx)$/.test(source) || source.startsWith('tests/')) continue
       assert.doesNotMatch(readFileSync(new URL(source, root), 'utf8'),
         /innerHTML|dangerouslySetInnerHTML|insertAdjacentHTML|\bfetch\(|clipboard\??\.read/, source)
     }
@@ -1229,7 +1231,7 @@ test('右侧边栏焦点自适应宽度算法计算精确，弹簧临界阻尼�
 })
 
 test('跨平台快捷键与文件管理器文案在 macOS 和 Windows 上均正确格式化', async () => {
-  const { shortcutLabel, fileManagerLabel, isWindowsPlatform } = await import('../algorithms/shortcut.js')
+  const { shortcutLabel, fileManagerLabel, isWindowsPlatform } = await import('../algorithms/shortcut.ts')
   assert.equal(isWindowsPlatform({ platform: 'Win32' }), true)
   assert.equal(isWindowsPlatform({ platform: 'MacIntel' }), false)
   for (const [label, isWin, expected] of [
@@ -1381,6 +1383,76 @@ test('上下文注入监控汇总常驻容量预算、项目名映射与注入�
   assert.equal(formatChars(null, '字', 'zh-CN'), '—')
   assert.equal(formatChars(4320, '字', 'zh-CN'), '4,320 字')
   assert.equal(formatChars(1250.6, 'chars', 'en'), '1,251 chars')
+})
+
+test('监控与上下文注入计算覆盖兼容边界、缺值、排序及生成式回归', () => {
+  for (const empty of [{}, null, undefined, { tools: [], skills: [] }]) {
+    const view = contextMonitorView(empty, null)
+    assert.deepEqual([view.budgetChars, view.totalResidentChars, view.averageInjectedChars, view.projects, view.blocks], [4000, 0, null, [], []])
+  }
+  const mapInput = {
+    budgetChars: 0, averageInjectedChars: Number.NaN,
+    projects: [
+      { projectId: 'p-map', residentChars: 1000, budgetChars: 0 }, { projectId: 'p-arr', residentChars: 500 },
+      { projectId: 'p-obj', residentChars: 200 }, { projectId: 'p-blank', residentChars: 100 },
+      { projectId: 'hasOwnProperty', residentChars: 50 }, { projectId: '', residentChars: 10 }, null,
+    ],
+    blocks: [
+      { name: 'alpha', count: 2, totalChars: 100, averageChars: Number.POSITIVE_INFINITY, maxChars: 60 },
+      { name: 'beta', label: '自定义标签', count: 1, totalChars: 200, averageChars: 200, maxChars: 200 },
+    ],
+  }
+  const nameOf = (projectsMap, id) => contextMonitorView(mapInput, projectsMap).projects.find(item => item.projectId === id)?.name
+  assert.equal(nameOf(new Map([['p-map', 'Mapped']]), 'p-map'), 'Mapped')
+  assert.equal(nameOf(new Map([['p-blank', '  ']]), 'p-blank'), 'p-blank')
+  assert.equal(nameOf([{ projectId: 'p-arr', name: 'Arr' }], 'p-arr'), 'Arr')
+  assert.equal(nameOf([{ id: 'p-arr', name: 'ArrId' }], 'p-arr'), 'ArrId')
+  assert.equal(nameOf({ 'p-obj': { name: 'Obj' } }, 'p-obj'), 'Obj')
+  assert.equal(nameOf({}, 'hasOwnProperty'), 'hasOwnProperty')
+  assert.equal(nameOf({}, ''), '—')
+  assert.ok(Number.isNaN(monitorView({ tools: [{ name: 't', count: 1, timed: 1, average: null }], skills: [] }, false, '', 'count', -1).time))
+  assert.equal(contextMonitorView(mapInput, {}, '', 'invalidKey', -1).blocks[0].name, 'beta')
+  assert.equal(contextMonitorView(mapInput, {}, '自定义').totalResidentChars, 1860)
+  assert.deepEqual([formatDuration(undefined), formatChars(Number.NaN), formatChars(Number.POSITIVE_INFINITY)], ['—', '—', '—'])
+
+  let seed = 0x5f3759df
+  const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000
+  const int = max => Math.floor(next() * max)
+  const assertSorted = (rows, key, dir, tag) => rows.slice(1).forEach((curr, i) => {
+    const prev = rows[i]
+    if (prev[key] == null) assert.equal(curr[key], null, tag)
+    else if (curr[key] != null) assert.ok(dir * (prev[key] - curr[key]) < 0 || (prev[key] === curr[key] && prev.name.localeCompare(curr.name) <= 0), tag)
+  })
+  const toolKeys = ['count', 'total', 'average'], ctxKeys = ['count', 'totalChars', 'averageChars', 'maxChars']
+  for (let trial = 0; trial < 32; trial++) {
+    const tag = `seed=0x5f3759df trial=${trial}`, dir = next() < 0.5 ? -1 : 1
+    const query = ['', 'a', 'READ', 'none'][int(4)]
+    const tools = Array.from({ length: int(7) }, (_, i) => {
+      const timed = next() < 0.35 ? 0 : 1 + int(3)
+      const total = timed === 0 ? null : (next() < 0.35 ? 0 : int(5000))
+      return { name: `${i % 2 ? 'Read' : 'Tool'}-${int(3)}`, count: int(10), timed, total, average: timed ? total / timed : null }
+    })
+    const skills = Array.from({ length: int(5) }, (_, i) => ({ name: `skill-${i}-${int(2)}`, count: int(8) }))
+    const data = { tools, skills }, toolKey = toolKeys[int(3)], ctxKey = ctxKeys[int(4)]
+    const base = monitorView(data, false, '', toolKey, dir), filtered = monitorView(data, false, query, toolKey, dir)
+    assert.deepEqual([filtered.calls, filtered.uses, filtered.time], [base.calls, base.uses, base.time], tag)
+    if (tools.some(row => row.timed) && tools.every(row => !row.timed || row.total === 0)) assert.equal(filtered.time, 0, tag)
+    assertSorted(filtered.rows, toolKey, dir, tag)
+    const skillRows = monitorView(data, true, query, 'count', dir).rows
+    assertSorted(skillRows, 'count', dir, tag)
+    for (const row of skillRows) assert.deepEqual(Object.keys(row).sort(), ['count', 'name', 'width'], tag)
+
+    const context = {
+      budgetChars: next() < 0.25 ? 0 : 500 + int(3500),
+      blocks: ctxKeys.map((name, i) => ({ name, count: i, totalChars: i * 300, averageChars: next() < 0.4 ? null : i * 150, maxChars: i * 300 })),
+      projects: Array.from({ length: int(4) }, (_, i) => ({ projectId: `p-${i}`, residentChars: int(5000), budgetChars: next() < 0.3 ? 0 : 1000, truncated: next() < 0.3 })),
+    }
+    const baseCtx = contextMonitorView({ ...data, context }, {}, '', ctxKey, dir)
+    const filteredCtx = contextMonitorView(context, {}, query, ctxKey, dir)
+    assert.equal(filteredCtx.totalResidentChars, baseCtx.totalResidentChars, tag)
+    assertSorted(filteredCtx.blocks, ctxKey, dir, tag)
+    for (const p of filteredCtx.projects) assert.ok(p.ratio <= 100 && p.overBudget === (p.truncated || p.residentChars > p.budgetChars), tag)
+  }
 })
 
 test('收尾保留天数校验与规范化直接消费 DESKTOP.work.settledRetention，接受 0 和 1..3650 整数并拒绝非法输入', () => {
@@ -2006,12 +2078,12 @@ test('子智能体形象算法优先按真实角色选独立形象，无已知�
   assert.deepEqual(autoAssignedRoster.stack.map(item => item.persona.character), ['starfish', 'whale', 'shell'])
   assert.equal(autoAssignedRoster.members[3].persona.character, 'shark')
 
-  const agentsSource = readFileSync(new URL('../agents.js', import.meta.url), 'utf8')
+  const agentsSource = readFileSync(new URL('../agents.ts', import.meta.url), 'utf8')
   assert.match(agentsSource, /item\.agentAvatar \|\| ''/)
   assert.match(agentsSource, /next\.agentAvatar !== active\.item\.agentAvatar/)
   assert.match(agentsSource, /view\.item\.agentAvatar !== item\.agentAvatar/)
   assert.doesNotMatch(agentsSource, /first\?\.agentAvatar/)
-  const panelSource = readFileSync(new URL('../details/panel.jsx', import.meta.url), 'utf8')
+  const panelSource = readFileSync(new URL('../details/panel.tsx', import.meta.url), 'utf8')
   assert.match(panelSource, /m\.agentRole,m\.agentAvatar\]/)
 })
 
@@ -3838,7 +3910,7 @@ test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长
 
   const bundle = (await build({
     stdin: {
-      contents: "export { createComposer } from './composer.js'\nexport { createFollowUpControls } from './follow-ups.js'\n",
+      contents: "export { createComposer } from './composer.ts'\nexport { createFollowUpControls } from './follow-ups.ts'\n",
       resolveDir: fileURLToPath(new URL('../', import.meta.url)),
       sourcefile: 'spell-composer-test.js',
     },
@@ -3846,9 +3918,9 @@ test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长
     plugins: [{
       name: 'stub-issue-content',
       setup(build) {
-        build.onResolve({ filter: /issue-content\.jsx$/ }, () => ({ path: 'issue-content', namespace: 'stub' }))
+        build.onResolve({ filter: /issue-content\.tsx$/ }, () => ({ path: 'issue-content', namespace: 'stub' }))
         build.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const issueSources = () => ({}); export const mountIssueReference = () => () => {};', loader: 'js' }))
-        build.onResolve({ filter: /citation-editor\.js$/ }, () => ({ path: 'citation-editor', namespace: 'cite' }))
+        build.onResolve({ filter: /citation-editor\.ts$/ }, () => ({ path: 'citation-editor', namespace: 'cite' }))
         build.onLoad({ filter: /.*/, namespace: 'cite' }, () => ({ contents: `
           export function citationEditor(editor) {
             return {
@@ -4045,8 +4117,8 @@ test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长
 })
 
 test('生成式属性回归：/spell 判定与 parseSpellCommand 严格等价，且随机操作序列不误发、不串台、无补全循环', async t => {
-  const { decodeDraft } = await import('../../../work/algorithms/composer.js')
-  const { parseSpellCommand } = await import('../../../work/algorithms/spells.js')
+  const { decodeDraft } = await import('../../../work/algorithms/composer.ts')
+  const { parseSpellCommand } = await import('../../../work/algorithms/spells.ts')
   const prevDoc = globalThis.document, prevWin = globalThis.window
   function makeNode(tag, id = '') {
     const classes = new Set()
@@ -4103,9 +4175,9 @@ test('生成式属性回归：/spell 判定与 parseSpellCommand 严格等价，
   const bundle = (await build({
     stdin: {
       contents: [
-        "export { createComposer } from './composer.js'",
-        "export { createComposerMenu, isSpellDraft, isSpellText } from './composer-menu.js'",
-        "export { createFollowUpControls } from './follow-ups.js'",
+        "export { createComposer } from './composer.ts'",
+        "export { createComposerMenu, isSpellDraft, isSpellText } from './composer-menu.ts'",
+        "export { createFollowUpControls } from './follow-ups.ts'",
       ].join('\n'),
       resolveDir: fileURLToPath(new URL('../', import.meta.url)),
       sourcefile: 'spell-prop-test.js',
@@ -4114,9 +4186,9 @@ test('生成式属性回归：/spell 判定与 parseSpellCommand 严格等价，
     plugins: [{
       name: 'stubs',
       setup(b) {
-        b.onResolve({ filter: /issue-content\.jsx$/ }, () => ({ path: 'ic', namespace: 's' }))
+        b.onResolve({ filter: /issue-content\.tsx$/ }, () => ({ path: 'ic', namespace: 's' }))
         b.onLoad({ filter: /.*/, namespace: 's' }, () => ({ contents: 'export const issueSources = () => ({}); export const mountIssueReference = () => () => {};', loader: 'js' }))
-        b.onResolve({ filter: /citation-editor\.js$/ }, () => ({ path: 'ce', namespace: 'c' }))
+        b.onResolve({ filter: /citation-editor\.ts$/ }, () => ({ path: 'ce', namespace: 'c' }))
         b.onLoad({ filter: /.*/, namespace: 'c' }, () => ({
           contents: 'export function citationEditor(editor) { return { invalid: false, focus() {}, selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }), flush: () => true, sync() {}, insert: () => false } }',
           loader: 'js',
@@ -4297,7 +4369,7 @@ test('生成式属性回归：/spell 判定与 parseSpellCommand 严格等价，
 
 test('对话内 /spell 状态机：前置校验、草稿冲突保护、重炼 previous 与乱序/切会话/保存隔离', async () => {
   const mod = await import('../algorithms/spell-forge-inline.ts')
-  const { validateSpellDraft, countSpellChars, normalizeCategory, normalizeCmdInput } = await import('../spellbook-rules.js')
+  const { validateSpellDraft, countSpellChars, normalizeCategory, normalizeCmdInput } = await import('../spellbook-rules.ts')
   const limits = DESKTOP.work.composer.spells
   const helpers = {
     countChars: countSpellChars,
@@ -4491,9 +4563,9 @@ test('对话内 /spell 控制器与 composer 真实联调：同步展现、重�
   const bundle = (await build({
     stdin: {
       contents: [
-        "export { createComposer } from './composer.js'",
-        "export { createComposerMenu } from './composer-menu.js'",
-        "export { createFollowUpControls } from './follow-ups.js'",
+        "export { createComposer } from './composer.ts'",
+        "export { createComposerMenu } from './composer-menu.ts'",
+        "export { createFollowUpControls } from './follow-ups.ts'",
         "export { createInlineSpellForge } from './spell-forge-inline.ts'",
       ].join('\n'),
       resolveDir: fileURLToPath(new URL('../', import.meta.url)),
@@ -4503,9 +4575,9 @@ test('对话内 /spell 控制器与 composer 真实联调：同步展现、重�
     plugins: [{
       name: 'stubs',
       setup(b) {
-        b.onResolve({ filter: /issue-content\.jsx$/ }, () => ({ path: 'ic', namespace: 's' }))
+        b.onResolve({ filter: /issue-content\.tsx$/ }, () => ({ path: 'ic', namespace: 's' }))
         b.onLoad({ filter: /.*/, namespace: 's' }, () => ({ contents: 'export const issueSources = () => ({}); export const mountIssueReference = () => () => {};', loader: 'js' }))
-        b.onResolve({ filter: /citation-editor\.js$/ }, () => ({ path: 'ce', namespace: 'c' }))
+        b.onResolve({ filter: /citation-editor\.ts$/ }, () => ({ path: 'ce', namespace: 'c' }))
         b.onLoad({ filter: /.*/, namespace: 'c' }, () => ({
           contents: 'export function citationEditor(editor) { return { invalid: false, focus() { editor.focus() }, selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }), flush: () => true, sync() {}, insert: () => false } }',
           loader: 'js',
@@ -4716,4 +4788,252 @@ test('对话内 /spell 控制器与 composer 真实联调：同步展现、重�
   assert.equal(actions.at(-1).draft, '正常发送消息')
   assert.equal(byId.get('workSettings').open, false)
   inlineForge.dispose()
+})
+
+function loadMonitorHarness() {
+  const bundle = buildSync({
+    stdin: { contents: "export { mountMonitor } from './monitor.tsx'\n",
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)), sourcefile: 'monitor-test.ts' },
+    platform: 'node', packages: 'external', format: 'cjs', bundle: true, write: false,
+  }).outputFiles[0].text
+  const pane = { tree: null }, metrics = { cleanups: 0, writesAfterUnmount: 0, commits: 0 }
+  let active = null, cursor = 0
+  const unmount = target => {
+    target.mounted = false
+    for (const slot of target.hooks) {
+      if (slot.unsubscribe) { metrics.cleanups++; slot.unsubscribe(); slot.unsubscribe = undefined }
+    }
+  }
+  const render = () => {
+    if (!active) return (pane.tree = null)
+    cursor = 0
+    pane.tree = active.type(active.props)
+  }
+  const react = {
+    Fragment: jsxRuntime.Fragment,
+    useState(initial) {
+      const target = active
+      const slot = target.hooks[cursor++] ??= { value: typeof initial === 'function' ? initial() : initial }
+      return [slot.value, next => {
+        if (!target.mounted) return void metrics.writesAfterUnmount++
+        slot.value = typeof next === 'function' ? next(slot.value) : next
+      }]
+    },
+    useSyncExternalStore(subscribe, getSnapshot) {
+      const target = active
+      const idx = cursor++, prev = target.hooks[idx]
+      if (!prev || prev.subscribe !== subscribe) {
+        prev?.unsubscribe?.()
+        const unsubscribe = subscribe(() => {
+          if (!target.mounted) return void metrics.writesAfterUnmount++
+          render()
+        })
+        target.hooks[idx] = { subscribe, unsubscribe }
+      }
+      return getSnapshot()
+    },
+  }
+  const reactDomClient = {
+    createRoot: () => ({
+      render(el) {
+        metrics.commits++
+        if (el == null) { if (active) unmount(active); active = null; return (pane.tree = null) }
+        if (active?.type !== el.type) { if (active) unmount(active); active = { type: el.type, props: el.props, hooks: [], mounted: true } }
+        else active.props = el.props
+        render()
+      },
+    }),
+  }
+  const mod = { exports: {} }
+  const req = id => ({ react, 'react/jsx-runtime': jsxRuntime, 'react-dom/client': reactDomClient })[id]
+  vm.runInNewContext(bundle, { module: mod, exports: mod.exports, require: id => {
+    const hit = req(id); if (!hit) throw new Error(`Unexpected import: ${id}`); return hit
+  } })
+  const kids = n => n?.props?.children == null ? [] : [n.props.children].flat(Infinity).filter(c => c != null && typeof c !== 'boolean')
+  const isEl = n => n != null && typeof n === 'object' && 'props' in n && 'type' in n
+  const findAll = (n, pred, out = []) => {
+    if (isEl(n)) { if (pred(n)) out.push(n); for (const c of kids(n)) findAll(c, pred, out) }
+    return out
+  }
+  const textOf = n => isEl(n) ? kids(n).map(textOf).join('') : (n == null || typeof n === 'boolean' ? '' : String(n))
+  const click = n => { assert.ok(n); assert.notEqual(n.props.disabled, true); n.props.onClick(); render() }
+  const input = (n, value) => { assert.ok(n); n.props.onChange({ target: { value } }); render() }
+  const flush = async () => { await new Promise(resolve => setImmediate(resolve)); render() }
+  return { mountMonitor: mod.exports.mountMonitor, pane, metrics, kids, findAll, textOf, click, input, flush }
+}
+
+test('调用监控组件支持按标签合法排序、搜索重置、刷新错误恢复、乱序旧响应不覆盖与卸载不写状态', async () => {
+  const h = loadMonitorHarness(), pending = []
+  const workspace = {
+    callMonitor() { const req = Promise.withResolvers(); pending.push(req); return req.promise },
+    view: () => ({ state: { projects: [{ id: 'proj-a', name: 'Alpha' }] } }),
+  }
+  const btn = text => h.findAll(h.pane.tree, n => n.type === 'button' && h.textOf(n).includes(text))[0]
+  const ths = () => h.findAll(h.pane.tree, n => n.type === 'th')
+  const sorts = () => ths().map(th => th.props['aria-sort'] ?? null)
+  const sortBtn = i => h.findAll(ths()[i], n => n.type === 'button')[0]
+  const rows = () => h.findAll(h.pane.tree, n => n.type === 'tr' && h.kids(n).some(c => c.type === 'td'))
+    .map(tr => h.kids(tr).filter(c => c.type === 'td').map(h.textOf))
+  const rowNames = () => rows().map(r => r[0])
+  const totals = () => h.kids(h.findAll(h.pane.tree, n => n.props.className === 'monitor-totals')[0]).map(d => h.textOf(h.kids(d)[1]))
+  const status = () => h.textOf(h.findAll(h.pane.tree, n => n.props.role === 'status')[0])
+  const search = () => h.findAll(h.pane.tree, n => n.type === 'input' && n.props.type === 'search')[0]
+  const zone = (p = 0, pi = 0, w = 0, e = 0) => ({ preferences: { count: p, chars: p * 500 }, pitfalls: { count: pi, chars: pi * 500 }, workflows: { count: w, chars: w * 500 }, episodes: { count: e } })
+  const staleData = { tools: [{ name: 'OldTool', count: 99, timed: 1, total: 9000, average: 9000 }], skills: [{ name: 'old-skill', count: 9 }] }
+  const freshData = {
+    tools: [
+      { name: 'Read', count: 5, timed: 0, total: null, average: null },
+      { name: 'Bash', count: 2, timed: 1, total: 3000, average: 1500 },
+      { name: 'Grep', count: 1, timed: 1, total: 0, average: 0 },
+    ],
+    skills: [{ name: 'beta', count: 1 }, { name: 'alpha', count: 4 }],
+    context: {
+      budgetChars: 4000, turns: 3, injectedTurns: 2, totalInjectedChars: 3000, averageInjectedChars: 1500, maxInjectedChars: 2000,
+      blocks: [
+        { name: 'residentMemory', count: 2, totalChars: 1200, averageChars: 600, maxChars: 700 },
+        { name: 'otherTools', count: 1, totalChars: 1800, averageChars: 1800, maxChars: 1800 },
+        { name: 'workbenchInstructions', count: 0, totalChars: 0, averageChars: null, maxChars: 0 },
+      ],
+      projects: [
+        { projectId: 'proj-a', residentChars: 4500, budgetChars: 4000, truncated: true, turns: 2, injectedResidentChars: 4000, zones: zone(1, 1, 1, 2) },
+        { projectId: 'proj-unmapped-long-id', residentChars: 500, budgetChars: 4000, truncated: false, turns: 1, injectedResidentChars: 500, zones: zone(1) },
+      ],
+    },
+  }
+
+  // Initial loading & late stale resolve cannot overwrite fresh response.
+  const monitor = h.mountMonitor(h.pane, workspace)
+  monitor.show(true)
+  assert.equal(status(), '加载中…')
+  assert.equal(btn('刷新').props.disabled, true)
+  const req1 = pending.shift()
+  monitor.show(false)
+  assert.equal(h.pane.tree, null)
+  assert.equal(h.metrics.cleanups, 1) // Only the locale subscription needs to be removed.
+  monitor.show(true)
+  pending.shift().resolve(freshData); await h.flush()
+  req1.resolve(staleData); await h.flush()
+  assert.equal(h.metrics.writesAfterUnmount, 0)
+  assert.deepEqual(totals(), ['8', '3.00 s', '5'])
+  assert.deepEqual(sorts(), [null, 'descending', 'none', 'none'])
+  assert.deepEqual(rowNames(), ['Read', 'Bash', 'Grep'])
+
+  // Tools sorting keeps missing timing last; search preserves totals.
+  h.click(sortBtn(2)); assert.equal(sorts()[2], 'descending'); assert.deepEqual(rowNames(), ['Bash', 'Grep', 'Read'])
+  h.click(sortBtn(2)); assert.equal(sorts()[2], 'ascending'); assert.deepEqual(rowNames(), ['Grep', 'Bash', 'Read'])
+  h.input(search(), 'bash'); assert.deepEqual(rowNames(), ['Bash']); assert.deepEqual(totals(), ['8', '3.00 s', '5'])
+
+  // Tab switches reset search and apply each tab's valid default sort key.
+  h.click(btn('Skills'))
+  assert.equal(search().props.value, '')
+  assert.deepEqual(sorts(), [null, 'descending'])
+  assert.deepEqual(rows().map(r => r.slice(0, 2)), [['alpha', '4'], ['beta', '1']])
+  h.input(search(), 'alpha'); assert.equal(rows().length, 1)
+  h.click(btn('上下文注入'))
+  assert.equal(search().props.value, '')
+  assert.deepEqual(sorts(), [null, 'none', 'descending', 'none', 'none'])
+  assert.deepEqual(h.findAll(h.pane.tree, n => n.props.className === 'context-project-head').map(el => h.textOf(h.kids(el)[0])), ['Alpha', 'proj-unm…'])
+  assert.deepEqual(rowNames(), ['其他工具说明', '项目常驻记忆', '工作台 AGENTS.md'])
+  h.click(sortBtn(3)); assert.equal(sorts()[3], 'descending')
+  h.click(sortBtn(3)); assert.equal(sorts()[3], 'ascending')
+  assert.deepEqual(rowNames(), ['项目常驻记忆', '其他工具说明', '工作台 AGENTS.md'])
+  h.click(btn('工具'))
+  assert.deepEqual(sorts(), [null, 'descending', 'none', 'none'])
+  assert.deepEqual(rowNames(), ['Read', 'Bash', 'Grep'])
+
+  // Late stale rejection cannot flip view to error.
+  monitor.show(false); monitor.show(true)
+  const req3 = pending.shift()
+  monitor.show(false); monitor.show(true)
+  pending.shift().resolve(freshData); await h.flush()
+  req3.reject(new Error('stale failure')); await h.flush()
+  assert.equal(h.metrics.writesAfterUnmount, 0)
+  assert.deepEqual(rowNames(), ['Read', 'Bash', 'Grep'])
+
+  // Refresh keeps the locale subscription, handles errors, and recovers on retry.
+  const cleanupsBefore = h.metrics.cleanups
+  h.click(btn('刷新'))
+  assert.equal(h.metrics.cleanups, cleanupsBefore)
+  assert.equal(status(), '加载中…')
+  assert.equal(btn('刷新').props.disabled, true)
+  pending.shift().reject(new Error('offline')); await h.flush()
+  assert.equal(status(), '读取记录失败')
+  assert.equal(btn('刷新').props.disabled, false)
+  h.click(btn('刷新'))
+  pending.shift().resolve(freshData); await h.flush()
+  assert.deepEqual(totals(), ['8', '3.00 s', '5'])
+
+  // Unmount during pending resolve/reject performs zero state writes.
+  h.click(btn('刷新'))
+  const req7 = pending.shift()
+  monitor.show(false)
+  req7.resolve(staleData); await h.flush()
+  assert.equal(h.metrics.writesAfterUnmount, 0)
+  assert.equal(h.pane.tree, null)
+  monitor.show(true)
+  const req8 = pending.shift()
+  monitor.show(false)
+  req8.reject(new Error('late reject after unmount')); await h.flush()
+  assert.equal(h.metrics.writesAfterUnmount, 0)
+  assert.equal(h.pane.tree, null)
+  assert.equal(pending.length, 0)
+})
+
+test('调用监控按可见周期隔离请求，任意重开、重复刷新和乱序完成均只提交当前结果', async () => {
+  const h = loadMonitorHarness()
+  const rand = seededRand(0x6cf2026)
+  const pending = []
+  let requested = 0, expected = 0, visible = false, current = null, status = ''
+  const monitor = h.mountMonitor(h.pane, {
+    callMonitor() {
+      const req = { ...Promise.withResolvers(), id: ++requested }
+      pending.push(req)
+      return req.promise
+    },
+    view() { throw new Error('工具列表无需读取项目快照') },
+  })
+  const refresh = () => h.findAll(h.pane.tree, n => n.type === 'button' && h.textOf(n) === '刷新')[0]
+  const loading = '加载中…'
+  for (let step = 0; step < 400; step++) {
+    const op = Math.floor(rand() * 6)
+    if (op < 2) {
+      if (!visible) { current = ++expected; status = loading }
+      visible = true
+      monitor.show(true)
+    } else if (op === 2) {
+      visible = false
+      current = null
+      monitor.show(false)
+    } else if (op === 3 && visible && current === null) {
+      const button = refresh()
+      current = ++expected
+      status = loading
+      h.click(button)
+      button.props.onClick() // repeated event before React has disabled the previous button
+    } else if (pending.length) {
+      const [req] = pending.splice(Math.floor(rand() * pending.length), 1)
+      const ok = rand() < 0.5
+      const name = 'tool-' + req.id + '!'
+      const before = h.metrics.commits
+      if (ok) req.resolve({ tools: [{ name, count: 1, timed: 0, total: null, average: null }], skills: [] })
+      else req.reject(new Error('offline'))
+      await h.flush()
+      if (current === req.id) {
+        current = null
+        status = ok ? name : '读取记录失败'
+      } else assert.equal(h.metrics.commits, before, 'stale result rendered at step ' + step)
+    }
+    assert.equal(requested, expected, 'request count at step ' + step)
+    if (!visible) assert.equal(h.pane.tree, null)
+    else {
+      assert.ok(h.textOf(h.pane.tree).includes(status), 'status at step ' + step)
+      assert.equal(refresh().props.disabled, current !== null)
+    }
+  }
+  monitor.show(false)
+  const before = h.metrics.commits
+  for (const req of pending) req.reject(new Error('after close'))
+  await h.flush()
+  assert.equal(h.metrics.commits, before)
+  assert.equal(h.metrics.writesAfterUnmount, 0)
 })

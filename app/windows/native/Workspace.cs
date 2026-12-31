@@ -224,7 +224,7 @@ internal sealed partial class Workspace : Grid, IDisposable
         FailAllReportReads("工作台连接已中断，请重试。");
         starting.Clear();
         running = false;
-        worker = new NativeProcess(home, "app/windows/work/host.js",
+        worker = new NativeProcess(home, "app/windows/work/host.ts",
             new()
             {
                 ["CHONKYFISH_WORK_PLUGINS"] = string.Join(',', grants),

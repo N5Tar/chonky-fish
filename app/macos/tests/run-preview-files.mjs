@@ -3,7 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP } from '../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
 import { petBuildConfig } from '../native-plugin-config.mjs'
 
 if (process.platform !== 'darwin') {

@@ -22,12 +22,12 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { acquireDesktopLock } from '../../plugin-host.js'
-import { openDatabase } from '../database.js'
-import { installHistoryViews } from '../forks.js'
-import { evaluateCompactionPlan } from '../algorithms/storage-maintenance.js'
-import { maintainWorkStorage } from '../storage-maintenance.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { acquireDesktopLock } from '../../plugin-host.ts'
+import { openDatabase } from '../database.ts'
+import { installHistoryViews } from '../forks.ts'
+import { evaluateCompactionPlan } from '../algorithms/storage-maintenance.ts'
+import { maintainWorkStorage } from '../storage-maintenance.ts'
 
 if (!isMainThread) {
   const { mode, path, desktopDir } = workerData

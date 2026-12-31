@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { mock } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 
 // Set isolated short paths before importing bridge modules that resolve tmpdir/home dynamically.
 const root = mkdtempSync(process.platform === 'darwin' ? '/tmp/cfcs-' : join(tmpdir(), 'cfcs-'))
@@ -24,13 +24,13 @@ for (const key of ['GITHUB_TOKEN', 'OPENAI_API_KEY', 'CHONKYFISH_WORK_WAIT', 'CH
   'CHONKYFISH_WORK_AGENT', 'CHONKYFISH_WORK_ISSUE', 'CHONKYFISH_WORK_MEMORY', 'CHONKYFISH_WORK_VISUAL',
   'CHONKYFISH_WORK_BROWSER']) delete process.env[key]
 
-const { createTurnExecutor } = await import('../turn-executor.js')
-const { backgroundGroup } = await import('../background.js')
-const { workAutomation, workDetails, workIssues, workMemories, workVisual } = await import('../manifest.js')
-const { encodeDraft } = await import('../algorithms/composer.js')
+const { createTurnExecutor } = await import('../turn-executor.ts')
+const { backgroundGroup } = await import('../background.ts')
+const { workAutomation, workDetails, workIssues, workMemories, workVisual } = await import('../manifest.ts')
+const { encodeDraft } = await import('../algorithms/composer.ts')
 const { buildWorkIssue } = await import('../tools/build-work-issue.mjs')
 const { buildWorkMemory } = await import('../tools/build-work-tools.mjs')
-const { connectTool } = await import('../tool-socket.js')
+const { connectTool } = await import('../tool-socket.ts')
 
 const THREAD_ENV_KEYS = [
   'CHONKYFISH_WORK_THREAD',

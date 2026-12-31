@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DESKTOP, FILES, HOME_DIR } from '../../../core/contracts/spec.js'
-import { createFishRuntime } from '../fish-runtime.js'
-import { install as installMemory } from '../modules/memory.js'
-import { startPageServer } from '../page-server.js'
+import { DESKTOP, FILES, HOME_DIR } from '../../../core/contracts/spec.ts'
+import { createFishRuntime } from '../fish-runtime.ts'
+import { install as installMemory } from '../modules/memory.ts'
+import { startPageServer } from '../page-server.ts'
 
 const results = []
 async function test(name, fn) {

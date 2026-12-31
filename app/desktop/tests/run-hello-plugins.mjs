@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../core/contracts/spec.js'
-import { createResources } from '../../shared/resources/index.js'
-import { createDesktopRegistry } from '../fish-runtime.js'
-import { detectDesktopInstallation, install } from '../modules/hello.js'
-import { statePlugin } from '../modules/panel-state.js'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
+import { createResources } from '../../shared/resources/index.ts'
+import { createDesktopRegistry } from '../fish-runtime.ts'
+import { detectDesktopInstallation, install } from '../modules/hello.ts'
+import { statePlugin } from '../modules/panel-state.ts'
 
 function fixture(t) {
   const homeRoot = mkdtempSync(join(tmpdir(), 'cf-hello-plugins-'))
@@ -169,4 +169,25 @@ test('停用感知和社交后不检查配置或调用服务，明确不开启�
   const declined = await service.saveDraft({ expectedRevision: requested.revision, patch: { perceptionRequested: false } })
   assert.equal((await submit(declined)).status, 'completed')
   assert.equal(readFileSync(resources.paths.perceptionPreferences, 'utf8'), 'invalid file')
+})
+
+test('首次设置读取到空作息版本时不能无条件写配置', async t => {
+  for (const scale of [0, 2, 120]) {
+    const { resources } = fixture(t)
+    await resources.ensureLayout()
+    const before = resources.configRevision()
+    const { service } = await openHello(t, new Set(), {
+      resources: { ...resources, configRevision: () => null },
+    })
+    const { state, expectedSources } = await service.bootstrap()
+    assert.equal(expectedSources.absRevision, null)
+    const draft = await service.saveDraft({
+      expectedRevision: state.revision,
+      patch: { perceptionRequested: false, abs: { ...state.draft.abs, timeScale: scale } },
+    })
+    const op = await service.applyBase({ operationId: 'no-revision', expectedRevision: draft.revision, expectedSources })
+    assert.equal(resources.configRevision(), before)
+    assert.equal(op.steps.abs.status, 'failed')
+    assert.equal(op.steps.abs.error, 'STALE_TARGET')
+  }
 })

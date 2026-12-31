@@ -83,11 +83,11 @@ flowchart LR
 
 | 现有归属 | 已核对的事实与来源 |
 | --- | --- |
-| 陪伴任务 | [tasks.js](../app/desktop/modules/tasks.js#L123) 用陪伴侧模型运行独立工具循环，没有工作台会话身份。现有 [chat-memory.js](../app/desktop/chat-memory.js#L4) 提供工作记忆只读查询，不能据此判断执行状态。 |
-| 工作台 | [commands.js](../app/desktop/work/commands.js#L23) 已有创建、发送、追加、历史等操作。[store.js](../app/desktop/work/store.js#L473) 中创建会话只形成草稿。[timeline.js](../app/desktop/work/timeline.js#L84) 校验目标与输入标识，支持保留草稿。 |
-| 排队与结束 | [follow-ups.js](../app/desktop/work/follow-ups.js#L87) 的界面追加会检查并清空草稿，失败时可能挂起。[timeline.js](../app/desktop/work/timeline.js#L485) 和 [background.js](../app/desktop/work/background.js#L114) 共同决定接续、后台等待及最终通知。 |
-| 原生提醒 | [store.js](../app/desktop/work/store.js#L137) 只发布版本和类型。[macOS](../app/macos/Sources/Pet/WorkHostProcess.m#L82) 与 [Windows](../app/windows/native/Workspace.cs#L201) 均严格限制消息字段。现有提醒不携带会话身份或回复。 |
-| 陪伴对话 | [fish-runtime.js](../app/desktop/fish-runtime.js#L677) 区分系统旁白和主人发言，忙时返回 `agent-busy`。受理旁白并不保证已经产生可见回复。 |
+| 陪伴任务 | [tasks.ts](../app/desktop/modules/tasks.ts#L209) 用陪伴侧模型运行独立工具循环，没有工作台会话身份。现有 [chat-memory.ts](../app/desktop/chat-memory.ts#L49) 提供工作记忆只读查询，不能据此判断执行状态。 |
+| 工作台 | [commands.ts](../app/desktop/work/commands.ts#L23) 已有创建、发送、追加、历史等操作。[store.ts](../app/desktop/work/store.ts#L1155) 中创建会话只形成草稿。[timeline.ts](../app/desktop/work/timeline.ts#L358) 校验目标与输入标识，支持保留草稿。 |
+| 排队与结束 | [follow-ups.ts](../app/desktop/work/follow-ups.ts#L298) 的界面追加会检查并清空草稿，失败时可能挂起。[timeline.ts](../app/desktop/work/timeline.ts#L939) 和 [background.ts](../app/desktop/work/background.ts#L683) 共同决定接续、后台等待及最终通知。 |
+| 原生提醒 | [store.ts](../app/desktop/work/store.ts#L632) 只发布版本和类型。[macOS](../app/macos/Sources/Pet/WorkHostProcess.m#L82) 与 [Windows](../app/windows/native/Workspace.cs#L201) 均严格限制消息字段。现有提醒不携带会话身份或回复。 |
+| 陪伴对话 | [fish-runtime.ts](../app/desktop/fish-runtime.ts#L1479) 区分系统旁白和主人发言，忙时返回 `agent-busy`。受理旁白并不保证已经产生可见回复。 |
 | 既有约束 | [桌面插件设计 §5.3](desktop-plugins-and-work-design-v1.md#53-鱼鱼实际收到什么) 禁止普通提醒带出工作内容或进入陪伴模型。[双端对等清单](workbench-feature-parity.md) 规定共享行为，macOS 使用气泡，Windows 使用系统托盘通知。 |
 
 由此需要解决两个具体问题。桌宠需要受限的会话操作入口。对话汇报还需要从工作台准确定位结果，并单独获得读取内容的授权。直接给旧气泡加标题和回复会破坏已有边界。
@@ -151,10 +151,10 @@ sequenceDiagram
 
 ### 4.2 模块职责
 
-- **陪伴侧**在 [模块登记](../app/desktop/modules/index.js)、[工具清单](../app/desktop/modules/contributions.js) 和对话运行时内提供上述能力。普通对话与 Pi 驱动执行同样的来源校验。模型只建议目标，宿主验证可见范围和是否允许写入。
-- **工作侧**由 [工作宿主](../app/desktop/work/host.js) 的受限请求入口调用工作台现有会话服务。创建、发起与排队共用既有事务和输入校验。新增独立输入来源，不能借用界面草稿槽。工作库继续是唯一事实来源。
+- **陪伴侧**在 [模块登记](../app/desktop/modules/index.ts)、[工具清单](../app/desktop/modules/contributions.ts) 和对话运行时内提供上述能力。普通对话与 Pi 驱动执行同样的来源校验。模型只建议目标，宿主验证可见范围和是否允许写入。
+- **工作侧**由 [工作宿主](../app/desktop/work/host.ts) 的受限请求入口调用工作台现有会话服务。创建、发起与排队共用既有事务和输入校验。新增独立输入来源，不能借用界面草稿槽。工作库继续是唯一事实来源。
 - **原生侧**复用现有宿主进程及其私有管道。macOS 由 [PetHostProcess](../app/macos/Sources/Pet/PetHostProcess.m) 和 [WorkHostProcess](../app/macos/Sources/Pet/WorkHostProcess.m) 衔接，Windows 由 [Companion](../app/windows/native/Companion.cs) 和 [Workspace](../app/windows/native/Workspace.cs) 衔接。桥只转发白名单请求和回执，不能透传任意工作台命令。
-- **共享约定**由 [spec.js](../core/contracts/spec.js) 统一登记协议版本、字节限制和超时。会话识别与汇报取舍放在对应共享模块，计算与登记分离。平台只处理原生差异。
+- **共享约定**由 [spec.ts](../core/contracts/spec.ts) 统一登记协议版本、字节限制和超时。会话识别与汇报取舍放在对应共享模块，计算与登记分离。平台只处理原生差异。
 
 ## 5. 从一句话到一次执行
 
@@ -194,7 +194,7 @@ flowchart TD
 
 **完成事件只负责叫醒鱼鱼。** 工作台从已提交的状态变化派生一次结果引用，关联项目、会话、轮次和状态版本。旧协议仍严格保持 `{v:1, kind}`。新引用不携带原始文本，宿主内部解析后只读指定轮次，不能改为取“最近一条回复”。
 
-1. **先核实。** 复用工作台对接续输入、后台任务和主会话最终回复的判定。按 [finalReply 与 historyMessages](../app/desktop/work/algorithms/handoff.js#L25) 的规则拼合续段，优先采用明确标记的最终答复。待处理事件投递前复查是否已解决。迟到的进度不能覆盖新结果。
+1. **先核实。** 复用工作台对接续输入、后台任务和主会话最终回复的判定。按 [finalReply 与 historyMessages](../app/desktop/work/algorithms/handoff.ts#L74) 的规则拼合续段，优先采用明确标记的最终答复。待处理事件投递前复查是否已解决。迟到的进度不能覆盖新结果。
 2. **再表达。** 鱼鱼用项目或事项区分并行会话。优先讲结论，再说证据、限制或下一步。多个会话短时间完成可合并成一条，逐项标明归属。只使用已核实的最终回复和简短状态，禁止凭工具日志猜测。
 3. **作为普通回复送达。** 沿用陪伴会话和人格。内部事件标明系统来源，不伪造主人消息。汇报轮次禁用行动工具，不能因工作结果里出现“继续执行”而自动派发。聊天中保留可见回复，原始结果材料只供本轮使用，不进入长期记忆、日记、社交或新的工作输入。
 4. **独立去重。** 按会话、轮次、状态版本、事件类型和通道去重。相同待决项只提示一次，解决后允许再发最终结果。形象提醒已展示或被静默，都不消耗对话汇报。只在聊天回复真正可见后标记该条已送达。主动查询已经向主人报告了同一轮最终结果时，不再追加相同的对话汇报。
@@ -264,6 +264,6 @@ flowchart TD
 | --- | --- |
 | 2026-12-28 | 初稿。明确所有会话可跟进，形象提醒与聊天汇报独立送达。 |
 | 2026-12-28 | 确认独立开关，先实现桌宠访问工作台的五个会话工具。 |
-| 2026-12-28 | 按主人确认实施：`work.handoff` 在新安装及无明确偏好升级时默认启用（尊重显式停用、保留全部风险提示与授权边界）；落地常驻指南 [AGENTS.md](../app/desktop/companion/AGENTS.md) 与共享提示词组装 [prompt.js](../app/desktop/companion/prompt.js)，具体五个工具指引仅在工具可用轮次动态注入。第二阶段主动完成汇报与独立开关仍未实现。 |
-| 2026-12-28 | 按主人确认完成第二阶段实现：新增 `turn.source` / `followUp.source`（DB schema 49，旧行默认 `unknown`）；仅从 `work_session_create` / `work_session_send` 成功受理（含排队）的需求具备主动汇报资格，工作台直接输入、手动插话接管、手动改写及不明来源零汇报事件/零额外读取/零模型调用/零对话写入；新增独立默认开启开关 `work.handoff.report`（plugin schema 17，依赖 `work.handoff`）；落地无正文 `companionReportEvent` 状态信号、受限 `companionReportRead` 按需读取、macOS/Windows 双端私有 stdio 转发、进程内有界队列/合并/去重/主动查询去重/撤权即时清理、无工具隔离总结（普通模型与 Pi 均隔离）及核实简短状态回退；同步更新 [chat-work.js](../app/desktop/chat-work.js)、[AGENTS.md](../app/desktop/companion/AGENTS.md) 与双端对等清单。现场原生窗口与真实模型待另行验收。 |
-| 2026-12-28 | 新增宠物端工作台会话收尾两步工具 `work_session_settle_preview`（只读 `session_settle_preview`）与 `work_session_settle`（写入 `session_settle`）：沿用工作台 `settled` 与既有副作用（`runner.release` / `panel.settled`），拆分纯算法至 [session-settle.js](../app/desktop/work/algorithms/session-settle.js) 并复用 `parseIsoTimestamp`；DB schema 升级至 50，新增纯增表 `sessionSettleExecution` 与 `sessionSettleAudit`（无 `threadId` 级联删除，保留期清理后审计仍存）；仅显式 `sessionRefs`（1~20）、支持 `inactive_days`（默认 30 天，严格超过 N 天且仍须满足全部准入）、事务内逐条重查（含后台/排队/脚本/待确认/保留天数）、防陈旧绑定与恢复后幂等重放保护，明确披露 `settledRetention` 到期物理删除风险。原生壳 `WorkHostProcess.m` / `Workspace.cs` 同步将 `session_settle` 列为写操作；需重新构建并重启原生宿主与工作进程后在实机生效（未改动已有 `work.handoff` 授权指纹，无自动迁移收尾或删数据）。 |
+| 2026-12-28 | 按主人确认实施：`work.handoff` 在新安装及无明确偏好升级时默认启用（尊重显式停用、保留全部风险提示与授权边界）；落地常驻指南 [AGENTS.md](../app/desktop/companion/AGENTS.md) 与共享提示词组装 [prompt.ts](../app/desktop/companion/prompt.ts)，具体五个工具指引仅在工具可用轮次动态注入。第二阶段主动完成汇报与独立开关仍未实现。 |
+| 2026-12-28 | 按主人确认完成第二阶段实现：新增 `turn.source` / `followUp.source`（DB schema 49，旧行默认 `unknown`）；仅从 `work_session_create` / `work_session_send` 成功受理（含排队）的需求具备主动汇报资格，工作台直接输入、手动插话接管、手动改写及不明来源零汇报事件/零额外读取/零模型调用/零对话写入；新增独立默认开启开关 `work.handoff.report`（plugin schema 17，依赖 `work.handoff`）；落地无正文 `companionReportEvent` 状态信号、受限 `companionReportRead` 按需读取、macOS/Windows 双端私有 stdio 转发、进程内有界队列/合并/去重/主动查询去重/撤权即时清理、无工具隔离总结（普通模型与 Pi 均隔离）及核实简短状态回退；同步更新 [chat-work.ts](../app/desktop/chat-work.ts)、[AGENTS.md](../app/desktop/companion/AGENTS.md) 与双端对等清单。现场原生窗口与真实模型待另行验收。 |
+| 2026-12-28 | 新增宠物端工作台会话收尾两步工具 `work_session_settle_preview`（只读 `session_settle_preview`）与 `work_session_settle`（写入 `session_settle`）：沿用工作台 `settled` 与既有副作用（`runner.release` / `panel.settled`），拆分纯算法至 [session-settle.ts](../app/desktop/work/algorithms/session-settle.ts) 并复用 `parseIsoTimestamp`；DB schema 升级至 50，新增纯增表 `sessionSettleExecution` 与 `sessionSettleAudit`（无 `threadId` 级联删除，保留期清理后审计仍存）；仅显式 `sessionRefs`（1~20）、支持 `inactive_days`（默认 30 天，严格超过 N 天且仍须满足全部准入）、事务内逐条重查（含后台/排队/脚本/待确认/保留天数）、防陈旧绑定与恢复后幂等重放保护，明确披露 `settledRetention` 到期物理删除风险。原生壳 `WorkHostProcess.m` / `Workspace.cs` 同步将 `session_settle` 列为写操作；需重新构建并重启原生宿主与工作进程后在实机生效（未改动已有 `work.handoff` 授权指纹，无自动迁移收尾或删数据）。 |

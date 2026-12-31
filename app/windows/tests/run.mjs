@@ -50,7 +50,7 @@ for (const test of [
 ]) {
   console.log('\n' + test)
   const preload = ['app/desktop/work/tests/run-git-worktrees.mjs', 'app/desktop/work/tests/run-details.mjs'].includes(test)
-    ? ['--import=' + new URL('../work/preload-git.js', import.meta.url).href] : []
+    ? ['--import=' + new URL('../work/preload-git.ts', import.meta.url).href] : []
   // These suites exercise the Windows ACL checks against real temporary stores.
   const timeout = test === pipeline || test === search ? 360_000 : 120_000
   execFileSync(process.execPath, [...preload, test], { ...options, timeout })

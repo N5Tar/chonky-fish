@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { createHelloHttpHandler } from '../http.js'
+import { createHelloHttpHandler } from '../http.ts'
 let calls = 0
 const service = { bootstrap: () => ({ ready: true }), saveDraft: input => { calls++; return input }, inspectOperation: ({ operationId }) => ({ id: operationId }), abandon: input => input }
 const handler = createHelloHttpHandler({ getService: () => service, maxBodyBytes: 200 })

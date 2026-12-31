@@ -51,7 +51,7 @@ npm run check:pr -- --base origin/main
 | --- | --- | --- |
 | 桌面端全部模块（对话 / 工具 / ABS / 主动 / 日程 / 页面） | `npm run test:desktop` | 覆盖 `run-pi-host`、`run-runtime`、`run-tools`、`run-abs-proactive`、`run-memory`、`run-settings-voice-tasks`、`run-pages`、`run-page`（含前端挂载检查） |
 | 模型厂商 / 外部 MCP / Google OAuth | `npm run test:connections` | 校验流式解析、模型目录拉取、密钥脱敏保留、MCP JSON-RPC 与 OAuth PKCE |
-| 路径 / 路由 / 配置常量 (`core/contracts/spec.js`) | `npm run test:resources` | 校验资源规格投影与配置消毒 |
+| 路径 / 路由 / 配置常量 (`core/contracts/spec.ts`) | `npm run test:resources` | 校验资源规格投影与配置消毒 |
 | 内部日程 (`core/modules/schedule` / `adapters/schedule`) | `npm run test:schedule` | `next-fire`、退避算法、服务持久化、定时器投递 |
 | 日记 (`core/modules/diary`) | `npm run test:diary` | 每日 Markdown 读写与字数上限 |
 | 主动消息 (`core/modules/proactive`) | `npm run test:proactive` | 免打扰时段 + 活跃会话投递与未读计数边界 |

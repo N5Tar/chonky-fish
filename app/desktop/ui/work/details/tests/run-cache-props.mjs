@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../../../core/contracts/spec.js'
-import { createDetailsCache, makeSessionKeys } from '../cache.js'
+import { DESKTOP } from '../../../../../../core/contracts/spec.ts'
+import { createDetailsCache, makeSessionKeys } from '../cache.ts'
 
 const INTERVAL = DESKTOP.work.details.statusIntervalMs
 const rng = seed => {

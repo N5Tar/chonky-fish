@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createTaskRepository } from '../sqlite.js'
+import { createTaskRepository } from '../sqlite.ts'
 
 const directory = mkdtempSync(join(tmpdir(), 'chonkyfish-tasks-'))
 const path = join(directory, 'tasks.db')

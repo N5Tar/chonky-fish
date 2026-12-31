@@ -42,15 +42,15 @@
     },
     "vadWorker": {
       "file": "vad.worker.js",
-      "key": "vadworker-4c80d67ed84cbe6cac03f3140d86cf1524af68165b8bd279e77203088175585e.js",
-      "bytes": 4655,
-      "sha256": "4c80d67ed84cbe6cac03f3140d86cf1524af68165b8bd279e77203088175585e"
+      "key": "vadworker-45605274016c010659a7b778a0e3b0b41a11509cd3a292222a65b288c6dada73.js",
+      "bytes": 6814,
+      "sha256": "45605274016c010659a7b778a0e3b0b41a11509cd3a292222a65b288c6dada73"
     },
     "captureWorklet": {
       "file": "capture.worklet.js",
-      "key": "worklet-4dd387af76de1d8355f7c5c030e0a8833775781eeb683460d587eb6c7d522b30.js",
-      "bytes": 789,
-      "sha256": "4dd387af76de1d8355f7c5c030e0a8833775781eeb683460d587eb6c7d522b30"
+      "key": "worklet-341f4c59fe00d8ca27e29ff2e85d88fa3bd627d57f24ead2f4ae3b52f17eaf34.js",
+      "bytes": 1546,
+      "sha256": "341f4c59fe00d8ca27e29ff2e85d88fa3bd627d57f24ead2f4ae3b52f17eaf34"
     }
   }
 }

@@ -7,23 +7,23 @@ import { mkdtempSync, realpathSync, mkdirSync, writeFileSync, readFileSync, exis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { openWorkspace } from '../store.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { openWorkspace } from '../store.ts'
 import { once } from 'node:events'
 import { promisify } from 'node:util'
-import { panelBridge } from '../details/panel-bridge.js'
+import { panelBridge } from '../details/panel-bridge.ts'
 import { buildWorkPanel } from '../tools/build-work-tools.mjs'
-import { createGit } from '../details/git.js'
-import { createDetails } from '../details/index.js'
-import { quickAction } from '../algorithms/detail-git.js'
-import { cardLayout } from '../../ui/work/algorithms/details.js'
+import { createGit } from '../details/git.ts'
+import { createDetails } from '../details/index.ts'
+import { quickAction } from '../algorithms/detail-git.ts'
+import { cardLayout } from '../../ui/work/algorithms/details.ts'
 
 async function fixture(t) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(),'fish-details-')))
   const repo = join(root,'项目'), directory = join(root,'store')
   mkdirSync(repo)
   const win = process.platform === 'win32'
-  if (win) (await import('../../../shared/platform/windows-work-security.js')).requireWindowsPrivateDirectory(directory,{create:true})
+  if (win) (await import('../../../shared/platform/windows-work-security.ts')).requireWindowsPrivateDirectory(directory,{create:true})
   else mkdirSync(directory)
   const git = (...args)=>execFileSync(win ? join(process.env.ProgramFiles, ...DESKTOP.windows.gitBinary) : '/usr/bin/git',args,{cwd:repo,encoding:'utf8',windowsHide:true,
     env:{...(win ? {SystemRoot:process.env.SystemRoot, PATH:process.env.PATH} : {PATH:'/usr/bin:/bin'}),HOME:root}}).trim()

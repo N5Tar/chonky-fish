@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { commands } from '../commands.js'
-import { openDatabase } from '../database.js'
-import { openWorkspace } from '../store.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { commands } from '../commands.ts'
+import { openDatabase } from '../database.ts'
+import { openWorkspace } from '../store.ts'
 
 const RETIRED_NAMES = [
   'projectTaskConfig',

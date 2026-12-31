@@ -5,15 +5,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
-import { DESKTOP, ROUTES } from '../../../core/contracts/spec.js'
-import { VIEWS } from '../../desktop/nav.js'
+import { DESKTOP, ROUTES } from '../../../core/contracts/spec.ts'
+import { VIEWS } from '../../desktop/nav.ts'
 import { nativePluginConfig, petBuildConfig } from '../native-plugin-config.mjs'
 
 if (process.platform !== 'darwin') {
   console.log('SKIP macOS native plugin host')
   process.exit(0)
 }
-const { desktopPlugins } = await import('../../desktop/modules/index.js')
+const { desktopPlugins } = await import('../../desktop/modules/index.ts')
 const native = desktopPlugins.filter(plugin => plugin.native)
 const config = nativePluginConfig(native)
 assert.throws(() => nativePluginConfig([...native, native[0]]), /duplicate/)
@@ -21,7 +21,7 @@ assert.throws(() => nativePluginConfig(native.slice(1)), /Missing/)
 const buildConfig = petBuildConfig()
 assert.ok(buildConfig.includes('#define CHONKYFISH_PRODUCT_DIR ".chonkyfish"'))
 const server = JSON.parse(buildConfig.match(/^#define CHONKYFISH_PAGE_SERVER (.+)$/m)[1])
-assert.equal(server, fileURLToPath(new URL('../../desktop/page-server.js', import.meta.url)))
+assert.equal(server, fileURLToPath(new URL('../../desktop/page-server.ts', import.meta.url)))
 const pages = buildConfig.match(/^#define CHONKYFISH_PANEL_PAGES (.+)$/m)[1]
 assert.doesNotMatch(pages, /view=sense|companion\.events/)
 const { routes } = DESKTOP

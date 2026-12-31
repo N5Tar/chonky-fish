@@ -135,7 +135,44 @@
   check(query('.dt-agent-group[data-group="running"] .dt-agent-toggle')?.textContent.includes('Running'), 'running group should switch to English')
   check(query('.dt-agent-group[data-group="finished"] .dt-agent-toggle')?.textContent.includes('Finished'), 'finished group should switch to English')
 
+  // Verify scratch display localization vs real user project named '无项目', and CLI unavailable localization vs custom error.
+  const cliReason = '未找到可用的官方签名 CLI，请检查本机安装。'
+  const customReason = '自定义 CLI 错误：请保留原文'
+  state.projects.push(
+    { id: 's', name: '无项目', path: '/tmp/scratch', scratch: true },
+    { id: 'real-np', name: '无项目', path: '/tmp/user-no-project' },
+  )
+  state.threads.push(
+    { id: 'sc-t', title: 'Scratch Thread', projectId: 's', provider: 'codex', status: 'completed', turnId: 'ts', draft: '', messages: [] },
+    { id: 'np-t', title: 'User Named Project', projectId: 'real-np', provider: 'codex', status: 'completed', turnId: 'tn', draft: '', messages: [] },
+  )
+  state.providers.codex = { available: false, name: 'Codex', reason: cliReason, models: [] }
+  state.revision++
+  window.receiveWork({ type: 'update', state: structuredClone(state) })
+  await settle()
+  check(query('.thread[data-thread-id="sc-t"] .thread-project')?.textContent === 'No project', 'scratch project label should localize to No project in English')
+  check(query('.thread[data-thread-id="np-t"] .thread-project')?.textContent === '无项目', 'real user project literally named 无项目 must not be translated')
+  check(!get('readiness').hidden && get('reason').textContent === 'No usable officially signed CLI was found. Please check your local installation.',
+    'official signed CLI unavailable reason should localize in English, got: ' + get('reason').textContent)
+  get('new').click()
+  await settle()
+  check(get('newThreadPicker').open, 'new thread picker should open')
+  const pickerLabels = () => [...get('threadProjectList').querySelectorAll('.new-thread-label > div:first-child')].map(el => el.textContent)
+  check(pickerLabels().includes('No project'), 'picker should show No project for scratch in English')
+  check(pickerLabels().includes('无项目'), 'picker should keep 无项目 for real user project in English')
+  get('threadProjectBack').click()
+  await settle()
+  check(pickerLabels().includes('Start without project'), 'picker root command should show Start without project in English')
+  get('newThreadPicker').close()
+  await settle()
+  state.providers.codex = { available: false, name: 'Codex', reason: customReason, models: [] }
+  state.revision++
+  window.receiveWork({ type: 'update', state: structuredClone(state) })
+  await settle()
+  check(get('reason').textContent === customReason, 'custom health reason must be preserved verbatim')
+
   // Switch back to zh-CN.
+  state.providers.codex = { available: false, name: 'Codex', reason: cliReason, models: [] }
   state.revision++
   state.locale = 'zh-CN'
   state.resolvedLocale = 'zh-CN'
@@ -145,5 +182,7 @@
   check(document.title === '工作台 · 大肥鱼', 'title should switch back to Chinese')
   check(query('#projects .inbox-heading')?.textContent.startsWith('最近会话'), 'sidebar heading should switch back to Chinese')
   check(query('.dt-agents h4')?.textContent === '子智能体', 'details agents heading should switch back to Chinese')
+  check(query('.thread[data-thread-id="sc-t"] .thread-project')?.textContent === '无项目', 'scratch label should switch back to Chinese')
+  check(get('reason').textContent === cliReason, 'CLI unavailable reason should switch back to Chinese')
   return true
 })()

@@ -7,11 +7,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { defaultDesktopHomeRoot } from '../../../shared/platform/desktop-home.js'
-import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
-import { DESKTOP, HOME_DIR, ROUTES } from '../../../../core/contracts/spec.js'
-import { startPageServer } from '../../page-server.js'
-import { openWorkspace } from '../store.js'
+import { defaultDesktopHomeRoot } from '../../../shared/platform/desktop-home.ts'
+import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.ts'
+import { DESKTOP, HOME_DIR, ROUTES } from '../../../../core/contracts/spec.ts'
+import { startPageServer } from '../../page-server.ts'
+import { openWorkspace } from '../store.ts'
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'cf-private-work-')))
 const data = join(home, 'independent'), dsh = join(home, 'cli-home')
@@ -19,7 +19,7 @@ const directory = join(data, DESKTOP.dataDir)
 const privateData = join(directory, DESKTOP.files.workDirectory)
 const folder = join(home, '客户 《访谈》 & 报告')
 const personal = join(data, HOME_DIR)
-const worker = fileURLToPath(new URL('../host.js', import.meta.url))
+const worker = fileURLToPath(new URL('../host.ts', import.meta.url))
 const env = { SystemRoot: process.env.SystemRoot, USERPROFILE: home, LOCALAPPDATA: join(home, 'Local'), TEMP: home, TMP: home, CHONKYFISH_WORK_PLUGINS: 'work.workspace,work.visual,work.inspector', HOME: home, TMPDIR: home, DSH_HOME: dsh, CHONKYFISH_DESKTOP_HOME: data, PATH: home }
 const draft = '仅工作窗口可见\n整理访谈提纲 🐳 <img onerror="alert(1)">'
 const snapshot = { type: 'snapshot', requestId: 'S' }

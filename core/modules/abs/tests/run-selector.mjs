@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { selectAbsAction, ABS_ACTION_POLICY } from '../selector.js'
-import { actionSignals } from '../actions.js'
-import { sanitizeAbsConfig, mergeAbsConfig } from '../config.js'
+import { selectAbsAction, ABS_ACTION_POLICY } from '../selector.ts'
+import { actionSignals } from '../actions.ts'
+import { sanitizeAbsConfig, mergeAbsConfig } from '../config.ts'
 
 const now = Date.parse('2026-11-25T12:00:00.000Z')
 const owner = { sessionId: 'fish', realAt: '2026-11-25T10:00:00.000Z', sourceKind: 'user' }

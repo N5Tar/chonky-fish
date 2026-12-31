@@ -8,8 +8,8 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
-import { profilePrompt } from '../../../core/modules/persona/profile-prompt.js'
-import { createPiHost, defaultSessionDir } from '../pi-host.js'
+import { profilePrompt } from '../../../core/modules/persona/profile-prompt.ts'
+import { createPiHost, defaultSessionDir } from '../pi-host.ts'
 
 const results = []
 function test(name, fn) {
@@ -129,7 +129,7 @@ await test('人格文本来自 core，不在桌面里再写一份', () => {
     const host = createPiHost({ sessionDir: join(dir, 'sessions'), personaContext: context, command: 'pi' })
     const prompt = host.args[host.args.indexOf('--append-system-prompt') + 1]
     assert.equal(prompt.includes(profilePrompt.render({ profileDirectory })), true)
-    const source = readFileSync(new URL('../pi-host.js', import.meta.url), 'utf8')
+    const source = readFileSync(new URL('../pi-host.ts', import.meta.url), 'utf8')
     assert.equal(source.includes('我的个人资料放在这里'), false)
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 })

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { computeNextFireAt, parseOnceAt, zonedParts, zonedTimeToUtc } from '../next-fire.js'
+import { computeNextFireAt, parseOnceAt, zonedParts, zonedTimeToUtc } from '../next-fire.ts'
 
 const TZ = 'Asia/Shanghai'
 

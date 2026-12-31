@@ -5,13 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import './run-role-handbook.mjs'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { openDatabase } from '../database.js'
-import { AGENT_AVATAR_IDS, isFixedAgentAvatarId, isValidAgentAvatarId, pickNextAgentAvatar } from '../algorithms/agent-avatars.js'
-import { defaultAgentRoles, normalizeAgentRole } from '../algorithms/agent-routing.js'
-import { defaults } from '../algorithms/provider-settings.js'
-import { providerRuntime } from '../provider-runtime.js'
-import { openWorkspace } from '../store.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { openDatabase } from '../database.ts'
+import { AGENT_AVATAR_IDS, isFixedAgentAvatarId, isValidAgentAvatarId, pickNextAgentAvatar } from '../algorithms/agent-avatars.ts'
+import { defaultAgentRoles, normalizeAgentRole } from '../algorithms/agent-routing.ts'
+import { defaults } from '../algorithms/provider-settings.ts'
+import { providerRuntime } from '../provider-runtime.ts'
+import { openWorkspace } from '../store.ts'
 
 function tempRoot(t, prefix = 'cf-agent-routing-', close) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
@@ -288,8 +288,8 @@ test('agentRoles RPC validates and resets roles, and provider deletion clears ro
 })
 
 test('settings UI exposes agent roles and sends changes without pinning', () => {
-  const module = readFileSync(new URL('../../ui/work/agent-roles-settings.js', import.meta.url), 'utf8')
-  const settings = readFileSync(new URL('../../ui/work/settings.js', import.meta.url), 'utf8')
+  const module = readFileSync(new URL('../../ui/work/agent-roles-settings.ts', import.meta.url), 'utf8')
+  const settings = readFileSync(new URL('../../ui/work/settings.ts', import.meta.url), 'utf8')
   const body = readFileSync(new URL('../../ui/work/body.html', import.meta.url), 'utf8')
   const css = readFileSync(new URL('../../ui/work/agent-roles-settings.css', import.meta.url), 'utf8')
   assert.match(settings, /mountAgentRolesSettings\(get\('agentRolesSettings'\), workspace\)/)

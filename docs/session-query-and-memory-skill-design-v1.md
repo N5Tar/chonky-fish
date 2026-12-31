@@ -42,7 +42,7 @@ core/modules/memory/                 已实现｜纯逻辑，不依赖 ctx
   README.md
   tests/run-core.mjs                 判定、跨午夜、合并、仅缺失视为空
 core/modules/proactive/identity.js   已有｜复用 isFishSession
-core/contracts/spec.js               已有｜加 FILES.memory、DEFAULT_CONFIG.memory.enabled
+core/contracts/spec.ts               已有｜加 FILES.memory、DEFAULT_CONFIG.memory.enabled
 app/shared/resources/index.js        已有｜加 paths.memory 与 memory.enabled 校验、合并
 package.json                         已有｜加 test:memory 并挂入 test
 ```

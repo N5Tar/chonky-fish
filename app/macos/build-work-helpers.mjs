@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP } from '../../core/contracts/spec.js'
+import { DESKTOP } from '../../core/contracts/spec.ts'
 
 const commonFlags = ['-Wall', '-Wextra', '-Werror', '-mmacosx-version-min=14.0']
 const cFlags = ['-std=c11', '-D_DARWIN_C_SOURCE', ...commonFlags]

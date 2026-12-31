@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { promisify } from 'node:util'
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { browserBroker, createBrowserSession } from '../../desktop/work/browser.js'
-import { serveWorkspace } from '../../desktop/work/host.js'
+import { browserBroker, createBrowserSession } from '../../desktop/work/browser.ts'
+import { serveWorkspace } from '../../desktop/work/host.ts'
 
 const broker = browserBroker(request => process.stdout.write(JSON.stringify(request) + '\n'))
 const tool = process.env.CHONKYFISH_WORK_BROWSER

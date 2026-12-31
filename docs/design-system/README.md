@@ -7,8 +7,8 @@
 | 文档 | 内容 | 对应代码 |
 | --- | --- | --- |
 | [tokens.md](tokens.md) | 色彩语义、毛玻璃材质层级、光学排版字阶、圆角与阴影体系 | [app/desktop/ui/tokens.css](../../app/desktop/ui/tokens.css) |
-| [components.md](components.md) | 桌面窗口壳、侧边导航、分组卡片、按钮、分段控件、抽屉 Sheet、Toast 规范 | [app/desktop/ui/components.css](../../app/desktop/ui/components.css)、[components.js](../../app/desktop/ui/components.js) |
-| [motion-and-accessibility.md](motion-and-accessibility.md) | 弹簧物理、可打断交互、指针捕获、源锚点动画与无障碍降级约定 | [app/desktop/ui/components.js](../../app/desktop/ui/components.js) |
+| [components.md](components.md) | 桌面窗口壳、侧边导航、分组卡片、按钮、分段控件、抽屉 Sheet、Toast 规范 | [app/desktop/ui/components.css](../../app/desktop/ui/components.css)、[components.ts](../../app/desktop/ui/components.ts) |
+| [motion-and-accessibility.md](motion-and-accessibility.md) | 弹簧物理、可打断交互、指针捕获、源锚点动画与无障碍降级约定 | [app/desktop/ui/components.ts](../../app/desktop/ui/components.ts) |
 
 ## 桌面软件设计核心准则
 

@@ -1,0 +1,27 @@
+export const VOICE_LIMITS = Object.freeze({
+  unresolvedInputs: 8,
+  rawAudioSeconds: 180,
+  rawAudioWarningSeconds: 15,
+  encodedBytes: 32 * 1024 * 1024,
+  queuedTextChars: 16000,
+  inputTextChars: 4000,
+  clipSeconds: 15,
+  utteranceSeconds: 90,
+  maxClipBytes: 2 * 16000 * 15,
+  maxTranscriptSeconds: 30,
+  admissionSeconds: 30,
+  admissionCheckSeconds: 5,
+  synthesisSeconds: 30,
+  outputClipBytes: 8 * 1024 * 1024,
+  outputClipSeconds: 120,
+  outputQueueBytes: 8 * 1024 * 1024,
+  decodedBytes: 16 * 1024 * 1024,
+  worksetBytes: 64 * 1024 * 1024,
+  silenceChoicesMs: Object.freeze([800, 1200, 1800] as const),
+  replyChars: 800,
+  speakerGateTailMs: 400,
+  samplingStallMs: 2000,
+  vadBacklogMs: 500,
+})
+
+export type VoiceEndSilenceMs = (typeof VOICE_LIMITS.silenceChoicesMs)[number]

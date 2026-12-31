@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { compressAccessibilityTree, computePageDiff } from '../../algorithms/jev-compress.js'
+import { compressAccessibilityTree, computePageDiff } from '../../algorithms/jev-compress.ts'
 import {
   buildGoalCandidates,
   detectLoop,
@@ -8,10 +8,10 @@ import {
   extractGoalInputs,
   isWriteAction,
   validateGoalRequest,
-} from '../../algorithms/jev-goal.js'
-import { browserDecisions } from '../index.js'
-import { browserDispatcher } from '../../browser.js'
-import { browserTool } from '../../../../windows/work/browser-tool.js'
+} from '../../algorithms/jev-goal.ts'
+import { browserDecisions } from '../index.ts'
+import { browserDispatcher } from '../../browser.ts'
+import { browserTool } from '../../../../windows/work/browser-tool.ts'
 
 const node = (ref, role, name, extra = {}) => ({ ref, role, name, ...extra })
 const isDoneQ = question => question.startsWith('Is the completion condition')

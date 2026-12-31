@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { createTurnState } from '../turns.js';
-import { DEFAULT_VOICE_CONFIG, validateVoiceConfig } from '../config.js';
-import { messageText, parseSpeechReply } from '../speech-text.js';
-import { VOICE_LIMITS } from '../limits.js';
+import { createTurnState } from '../turns.ts';
+import { DEFAULT_VOICE_CONFIG, validateVoiceConfig } from '../config.ts';
+import { messageText, parseSpeechReply } from '../speech-text.ts';
+import { VOICE_LIMITS } from '../limits.ts';
 
 let groups = 0;
 function test(name, run) { run(); groups++; console.log(`ok ${groups} - ${name}`); }

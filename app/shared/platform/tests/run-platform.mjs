@@ -11,8 +11,8 @@ import {
   describePlatform,
   platform,
   platformNameFor,
-} from '../index.js'
-import { sameWindowsPrivateIdentity, sameWindowsPrivateSnapshot } from '../windows-work-security.js'
+} from '../index.ts'
+import { sameWindowsPrivateIdentity, sameWindowsPrivateSnapshot } from '../windows-work-security.ts'
 
 let passed = 0
 async function test(name, fn) { await fn(); passed++; console.log(`ok ${passed} - ${name}`) }
@@ -66,7 +66,7 @@ try {
     assert.equal(sameWindowsPrivateIdentity({ ...directory, ino: -1 }, current), false)
     assert.equal(sameWindowsPrivateIdentity({ ...directory, directory: false, file: true }, current), false)
     assert.equal(sameWindowsPrivateSnapshot(approved, undefined), false)
-    const securitySource = await readFile(new URL('../windows-work-security.js', import.meta.url), 'utf8')
+    const securitySource = await readFile(new URL('../windows-work-security.ts', import.meta.url), 'utf8')
     assert.match(securitySource, /requireWindowsPrivateDirectory[\s\S]*?sameWindowsPrivateIdentity\(prior, after\)/)
     assert.doesNotMatch(securitySource, /requireWindowsPrivateDirectory[\s\S]*?sameWindowsPrivateSnapshot\(prior, after\)/)
   })
@@ -102,7 +102,7 @@ try {
     assert.equal(posix.isSamePath('/srv/fish/', '/srv/fish'), true)
     assert.equal(posix.isSamePath('/srv/Fish', '/srv/fish'), false)
     assert.equal(win32.isSamePath('C:/Work/Fish', 'c:/work/fish/'), true)
-    const { isFishHeader } = await import('../../../../core/modules/proactive/identity.js')
+    const { isFishHeader } = await import('../../../../core/modules/proactive/identity.ts')
     const base = join(root, 'Fish')
     const cwd = platform.caseInsensitivePaths ? join(root, 'fish', 'sub') : join(base, 'sub')
     assert.equal(isFishHeader({ cwd, agentPreset: 'chonkyfish' }, { workspaceRoot: base, pathSemantics: platform }), true)
@@ -156,7 +156,7 @@ try {
     for (const file of await sourceFiles(new URL('../../', import.meta.url))) {
       const text = await readFile(file, 'utf8')
       assert.doesNotMatch(text, /(?:from\s*|import\s*\(?)['"][^'"]*\/(?:desktop|macos|windows)\//, `${file.pathname} must not import app layer`)
-      if (!file.pathname.includes('/audio/web/') && !file.pathname.endsWith('/mcp/google-oauth.js')) {
+      if (!file.pathname.includes('/audio/web/') && !file.pathname.endsWith('/mcp/google-oauth.ts')) {
         assert.doesNotMatch(text, /<!doctype html|document\.(?:getElementById|querySelector)\(/i, `${file.pathname} must not host UI pages in app/shared`)
       }
     }
@@ -189,39 +189,39 @@ try {
     assert.ok(files.length > 20)
     for (const file of files) {
       const text = await readFile(file, 'utf8')
-      assert.ok(!file.pathname.endsWith('/http.js'), `${file.pathname} HTTP adapter must live in app/shared/adapters/`)
+      assert.ok(!/\/http\.[cm]?[jt]sx?$/.test(file.pathname), `${file.pathname} HTTP adapter must live in app/shared/adapters/`)
       assert.doesNotMatch(text, /(?:from\s*|import\s*\()(['"])[^'"]*(?:app\/|src\/)/, `${file.pathname} must not depend on an application adapter`)
       assert.doesNotMatch(text, /(?:from\s*|import\s*\()(['"])ws\1/, `${file.pathname} must move WebSocket transport to app/shared/channels/`)
-      assert.doesNotMatch(text, /platform\/(?:posix|win32)\.js/, `${file.pathname} must import only the platform entry`)
+      assert.doesNotMatch(text, /platform\/(?:posix|win32)\.[cm]?[jt]s/, `${file.pathname} must import only the platform entry`)
       assert.doesNotMatch(text, /startsWith\([^)]*\+\s*sep\)/, `${file.pathname} must delegate path containment`)
       assert.doesNotMatch(text, /['"](?:node:)?fs(?:\/promises)?['"]/, file.pathname + ' must use injected storage')
       assert.doesNotMatch(text, /process\.platform/, `${file.pathname} must use app/shared/platform instead of process.platform`)
       assert.doesNotMatch(text, /\b(dir|folder|directoryHandle)\.sync\(\)/, `${file.pathname} must use platform.syncDirectory`)
       assert.doesNotMatch(text, /relative\(resolve\(/, `${file.pathname} must use platform.isWithin instead of ad-hoc path checks`)
     }
-    for (const implementation of ['posix.js', 'win32.js']) {
+    for (const implementation of ['posix.ts', 'win32.ts']) {
       const source = await readFile(new URL(`../${implementation}`, import.meta.url), 'utf8')
       const imports = [...source.matchAll(/(?:from\s*|import\s*\()(['"])([^'"]+)\1/g)]
       for (const match of imports) assert.ok(match[2].startsWith('node:'), `${implementation} must depend only on Node builtins`)
     }
-    for (const relative of ['proactive/identity.js', 'abs/store.js']) {
+    for (const relative of ['proactive/identity.ts', 'abs/store.ts']) {
       const text = await readFile(new URL(`../../../../core/modules/${relative}`, import.meta.url), 'utf8')
       assert.doesNotMatch(text, /from ['"][^'"]*app\//, `${relative} must not depend on an application adapter`)
     }
-    const identity = await readFile(new URL('../../../../core/modules/proactive/identity.js', import.meta.url), 'utf8')
+    const identity = await readFile(new URL('../../../../core/modules/proactive/identity.ts', import.meta.url), 'utf8')
     assert.match(identity, /pathSemantics/)
-    const host = await readFile(new URL('../../../desktop/abs-host.js', import.meta.url), 'utf8')
+    const host = await readFile(new URL('../../../desktop/abs-host.ts', import.meta.url), 'utf8')
     assert.match(host, /platform\.isWithin\(/)
-    assert.match(await readFile(new URL('../../storage/abs/store.js', import.meta.url), 'utf8'), /syncDirectory\(root\)/)
-    const skillSource = await readFile(new URL('../../../../core/modules/skills/core.js', import.meta.url), 'utf8')
-    const perceptionSource = await readFile(new URL('../../../../core/modules/perception/service.js', import.meta.url), 'utf8')
+    assert.match(await readFile(new URL('../../storage/abs/store.ts', import.meta.url), 'utf8'), /syncDirectory\(root\)/)
+    const skillSource = await readFile(new URL('../../../../core/modules/skills/core.ts', import.meta.url), 'utf8')
+    const perceptionSource = await readFile(new URL('../../../../core/modules/perception/service.ts', import.meta.url), 'utf8')
     assert.doesNotMatch(skillSource, /node:fs|node:path|node:crypto/)
     assert.match(skillSource, /storage\.write\(/, 'skill business rules use the storage port')
-    assert.doesNotMatch(perceptionSource, /node:child_process|collector\.js/)
+    assert.doesNotMatch(perceptionSource, /node:child_process|collector\.[cm]?[jt]s/)
     assert.match(perceptionSource, /collectorFactory/, 'perception service requires an injected collector port')
-    const appCollector = await readFile(new URL('../perception/collector.js', import.meta.url), 'utf8')
+    const appCollector = await readFile(new URL('../perception/collector.ts', import.meta.url), 'utf8')
     assert.match(appCollector, /node:child_process/)
-    const appSkillStore = await readFile(new URL('../../storage/skills-file.js', import.meta.url), 'utf8')
+    const appSkillStore = await readFile(new URL('../../storage/skills-file.ts', import.meta.url), 'utf8')
     assert.match(appSkillStore, /node:fs/)
   })
 

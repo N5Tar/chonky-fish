@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { applyTransientSkip } from '../backoff.js'
-import { SCHEDULE_LIMITS } from '../schema.js'
+import { applyTransientSkip } from '../backoff.ts'
+import { SCHEDULE_LIMITS } from '../schema.ts'
 
 const base = {
   id: 's1',

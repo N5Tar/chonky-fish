@@ -1,26 +1,26 @@
 import assert from 'node:assert/strict'
-import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
+import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.ts'
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { zstdCompressSync } from 'node:zlib'
-import { usageCache } from '../usage/cache.js'
-import { scan } from '../usage/reader.js'
-import { usageService } from '../usage/service.js'
-import { summarize } from '../usage/algorithms/history.js'
-import { parseRateTable } from '../usage/algorithms/pricing.js'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { cursorEvents } from '../usage/algorithms/cursor.js'
-import { cursorHistory, readCursorQuota } from '../usage/cursor.js'
-import { cursorLimits, agyLimits, codexLimits, grokLimits, prepaid } from '../usage/algorithms/limits.js'
-import { chartData, sum, quotaBar, quotaStripItem, visibleQuotaProviders } from '../../ui/work/algorithms/usage.js'
-import { openWorkspace } from '../store.js'
-import { workRunner } from '../runner.js'
-import { openDatabase } from '../database.js'
-import { cursorModels, grokModels } from '../models.js'
-import { dshModels } from '../protocol/agy.js'
+import { usageCache } from '../usage/cache.ts'
+import { scan } from '../usage/reader.ts'
+import { usageService } from '../usage/service.ts'
+import { summarize } from '../usage/algorithms/history.ts'
+import { parseRateTable } from '../usage/algorithms/pricing.ts'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { cursorEvents } from '../usage/algorithms/cursor.ts'
+import { cursorHistory, readCursorQuota } from '../usage/cursor.ts'
+import { cursorLimits, agyLimits, codexLimits, grokLimits, prepaid } from '../usage/algorithms/limits.ts'
+import { chartData, grouped, percent, quotaBar, quotaStripItem, resetText, sum, visibleQuotaProviders } from '../../ui/work/algorithms/usage.ts'
+import { openWorkspace } from '../store.ts'
+import { workRunner } from '../runner.ts'
+import { openDatabase } from '../database.ts'
+import { cursorModels, grokModels } from '../models.ts'
+import { dshModels } from '../protocol/agy.ts'
 
 function temp(t, close) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(),'fish-usage-')))
@@ -329,4 +329,68 @@ test('工作台底部余量条算法：过滤可见提供方并汇总峰值已�
   assert.deepEqual(quotaStripItem({ pending: true }), { kind: 'pending', notice: '' })
   assert.deepEqual(quotaStripItem({ pending: false, notice: '查询失败' }), { kind: 'warning', notice: '查询失败' })
   assert.deepEqual(quotaStripItem({}), { kind: 'warning', notice: '' })
+})
+
+test('usage algorithms: seeded invariants for session dedupe, grouping, charts, pacing and strip fallbacks', () => {
+  const rng = seed => () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    const t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    return (((t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t) >>> 0) / 4294967296
+  }
+  const pathNums = d => (d.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) || []).map(Number)
+  assert.equal(sum([]).sessions, 0)
+  assert.deepEqual(grouped([], 'model', 'cost'), [])
+  assert.equal(percent(5, 0), 0)
+  assert.equal(resetText(undefined, 1000), '')
+  assert.equal(resetText(1000, 1000), '等待额度更新')
+  assert.deepEqual(quotaBar({ remaining: 40, minutes: 0, resetsAt: 5000 }, 1000), { remaining: 40, tick: null, pace: null })
+  assert.equal(quotaBar({ remaining: 50, resetsAt: 1000 + 3300000, minutes: 100 }, 1000).pace, 'on')
+  assert.equal(quotaBar({ remaining: 50, resetsAt: 1000 + 2700000, minutes: 100 }, 1000).pace, 'on')
+  assert.deepEqual(quotaStripItem({ pending: true, notice: 'x' }), { kind: 'pending', notice: '' })
+  assert.equal(chartData([{ id: 'p', time: 0, total: 21 }, { id: 'p', time: 0 }], [{ id: 'p' }], 0, 1, 'total').series[0].values[0], 0)
+
+  for (let seed = 1; seed <= 30; seed++) {
+    const r = rng(seed), pick = xs => xs[Math.floor(r() * xs.length)]
+    const now = 1800000000000, days = pick([1, 7, 30, 90]), count = days === 1 ? 24 : days
+    const d = new Date(now)
+    d.setMinutes(0, 0, 0)
+    if (days !== 1) d.setHours(0)
+    const start = +d
+    const times = Array.from({ length: count }, (_, i) => {
+      const t = new Date(start)
+      return days === 1 ? t.setTime(+t + i * 3600000) : t.setDate(t.getDate() + i)
+    })
+    const ids = ['codex', 'agy', 'dsh', 'cursor']
+    const providers = ids.slice(0, Math.floor(r() * 5)).map(id => ({ id, access: r() < 0.7, plugin: r() < 0.7 }))
+    const rows = Array.from({ length: Math.floor(r() * 20) }, () => ({
+      id: pick(ids), model: pick(['m-a', 'm-b']), time: pick(times),
+      sessions: Array.from({ length: Math.floor(r() * 4) }, () => pick([0, 1, 's0'])),
+      total: Math.floor(r() * 20), cost: +(r() * 5).toFixed(3), ...(r() < 0.75 ? { requests: 1 } : {}),
+    }))
+    const total = sum(rows)
+    assert.equal(total.sessions, new Set(rows.flatMap(row => row.sessions)).size, `seed=${seed}`)
+    for (const metric of ['cost', 'total']) {
+      const byModel = grouped(rows, 'model', metric), byTime = grouped(rows, 'time', metric)
+      assert.equal(byModel.reduce((a, g) => a + g.total, 0), total.total)
+      assert.ok(Math.abs(byTime.reduce((a, g) => a + g.cost, 0) - total.cost) <= 1e-6 * Math.max(1, total.cost))
+      for (let i = 1; i < byModel.length; i++) assert.ok(byModel[i - 1][metric] > byModel[i][metric] || byModel[i - 1].total >= byModel[i].total)
+      for (let i = 1; i < byTime.length; i++) assert.ok(byTime[i - 1].key > byTime[i].key)
+      const chart = chartData(rows, providers, start, days, metric)
+      assert.equal(chart.times.length, count)
+      assert.ok(chart.labels[0] > chart.labels[1] && chart.labels[1] > chart.labels[2] && chart.labels[3] === 0)
+      for (const s of chart.series) assert.ok(chart.labels[0] >= Math.max(...s.values) && s.path.startsWith('M0 ') && pathNums(s.path).every(Number.isFinite))
+      const emptyPath = chartData([], [{ id: 'codex' }], start, days, metric).series[0].path
+      assert.ok(pathNums(emptyPath).filter((_, i) => i % 2).every(y => y === 100))
+    }
+    const bar = quotaBar({ remaining: (r() - 0.2) * 140, resetsAt: r() < 0.3 ? undefined : now + (r() - 0.3) * 7200000, minutes: r() < 0.3 ? 0 : 120 }, now)
+    assert.ok(Number.isInteger(bar.remaining) && bar.remaining >= 0 && bar.remaining <= 100)
+    assert.ok(bar.tick === null ? bar.pace === null : Number.isInteger(bar.tick) && bar.tick >= 0 && bar.tick <= 100 && ['ahead', 'under', 'on'].includes(bar.pace))
+    const notice = pick(['warn', 123, undefined]), hasWin = r() < 0.4, hasCny = r() < 0.5, available = r() < 0.5, pending = r() < 0.5
+    const balances = [null, { currency: 'USD', remaining: null }, { currency: 'EUR', remaining: '9.50' }, ...(hasCny ? [{ currency: 'CNY', remaining: '0.00' }] : [])]
+    const item = quotaStripItem({ windows: [null, { remaining: NaN }, ...(hasWin ? [{ remaining: (r() - 0.2) * 130 }] : [])], balances: r() < 0.7 ? balances : [], available, pending, notice })
+    assert.equal(item.notice, item.kind === 'pending' ? '' : typeof notice === 'string' ? notice : '')
+    if (hasWin) assert.ok(item.kind === 'percent' && item.windows.every(w => w.used + w.remaining === 100) && item.tone === (item.used >= 95 ? 'danger' : 'normal'))
+    else if (item.kind === 'balance') assert.deepEqual([item.text, item.unavailable, item.balances.length], [hasCny ? '¥0.00' : '$9.50', !available, hasCny ? 2 : 1])
+    else assert.equal(item.kind, pending ? 'pending' : 'warning')
+  }
 })

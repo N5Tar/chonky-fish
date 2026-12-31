@@ -279,5 +279,74 @@
   window.receiveWork({type:'update',state:structuredClone(switchState)})
   await settleSwitch()
   check(callsSeen.slice(revMark).some(m=>m.type==='threadDetails' && m.input?.action==='info'), 'panelRevision bump did not refresh info')
+
+  // Non-repo GitNonRepoStatus ({ repo: false, quick: 'init', version, entries: [], files: [] }), scripts, and gitError regression.
+  let infoMode = 'nonrepo'
+  const nonRepoVersion = 'nonrepo-v1'
+  const nonRepoScript = { id: 's-nonrepo', name: '启动检查', command: 'echo ok', icon: 'play' }
+  const replyMode = m => {
+    if (m.type === 'loadRefs') return window.receiveWork({ requestId: m.requestId, ok: true, git: { isRepo: false, currentBranch: null, defaultBranch: null, refs: [], worktrees: [] } })
+    if (m.type !== 'threadDetails') return
+    if (m.input.action === 'shortcuts') return window.receiveWork({ requestId: m.requestId, ok: true, data: { scripts: [nonRepoScript] } })
+    if (m.input.action === 'runtime') return window.receiveWork({ requestId: m.requestId, ok: true, data: { jobs: [], servers: [] } })
+    if (m.input.action === 'git') {
+      check(m.input.op === 'init' && m.input.version === nonRepoVersion, 'init git request lost version or op: ' + JSON.stringify(m.input))
+      return window.receiveWork({ requestId: m.requestId, ok: true, data: {} })
+    }
+    if (m.input.action === 'info') {
+      const data = infoMode === 'nonrepo'
+        ? { cwd: '/tmp/plain', tree: false, scripts: [nonRepoScript], git: { repo: false, quick: 'init', version: nonRepoVersion, entries: [], files: [] }, repositories: [], gitError: '' }
+        : infoMode === 'error'
+          ? { cwd: '/tmp/plain', tree: false, scripts: [nonRepoScript], git: undefined, repositories: [], gitError: '无法读取 Git 状态。' }
+          : { cwd: '/tmp/plain', tree: false, scripts: [nonRepoScript], git: { ...git, repo: true, branch: 'main', remote: 'origin', quick: 'commitPush' }, repositories: [], gitError: '' }
+      return window.receiveWork({ requestId: m.requestId, ok: true, data })
+    }
+  }
+  async function settleMode() {
+    for (let n = 0; n < 10; n++) {
+      for (const m of calls.splice(0)) { callsSeen.push(m); replyMode(m) }
+      await tick()
+    }
+  }
+  const plainState = {
+    ...switchState,
+    revision: switchState.revision + 1,
+    panelRevision: switchState.panelRevision + 1,
+    projects: [{ id: 'plain', name: '普通目录', path: '/tmp/plain' }],
+    threads: [{ id: 'plain-t', projectId: 'plain', title: '非仓会话', provider: 'codex', status: 'completed', turnId: 'tp1', draft: '', messages: [] }],
+  }
+  window.receiveWork({ type: 'update', state: structuredClone(plainState) })
+  await settleMode()
+  if (!button.hidden && !find('.dt-card')) { button.click(); await settleMode() }
+  check(find('.dt-card')?.textContent.includes('启动检查'), 'non-repo scripts missing')
+  check(!!byName('初始化 Git 仓库'), 'GitNonRepoStatus was dropped; init Git entry missing')
+  byName('初始化 Git 仓库').click()
+  await settleMode()
+  check(find('.dt-dialog:modal')?.textContent.includes('初始化 Git 仓库'), 'init dialog did not open for non-repo')
+  const confirmInit = find('.dt-dialog:modal footer button.dt-primary')
+  check(!!confirmInit, 'init dialog primary button missing')
+  const initMark = callsSeen.length
+  confirmInit.click()
+  await settleMode()
+  check(callsSeen.slice(initMark).some(m => m.type === 'threadDetails' && m.input?.action === 'git' && m.input.op === 'init' && m.input.version === nonRepoVersion),
+    'confirming init dialog did not send git init with original version')
+
+  // Error scenario: gitError surfaces while keeping scripts visible.
+  infoMode = 'error'
+  plainState.revision++
+  plainState.panelRevision++
+  window.receiveWork({ type: 'update', state: structuredClone(plainState) })
+  await settleMode()
+  check(find('.dt-card')?.textContent.includes('无法读取 Git 状态。') && find('.dt-card')?.textContent.includes('启动检查'),
+    'gitError or scripts lost in error scenario')
+
+  // Normal Git repo scenario: restores branch & action while keeping scripts.
+  infoMode = 'repo'
+  plainState.revision++
+  plainState.panelRevision++
+  window.receiveWork({ type: 'update', state: structuredClone(plainState) })
+  await settleMode()
+  check(find('.dt-card')?.textContent.includes('main') && find('.dt-card')?.textContent.includes('提交并推送') && find('.dt-card')?.textContent.includes('启动检查'),
+    'normal Git repo or scripts missing after recovery')
   return true
 })()

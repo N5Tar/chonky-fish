@@ -5,8 +5,8 @@ import { unlinkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathS
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { checkWorktree, createWorktree, gitWorktrees, managedWorktrees, removeUnavailableWorktree, removeWorktree, renameWorktreeBranch, restoreWorktree, switchBranch } from '../git-worktrees.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { checkWorktree, createWorktree, gitWorktrees, managedWorktrees, removeUnavailableWorktree, removeWorktree, renameWorktreeBranch, restoreWorktree, switchBranch } from '../git-worktrees.ts'
 
 function fixture(t, initial = true) {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'fish-git-')))

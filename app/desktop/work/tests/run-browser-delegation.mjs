@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { browserBroker, browserDispatcher, createBrowserSession } from '../browser.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { browserBroker, browserDispatcher, createBrowserSession } from '../browser.ts'
 import { buildWorkBrowser } from '../tools/build-work-browser.mjs'
 
 const exec = promisify(execFile)

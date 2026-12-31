@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { resolve } from 'node:path'
-import { browseEvidenceKey, shellWords } from '../browser-evidence.js'
+import { browseEvidenceKey, shellWords } from '../browser-evidence.ts'
 
 assert.deepEqual(shellWords('python3 "a b" \'c d\' e\\ f'), ['python3', 'a b', 'c d', 'e f'])
 assert.deepEqual(shellWords('x ""'), ['x', ''])

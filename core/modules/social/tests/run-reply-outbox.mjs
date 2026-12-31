@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { digest } from '../core.js'
-import { createReplyOutbox } from '../../../../app/shared/storage/social/index.js'
-import { replyEvidence } from '../reply-outbox.js'
+import { digest } from '../core.ts'
+import { createReplyOutbox } from '../../../../app/shared/storage/social/index.ts'
+import { replyEvidence } from '../reply-outbox.ts'
 
 const incoming = { id: 'social-' + 'a'.repeat(64), role: 'user', content: [{ type: 'text', text: '喂' }], source: { kind: 'user' } }
 const route = { sessionId: 'main-a', inboundMessageId: incoming.id, connectionId: 'ding', conversation: { type: 'direct', id: 'original-chat' }, identityRevision: 'identity-1', sessionKey: 'original-key', eventOffset: 0, contentHash: digest(JSON.stringify(incoming.content)) }

@@ -4,7 +4,7 @@
  * Never falls back to HOME, CHONKYFISH_DESKTOP_HOME, LOCALAPPDATA, or default product root.
  */
 import { parseArgs } from 'node:util'
-import { MaintenanceError, maintainWorkStorage } from '../app/desktop/work/storage-maintenance.js'
+import { MaintenanceError, maintainWorkStorage } from '../app/desktop/work/storage-maintenance.ts'
 
 const USAGE = [
   '用法: node scripts/work-storage-maintenance.mjs --home-root <绝对路径> [--apply] [--json] [--help]',

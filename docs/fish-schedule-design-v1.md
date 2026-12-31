@@ -179,7 +179,7 @@
 
 - 「鱼鱼的日程」只读列表/详情：标题、周期、下次/上次、开关、prompt 摘要、退避中状态（可选）。
 - HTTP 仅 `GET`；无写路由。
-- 挂载：[桌面日程页](../app/desktop/pages/schedule-page.js)。
+- 挂载：[桌面日程页](../app/desktop/pages/schedule-page.ts)。
 
 ## 7. 资料范围
 

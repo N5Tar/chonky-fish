@@ -23,7 +23,7 @@ function classify(diagnostics) {
 export function lint(files, { arch = false, cwd = process.cwd(), configPath = config } = {}) {
   const binary = fileURLToPath(new URL('bin/oxlint', import.meta.resolve('oxlint/package.json')))
   const flags = ['-c', configPath, '--disable-nested-config', '--format', 'json', '--no-ignore']
-  if (arch) flags.push('-A', 'all', '-D', 'fish/layers', '-W', 'fish/review')
+  if (arch) flags.push('-A', 'all', '-D', 'fish/layers', '-D', 'fish/no-use-effect', '-W', 'fish/review')
   const findings = []
   // Limit argv length on Windows. Pass paths as distinct arguments even when they contain spaces.
   for (let start = 0; start < files.length;) {

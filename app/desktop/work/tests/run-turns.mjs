@@ -8,21 +8,22 @@ import { join, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setImmediate, setTimeout } from 'node:timers/promises'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 import { buildWorkFiles } from '../../../macos/build-work-helpers.mjs'
 import { buildWorkIssue } from '../tools/build-work-issue.mjs'
-import { issueBridge } from '../issue-bridge.js'
-import { petAvailable } from '../../page-server.js'
-import { openWorkspace } from '../store.js'
-import { launchArguments } from '../cli.js'
+import { issueBridge } from '../issue-bridge.ts'
+import { petAvailable } from '../../page-server.ts'
+import { openWorkspace } from '../store.ts'
+import { launchArguments } from '../cli.ts'
 import { projectTools } from './files.js'
-import { encodeDraft, decodeDraft, draftSummary, copyableDraftText, rebindDraft, promptText, potetoPrompt, bloodlustPrompt, isBloodlustCommand, isCompactCommand, isNativeCommand } from '../algorithms/composer.js'
-import { titleOf } from '../timeline.js'
-import { runWorkApi } from '../../providers/work-api.js'
-import { matchesIssueSelection } from '../algorithms/issue-selection.js'
-import { promptBlocks } from '../protocol/attachments.js'
-import { defersHistory, handoffBudget, handoffText } from '../algorithms/handoff.js'
-import { requiresNewTurn, supportsTextOnly } from '../algorithms/follow-up.js'
+import { encodeDraft, decodeDraft, draftSummary, copyableDraftText, rebindDraft, promptText, potetoPrompt, bloodlustPrompt, isBloodlustCommand, isCompactCommand, isNativeCommand } from '../algorithms/composer.ts'
+import { titleOf } from '../timeline.ts'
+import { runWorkApi } from '../../providers/work-api.ts'
+import { matchesIssueSelection } from '../algorithms/issue-selection.ts'
+import { promptBlocks } from '../protocol/attachments.ts'
+import { defersHistory, handoffBudget, handoffText } from '../algorithms/handoff.ts'
+import { requiresNewTurn, supportsTextOnly } from '../algorithms/follow-up.ts'
+import { contextMonitorView, monitorView } from '../../ui/work/algorithms/monitor.ts'
 
 function fixture(t, issuesEnabled) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-turn-')))
@@ -1527,8 +1528,15 @@ test('agy 子智能体保存原生会话 ID，运行中即可按需回源读取�
 
 test('调用监控按持久步骤计数，技能按轮去重，缺失计时不进入均值', async t => {
   const { request, create, complete, reopen } = fixture(t)
-  const threadId = create()
+  const wire = value => JSON.parse(JSON.stringify(value))
   const monitor = () => request('callMonitor').data
+  const empty = wire(monitor())
+  assert.deepEqual(monitorView(empty, false, '', 'count', -1), { calls: 0, uses: 0, time: null, rows: [] })
+  assert.deepEqual(monitorView(empty, true, '', 'count', -1), { calls: 0, uses: 0, time: null, rows: [] })
+  const emptyCtx = contextMonitorView(empty, new Map())
+  assert.deepEqual([emptyCtx.turns, emptyCtx.injectedTurns, emptyCtx.totalResidentChars, emptyCtx.totalInjectedChars, emptyCtx.averageInjectedChars, emptyCtx.maxInjectedChars, emptyCtx.projects.length, emptyCtx.blocks.length],
+    [0, 0, 0, 0, 0, 0, 0, 4])
+  const threadId = create()
   const path = '/private/skills/pdf/SKILL.md'
   await complete(threadId, encodeDraft('使用技能', [{ path, kind: 'skill' }]), call => {
     const step = { type: 'step', id: 'a', kind: 'read', title: '读取文件', summary: path, status: 'running' }
@@ -1539,15 +1547,36 @@ test('调用监控按持久步骤计数，技能按轮去重，缺失计时不�
     call.onEvent({ ...step, id: 'c', kind: 'mcp', summary: 'server · tool', status: 'completed', durationMs: 0 })
     call.onEvent({ ...step, id: 'd', kind: 'command', summary: 'Get-Content "C:/private/demo/SKILL.md"' })
     call.onEvent({ ...step, id: 'd', kind: 'command', summary: 'Get-Content "C:/private/demo/SKILL.md"', status: 'completed' })
+    call.onEvent({ ...step, id: 'e', kind: 'edit', title: '修改文件', summary: 'private.ts', status: 'completed' })
+    call.onEvent({ ...step, id: 'f', kind: 'mcp', summary: '', status: 'completed' })
+  })
+  await complete(threadId, '第二轮读取技能', call => {
+    call.onEvent({ type: 'step', id: 'g', kind: 'read', title: '读取文件', summary: path, status: 'completed', durationMs: 60 })
   })
   const data = monitor()
-  assert.deepEqual(data.tools.find(row => row.name === 'read'), { name: 'read', count: 2, timed: 1, total: 120, average: 120 })
+  assert.deepEqual(data.tools.find(row => row.name === 'read'), { name: 'read', count: 3, timed: 2, total: 180, average: 90 })
   assert.equal(data.tools.find(row => row.name === 'MCP · server · tool').average, 0)
+  assert.equal(data.tools.find(row => row.name === 'MCP').total, null)
+  assert.equal(data.tools.find(row => row.name === 'edit').total, null)
   assert.equal(data.tools.find(row => row.name === 'command').timed, 1)
-  assert.deepEqual(data.skills.sort((a,b) => a.name.localeCompare(b.name)), [{ name: 'demo', count: 1 }, { name: 'pdf', count: 1 }])
+  assert.deepEqual(data.skills.sort((a,b) => a.name.localeCompare(b.name)), [{ name: 'demo', count: 1 }, { name: 'pdf', count: 2 }])
   assert(!JSON.stringify(data).includes('private'))
   await reopen()
-  assert.equal(monitor().tools.length, 3)
+  const serialized = wire(monitor())
+  assert.equal(serialized.tools.length, 5)
+  assert(!JSON.stringify(serialized).includes('private'))
+  for (const dir of [1, -1]) {
+    const toolView = monitorView(serialized, false, '', 'total', dir)
+    assert.deepEqual([toolView.calls, toolView.uses, toolView.time], [7, 3, 180 + toolView.rows.find(r => r.name === 'command').total])
+    if (dir === 1) assert.equal(toolView.rows.at(0).total, 0)
+    else assert.equal(toolView.rows.at(0).name, 'read')
+    assert.deepEqual(toolView.rows.slice(-2).map(r => r.total), [null, null])
+  }
+  const filtered = monitorView(serialized, false, 'READ', 'count', -1)
+  assert.deepEqual([filtered.calls, filtered.uses, filtered.rows.map(r => r.name)], [7, 3, ['read']])
+  const skillView = monitorView(serialized, true, '', 'count', -1)
+  assert.deepEqual(skillView.rows.map(r => [r.name, r.count]), [['pdf', 2], ['demo', 1]])
+  assert.ok(skillView.rows.every(r => !('total' in r) && !('average' in r)))
 })
 
 test('实时步骤更新同一行，结束后按线程读取长输出，重启保留结果且不把输出交给另一个 CLI', async t => {
@@ -2689,10 +2718,34 @@ test('注入计量按轮持久化，压缩恢复累加，空轮不拉低均值�
   assert.equal(c.projects[0].projectId, calls[0].project.id)
   assert.equal(c.projects[0].turns, 3)
   assert.equal(c.projects[0].injectedResidentChars, 12)
+  const wire = JSON.parse(JSON.stringify(data))
+  const ctxView = contextMonitorView(wire, new Map([[calls[0].project.id, '示例项目']]))
+  assert.deepEqual([ctxView.turns, ctxView.injectedTurns, ctxView.totalInjectedChars, ctxView.averageInjectedChars, ctxView.maxInjectedChars],
+    [3, 2, 29, 14.5, 18])
+  assert.equal(ctxView.projects[0].name, '示例项目')
+  assert.equal(ctxView.projects[0].turns, 3)
+  assert.equal(ctxView.projects[0].injectedResidentChars, 12)
+  assert.equal(ctxView.blocks[0].width, '100%')
+  for (const key of ['count', 'totalChars', 'averageChars', 'maxChars']) {
+    const sorted = contextMonitorView(wire, new Map(), '', key, -1)
+    assert.equal(sorted.blocks.length, 4)
+    assert.ok(sorted.blocks.every(block => /^\d+(?:\.\d+)?%$/.test(block.width)))
+  }
+  for (const [label, partial, check] of [
+    ['missing-context', { tools: [], skills: [] }, view => assert.deepEqual([view.turns, view.budgetChars, view.averageInjectedChars, view.blocks, view.projects], [0, 4000, null, [], []])],
+    ['missing-blocks-projects', { context: { turns: 1, averageInjectedChars: null } }, view => assert.deepEqual([view.turns, view.averageInjectedChars, view.blocks, view.projects], [1, null, [], []])],
+    ['missing-project-fields', { context: { projects: [{ projectId: calls[0].project.id }], blocks: [{ name: 'otherTools', count: 1 }] } }, view => {
+      assert.equal(view.projects[0].budgetChars, 4000)
+      assert.deepEqual(view.projects[0].zones.episodes, { count: 0 })
+      assert.equal(view.blocks[0].averageChars, null)
+    }],
+  ]) {
+    check(contextMonitorView(JSON.parse(JSON.stringify(partial)), new Map()), label)
+  }
 })
 
 test('子智能体持久化 roleId 经 store 投影为 agentRole，空角色不透传，并稳定联通工作台角色形象识别', async t => {
-  const { resolveAgentPersona } = await import('../../ui/work/algorithms/agent-persona.js')
+  const { resolveAgentPersona } = await import('../../ui/work/algorithms/agent-persona.ts')
   const { thread, create, project, complete, reopen } = fixture(t)
   const threadId = create(project, 'agy')
   await complete(threadId, '并行分派', call => {
@@ -3112,8 +3165,8 @@ test('工作台首条 user 消息投影 message.inputId：区分并发同文、s
 })
 
 test('快照历史缓存生成式属性测试：预算耗尽、分叉、外部写、回滚、health 变化及返回隔离与无缓存参考实现一致', async t => {
-  const { legacyAgent } = await import('../agent-threads.js')
-  const { isFixedAgentAvatarId } = await import('../algorithms/agent-avatars.js')
+  const { legacyAgent } = await import('../agent-threads.ts')
+  const { isFixedAgentAvatarId } = await import('../algorithms/agent-avatars.ts')
   const { request, create, project, runner, dbFile, handle, calls, finish, reopen } = fixture(t)
   const limits = DESKTOP.work
   const sz = v => Buffer.byteLength(JSON.stringify(v))

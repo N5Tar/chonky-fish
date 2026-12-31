@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.js'
+import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.ts'
+import { browserPage } from '../../desktop/work/algorithms/browser-page.ts'
 import { shellConfig, stageHostResources } from '../build.mjs'
 import { buildWindowsWorkPage } from '../build-work.mjs'
 
@@ -34,7 +35,7 @@ assert.ok(cfg.work.companionCuaRoutes?.read, 'companionCuaRoutes.read missing')
 assert.equal(cfg.work.companionMcpRoutes.read[1].includes('scope=work'), false, 'companionMcpRoutes must not carry work scope')
 assert.equal(cfg.work.companionCuaRoutes.read[1].includes('scope=work'), false, 'companionCuaRoutes must not carry work scope')
 assert.ok(cfg.work.commands.includes('setSettledRetentionDays'), 'setSettledRetentionDays command missing')
-assert.equal(cfg.work.browserScript, readText('app/desktop/work/algorithms/browser-page.js'))
+assert.equal(cfg.work.browserScript, browserPage.toString())
 assert.equal(cfg.pages[DESKTOP.scheduledTasks.view], DESKTOP.routes.scheduledTasksPage)
 assert.equal(cfg.scheduledTasks.pluginId, DESKTOP.scheduledTasks.pluginId)
 assert.equal(cfg.scheduledTasks.command, DESKTOP.scheduledTasks.command)
@@ -43,7 +44,7 @@ assert.deepEqual(cfg.scheduledTasks.actions, DESKTOP.scheduledTasks.actions)
 assert.deepEqual(cfg.scheduledTasks.workOps, DESKTOP.scheduledTasks.workOps)
 
 // 2. Exercise the packaged Node host and its actual resource filter without a Windows SDK.
-const pagesSrc = readText('app/desktop/modules/pages.js')
+const pagesSrc = readText('app/desktop/modules/pages.ts')
 assert.doesNotMatch(pagesSrc, /^\s*import\s+.*companion-build\.mjs/m, 'pages.js must not statically import companion-build.mjs')
 
 const stage = mkdtempSync(join(tmpdir(), 'cf-win-settings-stage-'))
@@ -51,7 +52,7 @@ try {
   const res = join(stage, 'resources')
   stageHostResources(res)
   for (const path of ['app/desktop/modules/events.js', 'app/shared/storage/event-engine', 'app/shared/adapters/event-engine', 'core/modules/event-engine',
-    'app/shared/platform/perception/build-native.mjs', 'app/desktop/companion/build-pi.mjs', 'app/desktop/companion/pi-sdk-entry.js', 'app/desktop/work/algorithms/browser-page.js']) {
+    'app/shared/platform/perception/build-native.mjs', 'app/desktop/companion/build-pi.mjs', 'app/desktop/companion/pi-sdk-entry.ts', 'app/desktop/work/algorithms/browser-page.ts']) {
     assert.equal(existsSync(join(res, path)), false, path)
   }
   const sourceAssets = JSON.parse(readText(ASSETS.file))
@@ -76,12 +77,12 @@ try {
     import assert from 'node:assert/strict'
     import { readFileSync } from 'node:fs'
     import { windowsHostOptions } from './app/windows/host/main.mjs'
-    import { companionModels } from './app/desktop/providers/companion.js'
+    import { companionModels } from './app/desktop/providers/companion.ts'
     import { resolve } from 'node:path'
-    import { installUiAssets } from './app/desktop/modules/pages.js'
-    import { ASSETS, DESKTOP } from './core/contracts/spec.js'
-    import { windowsPlugins } from './app/windows/host/plugins.js'
-    import { homePlugin, installViewRouter } from './app/desktop/modules/desktop-services.js'
+    import { installUiAssets } from './app/desktop/modules/pages.ts'
+    import { ASSETS, DESKTOP } from './core/contracts/spec.ts'
+    import { windowsPlugins } from './app/windows/host/plugins.ts'
+    import { homePlugin, installViewRouter } from './app/desktop/modules/desktop-services.ts'
 
     // Confirm windowsHostOptions module graph loads cleanly without esbuild or app/desktop/ui/settings.
     assert.equal(typeof windowsHostOptions, 'function')
@@ -136,7 +137,7 @@ try {
     assert.equal(fallbackRes.status, 500)
     assert.match(fallbackRes.body, /SETTINGS_BUNDLE_UNAVAILABLE/)
     fallback.close()
-    const { installPage } = await import('./app/desktop/modules/pages.js')
+    const { installPage } = await import('./app/desktop/modules/pages.ts')
     const stPage = installPage(runtime, { hostContext: { shell, catalog: { active: ['desktop.plugins', 'companion.schedule'], plugins: [] } } }, DESKTOP.scheduledTasks.view)
     const stHtml = await call(routes.get(DESKTOP.routes.scheduledTasksPage), 'GET')
     assert.equal(stHtml.status, 200)
@@ -211,7 +212,7 @@ const workspaceCs = readText('app/windows/native/Workspace.cs')
 const panelCs = readText('app/windows/native/Panel.cs')
 const buildMjs = readText('app/windows/build.mjs')
 const mainMjs = readText('app/windows/host/main.mjs')
-const panelsJs = readText('app/desktop/ui/settings/companion-panels.js')
+const panelsJs = readText('app/desktop/ui/settings/companion-panels.ts')
 assert.match(programCs, /Activated\.Where\(id => id == "connections\.models"/)
 assert.match(workspaceCs, /"startTurn".*grants\.Contains\("connections\.models"\)/)
 
@@ -221,7 +222,7 @@ for (const feature of ['voice', 'migration']) {
   assert.ok(workConnCs.includes('metaJson?["active"]?["' + feature + '"]?.GetValue<bool>() != true || connections == null'))
 }
 
-assert.match(buildMjs, /from '\.\.\/\.\.\/core\/contracts\/spec\.js'/, 'build.mjs must import ../../core/contracts/spec.js')
+assert.match(buildMjs, /from '\.\.\/\.\.\/core\/contracts\/spec\.ts'/, 'build.mjs must import ../../core/contracts/spec.ts')
 assert.match(buildMjs, /app\/windows\/settings\.js/, 'build.mjs must emit app/windows/settings.js')
 assert.match(mainMjs, /settingsBundle\(\)/, 'windows/host/main.mjs must expose settingsBundle()')
 
@@ -253,7 +254,7 @@ assert.match(workspaceCs, /OpenScheduledWorkRunAsync\(/, 'Workspace.cs must expo
 assert.match(workspaceCs, /scheduledWorkRunOpened/, 'Workspace.cs must receive scheduledWorkRunOpened')
 assert.match(programCs, /ShowScheduledTasks\(\)/, 'Program.cs must wire Workspace -> Panel.ShowScheduledTasks')
 assert.match(programCs, /OpenScheduledWorkRunAsync[\s\S]{0,160}if \(result\.Ok && !exiting\) panel!\.ShowWorkspace/, 'Program.cs must only show workspace when jump succeeds')
-const winBridgeJs = readText('app/windows/ui/bridge.js')
+const winBridgeJs = readText('app/windows/ui/bridge.ts')
 assert.match(winBridgeJs, /data\.type === 'openScheduledWorkRun'[\s\S]{0,600}scheduledWorkRunOpened/, 'Windows bridge.js must forward openScheduledWorkRun and reply scheduledWorkRunOpened')
 
 assert.doesNotMatch(panelsJs, /innerHTML|insertAdjacentHTML|fetch\(|localStorage/, 'companion-panels.js must stay pure DOM without direct fetch/localStorage')

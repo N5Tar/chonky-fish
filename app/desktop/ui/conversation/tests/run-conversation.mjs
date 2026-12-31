@@ -7,13 +7,13 @@ import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { buildSync } from 'esbuild'
 import { conversationEsbuildOptions, readConversationLicense, readConversationStyles } from '../build.mjs'
-import { messageSpeakerSignature, resolveConversationSpeakers, resolveMessageAvatarLayout } from '../algorithms/avatar-layout.js'
-import { classifyComposerKeydown, isComposingEvent, resolveComposerButtonState, shouldClearDraftAfterSend, willPasteOverflow } from '../algorithms/composer.js'
-import { captureScrollAnchor, computeAnchorScrollTop, findFirstVisibleRowIndex, isNearBottom } from '../algorithms/scroll.js'
-import { createScrollController, reconcileRows } from '../timeline.js'
-import { bindComposerInteractions, createComposerElement } from '../composer.js'
-import { applyMessageAvatar, createStandardMessageRow } from '../row.js'
-import { copyText } from '../actions.js'
+import { messageSpeakerSignature, resolveConversationSpeakers, resolveMessageAvatarLayout } from '../algorithms/avatar-layout.ts'
+import { classifyComposerKeydown, isComposingEvent, resolveComposerButtonState, shouldClearDraftAfterSend, willPasteOverflow } from '../algorithms/composer.ts'
+import { captureScrollAnchor, computeAnchorScrollTop, findFirstVisibleRowIndex, isNearBottom } from '../algorithms/scroll.ts'
+import { createScrollController, reconcileRows } from '../timeline.ts'
+import { bindComposerInteractions, createComposerElement } from '../composer.ts'
+import { applyMessageAvatar, createStandardMessageRow } from '../row.ts'
+import { copyText } from '../actions.ts'
 
 function createFakeEl(tag, className = '') {
   const attrs = new Map()
@@ -128,7 +128,7 @@ test('公共会话模块不依赖工作台全局、workspace 或原生桥，且�
   const root = new URL('../', import.meta.url)
   for (const rel of readdirSync(root, { recursive: true })) {
     const file = String(rel).replaceAll('\\', '/')
-    if (!/\.(?:js|jsx|ts|mjs|css)$/.test(file) || file.startsWith('tests/')) continue
+    if (!/\.(?:js|jsx|ts|tsx|mjs|css)$/.test(file) || file.startsWith('tests/')) continue
     const text = readFileSync(new URL(file, root), 'utf8')
     assert.doesNotMatch(text, /innerHTML|dangerouslySetInnerHTML|insertAdjacentHTML|\bfetch\(|clipboard\??\.read|localStorage/, file)
     assert.doesNotMatch(text, /window\.webkit|messageHandlers|\bworkspace\.|getElementById\(['"](?:companion|draftBox|feed|messages|composer)['"]\)/, file)
@@ -381,9 +381,9 @@ test('公共会话 esbuild 与样式装配 helper 可独立打包桌宠消费入
   const dir = mkdtempSync(join(tmpdir(), 'chonky-conv-build-'))
   try {
     const entry = join(dir, 'pet-conv-entry.mjs')
-    const blocksUrl = fileURLToPath(new URL('../algorithms/markdown-blocks.js', import.meta.url)).replaceAll('\\', '/')
-    const mdUrl = fileURLToPath(new URL('../markdown.jsx', import.meta.url)).replaceAll('\\', '/')
-    const composerUrl = fileURLToPath(new URL('../composer.js', import.meta.url)).replaceAll('\\', '/')
+    const blocksUrl = fileURLToPath(new URL('../algorithms/markdown-blocks.ts', import.meta.url)).replaceAll('\\', '/')
+    const mdUrl = fileURLToPath(new URL('../markdown.tsx', import.meta.url)).replaceAll('\\', '/')
+    const composerUrl = fileURLToPath(new URL('../composer.ts', import.meta.url)).replaceAll('\\', '/')
     writeFileSync(entry, `
       import { splitMarkdownBlocks, preserveBreaks } from '${blocksUrl}'
       import { mountMessage } from '${mdUrl}'
@@ -408,7 +408,7 @@ test('公共会话 esbuild 与样式装配 helper 可独立打包桌宠消费入
 
     // Verify bundled streaming block splitter, wrapAnonymousText, and preserveBreaks directly.
     const mdNodeEntry = join(dir, 'md-check.mjs')
-    const actionsUrl = fileURLToPath(new URL('../actions.js', import.meta.url)).replaceAll('\\', '/')
+    const actionsUrl = fileURLToPath(new URL('../actions.ts', import.meta.url)).replaceAll('\\', '/')
     writeFileSync(mdNodeEntry, `
       import { splitMarkdownBlocks, preserveBreaks, wrapAnonymousText } from '${blocksUrl}'
       import { copyText } from '${actionsUrl}'

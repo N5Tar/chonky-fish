@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createMainDeliveryPump } from '../main-delivery-pump.js'
+import { createMainDeliveryPump } from '../main-delivery-pump.ts'
 
 function fixture(view, processReplies) {
   let listener, id = 0, unsubscribed = false, enteredResolve

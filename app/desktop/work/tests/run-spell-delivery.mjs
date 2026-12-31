@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 import {
   copyableDraftText,
   decodeDraft,
@@ -17,17 +17,17 @@ import {
   isCompactCommand,
   isNativeCommand,
   promptText,
-} from '../algorithms/composer.js'
-import { expandSpell, isReservedSpellCommand, parseSpellCommand, RESERVED_SPELL_COMMANDS } from '../algorithms/spells.js'
-import { requiresNewTurn } from '../algorithms/follow-up.js'
-import { handoffBudget, handoffText } from '../algorithms/handoff.js'
-import { validCitations } from '../algorithms/citations.js'
-import { openDatabase } from '../database.js'
-import { installHistoryViews } from '../forks.js'
-import { promptBlocks } from '../protocol/attachments.js'
-import { spellDelivery } from '../spell-delivery.js'
-import { timeline, titleOf } from '../timeline.js'
-import { runWorkApi, validateApiDraft } from '../../providers/work-api.js'
+} from '../algorithms/composer.ts'
+import { expandSpell, isReservedSpellCommand, parseSpellCommand, RESERVED_SPELL_COMMANDS } from '../algorithms/spells.ts'
+import { requiresNewTurn } from '../algorithms/follow-up.ts'
+import { handoffBudget, handoffText } from '../algorithms/handoff.ts'
+import { validCitations } from '../algorithms/citations.ts'
+import { openDatabase } from '../database.ts'
+import { installHistoryViews } from '../forks.ts'
+import { promptBlocks } from '../protocol/attachments.ts'
+import { spellDelivery } from '../spell-delivery.ts'
+import { timeline, titleOf } from '../timeline.ts'
+import { runWorkApi, validateApiDraft } from '../../providers/work-api.ts'
 
 function createHarness(t, { issuesMap = new Map(), apiModels = [{ id: 'm1', contextWindow: 4096 }] } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-sp-')))
@@ -46,7 +46,7 @@ function createHarness(t, { issuesMap = new Map(), apiModels = [{ id: 'm1', cont
   const runner = {
     inspect: id => {
       if (unavailable.has(id)) return { available: false, reason: '执行器不可用。' }
-      if (id === 'api') return { available: true, generation: 1, models: apiModels, contextWindow: 4096 }
+      if (id === 'api') return { available: true, generation: '1', models: apiModels, contextWindow: 4096 }
       return { available: ['codex', 'agy'].includes(id), generation: 1, reason: '' }
     },
     run(options) {

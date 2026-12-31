@@ -6,17 +6,18 @@ import { join } from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { test } from 'node:test'
 import { setImmediate as tick } from 'node:timers/promises'
-import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.js'
-import { desktopPlugins } from '../../modules/index.js'
-import { handleScheduledTaskCommand } from '../../modules/scheduled-tasks.js'
-import { createPluginGrantReader } from '../../plugin-host.js'
-import { serveWorkspace } from '../host.js'
-import { workPlugins } from '../manifest.js'
-import { openDatabase } from '../database.js'
-import { createScheduledWorkBridge, managerGrant, scheduleGrant } from '../../scheduled-work.js'
-import { startPageServer } from '../../page-server.js'
-import { openWorkspace } from '../store.js'
-import { bindScheduleToolRunner } from '../../../../core/modules/schedule/tools.js'
+import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.ts'
+import { desktopPlugins } from '../../modules/index.ts'
+import { handleScheduledTaskCommand } from '../../modules/scheduled-tasks.ts'
+import { createPluginGrantReader } from '../../plugin-host.ts'
+import { serveWorkspace } from '../host.ts'
+import { workPlugins } from '../manifest.ts'
+import { openDatabase } from '../database.ts'
+import { createScheduledWorkBridge, managerGrant, scheduleGrant } from '../../scheduled-work.ts'
+import { startPageServer } from '../../page-server.ts'
+import { openWorkspace } from '../store.ts'
+import { createWorkspace } from '../../ui/work/workspace.ts'
+import { bindScheduleToolRunner } from '../../../../core/modules/schedule/tools.ts'
 
 const first = Date.parse('2026-12-25T01:00:00Z')
 const spec = DESKTOP.scheduledTasks
@@ -395,4 +396,212 @@ test('工作宿主已启动但回执丢失，只按输入标识核对原轮次�
   await f.until(rows => rows[0]?.status === 'success')
   assert.equal(f.requests.filter(frame => frame.op === 'start').length, 1)
   assert.equal(f.calls.length, 1)
+})
+
+test('固定种子属性：定时执行、失败、重放与中途编辑均不回填或覆盖用户草稿', async t => {
+  const f = await fixture(t)
+  const rng = (() => {
+    let a = 0xde93e7b1
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0
+      let x = Math.imul(a ^ (a >>> 15), 1 | a)
+      x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+      return ((x ^ (x >>> 14)) >>> 0) / 4294967296
+    }
+  })()
+  const pick = list => list[Math.floor(rng() * list.length)]
+  const shuffle = list => {
+    const out = [...list]
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1))
+      const tmp = out[i]
+      out[i] = out[j]
+      out[j] = tmp
+    }
+    return out
+  }
+  const draftPool = prompt => [
+    '',
+    '   \t\n  ',
+    '还没写完的草稿\n第二行补充',
+    '草稿 🧪 <>&"\' \\path\\file',
+    '/compact 尚未发送',
+    '{"draft":true,"keep":"user"}',
+    `前缀 ${prompt} 后缀`,
+    '长草稿-'.repeat(48),
+  ]
+  const outcomes = ['completed', 'failed', 'cancelled']
+  const toRunStatus = outcome => outcome === 'completed' ? 'success' : 'failed'
+  const threadOf = id => f.ui('snapshot').state.threads.find(row => row.id === id)
+  const openUi = (projectId, threadId) => {
+    const page = createWorkspace({
+      prefix: 'schedule-draft',
+      maxDraftChars: DESKTOP.work.maxDraftChars,
+      maxTitleChars: DESKTOP.work.maxTitleChars,
+      maxRequestBytes: DESKTOP.work.maxRequestBytes,
+      maxRequestIdChars: DESKTOP.work.maxRequestIdChars,
+      changed() {},
+      initialSelection: { projectId, threadId: null },
+      post: req => page.receive(f.workspace.handle(req)),
+    })
+    page.action('snapshot')
+    assert.equal(page.openScheduledRun({ projectId, threadId }).ok, true)
+    return page
+  }
+  const assertDraft = (projectId, threadId, expected, prompt, localPage, localDraft, label) => {
+    const row = threadOf(threadId)
+    assert.ok(row, label)
+    assert.equal(row.draft, expected, label + ': 持久化草稿')
+    assert.equal(row.followUps.length, 0, label + ': 不写入 followUp')
+    const fresh = openUi(projectId, threadId)
+    assert.equal(fresh.view().draft, '', label + ': 新开会话不回填定时正文')
+    fresh.select(projectId)
+    fresh.select(projectId, threadId)
+    assert.equal(fresh.view().draft, '', label + ': 重开会话不回填定时正文')
+    if (localPage) {
+      localPage.action('snapshot')
+      assert.equal(localPage.view().draft, localDraft, label + ': 快照不覆盖本地草稿')
+    }
+    const userTexts = row.messages.filter(m => m.role === 'user').map(m => m.text)
+    if (expected && !prompt.includes(expected)) {
+      assert.ok(!userTexts.includes(expected), label + ': 用户草稿未误发')
+    }
+    if (expected !== prompt) assert.notEqual(row.draft, prompt, label + ': 定时正文未覆盖草稿')
+  }
+  const replayOps = (startFrame, runInfo, prompt, threadId, state, label) => {
+    const callCount = f.calls.length
+    const replay = f.workspace.handleScheduledWork(structuredClone(startFrame))
+    assert.equal(replay.ok, true, label + ': 重放应成功')
+    assert.equal(replay.data.status, 'accepted', label + ': 重放幂等接收')
+    assert.equal(replay.data.turnId, runInfo.turnId, label + ': 重放命中原轮次')
+    assert.equal(f.calls.length, callCount, label + ': 重放不重复派发')
+    const conflict = f.workspace.handleScheduledWork({
+      ...structuredClone(startFrame),
+      requestId: randomUUID(),
+      args: { ...startFrame.args, prompt: prompt + ' 冲突正文' },
+    })
+    assert.equal(conflict.ok, true, label + ': 冲突返回受控拒绝')
+    assert.equal(conflict.data.status, 'failed', label + ': 冲突不启动')
+    assert.equal(conflict.data.reason, 'work_rejected', label + ': 冲突原因')
+    const rejected = f.workspace.handleScheduledWork({
+      ...structuredClone(startFrame),
+      requestId: randomUUID(),
+      args: { ...startFrame.args, inputId: randomUUID(), prompt: '/compact' },
+    })
+    assert.equal(rejected.ok, true, label + ': 非法定时输入受控拒绝')
+    assert.equal(rejected.data.status, 'failed', label + ': 非法定时输入不启动')
+    assert.equal(rejected.data.reason, 'work_rejected', label + ': 非法输入原因')
+    assert.equal(f.calls.length, callCount, label + ': 拒绝与冲突不派发')
+    assertDraft(f.projectId, threadId, state.draft, prompt, state.localPage, state.localDraft, label)
+  }
+
+  const modes = shuffle(['new', 'new', 'new', 'new', 'existing', 'existing', 'existing', 'existing'])
+  const initialDraftIdx = shuffle([0, 1, 2, 3, 4, 5, 6, 7])
+  let existingCount = 0
+  for (let i = 0; i < modes.length; i++) {
+    const mode = modes[i]
+    const prompt = `定时草稿属性-${i}-${Math.floor(rng() * 1000)}\n核对项 ${i}`
+    const pool = draftPool(prompt)
+    const tag = `case#${i}(${mode})`
+    const state = { draft: '', localPage: null, localDraft: `本地输入-${i}-${Math.floor(rng() * 1000)}` }
+    let threadId, item, startRes, runInfo
+    if (mode === 'existing') {
+      const busyFirst = existingCount++ % 2 === 0
+      threadId = await f.manual()
+      const manualCall = f.calls.at(-1)
+      if (!busyFirst) {
+        manualCall.finish()
+        await tick()
+      }
+      state.draft = pool[initialDraftIdx[i]]
+      f.ui('saveDraft', { threadId, draft: state.draft })
+      state.localPage = openUi(f.projectId, threadId)
+      state.localPage.editDraft(state.localDraft)
+      item = await f.create({ projectId: f.projectId, threadId }, { prompt })
+      assertDraft(f.projectId, threadId, state.draft, prompt, state.localPage, state.localDraft, tag + ' 执行前')
+      const callsBefore = f.calls.length
+      startRes = await f.ok(trial(item))
+      if (busyFirst) {
+        await f.until(rows => rows.find(r => r.id === startRes.run.id)?.reason === 'session_busy')
+        if (rng() < 0.7) {
+          state.draft = pick(pool.filter(d => d !== state.draft))
+          f.ui('saveDraft', { threadId, draft: state.draft })
+        }
+        assertDraft(f.projectId, threadId, state.draft, prompt, state.localPage, state.localDraft, tag + ' 排队中')
+        const queuedFrame = f.requests.findLast(r => r.op === 'start' && r.args.inputId === startRes.run.id)
+        assert.ok(queuedFrame)
+        const queuedReplay = f.workspace.handleScheduledWork(structuredClone(queuedFrame))
+        assert.equal(queuedReplay.data.status, 'queued')
+        assert.equal(f.calls.length, callsBefore)
+        manualCall.finish()
+        await tick()
+        await f.scan()
+      }
+      const rows = await f.until(list => list.find(r => r.id === startRes.run.id)?.status === 'running')
+      runInfo = rows.find(r => r.id === startRes.run.id)
+      assert.equal(runInfo.threadId, threadId)
+      assert.equal(f.calls.length, callsBefore + 1)
+    } else {
+      const beforeIds = new Set(f.ui('snapshot').state.threads.map(row => row.id))
+      const callsBefore = f.calls.length
+      item = await f.create({ projectId: f.projectId }, { prompt })
+      startRes = await f.ok(trial(item))
+      const rows = await f.until(list => list.find(r => r.id === startRes.run.id)?.status === 'running')
+      runInfo = rows.find(r => r.id === startRes.run.id)
+      threadId = runInfo.threadId
+      assert.ok(!beforeIds.has(threadId), tag + ': 自动新建线程')
+      assert.equal(f.calls.length, callsBefore + 1)
+      assertDraft(f.projectId, threadId, '', prompt, null, '', tag + ' 新建空草稿')
+      state.localPage = openUi(f.projectId, threadId)
+      state.localPage.editDraft(state.localDraft)
+    }
+
+    const scheduledCall = f.calls.at(-1)
+    assert.equal(scheduledCall.text, prompt, tag + ': 执行器收到定时正文')
+    const startFrame = f.requests.findLast(r => r.op === 'start' && r.args.inputId === startRes.run.id)
+    assert.ok(startFrame, tag + ': 记录 start 帧')
+
+    const runStep = (op, phase) => {
+      if (op === 'edit') {
+        state.draft = pick(pool.filter(d => d !== state.draft))
+        f.ui('saveDraft', { threadId, draft: state.draft })
+        assertDraft(f.projectId, threadId, state.draft, prompt, state.localPage, state.localDraft, `${tag} ${phase}:edit`)
+      } else if (op === 'replay') {
+        replayOps(startFrame, runInfo, prompt, threadId, state, `${tag} ${phase}:replay`)
+      } else {
+        assertDraft(f.projectId, threadId, state.draft, prompt, state.localPage, state.localDraft, `${tag} ${phase}:reopen`)
+      }
+    }
+
+    for (const op of shuffle(['edit', 'replay', 'reopen'])) runStep(op, 'mid')
+    const outcome = outcomes[i % outcomes.length]
+    scheduledCall.finish(outcome)
+    await f.until(list => list.find(r => r.id === startRes.run.id)?.status === toRunStatus(outcome))
+    for (const op of shuffle(['replay', 'edit', 'reopen'])) runStep(op, `after(${outcome})`)
+
+    if (mode === 'new' || outcome !== 'completed') {
+      const callsBefore = f.calls.length
+      const secondRes = await f.ok(trial(item))
+      const rows = await f.until(list => list.find(r => r.id === secondRes.run.id)?.status === 'running')
+      const secondRun = rows.find(r => r.id === secondRes.run.id)
+      assert.equal(f.calls.length, callsBefore + 1)
+      assert.equal(f.calls.at(-1).text, prompt)
+      if (mode === 'new') {
+        assert.notEqual(secondRun.threadId, threadId)
+        assertDraft(f.projectId, secondRun.threadId, '', prompt, null, '', tag + ' 二次新建空草稿')
+        assertDraft(f.projectId, threadId, state.draft, prompt, state.localPage, state.localDraft, tag + ' 首线程草稿保留')
+      } else {
+        assert.equal(secondRun.threadId, threadId)
+        assertDraft(f.projectId, threadId, state.draft, prompt, state.localPage, state.localDraft, tag + ' 失败后再试草稿保留')
+      }
+      const secondOutcome = pick(outcomes)
+      f.calls.at(-1).finish(secondOutcome)
+      await f.until(list => list.find(r => r.id === secondRes.run.id)?.status === toRunStatus(secondOutcome))
+      assertDraft(f.projectId, threadId, state.draft, prompt, state.localPage, state.localDraft, tag + ' 二次结束后保留')
+      if (mode === 'new') assertDraft(f.projectId, secondRun.threadId, '', prompt, null, '', tag + ' 二次新建结束后空草稿')
+    }
+
+    const paused = (await f.ok({ ...ref(item), action: 'disable' })).item
+    await f.ok({ ...ref(paused), action: 'delete' })
+  }
 })

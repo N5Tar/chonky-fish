@@ -33,17 +33,17 @@
 
 | 当前事实 | 源码及处理 |
 | --- | --- |
-| prompt 能力说明动态装配，但模块读取目前忽略请求上下文 | [persona](../core/modules/persona/README.md)、[modules.js](../core/modules/persona/modules.js)、Host。将请求上下文传入语音说明贡献 |
+| prompt 能力说明动态装配，但模块读取目前忽略请求上下文 | [persona](../core/modules/persona/README.md)、[modules.ts](../core/modules/persona/modules.ts)、Host。将请求上下文传入语音说明贡献 |
 | 现有电话策略以通话开启为条件 | phone-policy.js。情绪说明使用更窄的语音 run 条件 |
 | 现有 Client 提交只传正文与 requestId；来源元数据在目标实现中沿插件链路传递 | conversation.js。目标实现中，prompt 适配边界按既有 requestId 从内存关联取回来源，Host 按现有消费事件关联实际输入 |
 | 回复正文可按 DSH 会话事件序号读取，`sessionId + seq` 是稳定引用 | dsh-history.js、[contracts.js](../core/modules/event-engine/domain/contracts.js)。归档身份复用现有事件引用，不与输入来源合并 |
-| 当前按提交事件播放，输出仍逐句合成、用内存保存后释放 | [service.js](../core/modules/voice/service.js)、[音频存储](../app/shared/audio/clips.js)。改为等待每条消息完整提交后一次合成，移除该回复路径中的逐句循环 |
+| 当前按提交事件播放，输出仍逐句合成、用内存保存后释放 | [service.ts](../core/modules/voice/service.ts)、[音频存储](../app/shared/audio/clips.ts)。改为等待每条消息完整提交后一次合成，移除该回复路径中的逐句循环 |
 | 现有 Host 合成返回完整 base64 音频，没有持续转发播放通道 | http.js、客户端适配。为同一次请求增加连续音频传输与播放，不能只修改厂商流式参数 |
-| 现有播放器只接受完整 clip，播放 Promise 在实际结束或停止时完成 | [playback.js](../app/shared/audio/playback.js)、[核心契约](../core/modules/voice/CONTRACT.md)。扩展第 8.3 节流式输入契约，保留实际播完才释放输出和麦克风门禁的规则 |
+| 现有播放器只接受完整 clip，播放 Promise 在实际结束或停止时完成 | [playback.ts](../app/shared/audio/playback.ts)、[核心契约](../core/modules/voice/CONTRACT.md)。扩展第 8.3 节流式输入契约，保留实际播完才释放输出和麦克风门禁的规则 |
 | Host 合成路由依赖通话租约，只接文字、音色与 rate | http.js、客户端适配。区分对话请求与独立试听入口 |
 | 现有 replayReply 重新合成且依赖当前通话 | [核心契约](../core/modules/voice/CONTRACT.md)。文件回放使用单独入口 |
 | 聊天视图缺少稳定音频附件引用 | runtime.js、构建入口。消息投影补充源消息身份和可选 audio 摘要 |
-| 配置与路由由 resources 管理，HTTP 无插件私有鉴权 | [resources](../app/shared/resources/index.js)、[README](../README.md)。沿用现有所有者及宿主访问边界 |
+| 配置与路由由 resources 管理，HTTP 无插件私有鉴权 | [resources](../app/shared/resources/index.ts)、[README](../README.md)。沿用现有所有者及宿主访问边界 |
 
 这些是当前实现事实，不代表目标功能已经支持。目标实现中，source 元数据从输入入口随提交在插件链路传递；只在 DSH prompt 适配边界按 requestId 取回，不做再次识别或网络/数据库查询。回复归档使用已有完整消息事件身份，surface replacement/revoke 后使旧关联失效。[历史调研](natural-voice-tts-research-2026-11-15.md)保留为背景，不作为当前实现状态。
 
@@ -258,7 +258,7 @@ close(): Promise<void>;
 
 示例：在“标签 `[sad]` 表示悲伤”中，`[sad]` 若为行内代码，界面仍展示原样，朗读为“标签方括号 sad 表示悲伤”，不会触发悲伤表达；实际控制标签 `[sad]我有点难过。` 则从展示中去掉标签，合成时保留合法控制。
 
-现有 [speech-text.js](../core/modules/voice/speech-text.js) 中超过 `maxChars` 后截断并追加“全文朗读”提示的行为不沿用。转换完成后按第 8 节检查整条请求预算；超限则不合成，不生成看似完整的前半段语音。若转换后没有可朗读内容，也不发起合成。
+现有 [speech-text.ts](../core/modules/voice/speech-text.ts) 中超过 `maxChars` 后截断并追加“全文朗读”提示的行为不沿用。转换完成后按第 8 节检查整条请求预算；超限则不合成，不生成看似完整的前半段语音。若转换后没有可朗读内容，也不发起合成。
 
 聊天流展示需要有界缓冲疑似标签前缀，避免半个标记闪现；文字完整提交后才发起一次 TTS，随后按音频输出能力播放。有效控制标签的移除规则覆盖复制、转发与模型历史输入，字面量保留。
 

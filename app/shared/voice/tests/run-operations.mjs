@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createVoiceOperationManager } from '../operations.js'
+import { createVoiceOperationManager } from '../operations.ts'
 
 const provider = {
   id: 'aliyun-qwen-tts',

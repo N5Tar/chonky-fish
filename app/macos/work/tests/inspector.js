@@ -439,6 +439,11 @@
   turn('running')
   const restored = await command('open', {url})
   await wait(() => calls.some(c => c.tab === restored.tabId && c.action === 'show' && c.floating), 'reactivate')
+  window.workBrowserChanged(null)
+  window.workBrowserChanged({ tab: 42 })
+  window.workBrowserChanged({ tab: restored.tabId, key: 'hijacked', title: 'safe' })
+  check((await command('status', { tabId: restored.tabId })).tabId === restored.tabId, 'bridge payload overwrote tab key')
+  check((await window.workBrowserTarget(null)).error && (await window.workBrowserTarget({ threadId: 'a', turnId: 'run', command: null })).error, 'malformed automation request')
   window.receiveWork({type:'disconnected'})
   check(!window.workBrowserChanged && !window.workBrowserTarget && !window.openWorkPreview &&
     calls.some(c => c.tab === restored.tabId && c.action === 'close'), 'disconnect retained browser')

@@ -4,9 +4,9 @@ import { test } from 'node:test'
 import vm from 'node:vm'
 import { build } from 'esbuild'
 import { buildCompanionBundle } from '../build.mjs'
-import { createCompanionChat } from '../chat-bridge.js'
-import { createModelSelector } from '../model-selector.js'
-import { createI18n } from '../../../../shared/i18n/index.js'
+import { createCompanionChat } from '../chat-bridge.ts'
+import { createModelSelector } from '../model-selector.ts'
+import { createI18n } from '../../../../shared/i18n/index.ts'
 
 const { t } = createI18n('zh-CN')
 const ROUTES_TEST = {
@@ -242,7 +242,7 @@ function createFakeNode(tag = 'div', id = '') {
 let cachedMountCode = null
 async function loadCompanionMountModule() {
   if (cachedMountCode) return cachedMountCode
-  const entry = fileURLToPath(new URL('../client.js', import.meta.url))
+  const entry = fileURLToPath(new URL('../client.ts', import.meta.url))
   const stub = `export function mountMessage(host) {
     return {
       update(item, streaming) {
@@ -263,7 +263,7 @@ async function loadCompanionMountModule() {
     plugins: [{
       name: 'stub-markdown',
       setup(b) {
-        b.onResolve({ filter: /\.\.\/conversation\/markdown\.jsx$/ }, () => ({ path: 'markdown', namespace: 'stub' }))
+        b.onResolve({ filter: /\.\.\/conversation\/markdown\.tsx$/ }, () => ({ path: 'markdown', namespace: 'stub' }))
         b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: stub, loader: 'js' }))
       },
     }],
@@ -272,7 +272,7 @@ async function loadCompanionMountModule() {
   return cachedMountCode
 }
 
-async function installPageHarness({ config, fetcher, EventSourceCtor, voiceBundle }) {
+async function installPageHarness({ config, fetcher, EventSourceCtor, voiceBundle, sessionStorage, timers }) {
   const byId = new Map()
   for (const [tag, id, hidden] of [
     ['div', 'feed'], ['div', 'messages'], ['div', 'cf-conv-empty'], ['strong', 'cf-companion-empty-title'],
@@ -312,7 +312,11 @@ async function installPageHarness({ config, fetcher, EventSourceCtor, voiceBundl
   const mod = { exports: {} }
   vm.runInNewContext(await loadCompanionMountModule(), {
     module: mod, exports: mod.exports, require: () => { throw new Error('unexpected require') },
-    window: win, globalThis: win, document: doc, console, setTimeout, clearTimeout, URL, crypto: globalThis.crypto,
+    window: win, globalThis: win, document: doc, console,
+    setTimeout: timers?.setTimeout ?? setTimeout,
+    clearTimeout: timers?.clearTimeout ?? clearTimeout,
+    ...(sessionStorage ? { sessionStorage } : {}),
+    URL, crypto: globalThis.crypto,
     JSON, Math, Date, Number, String, Boolean, Array, Object, Set, Map, Error, Promise, RegExp, parseFloat, isFinite,
     getComputedStyle: () => ({ getPropertyValue: () => '51' }),
     fetch: fetcher, EventSource: EventSourceCtor,
@@ -1101,4 +1105,316 @@ test('pending-turn 笛卡尔交错与随机组合：21 组全排列 + 120 组种
   await tick()
   assert.equal(h.sse.current.closed, true)
   assert.equal(h.page.composer.textarea.value, '销毁前')
+})
+
+function createFakeTimers() {
+  let seq = 1
+  const records = []
+  return {
+    records,
+    setTimeout(fn, ms) {
+      const rec = { id: seq++, fn, ms, cleared: false, fired: false }
+      records.push(rec)
+      return rec
+    },
+    clearTimeout(rec) {
+      if (rec && typeof rec === 'object') rec.cleared = true
+    },
+    fire(rec) {
+      if (!rec || rec.cleared || rec.fired) return false
+      rec.fired = true
+      rec.fn()
+      return true
+    },
+    active(ms) {
+      return records.filter(rec => !rec.cleared && !rec.fired && (ms === undefined || rec.ms === ms))
+    },
+  }
+}
+
+function createMemoryStorage(initial = {}) {
+  const store = new Map(Object.entries(initial))
+  return {
+    getItem: key => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)) },
+    removeItem: key => { store.delete(key) },
+  }
+}
+
+test('toast 与 jumpHighlightTimer 互不干扰（固定种子属性回归）', async () => {
+  const rand = mulberry32(0x6b6101)
+  const pick = list => list[Math.floor(rand() * list.length)]
+  for (let i = 0; i < 40; i++) {
+    const timers = createFakeTimers()
+    const useTrigger = rand() < 0.5
+    const toastCount = 1 + Math.floor(rand() * 4)
+    const fireToastFirst = rand() < 0.5
+    const disposeMidway = rand() < 0.35
+    const targetMsg = useTrigger
+      ? { id: 'f-jump', role: 'fish', text: '提醒回复', turnMessageId: 'u-trig' }
+      : { id: 'u-jump', role: 'user', text: '触发消息' }
+    const payload = {
+      sessionId: 'desktop',
+      epoch: 'ep1',
+      at: Date.now(),
+      ...(useTrigger ? { triggerMessageId: 'u-trig' } : { targetMessageId: 'u-jump' }),
+    }
+    const storage = createMemoryStorage({ 'cf.scheduledTasks.jumpTurn': JSON.stringify(payload) })
+    const harness = await installPageHarness({
+      config: pageConfig(),
+      fetcher: routeFetcher({
+        [ROUTES_TEST.chat]: () => jsonRes(chatSnapshot({ running: true, messages: [targetMsg] })),
+        [ROUTES_TEST.chatStop]: () => jsonRes({ ok: false, message: '停止失败' }, 500),
+      }),
+      EventSourceCtor: noopSSE,
+      sessionStorage: storage,
+      timers,
+    })
+    await tick(2)
+
+    const targetRow = harness.byId.get('messages').children[0]
+    assert.ok(targetRow?.classList?.contains('is-jump-highlight'), `case=${i}: highlight applied`)
+    const jumpTimers = timers.active(2400)
+    assert.equal(jumpTimers.length, 1, `case=${i}: single jump timer`)
+    const jumpTimer = jumpTimers[0]
+    assert.equal(timers.active(2600).length, 0, `case=${i}: no toast timer initially`)
+
+    // Repeated toasts (via feedFish without stateBridge or stopButton failure) must replace toastTimer only.
+    for (let k = 0; k < toastCount; k++) {
+      const mode = pick(['feedUnavailable', 'stopFail'])
+      if (mode === 'feedUnavailable') {
+        await harness.page.feedFish()
+      } else {
+        harness.page.composer.stopButton.click()
+        await tick(2)
+      }
+      assert.equal(jumpTimer.cleared, false, `case=${i}, toast=${k}: toast must not clear jumpHighlightTimer`)
+      assert.equal(targetRow.classList.contains('is-jump-highlight'), true, `case=${i}, toast=${k}: highlight intact`)
+      assert.equal(timers.active(2600).length, 1, `case=${i}, toast=${k}: exactly one live toast timer`)
+      assert.equal(harness.byId.get('toast').classList.contains('show'), true)
+    }
+
+    const latestToastTimer = timers.active(2600)[0]
+    if (disposeMidway) {
+      const totalBefore = timers.records.length
+      harness.page.dispose()
+      assert.equal(jumpTimer.cleared, true, `case=${i}: dispose clears jump timer`)
+      assert.equal(latestToastTimer.cleared, true, `case=${i}: dispose clears toast timer`)
+      await harness.page.feedFish()
+      assert.equal(timers.records.length, totalBefore, `case=${i}: disposed toast starts no timer`)
+      continue
+    }
+
+    if (fireToastFirst) {
+      assert.equal(timers.fire(latestToastTimer), true)
+      assert.equal(harness.byId.get('toast').classList.contains('show'), false)
+      assert.equal(targetRow.classList.contains('is-jump-highlight'), true, `case=${i}: toast expiry keeps highlight`)
+      assert.equal(timers.fire(jumpTimer), true)
+      assert.equal(targetRow.classList.contains('is-jump-highlight'), false, `case=${i}: jump timer clears highlight`)
+    } else {
+      assert.equal(timers.fire(jumpTimer), true)
+      assert.equal(targetRow.classList.contains('is-jump-highlight'), false, `case=${i}: jump timer clears highlight`)
+      assert.equal(harness.byId.get('toast').classList.contains('show'), true, `case=${i}: highlight expiry keeps toast`)
+      assert.equal(timers.fire(latestToastTimer), true)
+      assert.equal(harness.byId.get('toast').classList.contains('show'), false)
+    }
+    harness.page.dispose()
+  }
+})
+
+test('feedFish/hydrateState 在 dispose 后零 DOM/请求/定时器副作用并保持 204/409 语义（固定种子属性回归）', async () => {
+  const rand = mulberry32(0x6b6102)
+  const pick = list => list[Math.floor(rand() * list.length)]
+  const domSnapshot = byId => ({
+    balance: byId.get('top-balance').textContent,
+    emptyTitle: byId.get('cf-companion-empty-title').textContent,
+    toast: byId.get('toast').textContent,
+    toastShow: byId.get('toast').classList.contains('show'),
+    feedDisabled: byId.get('feed-button').disabled,
+  })
+  const statePayload = (kind, gen = 1) => {
+    if (kind === 'http500') return jsonRes({ ok: false }, 500)
+    if (kind === 'okEmpty') return jsonRes({})
+    if (kind === 'okLow') return jsonRes({ generation: gen, state: { name: '小胖', balance: 8, ledger: [] } })
+    return jsonRes({ generation: gen, state: { name: '小鲸鱼', balance: 200, ledger: [] } })
+  }
+  const putPayload = kind => {
+    if (kind === '204') return jsonRes(null, 204)
+    if (kind === '409') return jsonRes({ ok: false, error: { code: 'STALE_TARGET' } }, 409)
+    return jsonRes({ ok: false, error: { code: 'WRITE_FAIL' } }, 500)
+  }
+
+  const cases = [
+    // Explicit deterministic coverage of every dispose point and server outcome.
+    { disposePoint: 'duringGet', preload: false, getOutcome: 'okState', putOutcome: '204', conflictOutcome: 'okState' },
+    { disposePoint: 'duringPut', preload: true, getOutcome: 'okState', putOutcome: '204', conflictOutcome: 'okState' },
+    { disposePoint: 'duringPut', preload: true, getOutcome: 'okState', putOutcome: '409', conflictOutcome: 'okState' },
+    { disposePoint: 'duringPut', preload: true, getOutcome: 'okState', putOutcome: '500', conflictOutcome: 'okState' },
+    { disposePoint: 'duringPut', preload: true, getOutcome: 'okState', putOutcome: 'reject', conflictOutcome: 'okState' },
+    { disposePoint: 'duringConflictGet', preload: true, getOutcome: 'okState', putOutcome: '409', conflictOutcome: 'okState' },
+    { disposePoint: 'duringConflictGet', preload: true, getOutcome: 'okState', putOutcome: '409', conflictOutcome: 'http500' },
+    { disposePoint: 'beforeCall', preload: true, getOutcome: 'okState', putOutcome: '204', conflictOutcome: 'okState' },
+    { disposePoint: 'none', preload: true, getOutcome: 'okState', putOutcome: '204', conflictOutcome: 'okState' },
+    { disposePoint: 'none', preload: true, getOutcome: 'okState', putOutcome: '409', conflictOutcome: 'okState' },
+  ]
+  for (let i = 0; i < 70; i++) {
+    const disposePoint = pick(['none', 'beforeCall', 'duringGet', 'duringPut', 'duringConflictGet'])
+    const putOutcome = disposePoint === 'duringConflictGet' ? '409' : pick(['204', '409', '500', 'reject'])
+    cases.push({
+      disposePoint,
+      preload: disposePoint === 'duringGet' ? false : (disposePoint === 'duringPut' || disposePoint === 'duringConflictGet' ? true : rand() < 0.7),
+      getOutcome: disposePoint === 'duringGet' ? pick(['okState', 'okEmpty', 'okLow', 'http500', 'reject']) : 'okState',
+      putOutcome,
+      conflictOutcome: pick(['okState', 'http500', 'reject']),
+    })
+  }
+
+  for (const [idx, c] of cases.entries()) {
+    const timers = createFakeTimers()
+    const requests = []
+    let diskGen = 1
+    let diskBalance = 200
+    let putCount = 0
+    let mountGetGate = null
+    let feedGetGate = null
+    let putGate = null
+    let conflictGetGate = null
+    let stateGetCalls = 0
+    const fetcher = async (url, init = {}) => {
+      const method = init.method || 'GET'
+      const body = parseBody(init)
+      requests.push([method, url, body])
+      if (url === ROUTES_TEST.chat) return jsonRes(chatSnapshot({ epoch: 'e1' }))
+      if (url !== ROUTES_TEST.state) return jsonRes({ ok: true })
+      if (method === 'GET') {
+        stateGetCalls += 1
+        if (stateGetCalls === 1) {
+          if (c.preload) return jsonRes({ generation: 1, state: { name: '小鲸鱼', balance: 200, ledger: [] } })
+          mountGetGate = deferred()
+          return mountGetGate.promise
+        }
+        if (c.disposePoint === 'duringGet' && !feedGetGate) {
+          feedGetGate = deferred()
+          return feedGetGate.promise
+        }
+        if (c.disposePoint === 'duringConflictGet' && !conflictGetGate) {
+          conflictGetGate = deferred()
+          return conflictGetGate.promise
+        }
+        if (c.conflictOutcome === 'reject') throw new Error('conflict read failed')
+        if (c.conflictOutcome === 'okState') return jsonRes({ generation: 3, state: { name: '重读鱼', balance: 180, ledger: [] } })
+        return statePayload(c.conflictOutcome, 3)
+      }
+      putCount += 1
+      if (c.disposePoint === 'duringPut' || c.disposePoint === 'duringConflictGet') {
+        putGate = deferred()
+        return putGate.promise
+      }
+      if (c.putOutcome === 'reject') throw new Error('put failed')
+      if (c.putOutcome === '204') {
+        diskGen += 1
+        diskBalance = body.state.balance
+      }
+      return putPayload(c.putOutcome)
+    }
+
+    const harness = await installPageHarness({
+      config: pageConfig({ stateBridge: { endpoint: ROUTES_TEST.state } }),
+      fetcher,
+      EventSourceCtor: noopSSE,
+      timers,
+    })
+    await tick(2)
+
+    const settle = (gate, kind, gen) => {
+      if (!gate) return
+      if (kind === 'reject') gate.reject(new Error('network fail'))
+      else gate.resolve(kind === '204' || kind === '409' || kind === '500' ? putPayload(kind) : statePayload(kind, gen))
+    }
+    const assertFrozenAfterDispose = async label => {
+      const reqsAtDispose = requests.length
+      const timersAtDispose = timers.records.length
+      const domAtDispose = domSnapshot(harness.byId)
+      harness.page.dispose()
+      settle(mountGetGate, 'okState', 1)
+      settle(feedGetGate, c.getOutcome, 1)
+      settle(putGate, c.putOutcome, 2)
+      settle(conflictGetGate, c.conflictOutcome, 3)
+      await tick(4)
+      await harness.page.feedFish()
+      await harness.page.hydrateState()
+      harness.byId.get('feed-button').click()
+      await tick(4)
+      assert.equal(requests.length, reqsAtDispose, `${label}: no new requests after dispose`)
+      assert.equal(timers.records.length, timersAtDispose, `${label}: no new timers after dispose`)
+      assert.deepEqual(domSnapshot(harness.byId), domAtDispose, `${label}: no DOM mutation after dispose`)
+    }
+
+    if (c.disposePoint === 'beforeCall') {
+      await assertFrozenAfterDispose(`case=${idx}:beforeCall`)
+      assert.equal(putCount, 0)
+      continue
+    }
+
+    if (c.disposePoint === 'duringGet') {
+      // Mount GET fails first so stateLoaded stays false, then feedFish starts the deferred GET.
+      mountGetGate.resolve(jsonRes({ ok: false }, 500))
+      await tick(2)
+      const feedPromise = harness.page.feedFish()
+      await tick()
+      assert.ok(feedGetGate, `case=${idx}: feed GET started`)
+      assert.equal(putCount, 0)
+      await assertFrozenAfterDispose(`case=${idx}:duringGet`)
+      await feedPromise
+      assert.equal(putCount, 0, `case=${idx}: no PUT started after dispose during GET`)
+      continue
+    }
+
+    if (c.disposePoint === 'duringPut') {
+      const feedPromise = harness.page.feedFish()
+      await tick()
+      assert.ok(putGate, `case=${idx}: PUT started`)
+      assert.equal(putCount, 1)
+      await assertFrozenAfterDispose(`case=${idx}:duringPut:${c.putOutcome}`)
+      await feedPromise
+      assert.equal(putCount, 1, `case=${idx}: already-sent PUT neither retried nor double-charged`)
+      continue
+    }
+
+    if (c.disposePoint === 'duringConflictGet') {
+      const feedPromise = harness.page.feedFish()
+      await tick()
+      assert.ok(putGate)
+      putGate.resolve(putPayload('409'))
+      await tick(2)
+      assert.ok(conflictGetGate, `case=${idx}: conflict re-read GET started`)
+      await assertFrozenAfterDispose(`case=${idx}:duringConflictGet:${c.conflictOutcome}`)
+      await feedPromise
+      assert.equal(putCount, 1, `case=${idx}: conflict never retries PUT`)
+      continue
+    }
+
+    // Non-disposed control: preserve exact 204 / 409 / error semantics.
+    if (!c.preload && mountGetGate) {
+      mountGetGate.resolve(jsonRes({ generation: 1, state: { name: '小鲸鱼', balance: 200, ledger: [] } }))
+      await tick(2)
+    }
+    await harness.page.feedFish()
+    if (c.putOutcome === '204') {
+      assert.equal(putCount, 1)
+      assert.equal(diskGen, 2)
+      assert.equal(diskBalance, 188)
+      assert.equal(harness.byId.get('top-balance').textContent, '188')
+      assert.equal(harness.byId.get('toast').textContent, t('companion.pet.feedDone'))
+    } else if (c.putOutcome === '409') {
+      assert.equal(putCount, 1, `case=${idx}: 409 never auto-retries PUT`)
+      assert.equal(harness.byId.get('toast').textContent, t('companion.pet.feedConflict'))
+      if (c.conflictOutcome === 'okState') assert.equal(harness.byId.get('top-balance').textContent, '180')
+    } else {
+      assert.equal(putCount, 1)
+      assert.equal(harness.byId.get('top-balance').textContent, '200')
+      assert.equal(harness.byId.get('toast').classList.contains('show'), true)
+    }
+    harness.page.dispose()
+  }
 })

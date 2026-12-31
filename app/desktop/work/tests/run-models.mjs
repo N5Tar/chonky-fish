@@ -1,14 +1,14 @@
 // No local login, project or real CLI is needed for these tests.
 import assert from 'node:assert/strict'
-import { inspectPrivateDirectory, inspectPrivateFile } from '../../../shared/platform/private-fs.js'
+import { inspectPrivateDirectory, inspectPrivateFile } from '../../../shared/platform/private-fs.ts'
 import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { drivers } from '../drivers.js'
-import { agyModels, codexModels, createModelCatalog, isModelId, listModels } from '../models.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { drivers } from '../drivers.ts'
+import { agyModels, codexModels, createModelCatalog, isModelId, listModels } from '../models.ts'
 
 const { maxModelsPerProvider, maxModelNameChars, maxRequestIdChars } = DESKTOP.work
 const one = { id: 'v1', name: 'Model One' }

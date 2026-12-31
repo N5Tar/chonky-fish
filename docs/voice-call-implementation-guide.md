@@ -2,13 +2,13 @@
 
 ## 入口
 
-- [输入组件](../app/desktop/ui/companion/voice-composer.js)与[语音控制器](../app/desktop/voice/bootstrap.js)经[桌面打包器](../app/desktop/voice-bundle.js)生成语音脚本。Windows 在打包时预生成，macOS 开发应用由桌面宿主提供。
-- [语音服务](../app/desktop/modules/voice.js)处理合成、租约与打断。[会话适配器](../app/desktop/voice/conversation.js)连接当前陪伴会话。输入、播放和资源释放规则见[核心契约](../core/modules/voice/CONTRACT.md)。
-- [原生识别桥](../app/desktop/voice/native-bridge.js)连接 macOS 的 SFSpeechRecognizer 或 Windows 的 System.Speech。使用前检查系统权限、麦克风和识别语言。插件停用后不应继续采集或试听。切换或关闭会话时释放音频、订阅和租约。无法确认接收结果时不能自动重发。
+- [输入组件](../app/desktop/ui/companion/voice-composer.ts)与[语音控制器](../app/desktop/voice/bootstrap.ts)经[桌面打包器](../app/desktop/voice-bundle.ts)生成语音脚本。Windows 在打包时预生成，macOS 开发应用由桌面宿主提供。
+- [语音服务](../app/desktop/modules/voice.ts)处理合成、租约与打断。[会话适配器](../app/desktop/voice/conversation.ts)连接当前陪伴会话。输入、播放和资源释放规则见[核心契约](../core/modules/voice/CONTRACT.md)。
+- [原生识别桥](../app/desktop/voice/native-bridge.ts)连接 macOS 的 SFSpeechRecognizer 或 Windows 的 System.Speech。使用前检查系统权限、麦克风和识别语言。插件停用后不应继续采集或试听。切换或关闭会话时释放音频、订阅和租约。无法确认接收结果时不能自动重发。
 
 ## 后台任务
 
-[桌面任务模块](../app/desktop/modules/tasks.js)通过 `desktop-loop` 启动独立任务。`fish_task_start` 返回任务句柄，用 `fish_task_list` 和 `fish_task_inspect` 查询，取消时用 `fish_task_cancel` 并携带最新版本。版本冲突时重新检查。取消等待不等于任务停止，接收回执不等于完成证据。详见[任务契约](../core/modules/tasks/CONTRACT.md)。
+[桌面任务模块](../app/desktop/modules/tasks.ts)通过 `desktop-loop` 启动独立任务。`fish_task_start` 返回任务句柄，用 `fish_task_list` 和 `fish_task_inspect` 查询，取消时用 `fish_task_cancel` 并携带最新版本。版本冲突时重新检查。取消等待不等于任务停止，接收回执不等于完成证据。详见[任务契约](../core/modules/tasks/CONTRACT.md)。
 
 ## 桌面端复用入口
 

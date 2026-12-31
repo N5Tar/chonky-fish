@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 
 import { join, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 import {
   AGENT_AVATAR_IDS,
   AVATAR_ASSET_PREFIX,
@@ -12,8 +12,8 @@ import {
   isSafeAvatarAssetKey,
   resolveAvatarSurfaceSpec,
   sanitizeAvatarSurface,
-} from './algorithms/avatars.js'
-import { original } from './algorithms/theme.js'
+} from './algorithms/avatars.ts'
+import { original } from './algorithms/theme.ts'
 
 const source = path => fileURLToPath(new URL(path, import.meta.url))
 const DEFAULT_THEMES_DIR = source('../../../../assets/themes')
@@ -229,7 +229,7 @@ export function buildAppearance(resources, bridge = '', options = {}) {
     writeFileSync(join(dir, file.filename), file.bytes)
   }
   buildSync({
-    entryPoints: [source('./client.js')], outfile: join(dir, spec.script),
+    entryPoints: [source('./client.ts')], outfile: join(dir, spec.script),
     ...(bridge && { banner: { js: bridge } }),
     bundle: true, format: 'iife', target: 'safari17', charset: 'utf8', minify: true,
     loader: { '.css': 'text' },

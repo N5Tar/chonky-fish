@@ -9,12 +9,12 @@ import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { DEFAULT_PANEL_PROMPT, DESKTOP } from '../../../core/contracts/spec.js'
-import { createPanelSupplement } from '../../shared/storage/persona.js'
-import { turnWorkHandoff, workHandoffInstructions } from '../chat-work.js'
-import { buildCompanionPrompt, COMPANION_COORDINATION_SECTION, loadCompanionGuide } from '../companion/prompt.js'
-import { createFishRuntime } from '../fish-runtime.js'
-import { createPiHost } from '../pi-host.js'
+import { DEFAULT_PANEL_PROMPT, DESKTOP } from '../../../core/contracts/spec.ts'
+import { createPanelSupplement } from '../../shared/storage/persona.ts'
+import { turnWorkHandoff, workHandoffInstructions } from '../chat-work.ts'
+import { buildCompanionPrompt, COMPANION_COORDINATION_SECTION, loadCompanionGuide } from '../companion/prompt.ts'
+import { createFishRuntime } from '../fish-runtime.ts'
+import { createPiHost } from '../pi-host.ts'
 import { makeTempDir, sendSse, startFakeOpenAi } from './test-helpers.mjs'
 
 function count(haystack, needle) {
@@ -65,7 +65,7 @@ test('正式行为指南与预览稿分工明确，不依赖 cwd，且保留预�
   assert.equal(existsSync(guidePath), true, '正式指南必须落位')
   const guide = loadCompanionGuide()
   const cwd = makeTempDir('cf-cwd-', true)
-  const promptModuleUrl = pathToFileURL(fileURLToPath(new URL('../companion/prompt.js', import.meta.url))).href
+  const promptModuleUrl = pathToFileURL(fileURLToPath(new URL('../companion/prompt.ts', import.meta.url))).href
   const fromOtherCwd = execFileSync(process.execPath, [
     '--input-type=module',
     '-e',
@@ -219,7 +219,7 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
   const piSys1 = piSpawns[0].args[piSpawns[0].args.indexOf('--append-system-prompt') + 1]
   assertOrderedAndUnique(piSys1, { persona: DEFAULT_PANEL_PROMPT, hasWork: true })
   assert.match(piSys1, /TestOS 桌面版/)
-  assert.equal(piSpawns[0].args.some(arg => arg.endsWith('pi-work-extension.js')), true)
+  assert.equal(piSpawns[0].args.some(arg => arg.endsWith('pi-work-extension.ts')), true)
 
   // 2) 人格热更新：替换旧人格且不重复注入
   const customPersona = '你是名叫星灯的蓝色伙伴，平时说话简洁但办正事从不敷衍。'
@@ -250,7 +250,7 @@ test('普通聊天与 Pi 共用提示词组装：顺序一致、含默认/自定
   assertOrderedAndUnique(piNoToolsSys, { persona: customPersona, hasWork: false, hasMemory: false })
   assert.equal(piNoToolsSys.includes('SHOULD_NOT_LEAK_WORK_INSTRUCTIONS'), false)
   assert.equal(piNoToolsSys.includes('work_project_list'), false)
-  assert.equal(piSpawns[2].args.some(arg => arg.endsWith('pi-work-extension.js')), false)
+  assert.equal(piSpawns[2].args.some(arg => arg.endsWith('pi-work-extension.ts')), false)
   assert.equal(piNoToolsReply.text, 'CANCELLED', '未挂载工作台工具时 Pi 宿主必须拒绝 chonkyfish.work 请求')
   fakeToolsOverride = null
 

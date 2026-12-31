@@ -93,7 +93,7 @@
 
 - **study / browse 各自计时。** 分数只看自己上次派发过去了多久。两者不会因为共用一个分数而互相卡住。
 - **学习写入无每日上限。** 决定于主人。去重键仍然生效，同一内容不重复计分。
-- **浏览证据的命令形状。** 仅接受单条命令：`python3 <cdp.py> <ws://127.0.0.1 或 localhost ...> eval "<表达式>"`。管道、`;`、`&&`、命令替换和未闭合引号一律不计。带 `cd … &&` 前缀的命令同样不计，这是有意的保守选择。cdp.py 的位置由 `resources.paths.personalProfile` 与 `PERSONAL_PROFILE_CDP_TOOL`（`spec.js`）拼出。
+- **浏览证据的命令形状。** 仅接受单条命令：`python3 <cdp.py> <ws://127.0.0.1 或 localhost ...> eval "<表达式>"`。管道、`;`、`&&`、命令替换和未闭合引号一律不计。带 `cd … &&` 前缀的命令同样不计，这是有意的保守选择。cdp.py 的位置由 `resources.paths.personalProfile` 与 `PERSONAL_PROFILE_CDP_TOOL`（`spec.ts`）拼出。
 - **shadow 下代办信号饱和。** 只有 `enqueued` 的代办才会更新 `lastReviewPendingAt`；shadow 只产生 `preview`，因此 shadow 中代办会一直处于饱和状态、每次都被选中。这会让 shadow 的选中分布失去对 study/browse 的参考意义。是否改为把 `preview` 也计入节律，需要主人决定。
 - **surfaceAction 拒绝 `continue_interest`。** 旧 intent 不会再被派发，SQLite 的 CHECK 仍保留它，只为迁移历史行。
 - **迁移。** `activity_action_selections` 从 v3 重建为 v4，已在生产库副本（258 行）上验证：行数、外键检查均通过。

@@ -18,7 +18,7 @@
 
 旧版（内置 seed 时代）的 `<skillId>.json` 只有 `{format, skillId, snapshots}`，首版 action 为 `seed`。当前版本在读取时会**原地迁移**：从首版指南推导标题/描述（无标题时回退到 skillId），把 `seed` 改为 `create`，所有快照、经验和修订内容原样保留；迁移失败也只按内存中的升级结果提供读取，不重置文件。若旧文件本身结构仍然非法（版本号错乱、缺修订、空指南等），仍然 fail-closed 报 `CORRUPT_STATE`。
 
-限制集中在 [资源规格](<../../contracts/spec.js>) 的 `SKILL_LIMITS`：64 个快照、128 条经验、512 KiB 文件；每次记录经验也产生新快照，总大小与版本数可能先达到上限。上限不自动删除历史；导出不会删除或改变技能内容。
+限制集中在 [资源规格](<../../contracts/spec.ts>) 的 `SKILL_LIMITS`：64 个快照、128 条经验、512 KiB 文件；每次记录经验也产生新快照，总大小与版本数可能先达到上限。上限不自动删除历史；导出不会删除或改变技能内容。
 
 `revise/rollback` 需要当前 expectedRevision。回退是用历史的指南与经验创建一个新快照，不是删除版本，也不是回滚线上网站。经验 status 固定为 observed，不宣称已验证结论。
 

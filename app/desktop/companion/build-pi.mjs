@@ -2,7 +2,7 @@
  * 共享 Pi SDK 打包脚本（Windows / macOS 共用）。
  * 将官方 @earendil-works/pi-agent-core + @earendil-works/pi-ai（completions + responses）
  * 打包为单个无外部运行时依赖的 ESM 文件（pi-sdk.mjs），放在目标目录的 companion/ 下供
- * app/desktop/pi-direct.js 自动加载。
+ * app/desktop/pi-direct.ts 自动加载。
  *
  * 用法（供两端 build.mjs 调用）：
  *   import { buildPiSdk } from '../desktop/companion/build-pi.mjs'
@@ -31,7 +31,7 @@ export function buildPiSdk(outDir) {
   const targetDir = resolve(outDir)
   const outfile = join(targetDir, PI_SDK_BUNDLE_FILE)
   const built = buildSync({
-    entryPoints: [join(here, 'pi-sdk-entry.js')],
+    entryPoints: [join(here, 'pi-sdk-entry.ts')],
     bundle: true,
     platform: 'node',
     format: 'esm',

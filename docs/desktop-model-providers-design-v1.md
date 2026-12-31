@@ -34,7 +34,7 @@
 
 同一个驱动可以有多个连接。例如「Codex · 个人」和「Codex · 团队」可以列出相同的模型。界面按连接分组，宿主按完整实例 ID 解析账号。改显示名不改变绑定。编辑地址或认证方式时，不把原密钥自动发送到新地址。
 
-旧「模型厂商」和「智能体提供方」入口、`models` 和 `providers` 深链接均定位到「连接」。`textGenerators` 定位到「用途」。设置搜索保留旧称，独立桌宠通过同一个[提供方编辑器](../app/desktop/ui/work/provider-panel.jsx)管理已有授权的能力。
+旧「模型厂商」和「智能体提供方」入口、`models` 和 `providers` 深链接均定位到「连接」。`textGenerators` 定位到「用途」。设置搜索保留旧称，独立桌宠通过同一个[提供方编辑器](../app/desktop/ui/work/provider-panel.tsx)管理已有授权的能力。
 
 ### 用途只选模型
 
@@ -53,7 +53,7 @@
 
 - **悄悄话**使用按连接分组的单列菜单。选定支持思考强度的模型后才显示档位。移除厂商管理、CLI 管理、模型刷新和连接编辑入口。通过页头设置按钮进入统一设置。保留语音通话按钮和输入草稿。
 - **工作台会话**沿用现有输入框和项目范围。选择直连 API 时只支持文本，宿主发送本轮文本和有长度上限的可见会话交接内容。不能借此调用项目工具、CLI 命令、附件、议题或工作树脚本。已有 CLI 的原生执行、审批、恢复及项目覆盖保留。
-- 两个会话入口都通过 [Pi](../app/desktop/pi-direct.js) 调用兼容 API 和 OpenAI 连接。Anthropic 协议只用于支持的辅助生成。桌宠 CLI 仅开放经独立授权且可受限运行的 Codex。工作台的其他 CLI 不进入悄悄话菜单。
+- 两个会话入口都通过 [Pi](../app/desktop/pi-direct.ts) 调用兼容 API 和 OpenAI 连接。Anthropic 协议只用于支持的辅助生成。桌宠 CLI 仅开放经独立授权且可受限运行的 Codex。工作台的其他 CLI 不进入悄悄话菜单。
 
 引用使用完整连接 ID、调用模型 ID、可选思考强度和账号版本。编辑显示名、排序、收藏与隐藏都不改变调用 ID。新选择不展示隐藏项，既有引用继续可用。
 
@@ -65,27 +65,27 @@
 
 | 现有来源 | 需要保留的内容 | 目标 |
 | --- | --- | --- |
-| 桌宠[模型厂商存储](../app/shared/models/store.js)与[选择器](../app/desktop/ui/companion/model-selector.js) | 厂商 ID、地址、密钥、模型列表、当前模型、上下文窗口与 `activeId` | 作为 API 连接。首次升级没有桌宠选择记录时，继承原直连厂商和模型 |
-| 工作台[文本生成器](../app/desktop/ui/work/text-generators.jsx)与[生成服务](../app/desktop/work/text-generation.js) | `textGenerator` 中的协议、地址、加密凭据、模型，以及 `textTask` 的用途选择和语音后处理开关 | API 资料进入同一连接目录，用途保留原来的目标和跟随关系 |
-| 工作台[提供方设置](../app/desktop/work/provider-settings.js)与[模型缓存](../app/desktop/work/model-cache.js) | 内置默认实例、`workProvider`、`providerOverride`、完整实例 ID 和配置版本 `generation` | 沿用已有 CLI 资料、项目覆盖和缓存，桌宠直接引用 |
+| 桌宠[模型厂商存储](../app/shared/models/store.ts)与[选择器](../app/desktop/ui/companion/model-selector.ts) | 厂商 ID、地址、密钥、模型列表、当前模型、上下文窗口与 `activeId` | 作为 API 连接。首次升级没有桌宠选择记录时，继承原直连厂商和模型 |
+| 工作台[文本生成器](../app/desktop/ui/work/text-generators.tsx)与[生成服务](../app/desktop/work/text-generation.ts) | `textGenerator` 中的协议、地址、加密凭据、模型，以及 `textTask` 的用途选择和语音后处理开关 | API 资料进入同一连接目录，用途保留原来的目标和跟随关系 |
+| 工作台[提供方设置](../app/desktop/work/provider-settings.ts)与[模型缓存](../app/desktop/work/model-cache.ts) | 内置默认实例、`workProvider`、`providerOverride`、完整实例 ID 和配置版本 `generation` | 沿用已有 CLI 资料、项目覆盖和缓存，桌宠直接引用 |
 
 ### 存储、迁移和恢复
 
-- [桌面工作库](../app/desktop/work/database.js)升级至版本 51。`textGenerator` 继续持有 API 主记录，保留原始 UUID 和加密关联标识。`modelApi` 存放目录元数据、旧 ID、连接版本和编辑版本。对外统一使用 `api.<UUID>`，原 `textTask` 引用随库升级转换。`workProvider`、`providerOverride` 继续持有 CLI 账号及项目覆盖。
-- [共享连接服务](../app/desktop/providers/api.js)在一个事务内导入旧 `models.json`、记录原直连选择和导入标记。老文件保持原样，成功后仅使用新库。即使同名、同地址或旧 ID 碰撞也分开保存。导入失败保留原文件和已存在的工作库记录，修复后再打开可重试，重复启动不会重导。`modelChoice` 区分悄悄话选择与最近的直连选择。
+- [桌面工作库](../app/desktop/work/database.ts)升级至版本 51。`textGenerator` 继续持有 API 主记录，保留原始 UUID 和加密关联标识。`modelApi` 存放目录元数据、旧 ID、连接版本和编辑版本。对外统一使用 `api.<UUID>`，原 `textTask` 引用随库升级转换。`workProvider`、`providerOverride` 继续持有 CLI 账号及项目覆盖。
+- [共享连接服务](../app/desktop/providers/api.ts)在一个事务内导入旧 `models.json`、记录原直连选择和导入标记。老文件保持原样，成功后仅使用新库。即使同名、同地址或旧 ID 碰撞也分开保存。导入失败保留原文件和已存在的工作库记录，修复后再打开可重试，重复启动不会重导。`modelChoice` 区分悄悄话选择与最近的直连选择。
 - 凭据由宿主加密保存，页面只接收有无密钥的标记。新增地址须用 HTTPS 或本机 HTTP，不能内嵌用户名、密码、查询参数或片段。原有远端 HTTP 兼容地址仅在原协议和地址下保留，界面提示明文风险。改变地址或协议需重新提供所需凭据。迁移保留的旧文件可能仍含敏感字段，应按私密数据保管。
 - 停用、移除或更换账号前说明受影响的场景。停用保留引用，同一账号重新启用即可恢复。移除连接或更换凭据、账号目录、程序后，旧引用不能自动指向其他账号。`modelReconfirm` 标记需要重新确认的工作会话和用途，悄悄话按账号版本校验。删除 CLI 实例时沿用原工作台行为，解除对应子智能体分工绑定。
 - 升级前退出桌面端，成套备份桌面数据根中的 `work/`（含 `workspace.sqlite`、相关日志文件及 `provider.key`）与原 `models.json`。回退旧版本应在应用退出后恢复同一时点的整套备份。不能单独替换加密密钥，也不要手改库版本。
 
 ## 5. 宿主与执行边界
 
-**共用一套设置和目录。** 在 `app/desktop/ui/` 复用[设置外壳](../app/desktop/ui/settings/shell.js)、[提供方编辑器](../app/desktop/ui/work/provider-panel.jsx)和[选模组件](../app/desktop/ui/work/model-picker.js)。在 `app/desktop/providers/` 收拢连接读取、模型目录与运行配置解析，复用[驱动登记](../app/desktop/work/drivers.js)、[实例规则](../app/desktop/work/algorithms/provider-settings.js)、[CLI 定位](../app/desktop/work/cli.js)和[模型发现](../app/desktop/work/models.js)。保留宿主的管理权限检查，列表与会话菜单只接收必要的显示字段，密钥不回显。
+**共用一套设置和目录。** 在 `app/desktop/ui/` 复用[设置外壳](../app/desktop/ui/settings/shell.ts)、[提供方编辑器](../app/desktop/ui/work/provider-panel.tsx)和[选模组件](../app/desktop/ui/work/model-picker.ts)。在 `app/desktop/providers/` 收拢连接读取、模型目录与运行配置解析，复用[驱动登记](../app/desktop/work/drivers.ts)、[实例规则](../app/desktop/work/algorithms/provider-settings.ts)、[CLI 定位](../app/desktop/work/cli.ts)和[模型发现](../app/desktop/work/models.ts)。保留宿主的管理权限检查，列表与会话菜单只接收必要的显示字段，密钥不回显。
 
-**桌宠可独立启动。** [陪伴模型服务](../app/desktop/providers/companion.js)短时只读访问私有库。首次迁移、选择或编辑连接使用仅配置模式，跳过工作执行器独占锁和崩溃恢复，不创建项目或工作会话。尚无库时可探测已授权的默认 Codex。已有库读取失败则报错。独立模式可以管理 API、设置可用的 API 用途和管理获授权的受限 Codex。CLI 账号登录、项目覆盖及工作台 CLI 辅助执行仍由工作台处理。
+**桌宠可独立启动。** [陪伴模型服务](../app/desktop/providers/companion.ts)短时只读访问私有库。首次迁移、选择或编辑连接使用仅配置模式，跳过工作执行器独占锁和崩溃恢复，不创建项目或工作会话。尚无库时可探测已授权的默认 Codex。已有库读取失败则报错。独立模式可以管理 API、设置可用的 API 用途和管理获授权的受限 Codex。CLI 账号登录、项目覆盖及工作台 CLI 辅助执行仍由工作台处理。
 
 **刷新和发送。** 模型缓存按实例 ID 和 `generation` 校验。菜单重新打开时读取最新目录，无需第二套轮询。改名或排序不触发重新登录。账号目录、执行文件或认证配置改变后，旧探测结果失效。文字和语音在受理前复核同一份选择，受理后固定本轮目标。执行前若账号变更或权限被撤回，中止该次发送，保留草稿和用户后续编辑。账号变更后须重新确认。新选择只影响后续消息。
 
-**独立授权。** [桌宠 Codex 适配器](../app/desktop/companion/codex.js)按实例和账号版本解析程序、账号目录、模型和档位。「桌宠 Codex CLI」默认关闭。启用后独立验权，以受限进程运行，无需配置 Pi 厂商。桌宠只看全局启用状态，不继承项目覆盖、工作目录、全权限参数、完整环境、MCP 或审批绕过配置。含额外启动参数或环境变量的实例不进入桌宠可用列表。已知 Codex 0.180.0 可能读取 `CODEX_HOME` 下的全局指令和技能目录名，不能承诺个人设置完全隔离。
+**独立授权。** [桌宠 Codex 适配器](../app/desktop/companion/codex.ts)按实例和账号版本解析程序、账号目录、模型和档位。「桌宠 Codex CLI」默认关闭。启用后独立验权，以受限进程运行，无需配置 Pi 厂商。桌宠只看全局启用状态，不继承项目覆盖、工作目录、全权限参数、完整环境、MCP 或审批绕过配置。含额外启动参数或环境变量的实例不进入桌宠可用列表。已知 Codex 0.180.0 可能读取 `CODEX_HOME` 下的全局指令和技能目录名，不能承诺个人设置完全隔离。
 
 **会话连续。** 切换连接保留桌宠可见历史、人格、记忆和通话状态。工具由桌宠宿主逐次授权。只有用户交办工作时才走[工作转交通道](desktop-companion-work-handoff-design-v1.md)。
 

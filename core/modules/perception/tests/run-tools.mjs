@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createPerceptionTool } from '../../../../app/shared/adapters/perception/tools.js'
+import { createPerceptionTool } from '../../../../app/shared/adapters/perception/tools.ts'
 
 const workspace = '/test/pond'
 const agent = { session: { header: { cwd: workspace, agentPreset: 'chonkyfish' } } }

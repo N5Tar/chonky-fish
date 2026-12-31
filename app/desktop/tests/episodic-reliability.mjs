@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { createBuiltinTools } from '../modules/builtin-tools.js'
+import { createBuiltinTools } from '../modules/builtin-tools.ts'
 import cases from './episodic-cases.mjs'
 
 // 人工主题标签只供文件名对照。正文生成不接收问题、题型或期望值。

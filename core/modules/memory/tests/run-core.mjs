@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { createModulePrompt } from '../../persona/modules.js'
-import { parseSkillDocument } from '../core.js'
-import { SKILL_LIMITS } from '../../../contracts/spec.js'
-import { memoryPrompt } from '../persona.js'
+import { createModulePrompt } from '../../persona/modules.ts'
+import { parseSkillDocument } from '../core.ts'
+import { SKILL_LIMITS } from '../../../contracts/spec.ts'
+import { memoryPrompt } from '../persona.ts'
 
 const tests = []
 const test = (name, fn) => tests.push([name, fn])

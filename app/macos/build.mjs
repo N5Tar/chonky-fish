@@ -26,7 +26,7 @@ mkdirSync(macos, { recursive: true })
 mkdirSync(resources, { recursive: true })
 
 const player = buildSync({
-  entryPoints: [join(root, 'core/modules/avatar/algorithms/player.js')],
+  entryPoints: [join(root, 'core/modules/avatar/algorithms/player.ts')],
   bundle: true,
   format: 'iife',
   globalName: 'ChonkyFishAvatar',

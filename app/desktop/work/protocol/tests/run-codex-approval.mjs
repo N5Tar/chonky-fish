@@ -1,8 +1,8 @@
 // Local protocol fixtures only. No CLI, API, account, network or filesystem access.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
-import { handleCodexApproval } from '../codex-approval.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { handleCodexApproval } from '../codex-approval.ts'
 
 const command = 'item/commandExecution/requestApproval'
 const write = 'item/fileChange/requestApproval'

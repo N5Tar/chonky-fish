@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { createDesktopAbsHost } from '../abs-host.js'
-import { createAbsActivityRepository } from '../../shared/storage/abs/sqlite.js'
-import { createAbsService } from '../../../core/modules/abs/service.js'
-import { sanitizeAbsConfig } from '../../../core/modules/abs/config.js'
+import { createDesktopAbsHost } from '../abs-host.ts'
+import { createAbsActivityRepository } from '../../shared/storage/abs/sqlite.ts'
+import { createAbsService } from '../../../core/modules/abs/service.ts'
+import { sanitizeAbsConfig } from '../../../core/modules/abs/config.ts'
 
 const root = await mkdtemp(join(realpathSync(tmpdir()), 'chonkyfish-abs-activity-integration-'))
 const at = Date.parse('2026-11-18T10:00:00.000Z')

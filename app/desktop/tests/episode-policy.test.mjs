@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createEpisode, episodeEvidence, reviseEpisode } from '../../../core/modules/memory/episodes.js'
-import { episodeSearchTool, episodeTools, searchEpisodes } from '../../../core/modules/memory/episode-tools.js'
-import { createEpisodeTurn, extractEpisodes } from '../modules/episode-memory.js'
-import { turnMemory } from '../chat-memory.js'
-import { personaPrompt } from '../pi-host.js'
-import { EPISODES } from '../../../core/contracts/spec.js'
-import { consumeEpisodeEvent, sourceKey } from '../../shared/adapters/memory/episode-events.js'
-import { redactSecrets } from '../../shared/adapters/memory/algorithms/redact.js'
-import { workExtractionSkill } from '../../shared/resources/episodes.js'
+import { createEpisode, episodeEvidence, reviseEpisode } from '../../../core/modules/memory/episodes.ts'
+import { episodeSearchTool, episodeTools, searchEpisodes } from '../../../core/modules/memory/episode-tools.ts'
+import { createEpisodeTurn, extractEpisodes } from '../modules/episode-memory.ts'
+import { turnMemory } from '../chat-memory.ts'
+import { personaPrompt } from '../pi-host.ts'
+import { EPISODES } from '../../../core/contracts/spec.ts'
+import { consumeEpisodeEvent, sourceKey } from '../../shared/adapters/memory/episode-events.ts'
+import { redactSecrets } from '../../shared/adapters/memory/algorithms/redact.ts'
+import { workExtractionSkill } from '../../shared/resources/episodes.ts'
 
 const purchase = createEpisode('a'.repeat(32), { sourceId: 'b'.repeat(32), topic: '自行车', action: '购买',
   date: '2026-11-01', place: '北街', body: '今天我在北街买了蓝色自行车' })

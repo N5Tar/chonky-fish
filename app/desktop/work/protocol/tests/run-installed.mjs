@@ -6,11 +6,11 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { installation, launchCli } from '../../cli.js'
-import { listModels } from '../../models.js'
-import { initializeCodex } from '../codex.js'
-import { Connection } from '../rpc.js'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
+import { installation, launchCli } from '../../cli.ts'
+import { listModels } from '../../models.ts'
+import { initializeCodex } from '../codex.ts'
+import { Connection } from '../rpc.ts'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
 
 for (const provider of ['codex', 'agy']) {
   test(provider + ' uses the local CLI login and accepts a handshake without starting a session', async t => {

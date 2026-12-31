@@ -51,13 +51,13 @@ flowchart LR
 | 被动感知最小状态 | 工作台 `work.notice` 仅输出 `{ v: 1, kind }`（`needs_attention` / `completed` / `failed`），不含项目名、路径、正文或命令；见[插件化设计 §5.3](desktop-plugins-and-work-design-v1.md#53-鱼鱼实际收到什么)。 | **确认方向**：陪伴存在感只消费无正文最小状态。**建议及未定**：是否另增独立的状态来源供自由活动姿态参考（不改动 `work.notice` 既有协议）。 |
 | 明确授权按需读取与转交 | `work.handoff` 提供会话查询/转交与两步显式收尾（先预览、当次确认、带审计），当前新安装及无明确偏好升级默认启用，可随时停用并保留独立风险提示；详见[需求转交和结果汇报](desktop-companion-work-handoff-design-v1.md)。 | **确认方向**：查询按需分页，收尾保留显式预览与确认。**建议及未定**：是否增加按项目授权读取等更细粒度提示，不改变当前默认行为。 |
 | 主动对话汇报 | `work.handoff.report` 独立默认开启开关（依赖 `work.handoff`），与 `work.notice` 分开；仅经桌宠交办且未被主人在工作台直接接管的需求触发无正文事件与无工具摘要，主人直接发起或接管的部分零汇报。 | **确认方向**：保留双独立开关及「仅汇报经她交办且未被主人直接接管的需求」规则。 |
-| 私聊与生活域隔离 | 汇报原始材料不进入聊天记录、长期记忆、日记或社交；桌宠对工作台记忆仅[只读查询](../app/desktop/work/memories/companion-read.js)。 | **确认方向**：工作消息、工具日志、项目记忆不得自动流入生活记忆、日记或社交；私聊不自动转交工作台。 |
+| 私聊与生活域隔离 | 汇报原始材料不进入聊天记录、长期记忆、日记或社交；桌宠对工作台记忆仅[只读查询](../app/desktop/work/memories/companion-read.ts)。 | **确认方向**：工作消息、工具日志、项目记忆不得自动流入生活记忆、日记或社交；私聊不自动转交工作台。 |
 
 ## 3. 角色身份与做事规范
 
 ### 3.1 身份字段与默认体验
 
-- **已有实现**：[panel-state.js](../app/desktop/modules/panel-state.js) 已保存 `state.name`，陪伴界面（[client.js](../app/desktop/ui/companion/client.js)）已读取显示；内置默认人格（`DEFAULT_PANEL_PROMPT`）开箱可用。但 [prompt.js](../app/desktop/companion/prompt.js) 尚未将 `state.name` 作为独立身份段注入提示词，语音侧也未统一读取。
+- **已有实现**：[panel-state.ts](../app/desktop/modules/panel-state.ts) 已保存 `state.name`，陪伴界面（[client.ts](../app/desktop/ui/companion/client.ts)）已读取显示；内置默认人格（`DEFAULT_PANEL_PROMPT`）开箱可用。但 [prompt.ts](../app/desktop/companion/prompt.ts) 尚未将 `state.name` 作为独立身份段注入提示词，语音侧也未统一读取。
 - **确认方向**：姓名作为独立身份字段（复用现有 `state.name`），UI、聊天与语音称呼保持一致；普通用户无需手写人格提示词；改名保留全部记忆与历史。
 - **建议及未定**：增加可选昵称字段（暂建议 `nickname`，示例：`溟月 / 月月`），留空回退 `state.name`。
 

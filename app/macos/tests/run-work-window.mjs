@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
-import { DESKTOP } from '../../../core/contracts/spec.js'
-import { startPageServer } from '../../desktop/page-server.js'
-import { desktopPlugins } from '../../desktop/modules/index.js'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
+import { startPageServer } from '../../desktop/page-server.ts'
+import { desktopPlugins } from '../../desktop/modules/index.ts'
 import { petBuildConfig } from '../native-plugin-config.mjs'
 import { buildAppearance } from '../../desktop/ui/appearance/build.mjs'
 import { buildWelcome } from '../../desktop/ui/welcome/build.mjs'
@@ -89,9 +89,9 @@ try {
   }
   compile(petBuildConfig()
     .replace(/^#define CHONKYFISH_PAGE_SERVER .+$/m,
-      '#define CHONKYFISH_PAGE_SERVER ' + modelHost('chat', '../../desktop/page-server.js', 'runDesktopParent'))
+      '#define CHONKYFISH_PAGE_SERVER ' + modelHost('chat', '../../desktop/page-server.ts', 'runDesktopParent'))
     .replace(/^#define CHONKYFISH_WORK_SERVER .+$/m,
-      '#define CHONKYFISH_WORK_SERVER ' + modelHost('work', '../../desktop/work/host.js', 'startWorkHost')))
+      '#define CHONKYFISH_WORK_SERVER ' + modelHost('work', '../../desktop/work/host.ts', 'startWorkHost')))
   const configure = async (id, enabled = true) => {
     const host = await startPageServer({ homeRoot: data })
     try { host.setEnabled({ id, enabled, revision: host.catalog.revision }) }

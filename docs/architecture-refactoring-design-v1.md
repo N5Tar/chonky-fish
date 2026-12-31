@@ -12,7 +12,7 @@ macOS 和 Windows x64 共用桌面陪伴、工作台和内置插件管理。桌�
 
 | 目录 | 责任 |
 | --- | --- |
-| [core/contracts](../core/contracts/spec.js) | 目录名、路由、版本、文件名和限额等纯数据 |
+| [core/contracts](../core/contracts/spec.ts) | 目录名、路由、版本、文件名和限额等纯数据 |
 | [core/modules](../core/modules/) | 业务规则、状态机与算法 |
 | [app/shared](../app/shared/) | 非 UI 技术实现，包括路径解析、存储、平台适配、网络、模型和音频 |
 | [app/desktop](../app/desktop/) | 双端共用的插件宿主、陪伴服务、工作进程、页面与组件 |
@@ -22,21 +22,21 @@ macOS 和 Windows x64 共用桌面陪伴、工作台和内置插件管理。桌�
 
 ## 3. 启动与授权
 
-原生壳启动[桌面宿主](../app/desktop/page-server.js)。[插件宿主](../app/desktop/plugin-host.js)取得单实例锁，读取启用记录，核对权限、版本和依赖，按[登记](../app/desktop/modules/index.js)启动插件。持锁期间恢复未完成的资料导入。授权损坏或无法安全恢复时保留故障保护，不能从页面绕过。
+原生壳启动[桌面宿主](../app/desktop/page-server.ts)。[插件宿主](../app/desktop/plugin-host.ts)取得单实例锁，读取启用记录，核对权限、版本和依赖，按[登记](../app/desktop/modules/index.ts)启动插件。持锁期间恢复未完成的资料导入。授权损坏或无法安全恢复时保留故障保护，不能从页面绕过。
 
-工作台由[工作进程](../app/desktop/work/host.js)处理项目、会话与外部工具。它校验[工作插件](../app/desktop/work/manifest.js)授权，通过受限的原生桥与工作页通信。工作台执行器的账号、权限、进程与用量独立管理。陪伴问询、转交和回执各自遵守功能授权。全权限工具可以当前用户身份读写项目外文件、执行命令和联网，无需逐次确认。
+工作台由[工作进程](../app/desktop/work/host.ts)处理项目、会话与外部工具。它校验[工作插件](../app/desktop/work/manifest.ts)授权，通过受限的原生桥与工作页通信。工作台执行器的账号、权限、进程与用量独立管理。陪伴问询、转交和回执各自遵守功能授权。全权限工具可以当前用户身份读写项目外文件、执行命令和联网，无需逐次确认。
 
 ## 4. 资料与存储
 
-[路径解析](../app/shared/platform/desktop-home.js)按显式 `homeRoot`、`CHONKYFISH_DESKTOP_HOME`、平台默认值的顺序选择产品根。macOS 默认为 `~/.chonkyfish/`，Windows 默认为 `%LOCALAPPDATA%\ChonkyFish`。
+[路径解析](../app/shared/platform/desktop-home.ts)按显式 `homeRoot`、`CHONKYFISH_DESKTOP_HOME`、平台默认值的顺序选择产品根。macOS 默认为 `~/.chonkyfish/`，Windows 默认为 `%LOCALAPPDATA%\ChonkyFish`。
 
 - [资源管理](../app/shared/resources/README.md)在根下使用 `companion/`，状态文件直接位于 `companion/state.json`。陪伴配置、个人资料、日记、技能等均相对于此目录解析。
 - `desktop/` 保存插件授权、偏好、陪伴日志 `chat-session.json`、主动消息运行态 `proactive.json` 和工作台私有数据。工作库位于 `desktop/work/workspace.sqlite`。保持现有密钥存储、账号隔离和聊天记录路径。
-- `DSH_HOME` 仅用于外部 CLI 及目录保护。工作台拒绝把受保护资料当作项目。Windows 启动前还会[检查真实路径、别名与目录重叠](../app/shared/platform/windows-desktop-home.js)。不探测外部宿主来决定读写模式，不自动导入或回退到旧根。
+- `DSH_HOME` 仅用于外部 CLI 及目录保护。工作台拒绝把受保护资料当作项目。Windows 启动前还会[检查真实路径、别名与目录重叠](../app/shared/platform/windows-desktop-home.ts)。不探测外部宿主来决定读写模式，不自动导入或回退到旧根。
 
 ## 5. 页面与构建
 
-[陪伴嵌入页](../app/desktop/embedded-page.js)使用[桌面分区页面和脚本](../app/desktop/ui/sections/)。[语音打包](../app/desktop/voice-bundle.js)使用[桌面语音输入组件](../app/desktop/ui/companion/voice-composer.js)。工作台复用[同一个页面构建器](../app/desktop/ui/work/build.mjs)，经各端桥接原生能力。
+[陪伴嵌入页](../app/desktop/embedded-page.ts)使用[桌面分区页面和脚本](../app/desktop/ui/sections/)。[语音打包](../app/desktop/voice-bundle.ts)使用[桌面语音输入组件](../app/desktop/ui/companion/voice-composer.ts)。工作台复用[同一个页面构建器](../app/desktop/ui/work/build.mjs)，经各端桥接原生能力。
 
 - `npm run build:macos` 构建开发应用，运行时使用构建时的 Node 与仓库路径。
 - Windows x64 上使用 `npm run build:windows` 构建，`npm run package:windows` 打包。[资源暂存](../app/windows/build.mjs)复制运行所需的核心、共享层、桌面和 Windows 宿主，并生成浏览器资源。

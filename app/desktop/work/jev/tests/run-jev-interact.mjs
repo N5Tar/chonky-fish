@@ -1,8 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { browserDecisions } from '../index.js'
-import { browserTool } from '../../../../windows/work/browser-tool.js'
-import { browserDispatcher } from '../../browser.js'
+import { browserDecisions } from '../index.ts'
+import { browserTool } from '../../../../windows/work/browser-tool.ts'
+import { browserDispatcher } from '../../browser.ts'
 
 const appUrl = 'http://localhost:15173/login'
 const node = (ref, role, name, extra = {}) => ({ ref, role, name, ...extra })

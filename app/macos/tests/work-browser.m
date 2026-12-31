@@ -11,6 +11,7 @@ NSNotificationName const ChonkyFishHostStoppedNotification = @"testHostStopped";
 @interface PetHostProcess : NSObject
 @end
 @implementation PetHostProcess
++ (NSString *)productRoot { return NSProcessInfo.processInfo.environment[@"HOME"]; }
 + (instancetype)shared {
     static PetHostProcess *host;
     if (!host) host = [PetHostProcess new];
@@ -18,6 +19,7 @@ NSNotificationName const ChonkyFishHostStoppedNotification = @"testHostStopped";
 }
 - (NSInteger)currentPort { return hostPort; }
 - (BOOL)isPluginActive:(NSString *)name { return YES; }
+- (BOOL)isScheduledTasksAuthorized { return NO; }
 @end
 
 @interface BrowserHandler : NSObject <WKScriptMessageHandlerWithReply>

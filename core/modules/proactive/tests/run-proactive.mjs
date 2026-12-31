@@ -11,13 +11,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { FILES, HOME_DIR } from '../../../contracts/spec.js'
-import { clampToActiveWindow } from '../proactive.js'
-import { isFishHeader } from '../identity.js'
-import { defaultNarration, NUDGE_SOURCE, timeBucket } from '../narration.js'
-import { createProactiveService, createProactiveStore } from '../../../../app/shared/storage/proactive.js'
-import { platform } from '../../../../app/shared/platform/index.js'
-import { dateKey } from '../store.js'
+import { FILES, HOME_DIR } from '../../../contracts/spec.ts'
+import { clampToActiveWindow } from '../proactive.ts'
+import { isFishHeader } from '../identity.ts'
+import { defaultNarration, NUDGE_SOURCE, timeBucket } from '../narration.ts'
+import { createProactiveService, createProactiveStore } from '../../../../app/shared/storage/proactive.ts'
+import { platform } from '../../../../app/shared/platform/index.ts'
+import { dateKey } from '../store.ts'
 
 const results = []
 async function test(name, fn) {

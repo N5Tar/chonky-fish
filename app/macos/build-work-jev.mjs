@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP } from '../../core/contracts/spec.js'
+import { DESKTOP } from '../../core/contracts/spec.ts'
 import {
   JEV_CACHE_DIR,
   JEV_NOTICES,

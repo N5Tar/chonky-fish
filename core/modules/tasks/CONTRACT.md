@@ -5,7 +5,7 @@ lease or game dependency. The application composes it once per durable task
 repository and injects trusted external adapters.
 
 ```js
-import { createTaskService } from './service.js'
+import { createTaskService } from './service.ts'
 const tasks = createTaskService({ repository, adapters: { remoteJob }, onEvent })
 const receipt = await tasks.start({
   owner: { namespaceId, conversationId }, operationId, sourceInputId,
@@ -70,7 +70,7 @@ The injected repository implements atomic `createTask(task,operation)`,
 versioned `updateTask(id,version,patch,type)`, `getTask`, `getOperation`,
 `listTasks`, `listAllTasks`, and bounded `readEvents(taskId,afterVersion,limit)`.
 The production SQLite implementation is in
-`app/shared/storage/tasks/sqlite.js`.
+`app/shared/storage/tasks/sqlite.ts`.
 
 Cancellation requires
 `recordCancelIntent({operation,expectedVersion})`: in **one transaction**, it

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createAliyunQwenTts } from '../providers/aliyun-qwen-tts.js'
+import { createAliyunQwenTts } from '../providers/aliyun-qwen-tts.ts'
 
 const chunks = [Buffer.from([1, 0, 2, 0]), Buffer.from([3, 0, 4, 0])]
 const frame = value => Buffer.from(`data: ${JSON.stringify(value)}\n\n`)

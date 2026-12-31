@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { createBuiltinTools } from '../modules/builtin-tools.js'
+import { createBuiltinTools } from '../modules/builtin-tools.ts'
 
 // 只用虚构输入构造人工核准的当前状态，评分字段始终留在评测端。
 export function currentNote({ kind, turns }) {

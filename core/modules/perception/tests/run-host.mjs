@@ -3,11 +3,11 @@ import { mkdtemp, rm, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { join, resolve } from 'node:path'
-import { installPerception } from '../../../../app/shared/adapters/perception/index.js'
-import { createPerceptionService } from '../service.js'
-import { handlePerceptionRequest } from '../../../../app/shared/adapters/perception/http.js'
-import { createResources } from '../../../../app/shared/resources/index.js'
-import { perceptionTarget } from '../../../../app/shared/platform/index.js'
+import { installPerception } from '../../../../app/shared/adapters/perception/index.ts'
+import { createPerceptionService } from '../service.ts'
+import { handlePerceptionRequest } from '../../../../app/shared/adapters/perception/http.ts'
+import { createResources } from '../../../../app/shared/resources/index.ts'
+import { perceptionTarget } from '../../../../app/shared/platform/index.ts'
 
 const tests = [], test = (name, fn) => tests.push([name, fn])
 function context() {

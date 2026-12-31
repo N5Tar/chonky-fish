@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 
-import { ABS_ACTIONS, ABS_ACTION_INTENTS, ABS_ACTION_VIEWS, ABS_HISTORY_INTENTS, ABS_NO_FEEDBACK_INTENTS, actionSignals, renderActionPrompt } from '../actions.js'
-import { immunityCurve } from '../algorithms/immunity-curve.js'
-import { workStreakSignal } from '../algorithms/work-streak.js'
-import { ABS_ACTION_VIEWS as SPEC_VIEWS } from '../../../contracts/spec.js'
-import { selectAbsAction } from '../selector.js'
+import { ABS_ACTIONS, ABS_ACTION_INTENTS, ABS_ACTION_VIEWS, ABS_HISTORY_INTENTS, ABS_NO_FEEDBACK_INTENTS, actionSignals, renderActionPrompt } from '../actions.ts'
+import { immunityCurve } from '../algorithms/immunity-curve.ts'
+import { workStreakSignal } from '../algorithms/work-streak.ts'
+import { ABS_ACTION_VIEWS as SPEC_VIEWS } from '../../../contracts/spec.ts'
+import { selectAbsAction } from '../selector.ts'
 
 const promptContext = { now: '2026-11-25T12:00:00.000Z', workMinutes: 75, currentSessionId: 's1', socialGap: 0.5,
   ownerInteraction: { sourceKind: 'user', sessionId: 's1', realAt: '2026-11-25T10:00:00.000Z' } }

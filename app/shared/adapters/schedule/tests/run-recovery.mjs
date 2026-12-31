@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-import { createScheduleRepository } from '../../../storage/schedule/repository.js'
-import { createScheduleService, emptyScheduleDoc, SCHEDULE_LIMITS } from '../../../../../core/modules/schedule/index.js'
-import { createScheduleHost } from '../host.js'
-import { handleScheduleRequest } from '../http.js'
-import { installSchedule } from '../index.js'
-import { createResources } from '../../../resources/index.js'
+import { createScheduleRepository } from '../../../storage/schedule/repository.ts'
+import { createScheduleService, emptyScheduleDoc, SCHEDULE_LIMITS } from '../../../../../core/modules/schedule/index.ts'
+import { createScheduleHost } from '../host.ts'
+import { handleScheduleRequest } from '../http.ts'
+import { installSchedule } from '../index.ts'
+import { createResources } from '../../../resources/index.ts'
 
 const daily = { title: '提醒', prompt: '喝水', recurrence: 'daily', at: '09:00', timezone: 'Asia/Shanghai' }
 const first = '2026-12-25T01:00:00.000Z'

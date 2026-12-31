@@ -23,7 +23,7 @@
 | --- | --- | --- |
 | **P0（阻断）** | 正确性 Bug、主流程断裂、权限/插件门禁绕过或误拒（如 `switch` 穿透、未校验 grant 放行写操作）、数据损坏/丢失、越界文件操作或安全漏洞 | **必须修复并补回归测试**后方可提交或安装 |
 | **P1（高优先）** | 特定平台崩溃风险（如 ObjC/C# 未校验类型的下标或空引用）、单端测试/构建路径断裂、跨层反向依赖（`core/` → `app/`、`app/desktop/` → `app/{macos,windows}/`、`app/shared/` 含 UI）、双端门禁/行为明显分叉 | **原则上当轮修复**；若暂缓必须明确记录原因与跟踪项 |
-| **P2（改进）** | 边界交互缺陷（如快捷键冲突、禁用态仍展示不可用按钮）、死代码/残留分支/重复实现、硬编码路由未走 `spec.js`、孤儿测试未接入脚本、文档与现实脱节 | 低成本项随手清理；较大项登记优先级择机推进 |
+| **P2（改进）** | 边界交互缺陷（如快捷键冲突、禁用态仍展示不可用按钮）、死代码/残留分支/重复实现、硬编码路由未走 `spec.ts`、孤儿测试未接入脚本、文档与现实脱节 | 低成本项随手清理；较大项登记优先级择机推进 |
 
 ---
 
@@ -33,7 +33,7 @@
 - **`core/` 纯度**：不反向 import `app/` 或已删除遗留目录；不直接触碰 宿主 `ctx`、HTTP 服务器、`ws` / 网络传输、`node:fs`、`process.platform` 或 DOM。
 - **`app/shared/` 边界**：只放宿主无关的存储、平台、渠道、协议与 API 实现；**严禁**放 HTML/CSS/DOM 页面或反向 import 具体应用目录（`app/desktop`、`app/macos`、`app/windows`）。
 - **`app/desktop/` 跨端纯度**：不反向 import `app/macos/` 或 `app/windows/`；不在 `app/desktop/` 中用 `process.platform === 'win32' / 'darwin'` 门控共享功能；平台差异经启动入口或桥接注入。
-- **单一事实源**：新增文件名、HTTP 路由、限额、schema 版本、preset 名统一写入 [core/contracts/spec.js](../core/contracts/spec.js)，不在各应用层硬编码 `/chonkyfish/*` 或重复常量。
+- **单一事实源**：新增文件名、HTTP 路由、限额、schema 版本、preset 名统一写入 [core/contracts/spec.ts](../core/contracts/spec.ts)，不在各应用层硬编码 `/chonkyfish/*` 或重复常量。
 - **登记与算法分离（§6.4）**：新写或改动的计算公式放入该能力自己的 `algorithms/`，登记文件只保留身份、条件、绑定与参数。
 
 ### 2. 插件化架构与权限门禁
@@ -43,8 +43,8 @@
 - **原生类型与输入校验**：ObjC / C# / Node 边界接收渲染层 JSON 时，必须先校验类型（如 `isKindOfClass:NSDictionary.class`）、字段集合与长度上限，防止畸形载荷导致原生进程崩溃。
 
 ### 3. macOS / Windows 双端对等与交互细节
-- **插件清单与页面对等**：核对 [manifest.js](../app/desktop/work/manifest.js)、[workbench-feature-parity.md](workbench-feature-parity.md) 与 [run-parity.mjs](../app/windows/tests/run-parity.mjs)，确保两端插件 ID、权限指纹与共享 `work.html` 主脚本一致。
-- **快捷键与文案**：共享 UI 不硬编码单平台文案或快捷键（使用 [shortcut.js](../app/desktop/ui/work/algorithms/shortcut.js)）；Windows 侧 `bridge.js` 改写快捷键时，必须确认不劫持内嵌终端（`.terminal-panel`）或输入框原生编辑行为。
+- **插件清单与页面对等**：核对 [manifest.ts](../app/desktop/work/manifest.ts)、[workbench-feature-parity.md](workbench-feature-parity.md) 与 [run-parity.mjs](../app/windows/tests/run-parity.mjs)，确保两端插件 ID、权限指纹与共享 `work.html` 主脚本一致。
+- **快捷键与文案**：共享 UI 不硬编码单平台文案或快捷键（使用 [shortcut.ts](../app/desktop/ui/work/algorithms/shortcut.ts)）；Windows 侧 `bridge.js` 改写快捷键时，必须确认不劫持内嵌终端（`.terminal-panel`）或输入框原生编辑行为。
 - **打包与路径深度**：新增/移动文件后，核对 [package.json](../package.json) 的 `files`、[app/windows/build.mjs](../app/windows/build.mjs) 的 `copyRuntime()` 与 [app/macos/build.mjs](../app/macos/build.mjs) 的资源拷贝及相对 `URL` 层级。
 
 ### 4. 冗余、死代码与测试收口

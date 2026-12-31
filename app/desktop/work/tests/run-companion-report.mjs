@@ -4,13 +4,13 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate as flushImmediate, setTimeout as delay } from 'node:timers/promises'
-import { DESKTOP, HOME_DIR } from '../../../../core/contracts/spec.js'
+import { DESKTOP, HOME_DIR } from '../../../../core/contracts/spec.ts'
 import {
   buildReportEventFrame,
   deriveBackgroundWakeSource,
   deriveContinuationDisposition,
   validateReportReadEnvelope,
-} from '../algorithms/companion-report.js'
+} from '../algorithms/companion-report.ts'
 import {
   formatFallbackReport,
   formatReportSystemPrompt,
@@ -18,13 +18,13 @@ import {
   readTurnDedupeKeys,
   reportDedupeKeys,
   validateReportEvent,
-} from '../../algorithms/work-report.js'
-import { createWorkHandoffBridge, turnWorkHandoff } from '../../chat-work.js'
-import { createFishRuntime } from '../../fish-runtime.js'
-import { createWorkReportBridge, createWorkReportCoordinator } from '../../work-report.js'
-import { openDatabase } from '../database.js'
-import { workHandoff, workHandoffReport, workWindow } from '../manifest.js'
-import { windowsWorkspace } from '../../../windows/work/session.js'
+} from '../../algorithms/work-report.ts'
+import { createWorkHandoffBridge, turnWorkHandoff } from '../../chat-work.ts'
+import { createFishRuntime } from '../../fish-runtime.ts'
+import { createWorkReportBridge, createWorkReportCoordinator } from '../../work-report.ts'
+import { openDatabase } from '../database.ts'
+import { workHandoff, workHandoffReport, workWindow } from '../manifest.ts'
+import { windowsWorkspace } from '../../../windows/work/session.ts'
 import {
   assertErr,
   childEnv,

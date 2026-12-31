@@ -3,12 +3,12 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DESKTOP, ROUTES } from '../../../core/contracts/spec.js'
-import { bindScheduleToolRunner } from '../../../core/modules/schedule/tools.js'
-import { createResources } from '../../shared/resources/index.js'
-import { desktopPlugins } from '../modules/index.js'
-import { handleScheduledTaskCommand } from '../modules/scheduled-tasks.js'
-import { startPageServer } from '../page-server.js'
+import { DESKTOP, ROUTES } from '../../../core/contracts/spec.ts'
+import { bindScheduleToolRunner } from '../../../core/modules/schedule/tools.ts'
+import { createResources } from '../../shared/resources/index.ts'
+import { desktopPlugins } from '../modules/index.ts'
+import { handleScheduledTaskCommand } from '../modules/scheduled-tasks.ts'
+import { startPageServer } from '../page-server.ts'
 
 const policy = DESKTOP.scheduledTasks
 const first = Date.parse('2026-12-25T01:00:00Z')

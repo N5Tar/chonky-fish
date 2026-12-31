@@ -4,9 +4,9 @@ import { mkdirSync, mkdtempSync, writeFileSync, symlinkSync, renameSync } from '
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { requireWindowsPrivateDirectory, windowsExecutable, verifyWindowsExecutableAsync } from '../../../shared/platform/windows-work-security.js'
-import { installation, providerCommand } from '../../../desktop/work/cli.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { requireWindowsPrivateDirectory, windowsExecutable, verifyWindowsExecutableAsync } from '../../../shared/platform/windows-work-security.ts'
+import { installation, providerCommand } from '../../../desktop/work/cli.ts'
 
 const { files, windows: { workTools } } = DESKTOP
 test('Windows global DSH entry, version invocation and replacement checks use a private fixture', async t => {

@@ -6,8 +6,8 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readd
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { gitDetails, gitPreview } from '../git.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { gitDetails, gitPreview } from '../git.ts'
 
 const binary = process.platform === 'win32' && process.env.ProgramFiles
   ? join(process.env.ProgramFiles, ...DESKTOP.windows.gitBinary) : ''

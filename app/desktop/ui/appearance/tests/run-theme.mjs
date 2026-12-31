@@ -4,8 +4,8 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
-import { AGENT_AVATAR_IDS as WORK_AGENT_AVATAR_IDS } from '../../../work/algorithms/agent-avatars.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { AGENT_AVATAR_IDS as WORK_AGENT_AVATAR_IDS } from '../../../work/algorithms/agent-avatars.ts'
 import {
   AGENT_AVATAR_IDS,
   DEFAULT_AVATAR_KEYS,
@@ -17,8 +17,8 @@ import {
   resolveThemeAvatarKeys,
   sanitizeAvatarManifest,
   sanitizeAvatarSurface,
-} from '../algorithms/avatars.js'
-import { original, parseTheme, readSnapshot, resolveTheme, selectTheme, portableTheme, variables } from '../algorithms/theme.js'
+} from '../algorithms/avatars.ts'
+import { original, parseTheme, readSnapshot, resolveTheme, selectTheme, portableTheme, variables } from '../algorithms/theme.ts'
 import { buildAppearance, buildDefaultAgentAvatarCss, collectThemeAvatars } from '../build.mjs'
 
 const spec = DESKTOP.appearance

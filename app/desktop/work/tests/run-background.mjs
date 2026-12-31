@@ -16,11 +16,11 @@ import { promisify } from 'node:util'
 import { buildWorkWait } from '../tools/build-work-wait.mjs'
 import { buildWorkAgent } from '../tools/build-work-agent.mjs'
 import { buildWorkMemory } from '../tools/build-work-tools.mjs'
-import { createTurnExecutor } from '../turn-executor.js'
-import { workMemories } from '../manifest.js'
-import { openWorkspace } from '../store.js'
-import { openDatabase } from '../database.js'
-import { backgroundGroup, backgroundQueue } from '../background.js'
+import { createTurnExecutor } from '../turn-executor.ts'
+import { workMemories } from '../manifest.ts'
+import { openWorkspace } from '../store.ts'
+import { openDatabase } from '../database.ts'
+import { backgroundGroup, backgroundQueue } from '../background.ts'
 import {
   evaluateWaitHealth,
   formatSilentHint,
@@ -28,10 +28,10 @@ import {
   monitorRetryDelayMs,
   evaluateBackgroundMonitor,
   monitorPrompt,
-} from '../algorithms/background.js'
-import { waitBridge } from '../wait-bridge.js'
-import { connectTool } from '../tool-socket.js'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+} from '../algorithms/background.ts'
+import { waitBridge } from '../wait-bridge.ts'
+import { connectTool } from '../tool-socket.ts'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 
 async function until(fn) {
   for (let n = 0; n < 300; n++) {

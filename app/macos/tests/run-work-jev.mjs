@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildWorkJev } from '../build-work-jev.mjs'
-import { probeGpu } from '../../desktop/work/jev/worker.js'
-import { quickDecisions } from '../../desktop/work/jev/manager.js'
+import { probeGpu } from '../../desktop/work/jev/worker.ts'
+import { quickDecisions } from '../../desktop/work/jev/manager.ts'
 
 if (process.platform !== 'darwin') {
   console.log('SKIP macOS FishJev')

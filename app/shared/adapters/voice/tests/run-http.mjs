@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { ROUTES, LIMITS } from '../../../../../core/contracts/spec.js'
-import { encodePcm16Wav } from '../../../audio/wav.js'
-import { createVoiceRepository } from '../../../storage/voice/repository.js'
-import { createVoiceCredentials } from '../../../storage/voice/credentials.js'
-import { createVoiceProviders } from '../../../voice/providers/index.js'
-import { DEFAULT_VOICE_CONFIG, validateVoiceConfig } from '../../../../../core/modules/voice/config.js'
-import { registerVoiceRoutes } from '../http.js'
+import { ROUTES, LIMITS } from '../../../../../core/contracts/spec.ts'
+import { encodePcm16Wav } from '../../../audio/wav.ts'
+import { createVoiceRepository } from '../../../storage/voice/repository.ts'
+import { createVoiceCredentials } from '../../../storage/voice/credentials.ts'
+import { createVoiceProviders } from '../../../voice/providers/index.ts'
+import { DEFAULT_VOICE_CONFIG, validateVoiceConfig } from '../../../../../core/modules/voice/config.ts'
+import { registerVoiceRoutes } from '../http.ts'
 
 const handlers = new Map()
 let replacedSeq10 = false
@@ -247,6 +248,14 @@ for (const logicalName of ['vadWorker', 'captureWorklet']) {
   assert.equal(response.status, 200, `${logicalName} asset should resolve from its fixed parent web directory`)
   assert.match(response.headers['content-type'], /javascript/)
   assert.equal(response.bytes.length, entry.bytes)
+  assert.equal(createHash('sha256').update(response.bytes).digest('hex'), entry.sha256)
+  const text = response.bytes.toString('utf8')
+  assert.ok(!text.includes('sourceURL'), `${logicalName} delivered JS must not include sourceURL`)
+  assert.ok(!/\b(?:import|export)\b/.test(text), `${logicalName} delivered JS must be a classic script without module syntax`)
+  const head = await call(`${ROUTES.voiceAssets}?key=${encodeURIComponent(entry.key)}`, { method: 'HEAD' })
+  assert.equal(head.status, 200)
+  assert.equal(head.headers['content-length'], entry.bytes)
+  assert.equal(head.bytes.length, 0)
 }
 const manifestResponse = await call(`${ROUTES.voiceAssets}?key=manifest.json`)
 assert.match(manifestResponse.headers['cache-control'], /no-cache/)
@@ -259,7 +268,8 @@ const tempAssetRoot = join(tempWebRoot, 'assets')
 await mkdir(tempWebRoot)
 await mkdir(tempAssetRoot)
 await copyFile(join(assetRoot, 'manifest.json'), join(tempAssetRoot, 'manifest.json'))
-await copyFile(fileURLToPath(new URL('../../../audio/web/vad.worker.js', import.meta.url)), join(tempWebRoot, 'vad.worker.js'))
+await copyFile(fileURLToPath(new URL('../../../audio/web/vad.worker.ts', import.meta.url)), join(tempWebRoot, 'vad.worker.ts'))
+await copyFile(fileURLToPath(new URL('../../../audio/web/capture.worklet.ts', import.meta.url)), join(tempWebRoot, 'capture.worklet.ts'))
 const isolatedHandlers = new Map()
 const isolatedVoice = registerVoiceRoutes({
   connection: ctx.connection,
@@ -268,18 +278,24 @@ const isolatedVoice = registerVoiceRoutes({
   resources, ready: Promise.resolve(), assetRoot: tempAssetRoot, sourcePolicy, sessionQuery,
   tts: { inspect: () => ({ supported: false }), async listVoices() { return [] }, async synthesize() { throw new Error('unused') }, close() {} },
 })
-async function isolatedAsset(key) {
+async function isolatedAsset(key, method = 'GET') {
   let status, headers, bytes = Buffer.alloc(0)
-  const req = { method: 'GET', url: `${ROUTES.voiceAssets}?key=${encodeURIComponent(key)}`, headers: { authorization: 'voice-test' }, async *iterator() {} }
+  const req = { method, url: `${ROUTES.voiceAssets}?key=${encodeURIComponent(key)}`, headers: { authorization: 'voice-test' }, async *iterator() {} }
   const res = { writeHead(code, value) { status = code; headers = value }, end(value) { bytes = value === undefined ? Buffer.alloc(0) : Buffer.from(value) } }
   await isolatedHandlers.get(ROUTES.voiceAssets)(req, res)
   return { status, headers, bytes }
 }
 try {
+  const workletEntry = manifest.files.captureWorklet
+  await writeFile(join(tempWebRoot, 'capture.worklet.ts'), 'export const tampered: number = 1')
+  const rejected = await isolatedAsset(workletEntry.key)
+  assert.equal(rejected.status, 500)
+  assert.equal(JSON.parse(rejected.bytes.toString('utf8')).error.code, 'ASSET_INTEGRITY_FAILED', 'tampered uncached worker TS must fail integrity check')
   const workerEntry = manifest.files.vadWorker
   const verified = await isolatedAsset(workerEntry.key)
   assert.equal(verified.status, 200)
-  await writeFile(join(tempWebRoot, 'vad.worker.js'), 'replacement bytes must not inherit the old content hash')
+  assert.equal((await isolatedAsset(workerEntry.key, 'HEAD')).bytes.length, 0)
+  await writeFile(join(tempWebRoot, 'vad.worker.ts'), 'replacement bytes must not inherit the old content hash')
   const afterReplacement = await isolatedAsset(workerEntry.key)
   assert.equal(afterReplacement.status, 200)
   assert.deepEqual(afterReplacement.bytes, verified.bytes, 'a verified immutable key keeps serving its verified bytes for the Host lifetime')

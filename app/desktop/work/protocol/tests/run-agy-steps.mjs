@@ -3,13 +3,13 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
-import { stepContent } from '../../algorithms/step.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { stepContent } from '../../algorithms/step.ts'
 import { PassThrough } from 'node:stream'
-import { readAgyAgentHistory } from '../agy-history.js'
-import { agyAgents } from '../agy-agents.js'
-import { Connection } from '../rpc.js'
-import { agy } from '../agy.js'
+import { readAgyAgentHistory } from '../agy-history.ts'
+import { agyAgents } from '../agy-agents.ts'
+import { Connection } from '../rpc.ts'
+import { agy } from '../agy.ts'
 
 // Feed ACP updates through the adapter. No subprocess, account or file access.
 async function play(...updates) {

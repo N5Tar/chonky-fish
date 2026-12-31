@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 
-import { createAbsActivityRepository } from '../../../../app/shared/storage/abs/sqlite.js'
+import { createAbsActivityRepository } from '../../../../app/shared/storage/abs/sqlite.ts'
 
 const root = mkdtempSync(join(realpathSync(tmpdir()), 'chonkyfish-abs-activity-'))
 const path = join(root, 'activities.db')

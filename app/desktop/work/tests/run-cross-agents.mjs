@@ -9,18 +9,18 @@ import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { AGENT_AVATAR_IDS } from '../algorithms/agent-avatars.js'
-import { backgroundGroup } from '../background.js'
-import { createAgentBridge } from '../agent-bridge.js'
-import { createTurnExecutor } from '../turn-executor.js'
-import { workbenchInstructions } from '../workbench-instructions.js'
-import { formatGuideList, selectGuideSection } from '../algorithms/guide-sections.js'
-import { openDatabase } from '../database.js'
-import { recordAgents } from '../agent-threads.js'
-import { installHistoryViews } from '../forks.js'
-import { attachmentSuggestions } from '../attachment-search.js'
-import { connectTool, shellInstructions, toolChannel } from '../tool-socket.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { AGENT_AVATAR_IDS } from '../algorithms/agent-avatars.ts'
+import { backgroundGroup } from '../background.ts'
+import { createAgentBridge } from '../agent-bridge.ts'
+import { createTurnExecutor } from '../turn-executor.ts'
+import { workbenchInstructions } from '../workbench-instructions.ts'
+import { formatGuideList, selectGuideSection } from '../algorithms/guide-sections.ts'
+import { openDatabase } from '../database.ts'
+import { recordAgents } from '../agent-threads.ts'
+import { installHistoryViews } from '../forks.ts'
+import { attachmentSuggestions } from '../attachment-search.ts'
+import { connectTool, shellInstructions, toolChannel } from '../tool-socket.ts'
 import { buildWorkAgent } from '../tools/build-work-agent.mjs'
 import './run-agent-roster.mjs'
 import './run-agent-handbook-cli.mjs'
@@ -187,7 +187,7 @@ test('FishAgent guide and --help flags are offline and match the bundled skill',
   for (const toolchain of ['Node.js', 'Python', 'Go', 'Java / Gradle', 'C++ / CMake', 'Swift / Xcode']) {
     assert.ok(skill.includes(`**${toolchain}**`), `missing ${toolchain} guidance`)
   }
-  const sourceCli = fileURLToPath(new URL('../tools/agent-cli.js', import.meta.url))
+  const sourceCli = fileURLToPath(new URL('../tools/agent-cli.ts', import.meta.url))
   const listOutput = formatGuideList(skill)
   for (const expected of [
     'when  何时派发', 'brief  任务简报', 'resources  并行构建与验证交接',
@@ -1134,4 +1134,188 @@ test('workbench subagents honor fixed role avatars, deduplicate 6 consecutive au
   assert.equal(legacyFollowUp.avatar, '')
   for (const child of f.children.slice(8)) child.resolve({ status: 'completed' })
   await delay(0)
+})
+
+test('property: emitDelta tail-cap boundaries (limit-1/limit/limit+1, prefix, replace, multi-segment) match concat-then-tailCap oracle', async t => {
+  const { agent } = fixture(t)
+  const f = await bridgeFixture(t, agent)
+  const prompt = 'emitDelta-boundary'
+  const limit = DESKTOP.work.maxTurnChars - prompt.length
+  const spawned = await f.call('spawn', { provider: 'agy', prompt })
+  const child = f.children[0]
+  const parentItem = f.group.items.get('agent:' + spawned.agentId)
+  assert.ok(parentItem?.syncProgress, 'spawned subagent exposes syncProgress for deterministic flushing')
+
+  const oracleTailCap = (text, cap) => text.length <= cap
+    ? { text, truncated: false }
+    : { text: cap ? text.slice(-cap).toWellFormed() : '', truncated: true }
+  const oracle = { segmentIndex: 0, segments: [], byId: new Map(), current: null, dirty: new Set(), limit }
+  const oracleAggregate = () => {
+    let joined = ''
+    let anyTruncated = false
+    for (const seg of oracle.segments) {
+      if (seg.truncated) anyTruncated = true
+      if (!seg.text) continue
+      joined += (joined && !joined.endsWith('\n') ? '\n\n' : '') + seg.text
+    }
+    const capped = oracleTailCap(joined, oracle.limit)
+    return { text: capped.text, truncated: anyTruncated || capped.truncated }
+  }
+  const applyOracleDelta = event => {
+    const incomingId = event.id != null ? String(event.id) : null
+    let seg = incomingId !== null ? oracle.byId.get(incomingId) ?? null : null
+    if (!seg) {
+      if (!oracle.current || (incomingId !== null && oracle.current.id !== null && incomingId !== oracle.current.id)) {
+        oracle.segmentIndex += 1
+        seg = { index: oracle.segmentIndex, id: incomingId, text: '', truncated: false }
+        oracle.segments.push(seg)
+        if (incomingId !== null) oracle.byId.set(incomingId, seg)
+        oracle.current = seg
+      } else {
+        seg = oracle.current
+        if (seg.id === null && incomingId !== null) {
+          seg.id = incomingId
+          oracle.byId.set(incomingId, seg)
+        }
+      }
+    }
+    const piece = event.text || ''
+    const nextText = event.replace ? piece : seg.text + piece
+    const capped = oracleTailCap(nextText, oracle.limit)
+    seg.text = capped.text
+    seg.truncated = event.replace ? capped.truncated : (seg.truncated || capped.truncated)
+    oracle.dirty.add(seg)
+  }
+  const assertSameText = (actual, expected, label) => {
+    assert.equal(actual.length, expected.length, `${label}: length mismatch`)
+    assert.equal(actual.isWellFormed(), expected.isWellFormed(), `${label}: isWellFormed mismatch`)
+    assert.ok(
+      actual === expected,
+      `${label}: content mismatch head=${JSON.stringify(actual.slice(0, 12))}/${JSON.stringify(expected.slice(0, 12))} tail=${JSON.stringify(actual.slice(-12))}/${JSON.stringify(expected.slice(-12))}`,
+    )
+  }
+  const drainAndCheck = label => {
+    const agg = oracleAggregate()
+    const flushed = f.hostEvents.filter(ev => ev.message?.role === 'assistant')
+    assert.equal(flushed.length, oracle.dirty.size, `${label}: flushed segment count mismatch`)
+    const expectedList = [...oracle.dirty]
+    oracle.dirty.clear()
+    for (let i = 0; i < flushed.length; i++) {
+      const ev = flushed[i]
+      const seg = expectedList[i]
+      assert.ok(ev.message.id.endsWith(`:delta:${seg.index}`), `${label}: unexpected message id ${ev.message.id}`)
+      assert.equal(Boolean(ev.message.truncated), seg.truncated, `${label}: segment truncated flag mismatch`)
+      assertSameText(ev.message.text, seg.text, `${label}: segment text`)
+      assert.equal(Boolean(ev.truncated), agg.truncated, `${label}: aggregate truncated flag mismatch`)
+      assertSameText(ev.output, agg.text, `${label}: aggregate output`)
+    }
+    f.hostEvents.length = 0
+  }
+  const emitAndCheck = (label, events) => {
+    f.hostEvents.length = 0
+    for (const event of events) {
+      if (event.type === 'delta') {
+        const incomingId = event.id != null ? String(event.id) : null
+        const createsNew = incomingId !== null && !oracle.byId.has(incomingId) && oracle.current?.id != null && incomingId !== oracle.current.id
+        if (createsNew && oracle.dirty.size) {
+          child.onEvent(event)
+          drainAndCheck(`${label} (implicit flush before ${incomingId})`)
+          applyOracleDelta(event)
+          continue
+        }
+        applyOracleDelta(event)
+      } else if (event.type === 'step') {
+        if (oracle.dirty.size) {
+          child.onEvent(event)
+          drainAndCheck(`${label} (implicit flush before step)`)
+          oracle.current = null
+          continue
+        }
+        oracle.current = null
+      }
+      child.onEvent(event)
+    }
+    parentItem.syncProgress()
+    drainAndCheck(label)
+  }
+
+  // Account for bridgeFixture's initial 'alpha ' + 'beta' deltas on the unnamed opening segment.
+  applyOracleDelta({ type: 'delta', text: 'alpha ' })
+  applyOracleDelta({ type: 'delta', text: 'beta' })
+  parentItem.syncProgress()
+  drainAndCheck('initial fixture deltas')
+
+  const filler = 'x'.repeat(limit - 3)
+  const chunkM1 = '\uD83D' + filler + 'M' // length === limit - 1, lone high surrogate at index 0
+  const chunkEq = '\uD83D' + filler + 'xE' // length === limit, lone high surrogate at index 0
+  const chunkP1 = '\uD83D' + filler + 'xxP' // length === limit + 1, lone high surrogate dropped
+  const splitPairP1 = '\uD83D\uDC1F' + filler + 'xS' // length === limit + 1, surrogate pair split across -limit cut
+  assert.equal(chunkM1.length, limit - 1)
+  assert.equal(chunkEq.length, limit)
+  assert.equal(chunkEq.isWellFormed(), false)
+  assert.equal(chunkP1.length, limit + 1)
+  assert.equal(splitPairP1.length, limit + 1)
+
+  // Empty segment (no prefix): limit-1 and limit must NOT truncate or normalize lone surrogates; limit+1 must.
+  emitAndCheck('empty segment limit-1', [
+    { type: 'delta', id: 's0', text: '' },
+    { type: 'delta', id: 'empty-m1', text: chunkM1 },
+  ])
+  emitAndCheck('empty segment limit (exact boundary regression)', [
+    { type: 'delta', id: 'empty-eq', text: chunkEq },
+  ])
+  emitAndCheck('empty segment limit+1', [
+    { type: 'delta', id: 'empty-p1', text: chunkP1 },
+  ])
+  emitAndCheck('empty segment limit+1 split surrogate pair', [
+    { type: 'delta', id: 'empty-pair', text: splitPairP1 },
+  ])
+
+  // Prefixed segments: adding even 1 char turns limit-1 into limit (untruncated) and limit/limit+1 into truncated.
+  emitAndCheck('prefix + limit-1 equals limit (untruncated)', [
+    { type: 'delta', id: 'pref-m1', text: 'p' },
+    { type: 'delta', id: 'pref-m1', text: chunkM1 },
+  ])
+  emitAndCheck('prefix + limit exceeds limit (truncated & well-formed)', [
+    { type: 'delta', id: 'pref-eq', text: 'q' },
+    { type: 'delta', id: 'pref-eq', text: chunkEq },
+  ])
+  emitAndCheck('prefix + limit+1 exceeds limit (truncated & well-formed)', [
+    { type: 'delta', id: 'pref-p1', text: 'r' },
+    { type: 'delta', id: 'pref-p1', text: chunkP1 },
+  ])
+
+  // replace: true resets segment truncation flag across limit-1 / limit / limit+1 and back to short text.
+  emitAndCheck('replace reset limit-1 on previously truncated segment', [
+    { type: 'delta', id: 'empty-p1', replace: true, text: chunkM1 },
+  ])
+  emitAndCheck('replace reset limit on same segment', [
+    { type: 'delta', id: 'empty-p1', replace: true, text: chunkEq },
+  ])
+  emitAndCheck('replace reset limit+1 on same segment', [
+    { type: 'delta', id: 'empty-p1', replace: true, text: chunkP1 },
+  ])
+  emitAndCheck('replace reset back to short text preserves sibling truncation in aggregate', [
+    { type: 'delta', id: 'empty-p1', replace: true, text: 'reset-ok' },
+  ])
+
+  // Step separates current segment; unnamed delta after step starts fresh with empty text at exact limit boundary.
+  emitAndCheck('post-step unnamed segment at exact limit', [
+    { type: 'step', id: 'sep', kind: 'tool', title: 'sep', status: 'completed' },
+    { type: 'delta', text: chunkEq },
+  ])
+
+  // Revisit earlier segment by id and append low surrogate to exercise multi-segment re-aggregation.
+  emitAndCheck('revisit earlier segment and complete', [
+    { type: 'delta', id: 'empty-m1', text: '\uDC1F!' },
+  ])
+
+  f.hostEvents.length = 0
+  child.resolve({ status: 'completed' })
+  await delay(0)
+  const finalEvent = f.hostEvents.at(-1)
+  const finalAgg = oracleAggregate()
+  assert.equal(finalEvent?.status, 'completed')
+  assert.equal(Boolean(finalEvent?.truncated), finalAgg.truncated)
+  assertSameText(finalEvent.output, finalAgg.text, 'final completed output')
 })

@@ -17,7 +17,7 @@
 | build.mjs `createFishChat` | 使用 `binding.session.prompt([{type:'text',text}], 'queue')`，只判断 `result.ok`；send 未返回身份回执 | 暴露绑定 Session 身份与结构化接收结果，不把 resolve 当作回复结束 |
 | 同上 `getMessages` | 渲染 `user/message` 与 `assistant/message`，丢弃 event seq、turn、source 等信息 | 新增原始事件投影，不用消息长度或最后一条文本检测播报 |
 | dsh-source.js | 已处理 `turn/start`、`assistant/message`、`turn/end`，保留 seq 和来源 | 复用事件语义，不把语音接到语义抽取任务上 |
-| [资源规格](../core/contracts/spec.js) | 集中管理路径、路由、默认配置与构建投影 | 新增 voice 资源规格，禁止散落硬编码 |
+| [资源规格](../core/contracts/spec.ts) | 集中管理路径、路由、默认配置与构建投影 | 新增 voice 资源规格，禁止散落硬编码 |
 
 宿主识别：`ctx.remote.speech` 是可选的实验性 Remote，不属于稳定 Remote 的默认保证。需要核对当前版本中由谁挂载生成的 contribution，并在本插件注入前观察其存在；若不由已有语音 Bundle 挂载，适配层应按该版本生成机制自行挂载并持有 disposer，避免重复挂载。不能仅在 UI 中调用一个假定存在的属性。
 
@@ -134,7 +134,7 @@ tts.inspect(), tts.synthesize({utteranceId, text, voiceId, rate}, signal)
 
 开启时记录高水位 cursor 和当时运行中的 turn；只自动播报开启后新开始且有完整归属的 turn。`assistant/message` 的 append 事件与本 turn 文本关联，在成功 `turn/end` 后成为候选；cancel/error 结尾不自动播报。若一个 turn 有多条可见助手消息，按 seq 合并正文，过滤被 surface replace/remove 撤销的版本。前端未核对稳定最终事件前，不做 token 级或生成中播报。
 
-来源规则：本地 user 输入或已确认的 chonkyfish 主动旁白允许；外部渠道、来源混合、不明默认不自动读。必须复用 [social/policy.js](../core/modules/social/policy.js) 的 `isChannelUserMessage` 判定：现有钉钉桥接也会生成 `source.kind='user'`，还须检查 Host 分配的 social 消息 id，不能只看 kind。事件投影不足以证明归属时，此回复只展示文字，不能靠 role 为 fish 就播报。使用语音 requestId、键盘提交身份与实际 turn 内 user 事件建立关联，不得假设一条 prompt 必然独占一个 turn。
+来源规则：本地 user 输入或已确认的 chonkyfish 主动旁白允许；外部渠道、来源混合、不明默认不自动读。必须复用 [social/policy.ts](../core/modules/social/policy.ts) 的 `isChannelUserMessage` 判定：现有钉钉桥接也会生成 `source.kind='user'`，还须检查 Host 分配的 social 消息 id，不能只看 kind。事件投影不足以证明归属时，此回复只展示文字，不能靠 role 为 fish 就播报。使用语音 requestId、键盘提交身份与实际 turn 内 user 事件建立关联，不得假设一条 prompt 必然独占一个 turn。
 
 首次有效用户起音立即增加 replyEpoch；键盘成功接收也增加。记录每个生成中 turn 对应的输出 epoch，不在回复到达时赋予最新值。起音时正在进行的旧 turn、其待播及正在合成内容全部标为 suppressed；待这次起音所属输入被宿主消费后，新 turn 才可使用新的 epoch。无文本或识别失败也不恢复旧回复。
 

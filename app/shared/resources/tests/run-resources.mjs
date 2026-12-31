@@ -9,12 +9,14 @@
  * 全部用 mkdtempSync 建临时产品根，测完清理。
  */
 import assert from 'node:assert/strict'
+import { createLocalDiaryProvider } from '../../storage/diary.ts'
+import { createCollectionPreferences } from '../../storage/perception/preferences.ts'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { defaultDesktopHomeRoot } from '../../platform/desktop-home.js'
-import { createResources } from '../index.js'
+import { defaultDesktopHomeRoot } from '../../platform/desktop-home.ts'
+import { createResources } from '../index.ts'
 import {
   ASSETS,
   DEFAULT_CONFIG,
@@ -26,7 +28,7 @@ import {
   STORAGE_KEYS,
   VERSIONS,
   WORKSPACE_DIR,
-} from '../../../../core/contracts/spec.js'
+} from '../../../../core/contracts/spec.ts'
 
 const results = []
 function test(name, fn) {
@@ -462,6 +464,72 @@ await test('voice config: preserve unsupported future schema across other update
     await assert.rejects(resources.updateConfig({ voice: { version: 1 } }), error => error.code === 'VOICE_CONFIG_UNSUPPORTED' && error.outcome === 'not_applied')
     assert.deepEqual(resources.getConfig().voice, future)
   } finally { workspace.cleanup() }
+})
+
+await test('维护屏障属性：等待已接纳的偏好写入，拒绝日记和配置写入，读取只见恢复后的版本', async () => {
+  const workspace = makeHome()
+  let seed = 0x9b1701
+  function next() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+    return seed >>> 12
+  }
+  const r = createResources({ homeRoot: workspace.homeRoot })
+  const date = '2026-12-31'
+  const diary = createLocalDiaryProvider({ directory: r.paths.diary, ...r })
+  const restore = createLocalDiaryProvider({ directory: r.paths.diary })
+  try {
+    await r.ensureLayout()
+    for (let i = 0; i < 24; i++) {
+      const entered = Promise.withResolvers()
+      const release = Promise.withResolvers()
+      const enabled = Boolean(next() % 2)
+      const failSync = next() % 3 === 0
+      const prefs = createCollectionPreferences(r.paths.perceptionPreferences, {
+        ...r,
+        async syncDirectory() {
+          entered.resolve()
+          await release.promise
+          if (failSync) throw new Error('injected after rename')
+        },
+      })
+      const write = prefs.write(enabled)
+      await Promise.race([entered.promise, write])
+      r.setMigrationMaintenance(true)
+      let drained = false
+      const barrier = r.waitForMigrationAccesses().then(() => { drained = true })
+      const pending = []
+      const revision = r.configRevision()
+      for (let j = 0; j < 12; j++) {
+        const op = next() % 5
+        if (op < 2) {
+          pending.push(op ? diary.read(date) : prefs.read())
+          continue
+        }
+        const rejected = () => op === 2 ? prefs.write(!enabled)
+          : op === 3 ? diary.write({ date, content: 'blocked' }, true)
+            : r.updateConfig({ abs: { timeScale: 0 } })
+        await assert.rejects(async () => rejected(), { code: 'MIGRATION_BUSY' })
+      }
+      assert.equal(drained, false)
+      release.resolve()
+      if (failSync) await assert.rejects(write, { code: 'PREFERENCE_WRITE_FAILED' })
+      else assert.equal(await write, enabled)
+      await barrier
+      assert.equal(r.configRevision(), revision)
+      const content = '恢复 ' + i
+      await restore.write({ date, content }, true)
+      r.setMigrationMaintenance(false)
+      for (const value of await Promise.all(pending)) {
+        if (typeof value === 'boolean') assert.equal(value, enabled)
+        else assert.equal(value.content.trim(), content)
+      }
+      assert.equal(await prefs.createIfAbsent(!enabled), false)
+      assert.equal(await prefs.read(), enabled)
+    }
+  } finally {
+    r.setMigrationMaintenance(false)
+    workspace.cleanup()
+  }
 })
 
 /* -------------------------------------------------------------- report */

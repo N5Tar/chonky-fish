@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { createAvatarPlayer } from '../algorithms/player.js'
+import { createAvatarPlayer } from '../algorithms/player.ts'
 
 const assets = new URL('../../../../assets/avatar/random/', import.meta.url)
 const asset = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))

@@ -8,8 +8,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
-import { DESKTOP, ROUTES } from '../../../core/contracts/spec.js'
-import { startPageServer } from '../page-server.js'
+import { DESKTOP, ROUTES } from '../../../core/contracts/spec.ts'
+import { startPageServer } from '../page-server.ts'
 
 const results = []
 function test(name, fn) {

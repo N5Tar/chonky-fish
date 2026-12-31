@@ -6,8 +6,8 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { openDatabase } from '../database.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { openDatabase } from '../database.ts'
 
 if (!isMainThread) {
   // Hold a real shared lock until the writer asks us to release it. A timer

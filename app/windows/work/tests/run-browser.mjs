@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { browserBroker } from '../../../desktop/work/browser.js'
-import { workAutomation } from '../../../desktop/work/manifest.js'
-import { threadParams } from '../../../desktop/work/protocol/codex.js'
-import { windowsPlugins } from '../../host/plugins.js'
-import { browserTool } from '../browser-tool.js'
+import { browserBroker } from '../../../desktop/work/browser.ts'
+import { workAutomation } from '../../../desktop/work/manifest.ts'
+import { threadParams } from '../../../desktop/work/protocol/codex.ts'
+import { windowsPlugins } from '../../host/plugins.ts'
+import { browserTool } from '../browser-tool.ts'
 
 function fixture() {
   const frames = [], cancelled = []

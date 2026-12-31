@@ -8,14 +8,14 @@
  */
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { createModulePrompt, MODULES_VARIABLE } from '../modules.js'
+import { createModulePrompt, MODULES_VARIABLE } from '../modules.ts'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
-import { normalizeProfileDirectory } from '../profile-directory.js'
+import { normalizeProfileDirectory } from '../profile-directory.ts'
 
-import { DEFAULT_PANEL_PROMPT, HOME_DIR, PANEL_SUPPLEMENT_VARIABLE } from '../../../contracts/spec.js'
-import { createPanelSupplement } from '../../../../app/shared/storage/persona.js'
+import { DEFAULT_PANEL_PROMPT, HOME_DIR, PANEL_SUPPLEMENT_VARIABLE } from '../../../contracts/spec.ts'
+import { createPanelSupplement } from '../../../../app/shared/storage/persona.ts'
 
 const results = []
 function test(name, fn) {
@@ -212,12 +212,13 @@ test('各项能力说明包含对应工具名称和常用操作', () => {
     ['我的个人资料', ['glob', 'read']],
     ['感知', ['perception_get_owner_state']],
     ['日记', ['diary', 'action="write"', 'action="list"', 'action="read"', 'fish_schedule']],
-    ['鱼鱼日程', ['fish_schedule', 'action="create"', 'action="list"', 'action="update"', 'action="delete"', 'action="enable"', 'action="disable"', 'schedule_*']],
+    ['鱼鱼日程', ['fish_schedule', 'action="create"', 'action="list"', 'action="update"', 'action="delete"', 'action="enable"', 'action="disable"', '旁白', '不要假装那是主人说的话']],
     ['技能', ['fish_skill', 'fish_skill_learn', 'action="list"', 'action="read"', 'action="create"', 'action="record"', 'action="revise"']],
   ]
   for (const [title, names] of expected) {
     const section = text.split('### ' + title + '\n\n')[1]?.split('\n\n### ')[0]
     assert.ok(section, title)
+    if (title === '鱼鱼日程') assert.doesNotMatch(section, /\bschedule_\*/, '不再提示已退役的 DSH 日程工具')
     for (const name of names) assert.ok(section.includes(name), `${title}: ${name}`)
   }
   assert.equal(text.includes('ABS'), false)

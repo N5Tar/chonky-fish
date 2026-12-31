@@ -15,15 +15,15 @@ if (process.platform !== 'win32' || !process.argv[2]) throw new Error('Pass the 
 const bundle = resolve(process.argv[2])
 const resources = join(bundle, 'resources')
 const use = path => import(pathToFileURL(join(resources, path)))
-const { DESKTOP } = await use('core/contracts/spec.js')
-const { createResources } = await use('app/shared/resources/index.js')
-const { saveServers } = await use('app/shared/mcp/store.js')
-const { windowsPlugins } = await use('app/windows/host/plugins.js')
-const { createPluginHost, createPluginGrantReader } = await use('app/desktop/plugin-host.js')
-const { windowsWorkPlugins } = await use('app/windows/work/session.js')
-const { encodeDraft } = await use('app/desktop/work/algorithms/composer.js')
-const { companionWorkSearch } = await use('app/desktop/work/memories/companion-read.js')
-const { requireWindowsPrivateDirectory } = await use('app/shared/platform/windows-work-security.js')
+const { DESKTOP } = await use('core/contracts/spec.ts')
+const { createResources } = await use('app/shared/resources/index.ts')
+const { saveServers } = await use('app/shared/mcp/store.ts')
+const { windowsPlugins } = await use('app/windows/host/plugins.ts')
+const { createPluginHost, createPluginGrantReader } = await use('app/desktop/plugin-host.ts')
+const { windowsWorkPlugins } = await use('app/windows/work/session.ts')
+const { encodeDraft } = await use('app/desktop/work/algorithms/composer.ts')
+const { companionWorkSearch } = await use('app/desktop/work/memories/companion-read.ts')
+const { requireWindowsPrivateDirectory } = await use('app/shared/platform/windows-work-security.ts')
 const temp = mkdtempSync(join(tmpdir(), 'cf-work-smoke-'))
 const text = '这是一条本地模拟回复。'
 const fact = { topic: 'badge', action: 'color', body: 'The badge should be violet.' }
@@ -162,7 +162,7 @@ try {
     'ProgramFiles', 'ProgramData', 'ComSpec', 'USERNAME', 'USERDOMAIN', 'PATHEXT', 'HOMEDRIVE', 'HOMEPATH']
   let input
   function launchHost() {
-    child = spawn(join(bundle, 'node.exe'), [join(resources, 'app/windows/work/host.js')], {
+    child = spawn(join(bundle, 'node.exe'), [join(resources, 'app/windows/work/host.ts')], {
       cwd: resources, windowsHide: true, timeout: 45000,
       env: { ...Object.fromEntries(keys.map(k => [k, process.env[k]])), CODEX_HOME: profile, NO_PROXY: '127.0.0.1',
         DSH_HOME: join(temp, 'DSH'), CHONKYFISH_DESKTOP_HOME: data, CHONKYFISH_DESKTOP_PARENT: '1',

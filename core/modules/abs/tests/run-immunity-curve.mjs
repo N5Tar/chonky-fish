@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-import { immunityCurve } from '../algorithms/immunity-curve.js'
+import { immunityCurve } from '../algorithms/immunity-curve.ts'
 
 const HOUR = 3_600_000
 const now = Date.parse('2026-11-25T12:00:00.000Z')

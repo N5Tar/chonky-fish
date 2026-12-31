@@ -42,7 +42,8 @@ for (const [name, command] of Object.entries(manifest.scripts)) {
 const modulePath = /^(?:core\/modules|app\/shared\/(?:adapters|storage|channels))\/([^/.]+)/
 const typecheckPath = /^(?:app|core|scripts)\/.+\.(?:[cm]?ts|tsx)$/
 const pathSuites = [
-  [/^tsconfig\.json$/, 'typecheck'],
+  [/^app\/shared\/(?:http|(?:storage|adapters)\/tests)\//, 'test:shared:io'],
+  [/^tsconfig(?:\.browser)?\.json$/, 'typecheck'],
   [/^(?:scripts\/quality\/|\.oxlintrc\.json$|package(?:-lock)?\.json$)/, 'test:quality'],
   [/^scripts\/abs-iteration\//, 'test:abs-iteration'],
   [/^scripts\/voice\//, 'test:voice:aliyun'],

@@ -9,10 +9,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
-import { DESKTOP, FILES, HOME_DIR, ROUTES } from '../../../core/contracts/spec.js'
-import { homePageHtml } from '../home-page.js'
-import { renderNavItems, renderSidebarGroups } from '../nav.js'
-import { startPageServer } from '../page-server.js'
+import { DESKTOP, FILES, HOME_DIR, ROUTES } from '../../../core/contracts/spec.ts'
+import { homePageHtml } from '../home-page.ts'
+import { renderNavItems, renderSidebarGroups } from '../nav.ts'
+import { startPageServer } from '../page-server.ts'
 
 const results = []
 function test(name, fn) {

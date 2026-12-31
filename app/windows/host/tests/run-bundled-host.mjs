@@ -12,7 +12,7 @@ import { Script } from 'node:vm'
 
 const bundle = resolve(process.argv[2] || fileURLToPath(new URL('../../.build/win-x64', import.meta.url)))
 const resources = join(bundle, 'resources')
-const { DESKTOP, ROUTES } = await import(pathToFileURL(join(resources, 'core/contracts/spec.js')))
+const { DESKTOP, ROUTES } = await import(pathToFileURL(join(resources, 'core/contracts/spec.ts')))
 const shell = JSON.parse(readFileSync(join(bundle, 'shell.json'), 'utf8'))
 assert.ok(!existsSync(join(resources, 'app/macos')))
 assert.ok(!existsSync(join(resources, 'node_modules/esbuild')))

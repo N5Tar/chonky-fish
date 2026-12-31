@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { voiceTtsTarget } from '../../index.js'
-import { inspectWave } from '../windows-tts.js'
+import { voiceTtsTarget } from '../../index.ts'
+import { inspectWave } from '../windows-tts.ts'
 
 const tts = voiceTtsTarget()
 try {

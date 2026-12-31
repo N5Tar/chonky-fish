@@ -4,12 +4,12 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate as flushImmediate } from 'node:timers/promises'
-import { DESKTOP, HOME_DIR } from '../../../../core/contracts/spec.js'
-import { createWorkHandoffBridge, turnWorkHandoff, workHandoffToolDefs } from '../../chat-work.js'
-import { createFishRuntime } from '../../fish-runtime.js'
-import { startPageServer } from '../../page-server.js'
-import { windowsWorkspace } from '../../../windows/work/session.js'
-import { workHandoff, workWindow } from '../manifest.js'
+import { DESKTOP, HOME_DIR } from '../../../../core/contracts/spec.ts'
+import { createWorkHandoffBridge, turnWorkHandoff, workHandoffToolDefs } from '../../chat-work.ts'
+import { createFishRuntime } from '../../fish-runtime.ts'
+import { startPageServer } from '../../page-server.ts'
+import { windowsWorkspace } from '../../../windows/work/session.ts'
+import { workHandoff, workWindow } from '../manifest.ts'
 import {
   deriveHandoffInputId,
   deriveSessionStatus,
@@ -18,8 +18,8 @@ import {
   redactCompanionText,
   selectProjectProvider,
   sessionFingerprint,
-} from '../algorithms/companion-handoff.js'
-import { encodeDraft } from '../algorithms/composer.js'
+} from '../algorithms/companion-handoff.ts'
+import { encodeDraft } from '../algorithms/composer.ts'
 import {
   assertErr,
   assertOk,
@@ -563,13 +563,13 @@ rl.on('line', line => {
 `)
   const piTurn = turnWorkHandoff({ bridge, origin: makeOrigin({ messageId: 'pi-1' }), signal: abort.signal, enabled: () => enabled })
   const piResult = await pi.send('有哪些项目', { sessionId: 'pi-epoch', workHandoff: piTurn })
-  assert.ok(piLog[0].args.some(arg => arg.endsWith('pi-work-extension.js')))
+  assert.ok(piLog[0].args.some(arg => arg.endsWith('pi-work-extension.ts')))
   assert.ok(piLog[0].env.CHONKYFISH_WORK_HANDOFF_TOOLS)
   assert.match(piResult.text, /大肥鱼/)
 
   enabled = false
   const revokedPiResult = await pi.send('再查一下', { sessionId: 'pi-epoch', workHandoff: piTurn })
-  assert.equal(piLog[1].args.some(arg => arg.endsWith('pi-work-extension.js')), false)
+  assert.equal(piLog[1].args.some(arg => arg.endsWith('pi-work-extension.ts')), false)
   assert.equal(revokedPiResult.text, 'cancelled')
 })
 

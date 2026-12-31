@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import vm from 'node:vm'
-import { DESKTOP, LIMITS, ROUTES } from '../../../../../core/contracts/spec.js'
-import { createFishRuntime } from '../../../fish-runtime.js'
-import { scheduledTasksPageHtml } from '../../../pages/scheduled-tasks-page.js'
-import { startPageServer } from '../../../page-server.js'
+import { DESKTOP, LIMITS, ROUTES } from '../../../../../core/contracts/spec.ts'
+import { createFishRuntime } from '../../../fish-runtime.ts'
+import { scheduledTasksPageHtml } from '../../../pages/scheduled-tasks-page.ts'
+import { startPageServer } from '../../../page-server.ts'
 import { buildScheduledTasksBundle } from '../build.mjs'
 import {
   buildCreatePayload,
@@ -22,7 +22,7 @@ import {
   resolveRunJumpTarget,
   toggleWeekday,
   validateTaskForm,
-} from '../algorithms/schedule-view.js'
+} from '../algorithms/schedule-view.ts'
 
 test('schedule-view 纯算法：周日为 0、严格校验、禁止写入 source、非每周省略 daysOfWeek', () => {
   assert.deepEqual(toggleWeekday([1, 5], 0), [0, 1, 5])

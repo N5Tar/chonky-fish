@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { openDatabase } from '../database.js'
-import { createMemories } from '../memories/index.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { openDatabase } from '../database.ts'
+import { createMemories } from '../memories/index.ts'
 
 function fixture(t, { enabled = true } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-role-')))

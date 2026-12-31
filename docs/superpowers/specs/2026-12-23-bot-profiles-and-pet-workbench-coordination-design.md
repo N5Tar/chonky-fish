@@ -76,11 +76,11 @@ flowchart LR
 
 ## 当前证据
 
-- `$CHONKYFISH_AGENT` 由 [agent-bridge.js](../../../app/desktop/work/agent-bridge.js) 挂到一个主 CLI 进程，当前支持 `models / spawn / send / read / stop`。`spawnOne` 建立子任务并将结果作为 agent 事件回传。
+- `$CHONKYFISH_AGENT` 由 [agent-bridge.ts](../../../app/desktop/work/agent-bridge.ts) 挂到一个主 CLI 进程，当前支持 `models / spawn / send / read / stop`。`spawnOne` 建立子任务并将结果作为 agent 事件回传。
 - 子任务已用 `subagent: true` 执行，并且 `cli.js` 不向其转发 `CHONKYFISH_AGENT` 环境变量；这是现有“不通过 FishAgent 递归派生”的边界。
-- [turn-executor.js](../../../app/desktop/work/turn-executor.js) 当前对 `subagent` 跳过工作台 MCP、Cua、Browser、Wait、Issue 和 FishAgent 注入。因此，现状尚未满足“默认继承主会话工作工具和服务”。
-- [agentRole](../../../app/desktop/work/algorithms/agent-routing.js) 当前保存任务分工、提供方、模型和思考强度；不保存 BOT 的目标或指令。BOT 配置不应挤进这张路由表。
-- 工作台新会话从 UI 的 `workspace.action('newSession', ...)` 进入；当前没有给 Companion Runtime 调用的工作会话查询/创建/消息交接 facade。陪伴侧 [createFishRuntime](../../../app/desktop/fish-runtime.js) 管理自己的聊天与工具循环，不负责工作台 session。
+- [turn-executor.ts](../../../app/desktop/work/turn-executor.ts) 当前对 `subagent` 跳过工作台 MCP、Cua、Browser、Wait、Issue 和 FishAgent 注入。因此，现状尚未满足“默认继承主会话工作工具和服务”。
+- [agentRole](../../../app/desktop/work/algorithms/agent-routing.ts) 当前保存任务分工、提供方、模型和思考强度；不保存 BOT 的目标或指令。BOT 配置不应挤进这张路由表。
+- 工作台新会话从 UI 的 `workspace.action('newSession', ...)` 进入；当前没有给 Companion Runtime 调用的工作会话查询/创建/消息交接 facade。陪伴侧 [createFishRuntime](../../../app/desktop/fish-runtime.ts) 管理自己的聊天与工具循环，不负责工作台 session。
 - [工作台与宠物边界文档](../../desktop-plugins-and-work-design-v1.md) 当前规定陪伴与工作分域，宠物提醒只传状态，不携带工作内容。新增协调能力必须显式建立窄接口，不能复用提醒通道承载任务文本。
 
 ## 拟定边界契约
@@ -181,7 +181,7 @@ handoff({ requestId, target: { projectId } | { sessionId } | { scratch: true }, 
 ## 兼容、失败与恢复
 
 - 现有 `agentRole`、历史 agentThread/agentItem、普通 workbench session 和 UI 新建会话行为继续可用；BOT 不要求批量迁移历史会话。
-- 新 schema 以 `core/contracts/spec.js` 定义版本和文件/限额常量，SQLite migration 只新增 BOT 配置与必要的任务关联元数据。不得把 profile 内容放进 `agentRole`。
+- 新 schema 以 `core/contracts/spec.ts` 定义版本和文件/限额常量，SQLite migration 只新增 BOT 配置与必要的任务关联元数据。不得把 profile 内容放进 `agentRole`。
 - 新表缺失或迁移未完成时，禁用 BOT 管理和宠物 handoff，普通工作台继续工作。
 - BOT 被删除/改版不改写正在运行任务使用的 revision。运行中任务继续使用已解析的指令快照；后续续接同一 worker 仍绑定原 revision，找不到原版本时拒绝继续并提示新建任务。
 - handoff 接受后如 IPC 断开，宠物可用同一 `requestId` 重试以取得原接受回执，不重复追加用户消息。应用退出沿用工作台现有后台任务取消与恢复行为。

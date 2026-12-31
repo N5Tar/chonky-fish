@@ -10,10 +10,10 @@
 
 | 场景 | 实际行为 |
 | --- | --- |
-| 首次使用或升级 | [插件配置](../app/desktop/plugin-host.js) schema **18**。新装默认开启「日程」和「定时任务管理」。从 17 等受支持版本升级时，新增管理项按 [`defaultWith: 'companion.schedule'`](../app/desktop/modules/index.js) 跟随有效的日程授权。已有显式停用、失效授权或损坏配置不会被默认值覆盖。 |
-| 主人管理 | [专用页面](../app/desktop/pages/scheduled-tasks-page.js)通过受信任主框架的原生桥调用[管理接口](../app/desktop/modules/scheduled-tasks.js)。宿主复核 `schedule.manage`、插件状态、配置修订号和任务版本。项目、会话选项及全局和单任务记录只通过受保护的管理入口提供。 |
+| 首次使用或升级 | [插件配置](../app/desktop/plugin-host.ts) schema **18**。新装默认开启「日程」和「定时任务管理」。从 17 等受支持版本升级时，新增管理项按 [`defaultWith: 'companion.schedule'`](../app/desktop/modules/index.ts) 跟随有效的日程授权。已有显式停用、失效授权或损坏配置不会被默认值覆盖。 |
+| 主人管理 | [专用页面](../app/desktop/pages/scheduled-tasks-page.ts)通过受信任主框架的原生桥调用[管理接口](../app/desktop/modules/scheduled-tasks.ts)。宿主复核 `schedule.manage`、插件状态、配置修订号和任务版本。项目、会话选项及全局和单任务记录只通过受保护的管理入口提供。 |
 | 管理停用或缺少原生桥 | 保留窄栏。日程仍加载时降级为只读月月提醒，不提供管理写入、试跑、工作任务或执行记录。日程也未加载时提示不可用。停用管理保留原文件与记录，主人任务和工作台任务投递需要有效管理授权。 |
-| 兼容访问 | [旧日程页](../app/desktop/pages/schedule-page.js)和 [GET / HEAD 接口](../app/shared/adapters/schedule/http.js)保留，只读月月提醒。[`fish_schedule`](../core/modules/schedule/tools.js) 继续维护原有月月提醒，无权更改主人创建的任务，也不能读取、代建或改写工作任务。 |
+| 兼容访问 | [旧日程页](../app/desktop/pages/schedule-page.ts)和 [GET / HEAD 接口](../app/shared/adapters/schedule/http.js)保留，只读月月提醒。[`fish_schedule`](../core/modules/schedule/tools.js) 继续维护原有月月提醒，无权更改主人创建的任务，也不能读取、代建或改写工作任务。 |
 
 ## 2. 主人如何管理（已确认）
 
@@ -50,13 +50,13 @@
 
 ## 5. 实现、升级与记录保留
 
-- **同一份数据。** [存储适配](../app/shared/storage/schedule/repository.js)沿用 `<产品根>/companion/schedule.json` v1，串行校验、原子替换。无变更不重写，损坏或未知版本拒绝覆盖。旧提醒保留 ID、时区、周日 `0`、启停、版本、退避和投递历史，来源缺失显示未知。无需搬迁、自动导入或删除旧日程。
-- **单一调度者。** [桌面宿主](../app/desktop/page-server.js)持有目录锁，[日程装配](../app/shared/adapters/schedule/index.js)按文件路径防止重复装配。旧工具和主人管理共用[排期服务](../core/modules/schedule/service.js)，只有[公共扫描器](../app/shared/adapters/schedule/host.js)领取并投递。关闭时停止计时、等待在途扫描及写入排空后释放路径。切换或回退前须先停旧宿主并核对兼容性，不能让两个版本同时读写。
-- **独立投递。** 月月通过 [`runtime.deliver`](../app/desktop/fish-runtime.js) 关联面板会话、代次和消息，以 `done` 判断本轮结果。[工作宿主](../app/desktop/work/scheduled-tasks.js)复用项目绑定和 [`turns.start`](../app/desktop/work/timeline.js)，在事务内复核可用性、归属、收尾和忙闲。排队只留在公共队列，出队重新校验。工作执行不依赖月月聊天、模型、面板或代建权限。
-- **单向代建。** [`work_schedule_create`](../app/desktop/chat-work.js) 仅在本轮主人明确要求且转交和管理权限有效时开放。代建使用本轮项目、会话引用，保存稳定 ID，工具仅获创建结果。意图识别采用保守的文本规则，表达不明确时可由主人在窄栏创建。含定时轮次的工作会话不经私聊列出、读取或主动汇报，自动输入和回复不作为主人发言提取记忆。
-- **工作库自动升级。** [工作库](../app/desktop/work/database.js)打开时在事务内从 **51 升至 52**，为现有会话新增 `thread.scheduleGeneration`，初值为 0。收尾递增，恢复会话不回退。指定会话的任务保存项目 ID、会话 ID 和收尾次数，扫描或投递发现不符即暂停。旧版工作宿主可能拒绝新版库，未验证降级。
+- **同一份数据。** [存储适配](../app/shared/storage/schedule/repository.ts)沿用 `<产品根>/companion/schedule.json` v1，串行校验、原子替换。无变更不重写，损坏或未知版本拒绝覆盖。旧提醒保留 ID、时区、周日 `0`、启停、版本、退避和投递历史，来源缺失显示未知。无需搬迁、自动导入或删除旧日程。
+- **单一调度者。** [桌面宿主](../app/desktop/page-server.ts)持有目录锁，[日程装配](../app/shared/adapters/schedule/index.js)按文件路径防止重复装配。旧工具和主人管理共用[排期服务](../core/modules/schedule/service.js)，只有[公共扫描器](../app/shared/adapters/schedule/host.js)领取并投递。关闭时停止计时、等待在途扫描及写入排空后释放路径。切换或回退前须先停旧宿主并核对兼容性，不能让两个版本同时读写。
+- **独立投递。** 月月通过 [`runtime.deliver`](../app/desktop/fish-runtime.ts) 关联面板会话、代次和消息，以 `done` 判断本轮结果。[工作宿主](../app/desktop/work/scheduled-tasks.ts)复用项目绑定和 [`turns.start`](../app/desktop/work/timeline.ts)，在事务内复核可用性、归属、收尾和忙闲。排队只留在公共队列，出队重新校验。工作执行不依赖月月聊天、模型、面板或代建权限。
+- **单向代建。** [`work_schedule_create`](../app/desktop/chat-work.ts) 仅在本轮主人明确要求且转交和管理权限有效时开放。代建使用本轮项目、会话引用，保存稳定 ID，工具仅获创建结果。意图识别采用保守的文本规则，表达不明确时可由主人在窄栏创建。含定时轮次的工作会话不经私聊列出、读取或主动汇报，自动输入和回复不作为主人发言提取记忆。
+- **工作库自动升级。** [工作库](../app/desktop/work/database.ts)打开时在事务内从 **51 升至 52**，为现有会话新增 `thread.scheduleGeneration`，初值为 0。收尾递增，恢复会话不回退。指定会话的任务保存项目 ID、会话 ID 和收尾次数，扫描或投递发现不符即暂停。旧版工作宿主可能拒绝新版库，未验证降级。
 - **记录与去重。** [执行队列](../core/modules/schedule/runs.js)在外部调用前持久化触发标识及投递中状态。`queued`、`accepted`、`delivered` 都不能证明成功。工作台按原输入标识核对实际项目、会话及轮次，丢失回执只查原轮次，无法确认时标记未知，不盲目重发。旧投递尝试不补记为成功。
-- **容量。** [当前规格](../core/contracts/spec.js)为两个执行方合计 50 个任务，标题最多 80 字符、正文最多 2,000 字符。`fires` 投递尝试和 `runs` 执行记录各按全局 200 条滚动保留，分别保护活动触发和未结束记录，必要时可暂时超限。删除任务后历史仍按原任务 ID 保留至裁剪，原会话按各自生命周期管理。
+- **容量。** [当前规格](../core/contracts/spec.ts)为两个执行方合计 50 个任务，标题最多 80 字符、正文最多 2,000 字符。`fires` 投递尝试和 `runs` 执行记录各按全局 200 条滚动保留，分别保护活动触发和未结束记录，必要时可暂时超限。删除任务后历史仍按原任务 ID 保留至裁剪，原会话按各自生命周期管理。
 
 ## 6. 实施顺序与验收
 

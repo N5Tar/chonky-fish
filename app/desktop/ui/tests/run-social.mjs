@@ -1,11 +1,11 @@
 import vm from 'node:vm'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { ROUTES } from '../../../../core/contracts/spec.js'
-import { embeddedPageHtml } from '../../embedded-page.js'
+import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.ts'
+import { embeddedPageHtml } from '../../embedded-page.ts'
+import { readDesktopBrowserScript } from '../../pages/ui-assets.ts'
 
 const markup = embeddedPageHtml({ view: 'social', stateBridge: { routes: ROUTES } })
-const runtime = await readFile(new URL('../sections/runtime.js', import.meta.url), 'utf8')
+const runtime = readDesktopBrowserScript('sections/runtime.ts', { sourceUrl: DESKTOP.routes.runtime })
 assert.ok(markup.includes(ROUTES.social))
 const styles = [...markup.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)].map(match => match[1]).join('\n')
 const cardStyles = styles.match(/\.cf-social-card\{([^}]+)\}/)?.[1] || ''

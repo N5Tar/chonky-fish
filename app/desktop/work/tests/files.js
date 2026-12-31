@@ -1,8 +1,8 @@
 /** Test-only JS wrapper around the native WorkFiles helper. No shell or file URLs. */
 import { spawnSync } from 'node:child_process'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { validateProject } from '../project.js'
-import { changePreview } from '../algorithms/change.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { validateProject } from '../project.ts'
+import { changePreview } from '../algorithms/change.ts'
 
 const limits = DESKTOP.work
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })

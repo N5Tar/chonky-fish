@@ -1,5 +1,5 @@
-import { createResources } from '../../../../app/shared/resources/index.js'
-import { createMigrationRepository } from '../../../../app/shared/storage/migration/repository.js'
+import { createResources } from '../../../../app/shared/resources/index.ts'
+import { createMigrationRepository } from '../../../../app/shared/storage/migration/repository.ts'
 
 const [homeRoot, checkpoint, targetKey] = process.argv.slice(2)
 const resources = createResources({ homeRoot })

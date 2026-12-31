@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict'
-import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.js'
+import { inspectPrivateDirectory } from '../../../shared/platform/private-fs.ts'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { DESKTOP, HOME_DIR } from '../../../../core/contracts/spec.js'
+import { DESKTOP, HOME_DIR } from '../../../../core/contracts/spec.ts'
 import {
   aggregateStorageReport,
   buildSegmentedBar,
   buildStoragePlan,
   formatBytes,
   isSafeCacheFilename,
-} from '../algorithms/usage.js'
-import { createStorageService } from '../service.js'
-import { openWorkspace } from '../../work/store.js'
-import { startPageServer } from '../../page-server.js'
+} from '../algorithms/usage.ts'
+import { createStorageService } from '../service.ts'
+import { openWorkspace } from '../../work/store.ts'
+import { startPageServer } from '../../page-server.ts'
 
 function writeSized(filePath, size) {
   writeFileSync(filePath, Buffer.alloc(size, 65))

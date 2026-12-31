@@ -123,5 +123,46 @@
   cancel()
   check(await window.flushWorkDrafts() === true && !calls.length && !get('replyBanner').hidden &&
     get('citedDraft').textContent.includes('原文') && chip.hidden, 'keep reply and citation after removal')
+
+  // English mode i18n for composer # menu, reference chip/preview, and malformed/mismatched read responses.
+  state.locale = 'en'
+  state.resolvedLocale = 'en'
+  available(issues)
+  input('Keep user text #24')
+  check(!menu.hidden && menu.textContent.includes('2 shared items · Tab to cite') &&
+    menu.textContent.includes('24 搜索提速'), 'composer # menu did not switch to English while preserving title')
+  key('Tab')
+  check(!chip.hidden && editor.value === 'Keep user text ' &&
+    chip.querySelector('.truncate')?.textContent === '#24 搜索提速' &&
+    chip.querySelector('.truncate')?.title === 'Preview #24 搜索提速' &&
+    chip.querySelector('.tool-icon')?.getAttribute('aria-label') === 'Remove issue reference',
+  'reference chip did not switch to English')
+  // Malformed response must show error, never crash or render empty state.
+  chip.querySelector('.truncate').click()
+  let refRead = calls.shift()
+  window.receiveWork({ requestId: refRead.requestId, ok: true, data: { id: 24, notes: [{ nope: 1 }] } })
+  await settle()
+  let refDialog = document.querySelector('.issue-reference-preview')
+  check(refDialog?.open && refDialog.getAttribute('aria-label') === 'Issue reference preview' &&
+    refDialog.querySelector('header button')?.textContent === 'Close' &&
+    refDialog.querySelector('.issue-reference-content')?.textContent === 'Could not load issue.',
+  'malformed reference read did not render localized error')
+  refDialog.close()
+  // Mismatched issue ID must be ignored without showing wrong issue content.
+  chip.querySelector('.truncate').click()
+  refRead = calls.shift()
+  window.receiveWork({ requestId: refRead.requestId, ok: true, data: { id: 999, notes: [{ id: 1, text: 'WRONG_ISSUE_TEXT' }] } })
+  await settle()
+  refDialog = document.querySelector('.issue-reference-preview')
+  check(refDialog?.open && !refDialog.textContent.includes('WRONG_ISSUE_TEXT') &&
+    refDialog.querySelector('.issue-reference-content')?.textContent === 'Loading…',
+  'mismatched issue read leaked wrong content')
+  refDialog.close()
+  // Disabled / deleted / empty states in English.
+  available([])
+  check(chip.textContent.includes('Issue deleted'), 'deleted chip not localized in English')
+  available(undefined)
+  check(chip.textContent.includes('Issues plugin disabled'), 'disabled chip not localized in English')
+  cancel()
   return true
 })()

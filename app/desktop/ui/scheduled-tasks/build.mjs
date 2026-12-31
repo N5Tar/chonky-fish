@@ -13,7 +13,7 @@ export function buildScheduledTasksBundle({ refresh = false } = {}) {
   const css = readFileSync(new URL('./scheduled-tasks.css', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
   if (/<\/style/i.test(css)) throw new Error('Scheduled tasks stylesheet contains an invalid closing style tag')
   const result = buildSync({
-    entryPoints: [fileURLToPath(new URL('./client.js', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('./client.ts', import.meta.url))],
     bundle: true,
     write: false,
     minify: true,

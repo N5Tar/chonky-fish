@@ -10,21 +10,21 @@ import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { createPluginHost } from '../../../desktop/plugin-host.js'
-import { launchCli } from '../../../desktop/work/cli.js'
-import { workRunner } from '../../../desktop/work/runner.js'
-import { promptBlocks } from '../../../desktop/work/protocol/attachments.js'
-import { windowsWorkspace, windowsWorkPlugins } from '../session.js'
-import { openWorkspace } from '../../../desktop/work/store.js'
-import { encodeDraft } from '../../../desktop/work/algorithms/composer.js'
-import { defaults } from '../../../desktop/work/algorithms/provider-settings.js'
-import { createWorkspace } from '../../../desktop/ui/work/workspace.js'
-import { requireWindowsPrivateDirectory, requireWindowsPrivateFile, windowsCodex } from '../../../shared/platform/windows-work-security.js'
-import { windowsPlugins } from '../../host/plugins.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { createPluginHost } from '../../../desktop/plugin-host.ts'
+import { launchCli } from '../../../desktop/work/cli.ts'
+import { workRunner } from '../../../desktop/work/runner.ts'
+import { promptBlocks } from '../../../desktop/work/protocol/attachments.ts'
+import { windowsWorkspace, windowsWorkPlugins } from '../session.ts'
+import { openWorkspace } from '../../../desktop/work/store.ts'
+import { encodeDraft } from '../../../desktop/work/algorithms/composer.ts'
+import { defaults } from '../../../desktop/work/algorithms/provider-settings.ts'
+import { createWorkspace } from '../../../desktop/ui/work/workspace.ts'
+import { requireWindowsPrivateDirectory, requireWindowsPrivateFile, windowsCodex } from '../../../shared/platform/windows-work-security.ts'
+import { windowsPlugins } from '../../host/plugins.ts'
 
 if (process.platform !== 'win32') throw new Error('Windows work tests require Windows')
-const host = fileURLToPath(new URL('../host.js', import.meta.url))
+const host = fileURLToPath(new URL('../host.ts', import.meta.url))
 const base = () => mkdtempSync(join(tmpdir(), 'fish-win-work-'))
 const workIds = windowsWorkPlugins.map(entry => entry.id)
 const env = (temp, data) => ({
@@ -45,7 +45,7 @@ test('bounded Windows project binding rejects drive roots, UNC, traversal, and j
     // A node:test timeout cannot stop a synchronous ancestor walk.
     const script = [
       "import assert from 'node:assert/strict'",
-      "import {bindProject,checkDestinationPath} from " + JSON.stringify(new URL('../../../desktop/work/project.js', import.meta.url).href),
+      "import {bindProject,checkDestinationPath} from " + JSON.stringify(new URL('../../../desktop/work/project.ts', import.meta.url).href),
       'const [normal, data, bad] = ' + JSON.stringify([normal, data, [
         parse(folder).root, '\\\\invalid\\share\\project', folder + '\\data\\..\\项目 空格',
         normal + ':stream', alias, data.toUpperCase(), folder,

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { mkdtemp, realpath, readFile, writeFile, mkdir, symlink, link, rm, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createSkillService, SKILL_LIMITS as limits } from '../core.js';
-import { createSkillFileStorage } from '../../../../app/shared/storage/skills-file.js';
+import { createSkillService, SKILL_LIMITS as limits } from '../core.ts';
+import { createSkillFileStorage } from '../../../../app/shared/storage/skills-file.ts';
 
 const tempParent = await realpath(os.tmpdir());
 const root = await mkdtemp(path.join(tempParent, 'chonkyfish-skills-test-'));

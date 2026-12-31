@@ -1,6 +1,6 @@
 # macOS 工作台功能清单与 Windows 对照
 
-以 [桌面插件登记](../app/desktop/work/manifest.js) 和 [macOS 使用说明](../app/macos/README.md#使用工作台) 为准。目标是两端具备相同的用户操作、状态变化、授权和出错反馈。Windows 可用范围按代码和测试列出，真实账号、第三方服务与 macOS 原生窗口仍需在对应环境验收。
+以 [桌面插件登记](../app/desktop/work/manifest.ts) 和 [macOS 使用说明](../app/macos/README.md#使用工作台) 为准。目标是两端具备相同的用户操作、状态变化、授权和出错反馈。Windows 可用范围按代码和测试列出，真实账号、第三方服务与 macOS 原生窗口仍需在对应环境验收。
 
 ## 插件清单
 
@@ -62,6 +62,6 @@
 ## 复用与验证
 
 - [页面构建](../app/windows/build-work.mjs) 直接调用 [桌面公共工作台构建器](../app/desktop/ui/work/build.mjs)。[桌面公共界面](../app/desktop/ui/) 统一存放工作台、外观、设置面板和对话框，两端共用页面、React 组件、交互逻辑和样式。不同原生视图通过消息接口适配。
-- [桌面工作台](../app/desktop/work/) 负责存储、执行器、模型、账号、用量、任务、协议和本地 JEV 快速决策编排（`app/desktop/work/jev/`）。新增跨平台桌面能力时，必须双向对照 macOS 与 Windows：配置常量进 `core/contracts/spec.js` 的公共节点，编排与状态管理进 `app/desktop/work/`，原生壳目录（`app/macos/`、`app/windows/`）只放薄桥接和本机推理/系统适配，禁止把通用工作台功能做成单系统专属。
-- [Windows 会话适配](../app/windows/work/session.js) 只接入已授权的本机能力。[公共工具](../app/desktop/work/tools/) 统一构建 FishBrowser、FishIssue、FishWait 和 FishAgent。FishAgent 的 `guide` 离线输出与打包版本一致的内置编排技能；`spawn`、`send`、`read`、`stop` 通过本轮本地工具通道请求宿主。两端的 FishAgent 都在 `work.background` 授权后注入，Windows 用随包 Node 执行工具入口。新增功能先复用桌面服务，再补平台差异，如签名验证、文件访问、WebView2、终端和麦克风。保留 macOS 默认值与用户已有选择。
+- [桌面工作台](../app/desktop/work/) 负责存储、执行器、模型、账号、用量、任务、协议和本地 JEV 快速决策编排（`app/desktop/work/jev/`）。新增跨平台桌面能力时，必须双向对照 macOS 与 Windows：配置常量进 `core/contracts/spec.ts` 的公共节点，编排与状态管理进 `app/desktop/work/`，原生壳目录（`app/macos/`、`app/windows/`）只放薄桥接和本机推理/系统适配，禁止把通用工作台功能做成单系统专属。
+- [Windows 会话适配](../app/windows/work/session.ts) 只接入已授权的本机能力。[公共工具](../app/desktop/work/tools/) 统一构建 FishBrowser、FishIssue、FishWait 和 FishAgent。FishAgent 的 `guide` 离线输出与打包版本一致的内置编排技能；`spawn`、`send`、`read`、`stop` 通过本轮本地工具通道请求宿主。两端的 FishAgent 都在 `work.background` 授权后注入，Windows 用随包 Node 执行工具入口。新增功能先复用桌面服务，再补平台差异，如签名验证、文件访问、WebView2、终端和麦克风。保留 macOS 默认值与用户已有选择。
 - `npm run test:windows` 核对清单、页面构建、授权、账号操作、用量、会话、浏览器与后台任务。`node app/windows/tests/run-package.mjs --installer --codex` 验证安装包与隔离的本机 Codex。真实登录、真实账号额度、macOS 原生窗口和未接入项另行验收。

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { registerMigrationRoutes } from '../../../../app/shared/adapters/migration/http.js'
+import { registerMigrationRoutes } from '../../../../app/shared/adapters/migration/http.ts'
 
 const handlers = new Map()
 const routes = {

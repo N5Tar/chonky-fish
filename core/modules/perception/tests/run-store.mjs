@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { createPerceptionStore } from '../../../../app/shared/storage/perception/sqlite.js';
+import { createPerceptionStore } from '../../../../app/shared/storage/perception/sqlite.ts';
 
 const nowMs = 1800000000000;
 const config = { summaryTtlMs: 60000 };

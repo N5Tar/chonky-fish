@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHelloService } from '../service.js'
+import { createHelloService } from '../service.ts'
 const clone = structuredClone
 function fixture(prompt = '') {
  let data = null, p = {generation:0,state:prompt ? {prompt,name:'原有鱼'} : {}}, a = {revision:0,timeScale:1,restHours:{enabled:true,start:'23:00',end:'08:00'},mode:'shadow'}, pc = {supported:true,requested:false,state:'stopped',controlRevision:0}, calls = {panel:0,abs:0,perception:0}, failAbs = false

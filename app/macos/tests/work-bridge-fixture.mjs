@@ -3,7 +3,7 @@ import { readFileSync, appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { DESKTOP } from '../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
 
 const file = name => join(process.env.HOME, name)
 const output = (message, prefix = '') => process.stdout.write(prefix + JSON.stringify(message) + '\n')

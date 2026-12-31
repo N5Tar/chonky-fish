@@ -13,11 +13,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { buildPiSdk } from '../companion/build-pi.mjs'
-import { createFishRuntime, visibleAssistantText } from '../fish-runtime.js'
-import { loadPiSdk, runPiCompletion, runPiDirectTurn } from '../pi-direct.js'
-import { workHandoffToolDefs } from '../chat-work.js'
-import { runWorkApi } from '../providers/work-api.js'
-import { windowsPlugins } from '../../windows/host/plugins.js'
+import { createFishRuntime, visibleAssistantText } from '../fish-runtime.ts'
+import { loadPiSdk, runPiCompletion, runPiDirectTurn } from '../pi-direct.ts'
+import { workHandoffToolDefs } from '../chat-work.ts'
+import { runWorkApi } from '../providers/work-api.ts'
+import { windowsPlugins } from '../../windows/host/plugins.ts'
 
 const results = []
 async function test(name, fn) {

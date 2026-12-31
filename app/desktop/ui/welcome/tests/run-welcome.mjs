@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Script } from 'node:vm'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
 import {
   isHostPageReady,
   normalizeLocale,
@@ -11,9 +11,9 @@ import {
   resolveWelcomePlan,
   welcomeCopy,
   workLaunchState,
-} from '../algorithms/choreography.js'
-import { cloudDrift, cloudOverlap, footSpray, horizon, sunGlints, surfFrame, surfStage, wakeFoam, waveBands } from '../algorithms/surf.js'
-import { createWorkspace } from '../../work/workspace.js'
+} from '../algorithms/choreography.ts'
+import { cloudDrift, cloudOverlap, footSpray, horizon, sunGlints, surfFrame, surfStage, wakeFoam, waveBands } from '../algorithms/surf.ts'
+import { createWorkspace } from '../../work/workspace.ts'
 import { buildWelcome } from '../build.mjs'
 
 const spec = DESKTOP.welcome

@@ -4,23 +4,25 @@ import { rm } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../core/contracts/spec.js'
-import { MENUS } from '../desktop/nav.js'
-import { activationRequirements } from '../desktop/plugin-host.js'
-import { cuaRoutes } from '../desktop/modules/cua-routes.js'
-import { mcpRoutes, workMcpRoutes } from '../desktop/modules/mcp-routes.js'
-import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.js'
-import { buildVoiceBundle } from '../desktop/voice-bundle.js'
+import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../core/contracts/spec.ts'
+import { MENUS } from '../desktop/nav.ts'
+import { activationRequirements } from '../desktop/plugin-host.ts'
+import { cuaRoutes } from '../desktop/modules/cua-routes.ts'
+import { mcpRoutes, workMcpRoutes } from '../desktop/modules/mcp-routes.ts'
+import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.ts'
+import { buildVoiceBundle } from '../desktop/voice-bundle.ts'
 import { buildCompanionBundle } from '../desktop/ui/companion/build.mjs'
 import { buildPiSdk } from '../desktop/companion/build-pi.mjs'
-import { windowsPlugins } from './host/plugins.js'
+import { windowsPlugins } from './host/plugins.ts'
 import { buildCompanionSettingsBundle } from '../desktop/ui/settings/companion-build.mjs'
 import { buildScheduledTasksBundle } from '../desktop/ui/scheduled-tasks/build.mjs'
 import { buildAppearance } from '../desktop/ui/appearance/build.mjs'
 import { buildWelcome } from '../desktop/ui/welcome/build.mjs'
 import { visualHead } from '../desktop/ui/work/visual-head.mjs'
-import { commands } from '../desktop/work/commands.js'
+import { commands } from '../desktop/work/commands.ts'
+import { browserPage } from '../desktop/work/algorithms/browser-page.ts'
 import { buildWorkIssue } from '../desktop/work/tools/build-work-issue.mjs'
 import { buildWorkMemory, buildWorkPanel } from '../desktop/work/tools/build-work-tools.mjs'
 import { buildWorkBrowser } from '../desktop/work/tools/build-work-browser.mjs'
@@ -100,7 +102,7 @@ export function shellConfig() {
       visualPreview: work.visualPreview, visualScheme: work.visualScheme, visualMaxBytes: work.visualMaxBytes, visualHead: visualHead(),
       maxEntries: work.maxEntries, maxPathChars: work.maxPathChars,
       browserControl: work.browserControl, maxImageBytes: work.maxImageBytes,
-      browserScript: readFileSync(join(root, 'app/desktop/work/algorithms/browser-page.js'), 'utf8'),
+      browserScript: browserPage.toString(),
       maxRequestIdChars: work.maxRequestIdChars, browserMaxTabs: work.browserMaxTabs,
       browserMaxUrl: work.browserMaxUrl, inspectorToolbarHeight: work.inspectorToolbarHeight },
   }
@@ -154,7 +156,7 @@ export function stageHostResources(res) {
     recursive: true, filter(src) {
       const item = relative(root, src).replaceAll('\\', '/')
       if (['app/desktop/ui/work', 'app/desktop/ui/conversation', 'app/desktop/ui/companion', 'app/desktop/ui/appearance', 'app/desktop/ui/welcome', 'app/desktop/ui/settings', 'app/desktop/ui/scheduled-tasks', 'app/desktop/work/tools', 'app/desktop/ui/AppIcon.png',
-        'app/shared/platform/perception/build-native.mjs', 'app/desktop/companion/build-pi.mjs', 'app/desktop/companion/pi-sdk-entry.js', 'app/desktop/work/algorithms/browser-page.js'].includes(item)) return false
+        'app/shared/platform/perception/build-native.mjs', 'app/desktop/companion/build-pi.mjs', 'app/desktop/companion/pi-sdk-entry.ts', 'app/desktop/work/algorithms/browser-page.ts'].includes(item)) return false
       return !/(^|\/)(?:tests?|\.build|\.git|\.env.*|native|__snapshots__)(\/|$)/.test(item) &&
         !/\.(?:log|pem|key|sqlite|bak|pfx|zip|tgz)$/i.test(item)
     },
@@ -190,9 +192,9 @@ export function copyRuntime(stage, config) {
   copyJevRuntime(res, cache)
   buildPiSdk(join(res, 'app/desktop/companion'))
   for (const build of [buildWorkIssue, buildWorkMemory, buildWorkPanel, buildWorkBrowser, buildWorkWait, buildWorkAgent]) build(res)
-  writeFileSync(join(res, DESKTOP.files.workVisual), "import './app/windows/work/visual-cli.js'\n")
-  buildAppearance(res, readFileSync(join(here, 'ui/appearance.js'), 'utf8'))
-  buildWelcome(res, readFileSync(join(here, 'ui/welcome.js'), 'utf8'))
+  writeFileSync(join(res, DESKTOP.files.workVisual), "import './app/windows/work/visual-cli.ts'\n")
+  buildAppearance(res, stripTypeScriptTypes(readFileSync(join(here, 'ui/appearance.ts'), 'utf8'), { mode: 'strip' }))
+  buildWelcome(res, stripTypeScriptTypes(readFileSync(join(here, 'ui/welcome.ts'), 'utf8'), { mode: 'strip' }))
   buildWindowsWorkPage(join(res, 'app/windows/ui/index.html'))
   for (const frame of config.avatar.frames) {
     const bytes = readFileSync(join(res, 'assets/avatar/random', frame.file))

@@ -9,9 +9,9 @@ import { promisify } from 'node:util'
 import { buildWorkIssue } from '../../../desktop/work/tools/build-work-issue.mjs'
 import { buildWorkWait } from '../../../desktop/work/tools/build-work-wait.mjs'
 import { buildWorkBrowser } from '../../../desktop/work/tools/build-work-browser.mjs'
-import { issueBridge } from '../../../desktop/work/issue-bridge.js'
-import { waitBridge } from '../../../desktop/work/wait-bridge.js'
-import { createBrowserSession } from '../../../desktop/work/browser.js'
+import { issueBridge } from '../../../desktop/work/issue-bridge.ts'
+import { waitBridge } from '../../../desktop/work/wait-bridge.ts'
+import { createBrowserSession } from '../../../desktop/work/browser.ts'
 
 function fixture(t, build) {
   const dir = mkdtempSync(join(tmpdir(), 'fish-cli-'))

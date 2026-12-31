@@ -7,8 +7,8 @@ import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import assert from 'node:assert/strict'
-import { createPiHost } from '../pi-host.js'
-import { turnMemory } from '../chat-memory.js'
+import { createPiHost } from '../pi-host.ts'
+import { turnMemory } from '../chat-memory.ts'
 
 const entry = resolve(process.argv[2])
 const home = realpathSync(mkdtempSync(join(tmpdir(), 'fish-pi-')))

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { changes, checkDiff, ensureClean, revision, sources } from './changes.mjs'
 import { lintSources, reportLint } from './lint.mjs'
@@ -15,6 +16,13 @@ function run(label, args) {
 
 function main() {
   const [mode, ...args] = process.argv.slice(2)
+  if (mode === 'typecheck') {
+    const tsc = fileURLToPath(import.meta.resolve('typescript/bin/tsc'))
+    for (const config of ['tsconfig.json', 'tsconfig.browser.json']) {
+      run('tsc -p ' + config, [tsc, '-p', config, '--noEmit', ...args])
+    }
+    return
+  }
   const pr = mode === 'pr'
   const standalone = mode === 'lint' || mode === 'arch'
   const { values, positionals: scope } = parseArgs({

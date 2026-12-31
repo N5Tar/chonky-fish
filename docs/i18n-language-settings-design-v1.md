@@ -27,7 +27,7 @@
 
 | 内容 | 落点 | 说明 |
 | --- | --- | --- |
-| 支持的语言枚举、默认值、偏好文件名、事件名 | `core/contracts/spec.js` | 单一事实源（`LOCALE` / `DESKTOP.files.localePreference`） |
+| 支持的语言枚举、默认值、偏好文件名、事件名 | `core/contracts/spec.ts` | 单一事实源（`LOCALE` / `DESKTOP.files.localePreference`） |
 | 语言解析、插值、日期/时长格式化纯算法 | `app/shared/i18n/algorithms/locale.js` | 纯函数，Node 与浏览器双端可复用，不依赖 DOM/OS |
 | 词典与轻量运行时（`createI18n` / `t`） | `app/shared/i18n/index.js`、`app/shared/i18n/messages/{zh-CN,en}/*.js` | 按域拆分词典：`common`、`work`、`details`、`settings`、`companion`、`native`、`errors` |
 | 词典完整性静态校验测试 | `app/shared/i18n/tests/run-i18n.mjs` | 校验 `zh-CN` / `en` key 集合 100% 对齐、占位符集合一致、无空值 |
@@ -57,7 +57,7 @@ export function resolveLocale(preference, systemLocale = 'zh-CN') {
 **不绑定到 `desktop.appearance` 插件**：外观插件允许被用户停用（`PanelAppearance.m` 会按插件启用状态关闭通道），而语言属于应用基础能力，停用外观插件时仍必须可用。
 
 ### 3.1 存储格式
-在桌面私有数据目录落单个轻量 JSON 文件（文件名登记于 `core/contracts/spec.js`，如 `locale.json`）：
+在桌面私有数据目录落单个轻量 JSON 文件（文件名登记于 `core/contracts/spec.ts`，如 `locale.json`）：
 
 ```json
 { "version": 1, "locale": "system" }
@@ -68,7 +68,7 @@ export function resolveLocale(preference, systemLocale = 'zh-CN') {
 
 ### 3.2 同步通道与热切换
 1. **工作台与工作宿主**：
-   - 新增工作台命令 `setLocale`（参数 `['locale']`，校验 `['system', 'zh-CN', 'en']`），同步登记于 `app/desktop/work/commands.js`、`app/desktop/work/store.js`、`app/macos/Sources/Pet/WorkWindow.m`（Windows `Workspace.cs` 与 `session.js` 自动从 `commands.js` 读取）。
+   - 新增工作台命令 `setLocale`（参数 `['locale']`，校验 `['system', 'zh-CN', 'en']`），同步登记于 `app/desktop/work/commands.ts`、`app/desktop/work/store.ts`、`app/macos/Sources/Pet/WorkWindow.m`（Windows `Workspace.cs` 与 `session.js` 自动从 `commands.js` 读取）。
    - `snapshot()` 返回 `locale`（用户选择）与 `resolvedLocale`（实际生效语言）。
    - 切换语言后：工作宿主写入 `locale.json`，推送新 `state` 快照；原生侧收到变更通知后刷新原生菜单并通知陪伴页 WebView。
 2. **宠物陪伴端**：
@@ -99,7 +99,7 @@ export function resolveLocale(preference, systemLocale = 'zh-CN') {
 
 ### Phase 1：基础设施 + 桌面工作台（macOS & Windows 共用）
 1. **核心与共享层**：
-   - `core/contracts/spec.js` 新增语言规格常量。
+   - `core/contracts/spec.ts` 新增语言规格常量。
    - 新建 `app/shared/i18n/`（`algorithms/locale.js`、`index.js`、`messages/zh-CN/`、`messages/en/`）及 `tests/run-i18n.mjs`（key/占位符对齐静态检查）。
 2. **持久化与原生桥**：
    - `commands.js`、`store.js` 接入 `setLocale` 与 `locale.json` 读写。

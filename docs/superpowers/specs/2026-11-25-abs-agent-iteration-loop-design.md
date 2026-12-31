@@ -27,7 +27,7 @@
 
 ## 3. 背景与约束
 
-ABS 现状（见 [core/modules/abs/README.md](../../../core/modules/abs/README.md)、[selector.js](../../../core/modules/abs/selector.js)、[review.js](../../../core/modules/abs/review.js)）：
+ABS 现状（见 [core/modules/abs/README.md](../../../core/modules/abs/README.md)、[selector.ts](../../../core/modules/abs/selector.ts)、[review.ts](../../../core/modules/abs/review.ts)）：
 
 - 驱动：`social`。学习、逛网站、代办回看各自按距自己上次派发的时间计分。审查到期后由选择器挑单一 intent 并派发行动提示。
 - `chat_owner` 当前提示基本是「很想说话 + 上次交流时间」，由头弱。
@@ -123,7 +123,7 @@ Baseline → Analyze → Change(1 knob) → Observe → Decide
 
 **内容阶段（倍速）**
 
-1. 行动提示模板 — [core/modules/abs/review.js](../../../core/modules/abs/review.js) `chat_owner` 措辞与允许不回语气。  
+1. 行动提示模板 — [core/modules/abs/review.ts](../../../core/modules/abs/review.ts) `chat_owner` 措辞与允许不回语气。
 2. 由头注入 — 仅用 activities / 已有状态中可验证字段；缺字段则本旋钮含最小只读扩展。  
 3. 社交工具/人格边界文案 — 仅当 1–2 后仍像被迫通知；不扩大全权限。
 

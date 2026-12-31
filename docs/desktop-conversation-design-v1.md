@@ -9,7 +9,7 @@
 ## 1. 已确认的方向
 
 1. **两页共用一套会话组件。** 以工作台现有实现为基础，共用消息正文、时间线、Composer 和基础交互。「悄悄话」使用单栏，去掉右侧宠物立绘和窄窗口的宠物展示条。保留消息头像、人格、投喂与持续语音通话。独立桌宠的形象和交互不变。
-2. **桌宠的「直连」统一指通过 Pi 连接模型。** 用户选定厂商和模型后，由 [Pi SDK](../app/desktop/pi-direct.js) 使用这份配置调用模型并驱动对话。主聊天移除了原先独立的模型与工具调用循环。
+2. **桌宠的「直连」统一指通过 Pi 连接模型。** 用户选定厂商和模型后，由 [Pi SDK](../app/desktop/pi-direct.ts) 使用这份配置调用模型并驱动对话。主聊天移除了原先独立的模型与工具调用循环。
 3. **桌宠可选用本机 Codex CLI。** 切换执行器仍在原来的桌宠会话里聊天。只有用户交办工作时，才通过已有的工作台转交能力新建或接续工作会话。
 
 例如，用户在通话中说「帮我看看昨天的改动」，鱼鱼可以通过 Pi 或所选 CLI 理解和回应。是否查询工作台、是否发起任务，取决于用户意图和已有授权。切换模型本身不会创建项目或工作台任务。
@@ -18,13 +18,13 @@
 
 | 事项 | 桌宠「悄悄话」 | 工作台 |
 | --- | --- | --- |
-| 页面 | [桌面嵌入页](../app/desktop/embedded-page.js)装配桌面[分区页面](../app/desktop/ui/sections/page.js)和[交互脚本](../app/desktop/ui/sections/runtime.js) | [独立工作页](../app/desktop/ui/work/build.mjs)，通过原生桥连接工作宿主 |
-| 正文与头像 | 纯文本气泡，每条鱼鱼消息显示头像和时间 | [消息组件](../app/desktop/ui/work/markdown/message.jsx)渲染 Markdown、代码、表格等，按连续发言和可用宽度安排头像 |
+| 页面 | [桌面嵌入页](../app/desktop/embedded-page.ts)装配桌面[分区页面](../app/desktop/ui/sections/page.ts)和[交互脚本](../app/desktop/ui/sections/runtime.ts) | [独立工作页](../app/desktop/ui/work/build.mjs)，通过原生桥连接工作宿主 |
+| 正文与头像 | 纯文本气泡，每条鱼鱼消息显示头像和时间 | [消息组件](../app/desktop/ui/work/markdown/message.tsx)渲染 Markdown、代码、表格等，按连续发言和可用宽度安排头像 |
 | 历史与流式更新 | 页面截取最近 80 条，文本变化可能重建列表并滚到底部 | [时间线](../app/desktop/ui/work/timeline.js)按消息 ID 更新，支持更早消息、阅读位置和选区保护 |
 | 输入 | 单行输入框，缺少中文输入法组合保护，发送请求失败可能转入本地演示回复 | [Composer](../app/desktop/ui/work/composer.js)支持多行、草稿、附件、引用、听写和待发消息 |
-| 主对话 | [会话运行时](../app/desktop/fish-runtime.js)优先使用已配置厂商自行运行模型与工具循环，无可用厂商时才尝试可选 Pi 驱动 | [执行器](../app/desktop/work/turn-executor.js)启动或复用[本机 CLI](../app/desktop/work/drivers.js) |
+| 主对话 | [会话运行时](../app/desktop/fish-runtime.ts)优先使用已配置厂商自行运行模型与工具循环，无可用厂商时才尝试可选 Pi 驱动 | [执行器](../app/desktop/work/turn-executor.ts)启动或复用[本机 CLI](../app/desktop/work/drivers.ts) |
 
-旧 [Pi 驱动](../app/desktop/pi-host.js)通过 RPC 启动本机进程。[桌面插件登记](../app/desktop/modules/index.js)把它列为默认关闭的全权限兼容驱动，[Windows 清单](../app/windows/host/plugins.js)没有纳入它。新的桌宠直连路径无需开启这个插件。
+旧 [Pi 驱动](../app/desktop/pi-host.ts)通过 RPC 启动本机进程。[桌面插件登记](../app/desktop/modules/index.ts)把它列为默认关闭的全权限兼容驱动，[Windows 清单](../app/windows/host/plugins.ts)没有纳入它。新的桌宠直连路径无需开启这个插件。
 
 ## 3. 公共会话界面
 
@@ -43,11 +43,11 @@
 - 桌宠继续使用宿主筛选过的可见消息。用户消息和鱼鱼回复映射到公共消息行，保留原 ID、时间与流式状态。旁白、工具参数、内部步骤不进入聊天正文。工作台在自己的页面编排执行过程。
 - 流式草稿跟随当前回复更新，结束时原位显示最终内容。用户上滑或选择文字时保持阅读位置，位于底部才自动跟随。桌宠先从已有快照按需展示更早消息，不因界面复用迁移数据库。
 - Enter 发送，Shift + Enter 换行。输入法选词、按键长按不重复提交。宿主受理后只清除对应草稿，保留发送期间新写的内容。请求失败明确提示并保留可重试输入，桌宠不生成演示答复。
-- 停止按钮对接当前会话的停止操作。桌宠已有[停止接口](../app/desktop/chat-http.js)，工作台继续按本轮处理停止、插话和排队。无对应能力时不显示相关入口。
+- 停止按钮对接当前会话的停止操作。桌宠已有[停止接口](../app/desktop/chat-http.ts)，工作台继续按本轮处理停止、插话和排队。无对应能力时不显示相关入口。
 
 ## 4. 桌宠语音通话
 
-沿用[通话设计 v4](windows-voice-call-design-v4.md)与[语音技术方案 v3](voice-call-technical-v3.md)。公共 Composer 负责按钮位置、焦点和状态展示。[桌面通话控制器](../app/desktop/voice/bootstrap.js)通过[桌面语音模块](../app/desktop/modules/voice.js)接入桌宠会话。工作台继续使用[听写](../app/desktop/ui/work/dictation.js)编辑草稿。
+沿用[通话设计 v4](windows-voice-call-design-v4.md)与[语音技术方案 v3](voice-call-technical-v3.md)。公共 Composer 负责按钮位置、焦点和状态展示。[桌面通话控制器](../app/desktop/voice/bootstrap.ts)通过[桌面语音模块](../app/desktop/modules/voice.ts)接入桌宠会话。工作台继续使用[听写](../app/desktop/ui/work/dictation.js)编辑草稿。
 
 | 用户操作 | 桌宠预期行为 |
 | --- | --- |

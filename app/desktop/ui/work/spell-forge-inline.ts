@@ -1,7 +1,7 @@
-import { onLocaleChange, t } from '../i18n.js'
-import { createOwnerAvatarIcon } from '../conversation/row.js'
-import { resolveThreadAvatar } from './algorithms/agent-persona.js'
-import { element } from './elements.js'
+import { onLocaleChange, t } from '../i18n.ts'
+import { createOwnerAvatarIcon } from '../conversation/row.ts'
+import { resolveThreadAvatar } from './algorithms/agent-persona.ts'
+import { element } from './elements.ts'
 import {
   SPELL_CATEGORIES,
   countSpellChars,
@@ -11,7 +11,7 @@ import {
   normalizeCategory,
   normalizeCmdInput,
   validateSpellDraft,
-} from './spellbook-rules.js'
+} from './spellbook-rules.ts'
 import {
   applyCancel,
   applyForgeError,

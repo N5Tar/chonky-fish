@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { createWebPlayback } from '../playback.js'
-import { encodePcm16Wav } from '../wav.js'
+import { createWebPlayback } from '../playback.ts'
+import { encodePcm16Wav } from '../wav.ts'
 
 class FakeBuffer {
   constructor(channels, frames, sampleRate) { this.numberOfChannels = channels; this.length = frames; this.sampleRate = sampleRate; this.channels = Array.from({ length: channels }, () => new Float32Array(frames)) }

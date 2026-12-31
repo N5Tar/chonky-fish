@@ -3,7 +3,7 @@ import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { createCollector, validateSample, MAX_SAMPLE_BYTES } from '../../../../app/shared/platform/perception/collector.js';
+import { createCollector, validateSample, MAX_SAMPLE_BYTES } from '../../../../app/shared/platform/perception/collector.ts';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const wire = (seq = 0) => ({ schemaVersion: 1, seq, observedAtMs: 1000 + seq * 5000,

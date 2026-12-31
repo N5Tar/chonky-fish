@@ -11,13 +11,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { createDiaryService } from '../core.js'
-import { isValidDateText } from '../date.js'
-import { DIARY_CODES, DiaryError } from '../errors.js'
-import { handleDiaryRequest } from '../../../../app/shared/adapters/diary/http.js'
-import { createDiaryModule } from '../../../../app/shared/storage/diary.js'
-import { createLocalDiaryProvider } from '../../../../app/shared/storage/diary.js'
-import { createDiaryTool, DIARY_TOOL_NAME, renderDiaryResult } from '../tools.js'
+import { createDiaryService } from '../core.ts'
+import { isValidDateText } from '../date.ts'
+import { DIARY_CODES, DiaryError } from '../errors.ts'
+import { handleDiaryRequest } from '../../../../app/shared/adapters/diary/http.ts'
+import { createDiaryModule } from '../../../../app/shared/storage/diary.ts'
+import { createLocalDiaryProvider } from '../../../../app/shared/storage/diary.ts'
+import { createDiaryTool, DIARY_TOOL_NAME, renderDiaryResult } from '../tools.ts'
 
 const results = []
 function test(name, fn) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 
-import { formatCstTime, driveDemand } from '../review.js'
-import { renderActionPrompt } from '../actions.js'
+import { formatCstTime, driveDemand } from '../review.ts'
+import { renderActionPrompt } from '../actions.ts'
 
 const owner = { sessionId: 'fish', realAt: '2026-11-07T03:00:00.000Z', sourceKind: 'user' }
 const BANNED = ['你应该', '需要你', '请你', '建议', '去联系', '下一步', '任务', '目标', '必须', '帮我', '告诉主人']

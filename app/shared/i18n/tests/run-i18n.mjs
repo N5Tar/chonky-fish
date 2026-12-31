@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createI18n, dictionaries, extractPlaceholders, isLocalePreference, resolveLocale } from '../index.js'
-import { readLocalePreference, readResolvedLocale, writeLocalePreference } from '../storage.js'
+import { createI18n, dictionaries, extractPlaceholders, isLocalePreference, resolveLocale } from '../index.ts'
+import { readLocalePreference, readResolvedLocale, writeLocalePreference } from '../storage.ts'
 
 test('resolveLocale resolves explicit and system locales cleanly', () => {
   assert.equal(resolveLocale('zh-CN', 'en-US'), 'zh-CN')

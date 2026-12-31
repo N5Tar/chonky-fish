@@ -8,8 +8,8 @@ import { createServer } from 'node:http'
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createDesktopRegistry, createFishRuntime, repairToolPairs, sanitizeAssistantText } from '../fish-runtime.js'
-import { startPageServer } from '../page-server.js'
+import { createDesktopRegistry, createFishRuntime, repairToolPairs, sanitizeAssistantText } from '../fish-runtime.ts'
+import { startPageServer } from '../page-server.ts'
 
 const results = []
 async function test(name, fn) {
@@ -231,6 +231,7 @@ await test('网络瞬断 (UND_ERR_SOCKET: other side closed) 自动换新连接�
       throw err
     }
     secondHeaderConnection = init.headers?.connection
+    assert.equal(new Headers(init.headers).get('authorization'), 'Bearer k')
     const stream = new ReadableStream({
       start(controller) {
         controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"重连成功"}}]}\n\ndata: [DONE]\n\n'))

@@ -9,7 +9,7 @@ import {
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { DESKTOP } from '../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
 import { buildWorkFiles } from '../build-work-helpers.mjs'
 
 if (process.platform !== 'darwin') {

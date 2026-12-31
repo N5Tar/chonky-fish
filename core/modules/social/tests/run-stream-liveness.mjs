@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter, once } from 'node:events'
 import WebSocket, { WebSocketServer } from 'ws'
-import { createDingTalkDriver, DINGTALK_ROBOT_TOPIC } from '../../../../app/shared/channels/social/dingtalk.js'
+import { createDingTalkDriver, DINGTALK_ROBOT_TOPIC } from '../../../../app/shared/channels/social/dingtalk.ts'
 
 const config = { id: 'test', platform: 'dingtalk', provider: 'dingtalk-stream', clientId: 'test-app', robotCode: 'test-robot' }
 const tick = () => new Promise(resolve => setImmediate(resolve))

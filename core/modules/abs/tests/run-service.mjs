@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 
-import { createAbsService } from '../service.js'
-import { createAbsHttpHandler } from '../../../../app/shared/adapters/abs/http.js'
-import { createState } from '../core.js'
-import { sanitizeAbsConfig, mergeAbsConfig } from '../config.js'
+import { createAbsService } from '../service.ts'
+import { createAbsHttpHandler } from '../../../../app/shared/adapters/abs/http.ts'
+import { createState } from '../core.ts'
+import { sanitizeAbsConfig, mergeAbsConfig } from '../config.ts'
 
 const start = Date.parse('2026-11-07T00:00:00Z')
 const noDecay = { drives: { social: { decayPerHour: 0 } } }

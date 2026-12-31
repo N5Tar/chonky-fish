@@ -11,12 +11,12 @@ import { after } from 'node:test'
 import { setImmediate as flushImmediate } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { createPiHost } from '../../pi-host.js'
-import { openWorkspace } from '../store.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { createPiHost } from '../../pi-host.ts'
+import { openWorkspace } from '../store.ts'
 
-export const workHostPath = fileURLToPath(new URL('../host.js', import.meta.url))
-export const pageServerPath = fileURLToPath(new URL('../../page-server.js', import.meta.url))
+export const workHostPath = fileURLToPath(new URL('../host.ts', import.meta.url))
+export const pageServerPath = fileURLToPath(new URL('../../page-server.ts', import.meta.url))
 
 // Windows keeps the workspace database locked until the per-test shutdown hooks finish.
 const tempRoots = []

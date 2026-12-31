@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { createVoiceService } from '../service.js';
-import { createMemoryAudioStore } from '../../../../app/shared/audio/clips.js';
+import { createVoiceService } from '../service.ts';
+import { createMemoryAudioStore } from '../../../../app/shared/audio/clips.ts';
 
 const REF = Object.freeze({ runtimeId: 'fixture-runtime', conversationId: 'fixture-chat', bindingRevision: 'binding-1' });
 const delay = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms));

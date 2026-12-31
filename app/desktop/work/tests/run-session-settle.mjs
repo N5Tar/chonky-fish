@@ -3,13 +3,13 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { setImmediate as flushImmediate } from 'node:timers/promises'
 import { DatabaseSync } from 'node:sqlite'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { createWorkHandoffBridge, turnWorkHandoff, workHandoffToolDefs } from '../../chat-work.js'
-import { openDatabase } from '../database.js'
-import { installHistoryViews } from '../forks.js'
-import { createCompanionHandoff } from '../companion-handoff.js'
-import { windowsWorkspace } from '../../../windows/work/session.js'
-import { workHandoff, workWindow } from '../manifest.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { createWorkHandoffBridge, turnWorkHandoff, workHandoffToolDefs } from '../../chat-work.ts'
+import { openDatabase } from '../database.ts'
+import { installHistoryViews } from '../forks.ts'
+import { createCompanionHandoff } from '../companion-handoff.ts'
+import { windowsWorkspace } from '../../../windows/work/session.ts'
+import { workHandoff, workWindow } from '../manifest.ts'
 import {
   computeLastActivityMs,
   deriveSettleExecutionKey,
@@ -20,8 +20,8 @@ import {
   normalizeSessionRefs,
   normalizeSettleRule,
   summarizeSettledRetention,
-} from '../algorithms/session-settle.js'
-import { parseIsoTimestamp } from '../algorithms/settled-retention.js'
+} from '../algorithms/session-settle.ts'
+import { parseIsoTimestamp } from '../algorithms/settled-retention.ts'
 import { assertErr, assertOk, createWorkspaceFixture, makeOrigin, toHandoffResult } from './companion-test-helpers.mjs'
 
 const DAY_MS = 86_400_000

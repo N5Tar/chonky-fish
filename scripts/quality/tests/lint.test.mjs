@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import baseline from '../use-effect-baseline.json' with { type: 'json' }
 import { lint, lintSources } from '../lint.mjs'
 
 function scan(t, sources, arch = false) {
@@ -52,4 +53,58 @@ test('未定义变量的每处调用均阻断检查', t => {
   const { errors } = scan(t, { 'app/desktop/example.js': 'missing()\nmissing()' })
   assert.equal(errors.length, 2)
   for (const line of [1, 2]) assert.ok(errors.some(error => error.includes('example.js:' + line + ':1') && error.includes('missing')))
+})
+
+test('普通 lint 和架构检查均阻止引入或间接取用 React useEffect', t => {
+  const blocked = {
+    'named.jsx': "import { useEffect } from 'react'; useEffect(() => {}, [])",
+    'renamed.tsx': "import { useEffect as run } from 'react'; run(() => {})",
+    'default.js': "import R from 'react'; const effect = R.useEffect",
+    'namespace.ts': "import * as R from 'react'; function f() { const Alias = R; Alias?.['useEffect']() }",
+    'require.cjs': "const { useEffect: run } = require('react')",
+    'dynamic.mjs': "const R = await import('react'); R[`useEffect`]()",
+    'destructure.js': "import React from 'react'; const { 'useEffect': effect } = React",
+    'equals.ts': "import R = require('react'); R.useEffect(() => {})",
+    'forward.mts': "export { useEffect as run } from 'react'",
+    'cast.ts': "import React from 'react'; (React as typeof React).useEffect(() => {})",
+  }
+  const sources = Object.fromEntries(Object.entries(blocked).map(([name, text]) => ['app/desktop/ui/' + name, text]))
+  for (const arch of [false, true]) {
+    const { errors } = scan(t, {
+      ...sources,
+      'app/desktop/ui/tests/demo.jsx': blocked['named.jsx'],
+      'app/desktop/ui/types.ts': "import type { useEffect } from 'react'; export type Effect = typeof useEffect",
+      'app/desktop/ui/store.js': "import React from 'react'; function f(React) { React.useEffect() }",
+      'app/desktop/ui/local.js': 'function f(useEffect) { useEffect() }',
+      'app/desktop/ui/view.tsx': "import { useEffectEvent, useSyncExternalStore } from 'react'; const v = <div>useEffect()</div> // React.useEffect",
+      'app/desktop/ui/text.js': "const label = 'useEffect()'; const store = { useEffect() {} }; store.useEffect()",
+    }, arch)
+    const actual = errors.map(error => error.split(':')[0]).sort()
+    assert.deepEqual(actual, Object.keys(sources).sort(), errors.join('\n'))
+    for (const error of errors) assert.match(error, /fish\(no-use-effect\)/)
+  }
+})
+
+test('登记清零后，原 useLocale 调用、改写和复制都不能重新引入 useEffect', t => {
+  assert.deepEqual(baseline, {})
+  const call = 'useEffect(() => onLocaleChange(set), [])'
+  const component = (name, body) => "import { useEffect } from 'react'\r\nexport function " + name + "(set, onLocaleChange) {\r\n" + body + "\r\n}"
+  const fixtures = {
+    'app/desktop/ui/i18n.js': component('useLocale', call),
+    'app/desktop/ui/i18n.ts': component('useLocale', call),
+    'app/desktop/ui/other.js': component('useLocale', call.replace('[]', '[set]')),
+    'app/desktop/ui/copy.tsx': component('Other', call),
+  }
+  for (const arch of [false, true]) {
+    const { errors } = scan(t, fixtures, arch)
+    assert.equal(errors.length, Object.keys(fixtures).length, errors.join('\n'))
+    for (const file of Object.keys(fixtures)) assert.ok(errors.some(error => error.includes(file + ':1:')))
+  }
+})
+
+test('架构检查也拦住直接使用全局 React 和 useEffect', t => {
+  const { errors } = scan(t, {
+    'app/desktop/ui/globals.jsx': 'React.useEffect(() => {}); useEffect(() => {}); globalThis.React.useEffect(() => {})',
+  }, true)
+  assert.equal(errors.length, 3, errors.join('\n'))
 })

@@ -4,9 +4,9 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { defaultAgentRoles } from '../algorithms/agent-routing.js'
-import { providerRuntime } from '../provider-runtime.js'
-import { openWorkspace } from '../store.js'
+import { defaultAgentRoles } from '../algorithms/agent-routing.ts'
+import { providerRuntime } from '../provider-runtime.ts'
+import { openWorkspace } from '../store.ts'
 
 test('agent role defaults seed once; deleting the full roster persists until explicit restore', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-agent-role-lifecycle-')))

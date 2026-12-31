@@ -2,14 +2,14 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 
 const require = createRequire(import.meta.url)
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
 
 /**
  * Reusable esbuild options (aliases, loaders, defines) for any page bundling
- * `app/desktop/ui/conversation/markdown.jsx` (and `@pierre/words`).
+ * `app/desktop/ui/conversation/markdown.tsx` (and `@pierre/words`).
  */
 export function conversationEsbuildOptions({ define = {}, alias = {} } = {}) {
   const words = dirname(require.resolve('@pierre/words'))

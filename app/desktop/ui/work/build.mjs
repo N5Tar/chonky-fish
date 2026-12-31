@@ -5,7 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildSync } from 'esbuild'
 import { getBuiltInSpriteSheet } from '@pierre/trees'
-import { ASSETS, DESKTOP } from '../../../../core/contracts/spec.js'
+import { ASSETS, DESKTOP } from '../../../../core/contracts/spec.ts'
 import { conversationEsbuildOptions, readConversationStyles } from '../conversation/build.mjs'
 import { buildDefaultAgentAvatarCss } from '../appearance/build.mjs'
 
@@ -75,7 +75,7 @@ export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
     ...['message', 'visual-frame'].map(name => read('markdown/' + name + '.css'))].join('\n')
   const bundle = buildSync({
     metafile: true,
-    entryPoints: [fileURLToPath(new URL('./client.js', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('./client.ts', import.meta.url))],
     ...sharedConv,
     bundle: true, write: false, minify: true, platform: 'browser', format: 'iife', target: 'safari16', charset: 'utf8', legalComments: 'inline',
   })

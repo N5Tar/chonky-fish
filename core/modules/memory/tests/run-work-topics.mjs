@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { EPISODES } from '../../../contracts/spec.js'
+import { EPISODES } from '../../../contracts/spec.ts'
 import {
   collectWorkTopics,
   dedupeWorkTopics,
@@ -9,16 +9,16 @@ import {
   resolveActiveWorkTopics,
   resolveSessionWorkTopics,
   sameWorkTopics,
-} from '../algorithms/work-topics.js'
-import { formatResidentMemory, residentSearchRecords } from '../algorithms/resident-format.js'
-import { createEpisode, episodeEvidence, reviseEpisode, validateEpisode } from '../episodes.js'
-import { applyResidentChanges, emptyResident, validateResidentDocument } from '../resident.js'
+} from '../algorithms/work-topics.ts'
+import { formatResidentMemory, residentSearchRecords } from '../algorithms/resident-format.ts'
+import { createEpisode, episodeEvidence, reviseEpisode, validateEpisode } from '../episodes.ts'
+import { applyResidentChanges, emptyResident, validateResidentDocument } from '../resident.ts'
 import {
   companionExtractionPrompt,
   parseExtractionBatch,
   searchEpisodes,
   workExtractionPrompt,
-} from '../episode-tools.js'
+} from '../episode-tools.ts'
 
 const idOf = ch => ch.repeat(32)
 const ev = (quote, role = 'user') => [{ quote, role }]

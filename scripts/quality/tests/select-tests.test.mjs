@@ -26,16 +26,16 @@ test('跨层改动合并套件，PR 涉及多个业务模块才升级到 npm tes
 test('共享资源、桌面独立用例和业务代码直接选中对应套件', () => {
   for (const [path, suite] of [
     ['core/contracts/spec.js', 'test:parity'],
-    ['core/modules/avatar/algorithms/player.js', 'test:avatar'],
+    ['core/modules/avatar/algorithms/player.ts', 'test:avatar'],
     ['assets/avatar/random/manifest.json', 'test:avatar'],
     ['scripts/avatar/import-random.py', 'test:avatar'],
-    ['core/modules/voice/service.js', 'test:voice'],
+    ['core/modules/voice/service.ts', 'test:voice'],
     ['app/shared/audio/web/capture.js', 'test:voice'],
     ['app/desktop/tests/run-abs-activity.mjs', 'test:abs'],
     ['app/desktop/ui/tests/run-social.mjs', 'test:social'],
     ['app/desktop/ui/companion/tests/run-voice-composer.mjs', 'test:voice'],
   ]) {
-    assert.deepEqual(selectTests([path]), { scripts: [...guards, suite], manual: [] }, path)
+    assert.deepEqual(selectTests([path]), { scripts: [...guards, suite, ...(path.endsWith('.ts') ? ['typecheck'] : [])], manual: [] }, path)
   }
 })
 
@@ -49,13 +49,14 @@ test('删除已登记模块仍选测，未登记的删除只提示一次', () =>
 })
 
 test('桌面增量按功能选测，PR 通过聚合脚本去重', () => {
-  const files = ['app/desktop/ui/work/monitor.jsx', 'app/desktop/work/details/index.js']
-  assert.deepEqual(selectTests(files).scripts, [...guards, 'test:desktop:work'])
-  assert.deepEqual(selectTests(files, pr).scripts, [...guards, 'test:desktop:work'])
-  const all = selectTests([...files, 'app/desktop/fish-runtime.js', 'app/desktop/ui/welcome/client.js'], pr)
-  assert.deepEqual(all.scripts.sort(), [...guards, 'test:desktop'].sort())
+  const files = ['app/desktop/ui/work/issues.tsx', 'app/desktop/work/store.ts']
+  assert.deepEqual(selectTests(files).scripts, [...guards, 'typecheck', 'test:desktop:work'])
+  assert.deepEqual(selectTests(files, pr).scripts, [...guards, 'typecheck', 'test:desktop:work'])
+  assert.deepEqual(selectTests(['app/desktop/ui/work/example.jsx', files[1]], pr).scripts, [...guards, 'test:desktop:work', 'typecheck'])
+  const all = selectTests([...files, 'app/desktop/fish-runtime.ts', 'app/desktop/ui/welcome/client.ts'], pr)
+  assert.deepEqual(all.scripts.sort(), [...guards, 'typecheck', 'test:desktop'].sort())
   assert.match(all.manual.join(' '), /macOS/)
-  assert.deepEqual(selectTests(['app/desktop/work/jev/manager.js'], pr).scripts, [...guards, 'test:parity', 'test:jev'])
+  assert.deepEqual(selectTests(['app/desktop/work/jev/manager.ts'], pr).scripts, [...guards, 'typecheck', 'test:parity', 'test:jev'])
 })
 
 test('原生测试需单独验证，不启动原生、联网或长期实验脚本', () => {
@@ -87,14 +88,24 @@ test('质量检查与依赖改动保持轻量，未登记路径提示补测且�
   assert.match(unknown.manual.join(' '), /补测/)
 })
 
-test('app/core/scripts 下 TS/TSX 与根 tsconfig.json 附加 typecheck 并去重，不扩大到纯 JS 或外部路径', () => {
+test('app/core/scripts 下 TS/TSX 与根 tsconfig.json/tsconfig.browser.json 附加 typecheck 并去重，不扩大到纯 JS 或外部路径', () => {
   assert.deepEqual(selectTests(['tsconfig.json'], pr), { scripts: [...guards, 'typecheck'], manual: [] })
+  assert.deepEqual(selectTests(['tsconfig.browser.json'], pr), { scripts: [...guards, 'typecheck'], manual: [] })
+  assert.deepEqual(selectTests(['tsconfig.browser.json'], { pr: false, platform: 'darwin' }), { scripts: [...guards, 'typecheck'], manual: [] })
+  assert.deepEqual(
+    selectTests(['tsconfig.browser.json'], { pr: true, platform: 'darwin', statuses: new Map([['tsconfig.browser.json', 'D']]) }),
+    { scripts: [...guards, 'typecheck'], manual: [] },
+  )
+  assert.deepEqual(
+    selectTests(['tsconfig.json', 'tsconfig.browser.json'], pr),
+    { scripts: [...guards, 'typecheck'], manual: [] },
+  )
   assert.deepEqual(
     selectTests(['app/desktop/ui/work/algorithms/selection-actions.ts']).scripts,
     [...guards, 'typecheck', 'test:parity', 'test:jev', 'test:work-ui'],
   )
   assert.deepEqual(
-    selectTests(['app/desktop/ui/work/view.tsx', 'app/desktop/ui/work/algorithms/selection-actions.ts', 'tsconfig.json'], pr).scripts,
+    selectTests(['app/desktop/ui/work/monitor.tsx', 'app/desktop/ui/work/algorithms/selection-actions.ts', 'tsconfig.json', 'tsconfig.browser.json'], pr).scripts,
     [...guards, 'typecheck', 'test:desktop:work'],
   )
   assert.deepEqual(selectTests(['core/modules/diary/types.ts'], pr).scripts, [...guards, 'test:diary', 'typecheck'])
@@ -107,8 +118,10 @@ test('app/core/scripts 下 TS/TSX 与根 tsconfig.json 附加 typecheck 并去�
   const deleted = ['app/desktop/ui/work/old.ts']
   assert.ok(selectTests(deleted, { statuses: new Map(deleted.map(path => [path, 'D'])) }).scripts.includes('typecheck'))
   for (const file of [
-    'app/desktop/ui/work/monitor.jsx', 'core/modules/diary/date.js', 'scripts/quality/check.mjs',
-    'app/desktop/tsconfig.json', 'tsconfig.build.json', 'tsconfig.json.bak',
+    'app/desktop/ui/work/example.jsx', 'core/modules/diary/date.js', 'scripts/quality/check.mjs',
+    'app/desktop/tsconfig.json', 'app/desktop/tsconfig.browser.json',
+    'tsconfig.build.json', 'tsconfig.browser.build.json', 'tsconfig.json.bak', 'tsconfig.browser.json.bak',
+    'tsconfig..browser.json', 'tsconfigXbrowser.json', 'tsconfig.BROWSER.json',
     'docs/example.ts', 'tools/helper.ts', 'helper.ts', 'app-extra/index.ts',
     'app/desktop/work/notes.ts.md',
   ]) {
@@ -124,9 +137,10 @@ function cover(suite, seen = new Set()) {
   return seen
 }
 const coreBusiness = new Set([...cover('test')].filter(s => !guards.includes(s)))
+const tsConfigs = new Set(['tsconfig.json', 'tsconfig.browser.json'])
 const expectsTs = p => !p.startsWith('docs/') && p !== 'LICENSE' &&
   (!p.endsWith('.md') || /^app\/desktop\/work\/(?:AGENTS\.md|skills\/)|^core\/modules\/memory\/SKILL\.md$/.test(p)) &&
-  (p === 'tsconfig.json' || /^(?:app|core|scripts)\/.+\.(?:[cm]?ts|tsx)$/.test(p))
+  (tsConfigs.has(p) || /^(?:app|core|scripts)\/.+\.(?:[cm]?ts|tsx)$/.test(p))
 
 test('四个单文件映射迁移为 TS/TSX/MTS/CTS 后保留专属套件，不丢不重不误扩', () => {
   const stems = [
@@ -161,7 +175,8 @@ test('四个单文件映射迁移为 TS/TSX/MTS/CTS 后保留专属套件，不�
 })
 
 test('确定性属性测试覆盖 TS 漏选/误选/去重/不吞行为测试/删除/PR 聚合与返回独立性', () => {
-  let state = 0x20261230
+  const seed = 0x20261230
+  let state = seed
   const rand = () => {
     state = (state + 0x6d2b79f5) >>> 0
     const t = Math.imul(state ^ (state >>> 15), 1 | state)
@@ -182,7 +197,9 @@ test('确定性属性测试覆盖 TS 漏选/误选/去重/不吞行为测试/删
   ]
   const exts = ['.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts', '.js', '.jsx', '.mjs', '.cjs', '.md', '.ts.md', '.TS']
   const specials = [
-    'tsconfig.json', 'app/desktop/tsconfig.json', 'tsconfig.build.json', 'tsconfig.json.bak', 'package.json',
+    'tsconfig.json', 'tsconfig.browser.json', 'app/desktop/tsconfig.json', 'app/desktop/tsconfig.browser.json',
+    'tsconfig.build.json', 'tsconfig.browser.build.json', 'tsconfig.json.bak', 'tsconfig.browser.json.bak',
+    'tsconfig..browser.json', 'tsconfigXbrowser.json', 'tsconfig.BROWSER.json', 'package.json',
     'package-lock.json', '.oxlintrc.json', 'assets/assets.json', 'LICENSE', 'docs/workbench-feature-parity.md',
     'docs/example.ts', 'root.ts', 'app/desktop/work/AGENTS.md', 'app/desktop/work/skills/guide.md',
     'core/modules/memory/SKILL.md', 'app/desktop/work/cua.ts', 'app/desktop/work/cua-helper.mts',
@@ -196,35 +213,38 @@ test('确定性属性测试覆盖 TS 漏选/误选/去重/不吞行为测试/删
       (rand() % 10 < 3) ? pick(specials) : `${pick(dirs)}/${rand() % 7 === 0 ? 'tests/' : ''}f${j % 4}${pick(exts)}`)
     const statuses = (rand() % 5 < 3) ? new Map(paths.map(p => [p, pick(['A', 'M', 'D'])])) : undefined
     const opts = { pr: (rand() & 1) === 1, platform: pick(['darwin', 'win32', 'linux']), statuses }
+    const ctx = `seed=0x${seed.toString(16)} i=${i} pr=${opts.pr} platform=${opts.platform} paths=${JSON.stringify(paths)}`
     const res = selectTests(paths, opts)
     const wantTs = paths.some(expectsTs)
-    assert.equal(res.scripts.includes('typecheck'), wantTs, JSON.stringify(paths))
-    assert.equal(new Set(res.scripts).size, res.scripts.length)
-    assert.equal(new Set(res.manual).size, res.manual.length)
+    assert.equal(res.scripts.includes('typecheck'), wantTs, ctx)
+    assert.equal(new Set(res.scripts).size, res.scripts.length, ctx)
+    assert.equal(new Set(res.manual).size, res.manual.length, ctx)
     const covered = new Set()
     for (const suite of res.scripts) cover(suite, covered)
     if (res.scripts.includes('test:desktop:work') || covered.has('test:desktop:work')) covered.add('test:memory-pipeline')
-    for (const suite of res.scripts) assert.ok(!covered.has(suite), `${suite} covered in ${res.scripts}`)
-    const cmp = paths.filter(p => p !== 'tsconfig.json' && !manifest.scripts['test:memory:topics'].includes(p))
+    for (const suite of res.scripts) assert.ok(!covered.has(suite), `${suite} covered in ${res.scripts} (${ctx})`)
+    const cmp = paths.filter(p => !tsConfigs.has(p) && !manifest.scripts['test:memory:topics'].includes(p))
     const asJs = cmp.map(p => expectsTs(p) ? p.replace(/\.(?:[cm]?ts|tsx)$/, '.js') : p)
     const jsStatus = new Map(cmp.map((p, k) => [asJs[k], statuses?.get(p) === 'D' ? 'D' : 'M']))
     const tsStatus = new Map(cmp.map((p, k) => [p, jsStatus.get(asJs[k])]))
     const tsRes = selectTests(cmp, { pr: opts.pr, platform: opts.platform, statuses: tsStatus })
     const jsRes = selectTests(asJs, { pr: opts.pr, platform: opts.platform, statuses: jsStatus })
-    assert.deepEqual(tsRes.scripts.filter(s => s !== 'typecheck'), jsRes.scripts, JSON.stringify(cmp))
+    assert.deepEqual(tsRes.scripts.filter(s => s !== 'typecheck'), jsRes.scripts, ctx)
     const norm = list => list.map(m => m.replace(/\.(?:[cm]?ts|tsx)"$/, '.js"'))
-    assert.deepEqual(norm(tsRes.manual), norm(jsRes.manual), JSON.stringify(cmp))
-    const withCfg = selectTests([...paths, 'tsconfig.json'], opts)
-    assert.equal(withCfg.scripts.filter(s => s === 'typecheck').length, 1)
-    assert.deepEqual(withCfg.scripts.filter(s => s !== 'typecheck' && !guards.includes(s)), res.scripts.filter(s => s !== 'typecheck' && !guards.includes(s)))
+    assert.deepEqual(norm(tsRes.manual), norm(jsRes.manual), ctx)
+    for (const cfg of ['tsconfig.json', 'tsconfig.browser.json']) {
+      const withCfg = selectTests([...paths, cfg], opts)
+      assert.equal(withCfg.scripts.filter(s => s === 'typecheck').length, 1, `${cfg} ${ctx}`)
+      assert.deepEqual(withCfg.scripts.filter(s => s !== 'typecheck' && !guards.includes(s)), res.scripts.filter(s => s !== 'typecheck' && !guards.includes(s)), `${cfg} ${ctx}`)
+    }
     const local = selectTests(paths, { pr: false, platform: opts.platform, statuses })
     const bizCount = [...new Set(local.scripts.flatMap(s => [s, ...cover(s)]))].filter(s => coreBusiness.has(s)).length
-    if (opts.pr && bizCount > 1) assert.ok(res.scripts.includes('test') && res.scripts.includes('typecheck') === wantTs)
+    if (opts.pr && bizCount > 1) assert.ok(res.scripts.includes('test') && res.scripts.includes('typecheck') === wantTs, ctx)
     const delRes = selectTests(paths, { pr: opts.pr, platform: opts.platform, statuses: new Map(paths.map(p => [p, 'D'])) })
-    assert.deepEqual(delRes.scripts, res.scripts)
-    assert.ok(delRes.manual.filter(m => m.includes('已删除')).length <= 1)
-    assert.deepEqual(selectTests([...paths, ...paths], opts), res)
-    assert.deepEqual(selectTests((function* () { yield* paths })(), opts), res)
+    assert.deepEqual(delRes.scripts, res.scripts, ctx)
+    assert.ok(delRes.manual.filter(m => m.includes('已删除')).length <= 1, ctx)
+    assert.deepEqual(selectTests([...paths, ...paths], opts), res, ctx)
+    assert.deepEqual(selectTests((function* () { yield* paths })(), opts), res, ctx)
   }
   const paths = ['app/desktop/ui/work/a.ts']
   const statuses = new Map([['app/other/b.ts', 'M']])
@@ -237,4 +257,15 @@ test('确定性属性测试覆盖 TS 漏选/误选/去重/不吞行为测试/删
   assert.match(selectTests(paths, { statuses }).manual.join(' '), /补测/)
   statuses.set('app/other/b.ts', 'D')
   assert.match(selectTests(paths, { statuses }).manual.join(' '), /已删除/)
+})
+
+test('共享 HTTP 正文和跨模块回归入口必须选中读写测试，重复路径不重复执行', () => {
+  const suite = 'test:shared:io'
+  const files = manifest.scripts[suite].match(/app\/shared\/\S+\.mjs/g)
+  assert.equal(files.length, 2)
+  for (const file of [...files, 'app/shared/http/json-body.js', 'app/shared/http/json-body.ts']) {
+    const scripts = [...guards, ...(file.endsWith('.ts') ? ['typecheck'] : []), suite]
+    assert.deepEqual(selectTests([file, file]), { scripts, manual: [] })
+  }
+  assert.ok(cover('test').has(suite))
 })

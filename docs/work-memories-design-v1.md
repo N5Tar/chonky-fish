@@ -27,13 +27,13 @@
 
 | 内容 | 落点 | 说明 |
 | --- | --- | --- |
-| 规格、限额、目录名、schema 版本 | `core/contracts/spec.js` | `DESKTOP.work.schema = 31`、`DESKTOP.files.workMemories = 'memories'`、`DESKTOP.work.memories` |
-| 插件登记 | `app/desktop/work/manifest.js` + `app/windows/host/plugins.js` + `docs/workbench-feature-parity.md` | 新增 `work.memories`（依赖 `work.workspace`，权限 `['work.drafts']`，无需新增进程/网络权限；模型调用复用已配置的文本生成器） |
+| 规格、限额、目录名、schema 版本 | `core/contracts/spec.ts` | `DESKTOP.work.schema = 31`、`DESKTOP.files.workMemories = 'memories'`、`DESKTOP.work.memories` |
+| 插件登记 | `app/desktop/work/manifest.ts` + `app/windows/host/plugins.ts` + `docs/workbench-feature-parity.md` | 新增 `work.memories`（依赖 `work.workspace`，权限 `['work.drafts']`，无需新增进程/网络权限；模型调用复用已配置的文本生成器） |
 | 纯算法（§6.4） | `app/desktop/work/memories/algorithms/` | • `select.js`：Phase 1 候选筛选、Phase 2 冷热排序（`maxUnusedDays`、`usageCount`、`lastUsageAt`、`generatedAt`）<br>• `redact.js`：密钥/Token/环境变量值脱敏为 `[REDACTED_SECRET]`<br>• `citations.js`：解析 `<fish-mem-citation>`，提取 `entries` 与 `threadIds`，并生成展示给用户的干净正文<br>• `prompts.js`：渲染 `read_path`、`stage_one`、`consolidation` 提示词与输入截断<br>• `parse.js`：严格校验 Phase 1 / Phase 2 模型 JSON 输出（支持 No-op 门控） |
 | 磁盘与来源基线管理 | `app/desktop/work/memories/workspace.js` | 读写 `memories/` 文件、同步 `raw_memories.md` 与 `rollout_summaries/`、维护 `memory-baseline.json` 与生成内存 diff、一键重置目录 |
 | 读路径 | `app/desktop/work/memories/read.js` | 判断注入条件、渲染 `<fish_memory>` 前缀、处理回复中的 `<fish-mem-citation>` 并更新 SQLite 使用统计 |
 | 写路径（Phase 1 & Phase 2） | `app/desktop/work/memories/phase1.js`、`phase2.js`、`index.js` | 后台调度器：单会话并发提炼（租约/退避）→ 全局单锁整合（diff 脏检查 + 原子写盘 + 重置基线） |
-| 命令与状态接入 | `app/desktop/work/commands.js`、`store.js`、`timeline.js`、`text-generation.js`、`database.js` | `memories` 命令（状态/开关/立即整理/重置/读文件）、`setThreadMemoryMode`、`textTask('memory')`、首轮注入与轮次后引用记录 |
+| 命令与状态接入 | `app/desktop/work/commands.ts`、`store.js`、`timeline.js`、`text-generation.js`、`database.js` | `memories` 命令（状态/开关/立即整理/重置/读文件）、`setThreadMemoryMode`、`textTask('memory')`、首轮注入与轮次后引用记录 |
 | 原生桥白名单 | `app/macos/Sources/Pet/WorkWindow.m`、`app/windows/native/Workspace.cs` | 校验 `memories` 与 `setThreadMemoryMode`；「重置全部记忆」走原生确认弹窗 |
 | 工作台 UI + 双语词典 | `app/desktop/ui/work/settings.js`、`memory-settings.jsx`、`details/panel.jsx`、`markdown/message.jsx`、`app/shared/i18n/messages/{zh-CN,en}.js` | 设置页「记忆 / Memories」、会话详情单会话开关、回复底部可点击记忆引用角标 |
 
@@ -41,7 +41,7 @@
 
 ## 3. 数据规格与存储设计
 
-### 3.1 `core/contracts/spec.js` 新增常量
+### 3.1 `core/contracts/spec.ts` 新增常量
 
 ```js
 // DESKTOP.files
@@ -135,7 +135,7 @@ ALTER TABLE message ADD COLUMN memoryCitations TEXT;
 ## 4. 读路径设计（Read Path）
 
 ### 4.1 注入时机与格式
-在 [timeline.js](file:///Users/jinyan/workspace/chonkyFish/app/desktop/work/timeline.js) 发起一轮对话时，同时满足以下条件才注入：
+在 [timeline.ts](file:///Users/jinyan/workspace/chonkyFish/app/desktop/work/timeline.ts) 发起一轮对话时，同时满足以下条件才注入：
 1. `work.memories` 插件已启用；
 2. `settings.useMemories === 1`；
 3. `thread.memoryMode !== 'disabled'`；
@@ -251,7 +251,7 @@ rollout_summaries/2026-12-22-fix-highlight.md:5-9|note=[WebKit 嵌套列表高�
 ## 7. 分阶段实施计划与测试矩阵
 
 ### Stage 1：底层算法、Schema 与本地存储（纯 Node 可测）
-1. 更新 `core/contracts/spec.js`（`schema: 31`、`DESKTOP.work.memories`、`workMemories`）。
+1. 更新 `core/contracts/spec.ts`（`schema: 31`、`DESKTOP.work.memories`、`workMemories`）。
 2. 实现 `app/desktop/work/memories/algorithms/{select,redact,citations,prompts,parse}.js`。
 3. 实现 `database.js` v31 迁移与 `memories/workspace.js`（目录、JSON 基线、diff、reset）。
 4. 编写单元测试 `app/desktop/work/tests/run-memories.mjs`（覆盖筛选排序、脱敏、引用解析/剥离、v30→v31 升级、Git diff 脏检查与无变更跳过）。

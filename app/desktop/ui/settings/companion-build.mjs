@@ -3,7 +3,7 @@
  * Loaded on all companion pages regardless of whether desktop.appearance or work.workspace is enabled.
  */
 import { fileURLToPath } from 'node:url'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
 import { buildSync } from 'esbuild'
 
 let cachedBundle = null
@@ -11,7 +11,7 @@ let cachedBundle = null
 export function buildCompanionSettingsBundle({ refresh = false } = {}) {
   if (cachedBundle && !refresh) return cachedBundle
   const result = buildSync({
-    entryPoints: [fileURLToPath(new URL('./companion-client.js', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('./companion-client.ts', import.meta.url))],
     bundle: true,
     write: false,
     minify: true,

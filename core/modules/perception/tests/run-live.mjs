@@ -3,7 +3,7 @@
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { resolve, isAbsolute } from 'node:path'
-import { createResources } from '../../../../app/shared/resources/index.js'
+import { createResources } from '../../../../app/shared/resources/index.ts'
 const execute = promisify(execFile)
 const options = process.argv.slice(2)
 if (options.some(x => !/^--observe=\d+$/.test(x) && !x.startsWith('--baseline='))) throw new Error('Usage: run-live.mjs --observe=45 [--baseline=/absolute/old-collector]')

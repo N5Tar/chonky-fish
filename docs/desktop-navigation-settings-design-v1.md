@@ -10,16 +10,16 @@
 
 | 位置 | 当前表现 | 问题 |
 | --- | --- | --- |
-| 宠物 / 陪伴宽窗侧栏顶部 | [shell.js](../app/desktop/ui/shell.js) 中 `renderDesktopSidebar` 的 `.cf-segmented.page-switch` 横向分段切换「宠物陪伴 / 工作台」 | 与工作台左侧纵栏形态不同，切换割裂 |
+| 宠物 / 陪伴宽窗侧栏顶部 | [ui-shell.ts](../app/desktop/pages/ui-shell.ts) 中 `renderDesktopSidebar` 的 `.cf-segmented.page-switch` 横向分段切换「宠物陪伴 / 工作台」 | 与工作台左侧纵栏形态不同，切换割裂 |
 | 宠物 / 陪伴窄窗工具栏 | `renderDesktopToolbar` 的 `.desktop-nav` 是全页面快捷条，[components.css](../app/desktop/ui/components.css#L327) 默认隐藏，仅在 [≤960px](../app/desktop/ui/components.css#L1129) 侧栏隐藏时出现（与宽窗分段切换不同时显示） | 窄窗把全部页面横向排开，容易拥挤 |
 | 宠物 / 陪伴左侧分组 | `SIDEBAR_GROUPS` 把模型厂商、外部 MCP、桌面操控、设置、插件管理、组件库放在「系统与接入」下 | 业务内容与系统接入混排 |
-| 两个同名「设置」 | ① [nav.js](../app/desktop/nav.js) 的 `preferences`（打开独立页 `/desktop/settings`）；② [appearance/client.js](../app/desktop/ui/appearance/client.js) 注入的 `.companion-preferences`（打开设置弹窗壳，窄窗移入工具栏） | 同名入口打开的内容不同 |
+| 两个同名「设置」 | ① [nav.ts](../app/desktop/nav.ts) 的 `preferences`（打开独立页 `/desktop/settings`）；② [appearance/client.ts](../app/desktop/ui/appearance/client.ts) 注入的 `.companion-preferences`（打开设置弹窗壳，窄窗移入工具栏） | 同名入口打开的内容不同 |
 | 工作台左侧栏 | [body.html](../app/desktop/ui/work/body.html) 采用纵向窄栏（会话 / 宠物陪伴 / 提醒 / 底部设置）+ 项目与会话列表 | 与陪伴页结构不统一 |
 | 重复接入与设置项 | 模型（厂商 / 提供方 / 文本生成器）、MCP、桌面操控（Cua）分散在陪伴侧栏、陪伴弹窗与工作台弹窗；存储与语言也各有两处 | 难判断修改是否全局生效 |
 
 ## 2. 目标结构
 
-- **确认方向**：统一为 **应用导航 → 模块侧栏 → 主内容区** 三层，并收敛为单一全局设置（复用 [createSettingsShell](../app/desktop/ui/settings/shell.js)）。
+- **确认方向**：统一为 **应用导航 → 模块侧栏 → 主内容区** 三层，并收敛为单一全局设置（复用 [createSettingsShell](../app/desktop/ui/settings/shell.ts)）。
 - **窄栏入口**按工作台 / 角色头像（个人空间）/ 定时任务 / 通知排列，设置在底部。执行记录留在定时任务内，通知沿用现有工作提醒。
 - **草案待定**　工作台作为默认首页（不影响桌宠[独立启动](desktop-model-providers-design-v1.md#5-宿主与执行边界)）。
 
@@ -87,7 +87,7 @@
 
 ## 5. 统一设置内部结构草案
 
-基于 [createSettingsShell](../app/desktop/ui/settings/shell.js)（左侧搜索与分组，右侧内容）：
+基于 [createSettingsShell](../app/desktop/ui/settings/shell.ts)（左侧搜索与分组，右侧内容）：
 
 1. **通用与外观**：语言、外观、防休眠、通知与提醒（`work.notice` 级别与 `work.handoff.report` 开关）。
 2. **身份与人格**：姓名（`state.name`）、可选昵称、人格补充文本（默认可用）、个人档案目录。

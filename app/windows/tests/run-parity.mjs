@@ -1,20 +1,21 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { stripTypeScriptTypes } from 'node:module'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Script } from 'node:vm'
-import { DESKTOP, EPISODES } from '../../../core/contracts/spec.js'
-import { episodeTools, workEpisodeTools } from '../../../core/modules/memory/episode-tools.js'
-import { workPlugins, windowsWorkPlugins } from '../../desktop/work/manifest.js'
-import { windowsPlugins } from '../host/plugins.js'
+import { DESKTOP, EPISODES } from '../../../core/contracts/spec.ts'
+import { episodeTools, workEpisodeTools } from '../../../core/modules/memory/episode-tools.ts'
+import { workPlugins, windowsWorkPlugins } from '../../desktop/work/manifest.ts'
+import { windowsPlugins } from '../host/plugins.ts'
 import { buildWorkPage } from '../../desktop/ui/work/build.mjs'
 import { buildWelcome } from '../../desktop/ui/welcome/build.mjs'
 import { buildWindowsWorkPage } from '../build-work.mjs'
 import { buildWorkAgent } from '../../desktop/work/tools/build-work-agent.mjs'
 import { buildWorkMemory, buildWorkPanel } from '../../desktop/work/tools/build-work-tools.mjs'
-import { shellInstructions } from '../../desktop/work/tool-socket.js'
+import { shellInstructions } from '../../desktop/work/tool-socket.ts'
 
 // Every desktop plugin needs an explicit Windows status, including omissions.
 const inventory = readFileSync(new URL('../../../docs/workbench-feature-parity.md', import.meta.url), 'utf8')
@@ -108,7 +109,7 @@ try {
   assert.match(macBuild, /buildWorkPanel\(macos\)/)
   assert.match(winBuild, /buildWorkPanel,/)
   assert.match(macHost, /CHONKYFISH_PLUGIN_WORK_DETAILS[\s\S]*CHONKYFISH_WORK_PANEL_TOOL/)
-  const winHost = readFileSync(new URL('../work/host.js', import.meta.url), 'utf8')
+  const winHost = readFileSync(new URL('../work/host.ts', import.meta.url), 'utf8')
   assert.match(winHost, /includes\('work\.details'\)[\s\S]*CHONKYFISH_WORK_PANEL = panel/)
   console.log('PASS FishPanel 工具构建、命令帮助与双端插件授权')
 
@@ -139,7 +140,7 @@ try {
   assert.match(macNative, /CHONKYFISH_PLUGIN_WORK_MEMORIES/)
   assert.match(winHost, /includes\('work\.memories'\)[\s\S]*CHONKYFISH_WORK_MEMORY = tool/)
   assert.match(winNative, /"memories" => [^\n]+grants\.Contains\("work\.memories"\)/)
-  assert.doesNotMatch(macNative + winNative + readFileSync(new URL('../../desktop/work/commands.js', import.meta.url), 'utf8'),
+  assert.doesNotMatch(macNative + winNative + readFileSync(new URL('../../desktop/work/commands.ts', import.meta.url), 'utf8'),
     /setThreadMemoryMode|ValidThreadMemoryMode/)
   assert.equal(workPlugins.find(item => item.id === 'work.memories').defaultEnabled, true)
   assert.equal(workPlugins.find(item => item.id === 'work.handoff').defaultEnabled, true)
@@ -164,7 +165,7 @@ try {
   assert.ok(DESKTOP.work.companion.operations.includes('session_settle'))
   const winProgram = readFileSync(new URL('../native/Program.cs', import.meta.url), 'utf8')
   const winCompanion = readFileSync(new URL('../native/Companion.cs', import.meta.url), 'utf8')
-  const winSession = readFileSync(new URL('../work/session.js', import.meta.url), 'utf8')
+  const winSession = readFileSync(new URL('../work/session.ts', import.meta.url), 'utf8')
   const macPetHost = readFileSync(new URL('../../macos/Sources/Pet/PetHostProcess.m', import.meta.url), 'utf8')
   const macPetApp = readFileSync(new URL('../../macos/Sources/Pet/PetApp.m', import.meta.url), 'utf8')
   assert.match(winProgram, /ForwardWorkReportEvent/)
@@ -181,7 +182,7 @@ try {
   console.log('PASS FishMemory 共享工具契约、默认启用与双端授权')
 
   const welcomeDir = join(root, 'welcome')
-  const winWelcomeBridge = readFileSync(new URL('../ui/welcome.js', import.meta.url), 'utf8')
+  const winWelcomeBridge = stripTypeScriptTypes(readFileSync(new URL('../ui/welcome.ts', import.meta.url), 'utf8'), { mode: 'strip' })
   buildWelcome(welcomeDir, winWelcomeBridge)
   const welcomeBundle = readFileSync(join(welcomeDir, DESKTOP.welcome.resources, DESKTOP.welcome.script), 'utf8')
   new Script(welcomeBundle)
@@ -191,7 +192,7 @@ try {
   assert.match(macNative, /\[PanelWelcome configure:config/)
   assert.match(winNative, /welcome\.Attach\(view,/)
   const macConfig = readFileSync(new URL('../../macos/native-plugin-config.mjs', import.meta.url), 'utf8')
-  const { commands: workCommands } = await import('../../desktop/work/commands.js')
+  const { commands: workCommands } = await import('../../desktop/work/commands.ts')
   assert.ok(DESKTOP.work.composer.spells && workCommands.has('spells'))
   assert.match(macConfig, /WORK_SPELL_MAX_CHARS:\s*DESKTOP\.work\.composer\.spells\.maxChars/)
   assert.match(macConfig, /WORK_SPELL_MAX_FOCUS_CHARS:\s*DESKTOP\.work\.composer\.spells\.maxFocusChars/)

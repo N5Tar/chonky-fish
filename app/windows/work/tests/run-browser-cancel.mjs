@@ -5,8 +5,8 @@ import { EventEmitter, on } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
 import { setImmediate as flush } from 'node:timers/promises'
-import { runTurn } from '../../../desktop/work/protocol/index.js'
-import { browserTool } from '../browser-tool.js'
+import { runTurn } from '../../../desktop/work/protocol/index.ts'
+import { browserTool } from '../browser-tool.ts'
 
 const threadId = 'thread-1', turnId = 'turn-1'
 const scope = { threadId, turnId }

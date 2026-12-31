@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
 import { test } from 'node:test'
 import vm from 'node:vm'
-import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.js'
-import { embeddedPageHtml } from '../../embedded-page.js'
-import { homePageHtml } from '../../home-page.js'
-import { installPage, installUiAssets } from '../../modules/pages.js'
-import { settingsPageHtml } from '../../pages/settings-page.js'
-import { scheduledTasksPageHtml } from '../../pages/scheduled-tasks-page.js'
-import { pluginsPageHtml } from '../../plugins-page.js'
+import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.ts'
+import { embeddedPageHtml } from '../../embedded-page.ts'
+import { homePageHtml } from '../../home-page.ts'
+import { installPage, installUiAssets } from '../../modules/pages.ts'
+import { settingsPageHtml } from '../../pages/settings-page.ts'
+import { scheduledTasksPageHtml } from '../../pages/scheduled-tasks-page.ts'
+import { pluginsPageHtml } from '../../plugins-page.ts'
+import { readDesktopBrowserScript } from '../../pages/ui-assets.ts'
 
 function entry(id, title, views = [], options = {}) {
   return { id, title, views, group: '日常陪伴', permissions: [], requires: [], enabled: true, status: 'active', ...options }
@@ -255,8 +257,8 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
   assert.match(componentsCss, /\.rail-btn\.is-active img \{ box-shadow: 0 0 0 1\.5px var\(--cf-accent\); \}/)
   assert.match(componentsCss, /\.cf-seg-thumb, \.cf-switch-knob, \.cf-meter-fill, \.rail-btn \{ transition: none; \}/)
 
-  const settingsClient = readFileSync(new URL('../settings/companion-client.js', import.meta.url), 'utf8')
-  const appearanceClient = readFileSync(new URL('../appearance/client.js', import.meta.url), 'utf8')
+  const settingsClient = readFileSync(new URL('../settings/companion-client.ts', import.meta.url), 'utf8')
+  const appearanceClient = readFileSync(new URL('../appearance/client.ts', import.meta.url), 'utf8')
   assert.match(componentsCss, /\.rail-bottom \.companion-preferences/)
   assert.match(settingsClient, /sidebar\?\.querySelector\('\.activity-rail > \.rail-bottom'\)/)
   assert.match(settingsClient, /if \(railBottom\) railBottom\.append\(entry\)/)
@@ -268,8 +270,8 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
   assert.match(appearanceClient, /getElementById\('companionSettings'\)/)
   assert.doesNotMatch(appearanceClient, /companion-preferences|createSettingsShell|function companion\(/)
 
-  // components.js 仅在存在原生桥时显示公文包按钮，双端载荷各自保持原有契约。
-  const componentsJs = readFileSync(new URL('../components.js', import.meta.url), 'utf8')
+  // components.ts 经宿主类型擦除后仅在存在原生桥时显示公文包按钮，双端载荷各自保持原有契约。
+  const componentsJs = readDesktopBrowserScript('components.ts', { sourceUrl: DESKTOP.routes.uiComponentsJs })
   const makeButton = (view, webview2 = false) => ({
     hidden: true,
     dataset: { openWork: view, ...(webview2 ? { webview2: '' } : {}) },
@@ -311,17 +313,17 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
 })
 
 test('统一设置路由清单与面板脚本满足安全约束，且无重复设置导航入口', async () => {
-  const { companionSettingsRoutes } = await import('../../modules/companion-settings-routes.js')
+  const { companionSettingsRoutes } = await import('../../modules/companion-settings-routes.ts')
   const { buildCompanionSettingsBundle } = await import('../settings/companion-build.mjs')
-  const { renderNavItems } = await import('../../nav.js')
+  const { renderNavItems } = await import('../../nav.ts')
   assert.ok(!Object.hasOwn(companionSettingsRoutes, 'scheduleRead'))
-  for (const file of ['../work/body.html', '../work/settings.js', '../settings/shell.js', '../settings/companion-client.js']) {
+  for (const file of ['../work/body.html', '../work/settings.ts', '../settings/shell.ts', '../settings/companion-client.ts']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8')
     assert.doesNotMatch(src, /companionSchedule|mountCompanionSchedule|scheduleRead/, file)
   }
   const serializedRoutes = JSON.stringify(companionSettingsRoutes)
   assert.doesNotMatch(serializedRoutes, /\/chonkyfish\/state/, '不得向工作台暴露完整陪伴 state 路由')
-  for (const file of ['../settings/shell.js', '../settings/companion-panels.js', '../../pages/settings-page.js']) {
+  for (const file of ['../settings/shell.ts', '../settings/companion-panels.ts', '../../pages/settings-page.ts']) {
     const src = readFileSync(new URL(file, import.meta.url), 'utf8')
     assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|dangerouslySetInnerHTML|localStorage|\bfetch\(/, file)
   }
@@ -329,10 +331,10 @@ test('统一设置路由清单与面板脚本满足安全约束，且无重复�
   assert.ok(bundle.length > 1000)
   new vm.Script(bundle)
   assert.doesNotMatch(bundle, /companionSchedule|cp-schedule-|scheduleRead/)
-  const clientSrc = readFileSync(new URL('../settings/companion-client.js', import.meta.url), 'utf8')
+  const clientSrc = readFileSync(new URL('../settings/companion-client.ts', import.meta.url), 'utf8')
   const fetched = []
   const api = vm.runInNewContext(
-    `${clientSrc.slice(clientSrc.indexOf('function createHttpApi()'), clientSrc.indexOf('function readMeta('))}\ncreateHttpApi()`,
+    `${stripTypeScriptTypes(clientSrc.slice(clientSrc.indexOf('function createHttpApi()'), clientSrc.indexOf('function readMeta(')))}\ncreateHttpApi()`,
     { companionSettingsRoutes, ROUTES, fetch: async url => { fetched.push(url); return { ok: true, status: 200, json: async () => ({ ok: true }) } } },
   )
   const id = 'cc661e24-d91c-469f-aecc-03475b704806'

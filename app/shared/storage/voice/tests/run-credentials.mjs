@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createVoiceCredentials } from '../credentials.js'
+import { createVoiceCredentials } from '../credentials.ts'
 
 const root = mkdtempSync(join(tmpdir(), 'fish-voice-credentials-'))
 try {

@@ -2,14 +2,14 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { buildSync } from 'esbuild'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
+import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.ts'
 
 export function buildWorkMemory(directory) {
-  return buildTurnTool(directory, EPISODES.cli, './episode-cli.js')
+  return buildTurnTool(directory, EPISODES.cli, './episode-cli.ts')
 }
 
 export function buildWorkPanel(directory) {
-  return buildTurnTool(directory, DESKTOP.files.workPanel, './panel-cli.js')
+  return buildTurnTool(directory, DESKTOP.files.workPanel, './panel-cli.ts')
 }
 
 export function buildWorkTool(directory, filename, entry, define, { ensureDir = false } = {}) {

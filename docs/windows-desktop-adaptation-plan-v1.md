@@ -25,10 +25,10 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 | 位置 | 现状与风险 | 对实施顺序的影响 |
 | --- | --- | --- |
 | [原生构建](../app/macos/build.mjs) 与 [工厂映射](../app/macos/native-plugin-config.mjs) | Clang 编译 Objective-C，链接 Cocoa、WebKit、IOKit 等。开发构建写入本机 Node 和仓库路径 | Windows 单独实现窗口、原生桥和发布流程。保留 Mac 源文件与构建产物布局 |
-| [数据根解析](../app/shared/platform/desktop-home.js) | Windows 使用本地应用数据目录下的 `ChonkyFish`，可显式指定独立根 | [隔离校验](../app/shared/platform/windows-desktop-home.js)和桌面实例锁分别负责目录保护和互斥 |
-| [桌面插件目录](../app/desktop/modules/index.js) 与 [插件宿主](../app/desktop/plugin-host.js) | 默认标记 `platforms: ['macos']`，宿主按传入定义计划和授权，未用该字段自动过滤 | Windows 要在加载、授权和注册路由前选出可用插件，隐藏按钮无法阻止后台执行 |
-| [项目绑定](../app/desktop/work/project.js) 与 [工作库](../app/desktop/work/database.js) | 祖先遍历只在 `/` 停止。Windows 盘根的父目录仍是自身。工作库依赖 POSIX UID 和权限位 | 打开工作台前先解决路径终止、文件身份与权限检查 |
-| [执行器](../app/desktop/work/cli.js)、[Git](../app/desktop/work/git-worktrees.js)、[文件助手（现为测试封装）](../app/desktop/work/tests/files.js) | 存在 Darwin 限制、Apple 签名、绝对工具路径及对 Mac 应用包的依赖 | 先验证离线工作台，再接入经过 Windows 身份校验的单个执行器 |
+| [数据根解析](../app/shared/platform/desktop-home.ts) | Windows 使用本地应用数据目录下的 `ChonkyFish`，可显式指定独立根 | [隔离校验](../app/shared/platform/windows-desktop-home.ts)和桌面实例锁分别负责目录保护和互斥 |
+| [桌面插件目录](../app/desktop/modules/index.ts) 与 [插件宿主](../app/desktop/plugin-host.ts) | 默认标记 `platforms: ['macos']`，宿主按传入定义计划和授权，未用该字段自动过滤 | Windows 要在加载、授权和注册路由前选出可用插件，隐藏按钮无法阻止后台执行 |
+| [项目绑定](../app/desktop/work/project.ts) 与 [工作库](../app/desktop/work/database.ts) | 祖先遍历只在 `/` 停止。Windows 盘根的父目录仍是自身。工作库依赖 POSIX UID 和权限位 | 打开工作台前先解决路径终止、文件身份与权限检查 |
+| [执行器](../app/desktop/work/cli.ts)、[Git](../app/desktop/work/git-worktrees.ts)、[文件助手（现为测试封装）](../app/desktop/work/tests/files.js) | 存在 Darwin 限制、Apple 签名、绝对工具路径及对 Mac 应用包的依赖 | 先验证离线工作台，再接入经过 Windows 身份校验的单个执行器 |
 
 本轮在 Windows x64、Node v24.10.0 上，`npm run test:platform` 通过 9 项。单独在限时子进程调用 `bindProject`，普通目录在 1.6 秒后仍未返回。临时目录调用 `openDatabase` 报 `process.getuid is not a function`。这两项作为后续回归用例的起点。尚未构建或验收任何桌面窗口。
 
@@ -41,12 +41,12 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 | `app/windows/` | 实施时新建。自有入口、WPF 窗口、托盘、页面、桥接、插件能力清单、测试、构建和安装器 | Windows 发布物不加载 Mac 源码、框架或 `.app` 内工具 |
 | `app/desktop/` | 复用现有陪伴与工作进程。只在必要的装配点增加可选参数，按功能逐个提交 | 未传 Windows 参数时沿用现有行为。保留 Mac 插件顺序、默认值、依赖、权限指纹、升级规则和协议 |
 | `app/shared/platform/` | 补充无 UI 的 Windows 路径、权限、进程等实现，按平台选择。仅在有调用方时新增 | 原 POSIX 逻辑及 Mac 采集器保持原样，避免顶层加载 Windows 专用库 |
-| `core/` 与 `assets/` | 复用业务逻辑、头像播放算法和素材。新增文件名、路径、限额、版本或路由统一进 [spec.js](../core/contracts/spec.js)，由资源层或构建配置投影 | 不放窗口、WebView、进程或系统判断。不改既有默认值及存储格式 |
+| `core/` 与 `assets/` | 复用业务逻辑、头像播放算法和素材。新增文件名、路径、限额、版本或路由统一进 [spec.ts](../core/contracts/spec.ts)，由资源层或构建配置投影 | 不放窗口、WebView、进程或系统判断。不改既有默认值及存储格式 |
 | `app/macos/` 与 `app/windows/` | 分别提供 WKWebView、WebView2 和系统接口 | 工作台、陪伴、外观和设置页面位于 `app/desktop/ui/` |
 
-**两个宿主继续分开。** Windows 壳先启动[陪伴进程](../app/desktop/page-server.js)，通过标准输入输出交换插件目录、端口、偏好和退出消息。面板只访问本次启动的 `127.0.0.1` 随机端口。工作台启用后按需启动[工作进程](../app/desktop/work/host.js)，通过独立的标准输入输出交换逐行 JSON。工作请求和插件授权变更不增加 HTTP 入口。
+**两个宿主继续分开。** Windows 壳先启动[陪伴进程](../app/desktop/page-server.ts)，通过标准输入输出交换插件目录、端口、偏好和退出消息。面板只访问本次启动的 `127.0.0.1` 随机端口。工作台启用后按需启动[工作进程](../app/desktop/work/host.ts)，通过独立的标准输入输出交换逐行 JSON。工作请求和插件授权变更不增加 HTTP 入口。
 
-**工作台页面一致性**　Windows 在构建时调用 [桌面公共工作台页面构建器](../app/desktop/ui/work/build.mjs)，通过独立入口为生成页面加入 [WebView2 桥](../app/windows/ui/bridge.js) 和检查器样式。原页面、主脚本和原样式逐字节对照，内联内容各自使用 CSP 哈希，见[一致性测试](../app/windows/tests/run-parity.mjs)。两端沿用同一会话控制器和页面布局。Windows 只在工作台顶层文档提供已实现的消息接口，适配快捷键、路径和执行器权限提示。陪伴面板与工作台在同一窗口切换，仍使用各自的 WebView2 和进程。外部网页只能在独立的隐私 WebView2 中加载，不能调用工作台接口。
+**工作台页面一致性**　Windows 在构建时调用 [桌面公共工作台页面构建器](../app/desktop/ui/work/build.mjs)，通过独立入口为生成页面加入 [WebView2 桥](../app/windows/ui/bridge.ts) 和检查器样式。原页面、主脚本和原样式逐字节对照，内联内容各自使用 CSP 哈希，见[一致性测试](../app/windows/tests/run-parity.mjs)。两端沿用同一会话控制器和页面布局。Windows 只在工作台顶层文档提供已实现的消息接口，适配快捷键、路径和执行器权限提示。陪伴面板与工作台在同一窗口切换，仍使用各自的 WebView2 和进程。外部网页只能在独立的隐私 WebView2 中加载，不能调用工作台接口。
 
 ## 3. 分阶段实施
 
@@ -74,15 +74,15 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 
 - [x] 新增 Windows 独立构建入口 `node app/windows/build.mjs`。壳设置 `CHONKYFISH_DESKTOP_PARENT=1`，等待 `PLUGINS` 和有效 `PORT`，处理偏好、超时和管道断开。退出时先请求 `shutdown` 并等待 `SHUTDOWN=OK`。超时仅回收本实例创建的进程，可用 [Windows 作业对象](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) 管理。
 - [ ] 接入头像动画、拖拽、点击、托盘菜单、显隐、快捷对话和会话恢复。沿用已有聊天与模型接口，按功能补齐日程、日记、记忆、主动消息等。无活跃会话时拒绝主动投递，聚焦主聊天不增加未读。
-- [x] 给[主页](../app/desktop/home-page.js)、[插件管理页](../app/desktop/plugins-page.js)、[对话运行时](../app/desktop/fish-runtime.js) 和设置页提供 Windows 资源、宿主名称和动作入口。Mac 默认仍用原图标、文案和 WebKit 消息。按 [WebView2 安全指引](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security) 逐条核对主文档来源、目标视图、消息类型、大小和权限。外部网页与预览不能调用本机桥。
+- [x] 给[主页](../app/desktop/home-page.ts)、[插件管理页](../app/desktop/plugins-page.ts)、[对话运行时](../app/desktop/fish-runtime.ts) 和设置页提供 Windows 资源、宿主名称和动作入口。Mac 默认仍用原图标、文案和 WebKit 消息。按 [WebView2 安全指引](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/security) 逐条核对主文档来源、目标视图、消息类型、大小和权限。外部网页与预览不能调用本机桥。
 
 **通过条件**　普通用户在多屏、不同 DPI 下能操作桌宠，中文输入不误发送。完成模型配置、流式回复、停止、关窗重开、退出重启和异常断开恢复。插件停用后不可从旧链接绕过，退出后无孤儿进程。
 
 ### 阶段 3　接入离线工作台
 
-- [x] 在 [project.js](../app/desktop/work/project.js) 覆盖已有目录和待创建目录两条遍历路径，以父目录等于自身判断根。统一盘符、分隔符和目录归属判断。测试盘根、跨盘、UNC、中文空格、目录替换、联接点和受保护目录的父子路径。首版仅开放已验证的本地路径，不支持的路径应快速拒绝。
+- [x] 在 [project.ts](../app/desktop/work/project.ts) 覆盖已有目录和待创建目录两条遍历路径，以父目录等于自身判断根。统一盘符、分隔符和目录归属判断。测试盘根、跨盘、UNC、中文空格、目录替换、联接点和受保护目录的父子路径。首版仅开放已验证的本地路径，不支持的路径应快速拒绝。
 - [x] Windows 以当前用户 SID、访问控制列表和文件身份校验私有目录、数据库、密钥、缓存、草稿及预览文件。覆盖 `database.js`、`provider-settings.js`、`provider-credentials.js`、`model-cache.js`、`scratch.js`、`visuals.js` 和 `usage/cache.js`。保留 Mac 的 UID、权限位和链接检查。
-- [x] 根据[工作清单](../app/desktop/work/manifest.js) 成组交付 `work.workspace`、`work.visual` 和 `work.inspector`。必需功能缺失时整组保持关闭。只传当前激活项，工作进程再次校验持久授权。工作库和陪伴资料分开，支持添加项目、草稿、历史、侧栏和隔离预览。
+- [x] 根据[工作清单](../app/desktop/work/manifest.ts) 成组交付 `work.workspace`、`work.visual` 和 `work.inspector`。必需功能缺失时整组保持关闭。只传当前激活项，工作进程再次校验持久授权。工作库和陪伴资料分开，支持添加项目、草稿、历史、侧栏和隔离预览。
 
 **通过条件**　未安装 CLI 时可离线使用。项目绑定限时返回，非法目录和权限异常明确拒绝。关闭再打开能恢复草稿与历史，撤销授权后旧请求失效，工作正文不进入陪伴进程。
 
@@ -99,7 +99,7 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 | 功能 | Windows 实现与验收 |
 | --- | --- |
 | 陪伴扩展 | 按[回归指南](regression-testing-guide.md)逐项开放 ABS、技能、社交、任务和导入导出。用假服务验证重启不重复投递、导入失败可恢复。全权限工具可按登录用户权限读写项目外文件、运行命令，且没有逐次确认。启用前明确告知权限，保留 Pi 单独授权 |
-| 终端、浏览器、议题和后台续跑 | [ConPTY](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session) 接入交互终端。网页在隔离的 WebView2 中运行。网页自动化复用[浏览器命令调度](../app/desktop/work/browser.js)与[页面操作脚本](../app/desktop/work/algorithms/browser-page.js)。Windows 经 Codex 动态工具和现有工作管道传递命令，macOS 保留原有 FishBrowser 本地套接字。需要本地 socket 的辅助程序改用[受限命名管道](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)，验证跨用户拒绝、会话隔离、轮次结束后失效 |
+| 终端、浏览器、议题和后台续跑 | [ConPTY](https://learn.microsoft.com/en-us/windows/console/creating-a-pseudoconsole-session) 接入交互终端。网页在隔离的 WebView2 中运行。网页自动化复用[浏览器命令调度](../app/desktop/work/browser.ts)与[页面操作脚本](../app/desktop/work/algorithms/browser-page.ts)。Windows 经 Codex 动态工具和现有工作管道传递命令，macOS 保留原有 FishBrowser 本地套接字。需要本地 socket 的辅助程序改用[受限命名管道](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)，验证跨用户拒绝、会话隔离、轮次结束后失效 |
 | 文件预览、附件、语音输入 | 原生选择器与预览按格式验证，超限或不支持时由用户选择外部打开。测试麦克风拒绝、录音取消、设备切换。复用现有 Windows x64 系统朗读，听写单独验收 |
 | 通知、休眠、活动感知 | 验证锁屏、睡眠恢复不重复提醒，关掉防休眠后释放系统请求。感知仅在主动开启后采集应用身份与空闲时长，不读取标题、内容或按键。没有采集器时如实显示不可用 |
 | MCP 与桌面操控 | Codex 原生 MCP 配置由 CLI 加载，Windows 与 macOS 复用同一执行器、会话和审批代码。共用桌面端 MCP 管理面板和作用域路由。Windows 桌面操控默认关闭，启用时使用 Cua 的驱动探测、授权与按工具控制，不沿用 Apple 应用标识或直接授予自动操作权限 |
@@ -107,7 +107,7 @@ Windows 专项入口为 `npm run test:windows`。安装包验证使用 `node app
 ### 阶段 6　独立打包、升级与回退
 
 - [x] Windows 单独输出 `win-x64` 应用目录和安装包。随包提供 .NET 自包含发布物、支持 `node:sqlite` 的固定 Node 运行时、实际依赖和资源。按[微软分发说明](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) 检测并补齐 WebView2 Runtime。安装位置与用户数据分离。
-- [x] 核对运行期读取的根 `package.json`、[既有嵌入页资源](../app/desktop/modules/desktop-services.js)、头像、技能、音频和模型文件。[语音前端](../app/desktop/voice-bundle.js) 目前会导入开发依赖 esbuild，Windows 预构建后还要移除运行时对它的静态依赖。保留 Mac 原打包路径。根锁文件引用 Mac 目录的本地依赖包，区分构建依赖和交付文件。
+- [x] 核对运行期读取的根 `package.json`、[既有嵌入页资源](../app/desktop/modules/desktop-services.ts)、头像、技能、音频和模型文件。[语音前端](../app/desktop/voice-bundle.ts) 目前会导入开发依赖 esbuild，Windows 预构建后还要移除运行时对它的静态依赖。保留 Mac 原打包路径。根锁文件引用 Mac 目录的本地依赖包，区分构建依赖和交付文件。
 - [ ] 在无仓库、无全局 Node、无开发 SDK 的干净机器上，用含中文和空格的路径验证安装、启动、升级、卸载及回退。检查签名、文件清单和日志脱敏，排除本机凭证、测试资料与 Mac 产物。卸载默认保留数据。首版不引入共享格式升级。
 
 ## 4. 合入与回退检查表

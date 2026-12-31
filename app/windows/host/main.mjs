@@ -3,11 +3,11 @@ import { Console } from 'node:console'
 import { readFileSync, unlinkSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { runDesktopParent } from '../../desktop/page-server.js'
-import { requireWindowsDesktopHome } from '../../shared/platform/windows-desktop-home.js'
-import { createAvatarPlayer } from '../../../core/modules/avatar/algorithms/player.js'
-import { DESKTOP } from '../../../core/contracts/spec.js'
-import { windowsPlugins } from './plugins.js'
+import { runDesktopParent } from '../../desktop/page-server.ts'
+import { requireWindowsDesktopHome } from '../../shared/platform/windows-desktop-home.ts'
+import { createAvatarPlayer } from '../../../core/modules/avatar/algorithms/player.ts'
+import { DESKTOP } from '../../../core/contracts/spec.ts'
+import { windowsPlugins } from './plugins.ts'
 
 function attach(catalog, output) {
   let player, timer

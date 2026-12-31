@@ -13,18 +13,18 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
-import { openWorkspace } from '../store.js'
-import { installHistoryViews } from '../forks.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { openWorkspace } from '../store.ts'
+import { installHistoryViews } from '../forks.ts'
 import {
   completionForSession,
   parseAgyTranscriptLine,
   planHistoricalSubagentRecovery,
-} from '../algorithms/agy-subagents.js'
-import { createAgyAgentRecovery, recordAgents } from '../agent-threads.js'
-import { stepContent } from '../algorithms/step.js'
-import { agyAgents } from '../protocol/agy-agents.js'
-import { agy } from '../protocol/agy.js'
+} from '../algorithms/agy-subagents.ts'
+import { createAgyAgentRecovery, recordAgents } from '../agent-threads.ts'
+import { stepContent } from '../algorithms/step.ts'
+import { agyAgents } from '../protocol/agy-agents.ts'
+import { agy } from '../protocol/agy.ts'
 
 const workLimits = DESKTOP.work
 const subLimits = DESKTOP.work.agySubagents

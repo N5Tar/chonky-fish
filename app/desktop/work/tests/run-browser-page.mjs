@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
-import { DESKTOP } from '../../../../core/contracts/spec.js'
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { browserPage } from '../algorithms/browser-page.ts'
 
-const source = readFileSync(new URL('../algorithms/browser-page.js', import.meta.url), 'utf8')
+const source = browserPage.toString()
 const limits = DESKTOP.work.browserControl
 const location = new URL('https://example.org/')
 const link = (innerText, path, attrs = {}) => {

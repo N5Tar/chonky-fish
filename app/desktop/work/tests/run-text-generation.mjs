@@ -6,13 +6,13 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.js'
-import { openWorkspace } from '../store.js'
-import { contextMeter } from '../../ui/work/algorithms/context.js'
-import { textReply } from '../agy-text-generation.js'
-import { ProtocolError } from '../protocol/rpc.js'
-import { generatorApi } from '../text-api.js'
-import { textGeneration } from '../text-generation.js'
+import { DESKTOP, EPISODES } from '../../../../core/contracts/spec.ts'
+import { openWorkspace } from '../store.ts'
+import { contextMeter } from '../../ui/work/algorithms/context.ts'
+import { textReply } from '../agy-text-generation.ts'
+import { ProtocolError } from '../protocol/rpc.ts'
+import { generatorApi } from '../text-api.ts'
+import { textGeneration } from '../text-generation.ts'
 
 function fixture(t) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'fish-text-tests-')))
@@ -131,6 +131,50 @@ test('title runs once, compaction remains one item, window follows the thread an
   assert.equal(contextMeter({used:8,size:10}).tone,'warning')
   assert.equal(contextMeter({used:9,size:10}).tone,'high')
   assert.equal(contextMeter({used:90,size:null}).percent,undefined)
+})
+
+test('contextMeter covers rounding boundaries, monotonicity, clamping, missing keys and invalid inputs', () => {
+  const rank = { normal: 0, warning: 1, high: 2 }
+  for (const [used, size, percent, tone] of [
+    [159, 200, 80, 'normal'],
+    [160, 200, 80, 'warning'],
+    [179, 200, 90, 'warning'],
+    [180, 200, 90, 'high'],
+  ]) {
+    const meter = contextMeter({ used, size })
+    assert.deepEqual(Object.keys(meter), ['label', 'percent', 'tone', 'title'])
+    assert.deepEqual([meter.percent, meter.tone], [percent, tone])
+  }
+  for (const size of [1, 3, 7, 10, 33, 200, 1000, 16000, 1_000_000]) {
+    const samples = Array.from({ length: 13 }, (_, n) => Math.floor(size * n / 10))
+    samples.push(size + 1, size * 2)
+    let prevPercent = -1
+    let prevRank = -1
+    for (const used of samples) {
+      const meter = contextMeter({ used, size })
+      assert.deepEqual(Object.keys(meter), ['label', 'percent', 'tone', 'title'])
+      assert.ok(meter.percent >= prevPercent && meter.percent <= 100)
+      assert.ok(rank[meter.tone] >= prevRank)
+      if (used === 0) assert.deepEqual([meter.percent, meter.tone], [0, 'normal'])
+      if (used >= size) assert.deepEqual([meter.percent, meter.tone], [100, 'high'])
+      prevPercent = meter.percent
+      prevRank = rank[meter.tone]
+    }
+  }
+  const unknownSizes = [undefined, null, 0, -0, -1, NaN, '', false, 'bad']
+  for (const input of [{ used: 90 }, ...unknownSizes.map(size => ({ used: 90, size }))]) {
+    const meter = contextMeter(input)
+    assert.deepEqual(Object.keys(meter), ['label', 'title'])
+    assert.equal('percent' in meter, false)
+    assert.equal('tone' in meter, false)
+  }
+  const invalidUsed = [undefined, null, -1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '10', true, 10n]
+  const invalidInputs = [
+    null, false, 0, '10', {},
+    ...invalidUsed.map(used => ({ used, get size() { assert.fail('unexpected size read') } })),
+  ]
+  assert.equal(contextMeter(), null)
+  for (const usage of invalidInputs) assert.equal(contextMeter(usage), null)
 })
 
 test('辅助生成器可以保存和测试未出现在缓存中的 CLI 模型', async t => {

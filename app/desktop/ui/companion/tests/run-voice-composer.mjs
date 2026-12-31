@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createVoiceComposerControl } from '../voice-composer.js'
+import { createVoiceComposerControl } from '../voice-composer.ts'
 
 class Button {
   constructor() { this.attributes = {}; this.listeners = new Map(); this.disabled = false; this.innerHTML = '' }

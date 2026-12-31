@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, sym
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { test } from 'node:test'
-import { bindProject, validateProject, sameDirectory } from '../project.js'
+import { bindProject, validateProject, sameDirectory } from '../project.ts'
 
 function fixture(t) {
   const base = mkdtempSync(join(tmpdir(), 'fish-project-'))

@@ -6,13 +6,13 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
-import { DESKTOP, ROUTES } from '../../../core/contracts/spec.js'
-import { defaultDesktopHomeRoot } from '../../shared/platform/desktop-home.js'
-import { createResources } from '../../shared/resources/index.js'
-import { desktopPlugins } from '../modules/index.js'
-import { createPluginHost, createPluginGrantReader, planPlugins } from '../plugin-host.js'
-import { startPageServer } from '../page-server.js'
-import { activeMenus } from '../nav.js'
+import { DESKTOP, ROUTES } from '../../../core/contracts/spec.ts'
+import { defaultDesktopHomeRoot } from '../../shared/platform/desktop-home.ts'
+import { createResources } from '../../shared/resources/index.ts'
+import { desktopPlugins } from '../modules/index.ts'
+import { createPluginHost, createPluginGrantReader, planPlugins } from '../plugin-host.ts'
+import { startPageServer } from '../page-server.ts'
+import { activeMenus } from '../nav.ts'
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-plugins-')))
 const directory = join(root, DESKTOP.dataDir)
@@ -587,7 +587,7 @@ async function verifyControl() {
   env.PATH = user + delimiter + env.PATH
   mkdirSync(join(home, 'companion'), { recursive: true })
   writeFileSync(join(home, 'companion', 'state.json'), JSON.stringify({ state: { name: '隔离测试鱼' } }))
-  const child = spawn(process.execPath, [fileURLToPath(new URL('../page-server.js', import.meta.url))], {
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../page-server.ts', import.meta.url))], {
     env,
     stdio: ['pipe', 'pipe', 'inherit'],
   })

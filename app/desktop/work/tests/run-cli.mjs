@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { createInstallationMonitor, installation, launchAgyText, launchCli } from '../cli.js'
+import { createInstallationMonitor, installation, launchAgyText, launchCli } from '../cli.ts'
 
 const mac = { skip: process.platform !== 'darwin' }
 const providers = ['codex', 'agy']

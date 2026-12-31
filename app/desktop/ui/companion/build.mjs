@@ -26,7 +26,7 @@ export function buildCompanionBundle({ refresh = false } = {}) {
     },
   })
   const result = buildSync({
-    entryPoints: [fileURLToPath(new URL('./client.js', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('./client.ts', import.meta.url))],
     ...convOpts,
     bundle: true,
     write: false,

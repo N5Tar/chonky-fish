@@ -25,7 +25,7 @@
 
 ## 本地配置
 
-面板「社交」入口是最简单的配置方式：填表保存即可，写入下面这个文件；点弹窗里的「刷新」或调用 `reload` 重新读取。所有路径由[资源规格](<../../contracts/spec.js>)和[资源管理](<../../../app/shared/resources/index.js>)生成。配置位置：
+面板「社交」入口是最简单的配置方式：填表保存即可，写入下面这个文件；点弹窗里的「刷新」或调用 `reload` 重新读取。所有路径由[资源规格](<../../contracts/spec.ts>)和[资源管理](<../../../app/shared/resources/index.js>)生成。配置位置：
 
 ```text
 <产品根>/companion/social/config.json

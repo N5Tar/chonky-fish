@@ -3,10 +3,10 @@ import { test } from 'node:test'
 import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { EPISODES } from '../../../core/contracts/spec.js'
-import { createResources } from '../../shared/resources/index.js'
-import { saveProviders } from '../../shared/models/store.js'
-import { startPageServer } from '../page-server.js'
+import { EPISODES } from '../../../core/contracts/spec.ts'
+import { createResources } from '../../shared/resources/index.ts'
+import { saveProviders } from '../../shared/models/store.ts'
+import { startPageServer } from '../page-server.ts'
 
 function stream(delta, usage) {
   const data = { choices: [{ delta, finish_reason: delta.tool_calls ? 'tool_calls' : 'stop' }], usage }

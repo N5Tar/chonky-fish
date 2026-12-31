@@ -3,17 +3,17 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { encodeDraft, decodeDraft, draftSummary, issuePrompt, potetoPrompt, bloodlustPrompt } from '../../algorithms/composer.js'
-import { promptBlocks } from '../attachments.js'
+import { encodeDraft, decodeDraft, draftSummary, issuePrompt, potetoPrompt, bloodlustPrompt } from '../../algorithms/composer.ts'
+import { promptBlocks } from '../attachments.ts'
 import { EventEmitter, on } from 'node:events'
 import * as modules from 'node:module'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { DESKTOP } from '../../../../../core/contracts/spec.js'
-import { runTurn } from '../index.js'
-import { codexAgents } from '../codex-agents.js'
-import { visualInstructions } from '../../visuals.js'
-import { browserInstructions } from '../../browser.js'
+import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { runTurn } from '../index.ts'
+import { codexAgents } from '../codex-agents.ts'
+import { visualInstructions } from '../../visuals.ts'
+import { browserInstructions } from '../../browser.ts'
 
 const cwd = '/workspace/本地项目'
 const sessionId = 'sid-1'
@@ -158,18 +158,18 @@ test('Only the requested adapter is loaded', async t => {
   if (!modules.registerHooks) return t.skip('Module load observation unavailable')
   const loaded = []
   const hooks = modules.registerHooks({ load(url, context, next) {
-    if (url.endsWith('/codex.js') || url.endsWith('/agy.js') || url.includes('/work/usage/')) loaded.push(url.split('/').at(-1))
+    if (url.endsWith('/codex.ts') || url.endsWith('/agy.ts') || url.includes('/work/usage/')) loaded.push(url.split('/').at(-1))
     return next(url, context)
   } })
   try {
-    await import('../../host.js')
+    await import('../../host.ts')
     assert.deepEqual(loaded, [])
     for (const provider of ['codex', 'agy']) {
       const f = fixture(t, provider)
       await f.take('initialize')
       f.controller.abort()
       await f.done
-      assert.deepEqual(loaded, provider === 'codex' ? ['codex.js'] : ['codex.js', 'agy.js'])
+      assert.deepEqual(loaded, provider === 'codex' ? ['codex.ts'] : ['codex.ts', 'agy.ts'])
     }
   } finally { hooks.deregister() }
 })

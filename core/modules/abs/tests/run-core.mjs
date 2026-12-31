@@ -3,10 +3,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
-import { createState, updateState, nextReviewAt, applyFeedback, demand, DEFAULT_CONFIG } from '../core.js'
-import { ABS_DEFAULTS } from '../config.js'
-import { createAbsStore } from '../../../../app/shared/storage/abs/store.js'
-import { platform } from '../../../../app/shared/platform/index.js'
+import { createState, updateState, nextReviewAt, applyFeedback, demand, DEFAULT_CONFIG } from '../core.ts'
+import { ABS_DEFAULTS } from '../config.ts'
+import { createAbsStore } from '../../../../app/shared/storage/abs/store.ts'
+import { platform } from '../../../../app/shared/platform/index.ts'
 
 const start = Date.parse('2026-11-07T00:00:00Z')
 const H = 3600000

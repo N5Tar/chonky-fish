@@ -50,7 +50,7 @@
   npm run build:windows
   ```
 
-Windows 安装包使用 `npm run package:windows`。开发与回归入口见[架构与分层](docs/architecture-refactoring-design-v1.md)和[回归指南](docs/regression-testing-guide.md)。
+Windows 安装包使用 `npm run package:windows`。开发与回归入口见[架构与分层](docs/architecture-refactoring-design-v1.md)、[JavaScript 到 TypeScript 渐进迁移计划](docs/typescript-migration-plan-v1.md)和[回归指南](docs/regression-testing-guide.md)。
 
 ## 本机资料
 
