@@ -9,6 +9,7 @@
 <template id="sidebar-settle"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 12 5 5L20 6"/></svg></template>
 <template id="sidebar-completed"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></template>
 <template id="sidebar-restore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 14-6-6 6-6M3 8h12a6 6 0 0 1 0 12h-3"/></svg></template>
+<img id="work-ocean" hidden alt="" decoding="sync" src="{{SURF_OCEAN}}">
 <template id="work-surf">{{SURF_ART}}</template>
 <div class="workspace">
   <button id="scrim" aria-label="关闭项目列表" data-i18n-aria="nav.closeSidebar" tabindex="-1"></button>
@@ -295,6 +296,7 @@
         </select>
       </label>
     </div>
+    <div id="ownerAvatarHost" hidden></div>
     <div id="keepAwakeHost" hidden></div>
     <div class="prefs-group" id="noticeSettingsGroup">
       <h2 data-i18n="settings.general.noticeHeading">通知</h2>

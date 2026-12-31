@@ -13,6 +13,7 @@ import { cuaRoutes } from '../desktop/modules/cua-routes.ts'
 import { mcpRoutes, workMcpRoutes } from '../desktop/modules/mcp-routes.ts'
 import { companionSettingsRoutes } from '../desktop/modules/companion-settings-routes.ts'
 import { buildVoiceBundle } from '../desktop/voice-bundle.ts'
+import { readCompanionStyles } from '../desktop/pages/ui-assets.ts'
 import { buildCompanionBundle } from '../desktop/ui/companion/build.mjs'
 import { buildPiSdk } from '../desktop/companion/build-pi.mjs'
 import { windowsPlugins } from './host/plugins.ts'
@@ -181,6 +182,7 @@ export function stageHostResources(res) {
   }
   writeFileSync(join(res, 'package.json'), JSON.stringify({ type: 'module', private: true, version: pkg.version }))
   writeFileSync(join(res, 'app/windows/voice.js'), buildVoiceBundle())
+  writeFileSync(join(res, 'app/desktop/ui/companion.css'), readCompanionStyles())
   writeFileSync(join(res, 'app/windows/companion.js'), buildCompanionBundle())
   writeFileSync(join(res, 'app/windows/settings.js'), buildCompanionSettingsBundle())
   writeFileSync(join(res, 'app/windows/scheduled-tasks.js'), buildScheduledTasksBundle())

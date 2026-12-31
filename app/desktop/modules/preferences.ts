@@ -1,17 +1,19 @@
 /**
  * 桌面端私有偏好模块（DESKTOP.routes.preferences）。
  */
-import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { dirname, join } from 'node:path'
 import { DESKTOP, LIMITS } from '../../../core/contracts/spec.ts'
 import { readJsonBody } from '../../shared/http/json-body.ts'
+import { parseOwnerAvatarUpdate, validateOwnerAvatarDataUrl } from '../algorithms/owner-avatar.ts'
 import { loopbackRejection } from '../fish-runtime.ts'
 import { createStorageService, type StorageServiceOptions } from '../storage/service.ts'
 
 export interface DesktopPreferences {
   preventIdleSleep: boolean
+  ownerAvatar: string | null
 }
 
 export interface PreferencesContext {
@@ -78,23 +80,70 @@ function isCrossSite(request: IncomingMessage): boolean {
   }
 }
 
-export function readDesktopPreferences(file: string): DesktopPreferences {
-  const defaults: DesktopPreferences = { ...DESKTOP.preferences }
+function computePreferencesEtag(serialized: string): string {
+  return `"${createHash('sha256').update(serialized).digest('base64url').slice(0, 16)}"`
+}
+
+function readPreferencesStatKey(file: string): string | null {
   try {
-    const raw: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    if (isPlainObject(raw) && typeof raw.preventIdleSleep === 'boolean') {
-      defaults.preventIdleSleep = raw.preventIdleSleep
-    }
-  } catch { /* missing or broken: use defaults */ }
+    const stat = statSync(file, { bigint: true })
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+  } catch {
+    return null
+  }
+}
+
+function parseDesktopPreferences(raw: unknown): DesktopPreferences {
+  const defaults: DesktopPreferences = { ...DESKTOP.preferences }
+  if (!isPlainObject(raw)) return defaults
+  if (typeof raw.preventIdleSleep === 'boolean') {
+    defaults.preventIdleSleep = raw.preventIdleSleep
+  }
+  defaults.ownerAvatar = validateOwnerAvatarDataUrl(raw.ownerAvatar)
   return defaults
 }
 
-function writeDesktopPreferences(file: string, next: DesktopPreferences): DesktopPreferences {
+function readPreferencesEntry(file: string): {
+  readonly statKey: string | null
+  readonly preferences: DesktopPreferences
+  readonly etag: string
+} {
+  const statKey = readPreferencesStatKey(file)
+  let preferences: DesktopPreferences = { ...DESKTOP.preferences }
+  if (statKey !== null) {
+    try {
+      preferences = parseDesktopPreferences(JSON.parse(readFileSync(file, 'utf8')))
+    } catch { /* missing or broken: use defaults */ }
+  }
+  return {
+    statKey,
+    preferences,
+    etag: computePreferencesEtag(JSON.stringify(preferences)),
+  }
+}
+
+export function readDesktopPreferences(file: string): DesktopPreferences {
+  try {
+    return parseDesktopPreferences(JSON.parse(readFileSync(file, 'utf8')))
+  } catch { /* missing or broken: use defaults */ }
+  return { ...DESKTOP.preferences }
+}
+
+function writeDesktopPreferences(file: string, next: DesktopPreferences): {
+  readonly statKey: string | null
+  readonly preferences: DesktopPreferences
+  readonly etag: string
+} {
   mkdirSync(dirname(file), { recursive: true })
+  const serialized = `${JSON.stringify(next)}\n`
   const temporary = `${file}.${process.pid}.${randomUUID()}.tmp`
-  writeFileSync(temporary, `${JSON.stringify(next)}\n`)
+  writeFileSync(temporary, serialized)
   renameSync(temporary, file)
-  return next
+  return {
+    statKey: readPreferencesStatKey(file),
+    preferences: next,
+    etag: computePreferencesEtag(JSON.stringify(next)),
+  }
 }
 
 export function install(runtime: PreferencesRuntime, context: PreferencesContext = {}): {
@@ -106,8 +155,18 @@ export function install(runtime: PreferencesRuntime, context: PreferencesContext
 
   const preferencesFile = join(desktopDir, DESKTOP.files.preferences)
   const maxBodyBytes = context.resources?.limits?.jsonBodyBytes || LIMITS.jsonBodyBytes
+  const prefsMaxBodyBytes = Math.max(maxBodyBytes, DESKTOP.ownerAvatar.maxRequestBytes)
   const onPreferenceChange = context.onPreferenceChange
-  let current = readDesktopPreferences(preferencesFile)
+  // Per-instance cache scoped strictly to this desktopDir closure; invalidated on stat change or write.
+  let cached = readPreferencesEntry(preferencesFile)
+
+  const loadCurrent = () => {
+    const statKey = readPreferencesStatKey(preferencesFile)
+    if (statKey !== cached.statKey) {
+      cached = readPreferencesEntry(preferencesFile)
+    }
+    return cached
+  }
 
   const storage = createStorageService({
     desktopDir,
@@ -120,8 +179,13 @@ export function install(runtime: PreferencesRuntime, context: PreferencesContext
     path: DESKTOP.routes.preferences,
     handler: async (request, response) => {
       if (request.method === 'GET' || request.method === 'HEAD') {
-        current = readDesktopPreferences(preferencesFile)
-        replyJson(response, 200, { ok: true, preferences: current }, request.method === 'HEAD')
+        const entry = loadCurrent()
+        if (request.headers?.['if-none-match'] === entry.etag) {
+          response.writeHead(304, { 'cache-control': 'no-store', etag: entry.etag })
+          response.end()
+          return
+        }
+        replyJson(response, 200, { ok: true, preferences: entry.preferences }, request.method === 'HEAD', { etag: entry.etag })
         return
       }
       if (request.method !== 'PUT' && request.method !== 'POST') {
@@ -130,7 +194,7 @@ export function install(runtime: PreferencesRuntime, context: PreferencesContext
       }
       let payload: unknown
       try {
-        payload = await readJsonBody(request, maxBodyBytes)
+        payload = await readJsonBody(request, prefsMaxBodyBytes, { onLimit: 'drain' })
       } catch (error: unknown) {
         if (asErrorShape(error)?.status === 413) {
           replyJson(response, 413, { ok: false, error: 'body-too-large' })
@@ -139,16 +203,40 @@ export function install(runtime: PreferencesRuntime, context: PreferencesContext
         replyJson(response, 400, { ok: false, error: 'invalid-json' })
         return
       }
-      if (!isPlainObject(payload) || typeof payload.preventIdleSleep !== 'boolean') {
+      if (!isPlainObject(payload)) {
         replyJson(response, 400, { ok: false, error: 'invalid-preferences' })
         return
       }
-      current = writeDesktopPreferences(preferencesFile, {
-        ...readDesktopPreferences(preferencesFile),
-        preventIdleSleep: payload.preventIdleSleep,
-      })
-      try { onPreferenceChange?.(current) } catch { /* best effort */ }
-      replyJson(response, 200, { ok: true, preferences: current })
+      const hasSleep = Object.hasOwn(payload, 'preventIdleSleep')
+      const hasAvatar = Object.hasOwn(payload, 'ownerAvatar')
+      if (!hasSleep && !hasAvatar) {
+        replyJson(response, 400, { ok: false, error: 'invalid-preferences' })
+        return
+      }
+      if (hasSleep && typeof payload.preventIdleSleep !== 'boolean') {
+        replyJson(response, 400, { ok: false, error: 'invalid-preferences' })
+        return
+      }
+      let nextOwnerAvatar: string | null | undefined
+      if (hasAvatar) {
+        const parsedAvatar = parseOwnerAvatarUpdate(payload.ownerAvatar)
+        if (!parsedAvatar.ok) {
+          const status = parsedAvatar.error === 'owner-avatar-too-large' ? 413 : 400
+          replyJson(response, status, { ok: false, error: parsedAvatar.error })
+          return
+        }
+        nextOwnerAvatar = parsedAvatar.value
+      }
+      const previous = loadCurrent().preferences
+      const next: DesktopPreferences = {
+        preventIdleSleep: hasSleep ? (payload.preventIdleSleep as boolean) : previous.preventIdleSleep,
+        ownerAvatar: hasAvatar ? (nextOwnerAvatar ?? null) : previous.ownerAvatar,
+      }
+      cached = writeDesktopPreferences(preferencesFile, next)
+      if (next.preventIdleSleep !== previous.preventIdleSleep) {
+        try { onPreferenceChange?.(next) } catch { /* best effort */ }
+      }
+      replyJson(response, 200, { ok: true, preferences: cached.preferences }, false, { etag: cached.etag })
     },
   })
 
@@ -214,7 +302,7 @@ export function install(runtime: PreferencesRuntime, context: PreferencesContext
   })
 
   return {
-    get: () => ({ ...current }),
+    get: () => ({ ...loadCurrent().preferences }),
     async close() {
       disposePrefs()
       disposeStorage()

@@ -11,6 +11,7 @@ import { settingsPageHtml } from '../../pages/settings-page.ts'
 import { scheduledTasksPageHtml } from '../../pages/scheduled-tasks-page.ts'
 import { pluginsPageHtml } from '../../plugins-page.ts'
 import { readDesktopBrowserScript } from '../../pages/ui-assets.ts'
+import { validateOwnerAvatarDataUrl } from '../../algorithms/owner-avatar.ts'
 
 function entry(id, title, views = [], options = {}) {
   return { id, title, views, group: '日常陪伴', permissions: [], requires: [], enabled: true, status: 'active', ...options }
@@ -331,6 +332,18 @@ test('统一设置路由清单与面板脚本满足安全约束，且无重复�
   assert.ok(bundle.length > 1000)
   new vm.Script(bundle)
   assert.doesNotMatch(bundle, /companionSchedule|cp-schedule-|scheduleRead/)
+  assert.ok(bundle.includes('cp-owner-avatar-preset'))
+  for (const id of DESKTOP.ownerAvatar.presetIds) {
+    const bytes = readFileSync(new URL(`../../../../${DESKTOP.ownerAvatar.presetDir}/${id}.webp`, import.meta.url))
+    const chunk = bytes.subarray(12, 16).toString('ascii')
+    const width = chunk === 'VP8X' ? 1 + bytes.readUIntLE(24, 3) : chunk === 'VP8L' ? 1 + (bytes.readUInt32LE(21) & 0x3fff) : chunk === 'VP8 ' ? bytes.readUInt16LE(26) & 0x3fff : 0
+    const height = chunk === 'VP8X' ? 1 + bytes.readUIntLE(27, 3) : chunk === 'VP8L' ? 1 + ((bytes.readUInt32LE(21) >> 14) & 0x3fff) : chunk === 'VP8 ' ? bytes.readUInt16LE(28) & 0x3fff : 0
+    assert.equal(width, DESKTOP.ownerAvatar.maxDimension, id)
+    assert.equal(height, DESKTOP.ownerAvatar.maxDimension, id)
+    const expectedUrl = `data:image/webp;base64,${bytes.toString('base64')}`
+    assert.equal(validateOwnerAvatarDataUrl(expectedUrl), expectedUrl, id)
+    assert.ok(bundle.includes(expectedUrl), `companion settings bundle missing owner avatar preset ${id}`)
+  }
   const clientSrc = readFileSync(new URL('../settings/companion-client.ts', import.meta.url), 'utf8')
   const fetched = []
   const api = vm.runInNewContext(

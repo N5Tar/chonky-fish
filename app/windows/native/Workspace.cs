@@ -53,6 +53,7 @@ internal sealed partial class Workspace : Grid, IDisposable
     public event Action<string>? ReportEvent;
     public event Action<string>? LocaleChanged;
     public event Action? PageReady;
+    public event Action? PageFailed;
     private CoreWebView2 Browser => view.CoreWebView2;
 
     public void RefreshLocale()
@@ -250,6 +251,7 @@ internal sealed partial class Workspace : Grid, IDisposable
         FailAllHandoffs("工作台连接已中断，请重试。");
         FailAllReportReads("工作台连接已中断，请重试。");
         ready.TrySetException(error);
+        PageFailed?.Invoke();
         if (smoke && !ready.Task.IsCompletedSuccessfully) { Console.WriteLine("Workspace connection lost: " + error.GetType().Name); return; }
         if (view.CoreWebView2?.Source == Page)
             Browser.PostWebMessageAsJson("{\"type\":\"disconnected\"}");

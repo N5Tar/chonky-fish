@@ -626,6 +626,8 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 }
 
 - (BOOL)windowShouldClose:(id)sender {
+    (void)sender;
+    if (_window.contentView == _web) [PanelWelcome clearPreStageForWindow:_window];
     [_dictation cancel];
     // The controller and its pipe outlive the hidden window, including any in-flight save.
     FlushWorkDrafts(^(BOOL saved) { });
@@ -759,6 +761,9 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     [_web.configuration.userContentController removeScriptMessageHandlerForName:@"work"];
     [_web.configuration.userContentController removeScriptMessageHandlerForName:@"workLink" contentWorld:WKContentWorld.defaultClientWorld];
     [PanelWelcome detach:_web.configuration.userContentController];
+    if (_window.contentView == _web || !_window.contentView) {
+        [PanelWelcome clearPreStageForWindow:_window];
+    }
     [_web stopLoading];
     if (_window.contentView == _web) _window.contentView = nil;
     _web = nil; // The web view configuration retains its scheme handler.
@@ -779,15 +784,34 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         _pendingScheduledJump = nil;
         pendingJump(@{ @"ok": @NO, @"reason": @"work_unavailable", @"error": @{ @"code": @"WORK_UNAVAILABLE", @"message": @"工作台已重新加载。" } });
     }
+    if (webView == _web && _window.contentView == _web) {
+        [PanelWelcome clearPreStageForWindow:_window];
+    }
     [_terminals reset]; // Terminal canvases belonged to the terminated document.
     [_browser beginReload];
     [self loadDocument];
 }
 
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    (void)navigation;
+    (void)error;
+    if (webView == _web && _window.contentView == _web) {
+        [PanelWelcome clearPreStageForWindow:_window];
+    }
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    (void)navigation;
+    (void)error;
+    if (webView == _web && _window.contentView == _web) {
+        [PanelWelcome clearPreStageForWindow:_window];
+    }
+}
+
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
     (void)navigation;
     if (webView == _web) {
-        [PanelWelcome clearPreStageForWindow:_window];
+        [PanelWelcome finishPreStageNavigation:webView inWindow:_window];
         if (_pendingOverlaySection != nil) {
             NSString *section = _pendingOverlaySection;
             _pendingOverlaySection = nil;
@@ -1688,6 +1712,7 @@ void OpenWorkWindow(void) {
     if (!WorkEnabled()) return;
     if (!CurrentWork) CurrentWork = [WorkWindowController new];
     if (!CurrentWork) {
+        [PanelWelcome clearPreStageForWindow:nil];
         NSAlert *alert = [NSAlert new];
         alert.messageText = WorkL(@"找不到工作台页面，请重新构建大肥鱼。", @"Workbench page not found. Please rebuild ChonkyFish.");
         [alert runModal];

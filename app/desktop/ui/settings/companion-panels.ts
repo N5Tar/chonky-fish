@@ -1,3 +1,14 @@
+import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import {
+  detectOwnerAvatarInputMime,
+  encodeBytesToBase64,
+  matchOwnerAvatarPresetId,
+  resolveOwnerAvatarPresets,
+  validateOwnerAvatarDataUrl,
+  type OwnerAvatarMimeType,
+  type OwnerAvatarPresetId,
+} from '../../algorithms/owner-avatar.ts'
+import { createOwnerAvatarIcon } from '../conversation/row.ts'
 import { onLocaleChange, t } from '../i18n.ts'
 import { mountStorageSettings, type StorageRequest } from '../work/storage-settings.tsx'
 
@@ -46,6 +57,11 @@ export interface CompanionLocaleCardOptions {
 
 export interface CompanionKeepAwakeOptions {
   readonly sleepDescription?: string
+}
+
+export interface CompanionOwnerAvatarOptions {
+  readonly onChanged?: (ownerAvatar: string | null) => void
+  readonly encodeFile?: (file: File) => Promise<string>
 }
 
 export interface CompanionFeaturesOptions {
@@ -379,6 +395,380 @@ export function mountKeepAwakeCard(
       }
     } catch {
       sw.input.disabled = true
+    }
+  }
+
+  return { load }
+}
+
+class OwnerAvatarFileError extends Error {
+  readonly code: 'invalid' | 'too_large'
+  constructor(code: 'invalid' | 'too_large') {
+    super(code)
+    this.code = code
+  }
+}
+
+async function readFileBytes(file: File): Promise<Uint8Array> {
+  if (typeof file.arrayBuffer === 'function') {
+    return new Uint8Array(await file.arrayBuffer())
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) resolve(new Uint8Array(reader.result))
+      else reject(new OwnerAvatarFileError('invalid'))
+    }
+    reader.onerror = () => reject(new OwnerAvatarFileError('invalid'))
+    reader.readAsArrayBuffer(file)
+  })
+}
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) resolve(img)
+      else reject(new OwnerAvatarFileError('invalid'))
+    }
+    img.onerror = () => reject(new OwnerAvatarFileError('invalid'))
+    img.src = src
+  })
+}
+
+function renderAvatarCandidate(
+  img: HTMLImageElement,
+  size: number,
+  mime: OwnerAvatarMimeType,
+  quality: number | undefined,
+  fillWhite: boolean,
+): string | null {
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return null
+  if (fillWhite) {
+    ctx.fillStyle = '#ffffff'
+    ctx.fillRect(0, 0, size, size)
+  }
+  const side = Math.min(img.naturalWidth, img.naturalHeight)
+  const sx = (img.naturalWidth - side) / 2
+  const sy = (img.naturalHeight - side) / 2
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size)
+  return validateOwnerAvatarDataUrl(
+    quality === undefined ? canvas.toDataURL(mime) : canvas.toDataURL(mime, quality),
+  )
+}
+
+export async function encodeOwnerAvatarFile(file: File): Promise<string> {
+  if (!file || typeof file.size !== 'number' || file.size <= 0) {
+    throw new OwnerAvatarFileError('invalid')
+  }
+  if (file.size > DESKTOP.ownerAvatar.maxInputBytes) {
+    throw new OwnerAvatarFileError('too_large')
+  }
+  const bytes = await readFileBytes(file)
+  if (bytes.length > DESKTOP.ownerAvatar.maxInputBytes) {
+    throw new OwnerAvatarFileError('too_large')
+  }
+  const sourceMime = detectOwnerAvatarInputMime(bytes)
+  if (!sourceMime) {
+    throw new OwnerAvatarFileError('invalid')
+  }
+  const sourceUrl = `data:${sourceMime};base64,${encodeBytesToBase64(bytes)}`
+  const img = await loadImageElement(sourceUrl)
+  const baseSize = Math.max(1, Math.min(Math.min(img.naturalWidth, img.naturalHeight), DESKTOP.ownerAvatar.maxDimension))
+  const smallSize = Math.min(baseSize, 128)
+  const candidates: readonly (readonly [number, OwnerAvatarMimeType, number | undefined, boolean])[] =
+    sourceMime === 'image/jpeg'
+      ? [
+        [baseSize, 'image/webp', 0.86, false],
+        [baseSize, 'image/jpeg', 0.84, false],
+        [baseSize, 'image/jpeg', 0.72, false],
+        [smallSize, 'image/jpeg', 0.72, false],
+      ]
+      : [
+        [baseSize, 'image/webp', 0.86, false],
+        [baseSize, 'image/webp', 0.72, false],
+        [baseSize, 'image/png', undefined, false],
+        [smallSize, 'image/webp', 0.72, false],
+        [smallSize, 'image/jpeg', 0.72, true],
+      ]
+  for (const [size, mime, quality, fillWhite] of candidates) {
+    const encoded = renderAvatarCandidate(img, size, mime, quality, fillWhite)
+    if (encoded) return encoded
+  }
+  throw new OwnerAvatarFileError('too_large')
+}
+
+const OWNER_AVATAR_PRESETS = resolveOwnerAvatarPresets(
+  typeof __OWNER_AVATAR_PRESETS__ === 'object' && __OWNER_AVATAR_PRESETS__ !== null
+    ? __OWNER_AVATAR_PRESETS__
+    : null,
+)
+
+function ownerAvatarPresetName(id: OwnerAvatarPresetId): string {
+  return t(`companion.settings.ownerAvatar.preset.${id}`)
+}
+
+function makeOwnerAvatarCheckIcon(): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 12 12')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', 'M2.5 6.2 5 8.7l4.5-5.2')
+  svg.append(path)
+  return svg
+}
+
+export function mountOwnerAvatarCard(
+  container: HTMLElement | null | undefined,
+  api: CompanionSettingsApi,
+  { onChanged, encodeFile = encodeOwnerAvatarFile }: CompanionOwnerAvatarOptions = {},
+): CompanionPanelHandle {
+  if (!container) return { load() {} }
+  const group = el('div', 'prefs-group')
+  group.id = 'ownerAvatarGroup'
+  const heading = el('h2', '', t('companion.settings.ownerAvatar.heading'))
+  const card = el('div', 'cp-card cp-owner-avatar-card')
+  const topRow = el('div', 'cp-owner-avatar-top')
+  const main = el('div', 'cp-owner-avatar-main')
+  const preview = el('span', 'msg-avatar is-owner cp-owner-avatar-preview')
+  preview.setAttribute('aria-hidden', 'true')
+  const { wrap: copy, titleNode: title, descNode: desc } = makeCopy(
+    t('companion.settings.ownerAvatar.label'),
+    t('companion.settings.ownerAvatar.desc'),
+  )
+  main.append(preview, copy)
+
+  const actions = el('div', 'cp-owner-avatar-actions')
+  const fileInput = document.createElement('input')
+  fileInput.id = 'ownerAvatarInput'
+  fileInput.className = 'cp-owner-avatar-input'
+  fileInput.type = 'file'
+  fileInput.accept = DESKTOP.ownerAvatar.allowedMimeTypes.join(',')
+  fileInput.tabIndex = -1
+  fileInput.setAttribute('aria-label', t('companion.settings.ownerAvatar.choose'))
+
+  const errBox = makeNotice()
+  const noteBox = makeNotice('cp-note', 'status')
+
+  let savedAvatar: string | null = null
+  let busy = false
+  let requestSeq = 0
+
+  interface PresetButtonEntry {
+    readonly id: OwnerAvatarPresetId
+    readonly button: HTMLButtonElement
+  }
+  const presetEntries: PresetButtonEntry[] = []
+  let presetsSection: HTMLElement | null = null
+  let presetsLabel: HTMLElement | null = null
+  if (OWNER_AVATAR_PRESETS.length > 0) {
+    presetsSection = el('div', 'cp-owner-avatar-presets-section')
+    presetsLabel = el('span', 'cp-owner-avatar-presets-label', t('companion.settings.ownerAvatar.presetsLabel'))
+    presetsLabel.id = 'ownerAvatarPresetsLabel'
+    const presetsGroup = el('div', 'cp-owner-avatar-presets')
+    presetsGroup.id = 'ownerAvatarPresets'
+    presetsGroup.setAttribute('role', 'group')
+    presetsGroup.setAttribute('aria-labelledby', presetsLabel.id)
+    for (const preset of OWNER_AVATAR_PRESETS) {
+      const name = ownerAvatarPresetName(preset.id)
+      const btn = makeButton('', () => {
+        if (busy || savedAvatar === preset.src) return
+        void persistAvatar(preset.src)
+      }, { cls: 'cp-owner-avatar-preset' })
+      btn.dataset.ownerAvatarPreset = preset.id
+      btn.setAttribute('aria-pressed', 'false')
+      btn.setAttribute('aria-label', t('companion.settings.ownerAvatar.presetOption', { name }))
+      btn.title = name
+      const img = document.createElement('img')
+      img.src = preset.src
+      img.alt = ''
+      img.setAttribute('aria-hidden', 'true')
+      img.draggable = false
+      const check = el('span', 'cp-owner-avatar-check')
+      check.setAttribute('aria-hidden', 'true')
+      check.append(makeOwnerAvatarCheckIcon())
+      btn.append(img, check)
+      presetEntries.push({ id: preset.id, button: btn })
+      presetsGroup.append(btn)
+    }
+    presetsSection.append(presetsLabel, presetsGroup)
+  }
+
+  const syncPresetLabels = (): void => {
+    if (presetsLabel) presetsLabel.textContent = t('companion.settings.ownerAvatar.presetsLabel')
+    for (const entry of presetEntries) {
+      const name = ownerAvatarPresetName(entry.id)
+      entry.button.setAttribute('aria-label', t('companion.settings.ownerAvatar.presetOption', { name }))
+      entry.button.title = name
+    }
+  }
+
+  const renderPreview = (src: string | null): void => {
+    const icon = createOwnerAvatarIcon(src)
+    if (icon.tagName === 'IMG') {
+      icon.addEventListener('error', () => {
+        if (preview.firstChild === icon) {
+          preview.replaceChildren(createOwnerAvatarIcon(null))
+          setFeedback(errBox, noteBox, t('companion.settings.ownerAvatar.invalidImage'), true)
+        }
+      }, { once: true })
+    }
+    preview.replaceChildren(icon)
+  }
+
+  const pickBtn = makeButton(t('companion.settings.ownerAvatar.choose'), () => {
+    if (busy) return
+    fileInput.click()
+  })
+  pickBtn.id = 'ownerAvatarChoose'
+
+  const resetBtn = makeButton(t('companion.settings.ownerAvatar.reset'), () => {
+    if (busy || !savedAvatar) return
+    void persistAvatar(null)
+  })
+  resetBtn.id = 'ownerAvatarReset'
+
+  const syncControls = (): void => {
+    pickBtn.textContent = t(savedAvatar ? 'companion.settings.ownerAvatar.replace' : 'companion.settings.ownerAvatar.choose')
+    pickBtn.disabled = busy
+    fileInput.disabled = busy
+    fileInput.setAttribute('aria-label', pickBtn.textContent ?? '')
+    resetBtn.disabled = busy || !savedAvatar
+    const selectedPresetId = matchOwnerAvatarPresetId(savedAvatar, OWNER_AVATAR_PRESETS)
+    for (const entry of presetEntries) {
+      const selected = entry.id === selectedPresetId
+      entry.button.classList.toggle('is-selected', selected)
+      entry.button.setAttribute('aria-pressed', String(selected))
+      entry.button.disabled = busy
+    }
+  }
+
+  const resolveErrorMessage = (result: CompanionApiResult | null): string => {
+    const err = result?.data?.error
+    if (err === 'owner-avatar-too-large' || result?.status === 413) {
+      return t('companion.settings.ownerAvatar.tooLarge')
+    }
+    if (err === 'invalid-owner-avatar') {
+      return t('companion.settings.ownerAvatar.invalidImage')
+    }
+    return errorText(result, t('companion.settings.ownerAvatar.saveFailed'))
+  }
+
+  async function persistAvatar(next: string | null): Promise<void> {
+    if (busy) return
+    busy = true
+    requestSeq += 1
+    setFeedback(errBox, noteBox)
+    syncControls()
+    try {
+      const result = parseApiResult(await api.http('preferencesWrite', { ownerAvatar: next }))
+      const prefs = isRecord(result?.data?.preferences) ? result.data.preferences : null
+      if (!result?.ok || result.data?.ok !== true || !prefs) {
+        setFeedback(errBox, noteBox, resolveErrorMessage(result), true)
+        return
+      }
+      const rawSaved = Object.hasOwn(prefs, 'ownerAvatar') ? prefs.ownerAvatar : undefined
+      const validSaved = rawSaved === null ? null : validateOwnerAvatarDataUrl(rawSaved)
+      if (rawSaved !== null && validSaved === null) {
+        setFeedback(errBox, noteBox, t('companion.settings.ownerAvatar.saveFailed'), true)
+        return
+      }
+      savedAvatar = validSaved
+      renderPreview(savedAvatar)
+      setFeedback(
+        errBox,
+        noteBox,
+        t(savedAvatar ? 'companion.settings.ownerAvatar.saved' : 'companion.settings.ownerAvatar.resetDone'),
+      )
+      onChanged?.(savedAvatar)
+    } catch {
+      setFeedback(errBox, noteBox, t('companion.settings.ownerAvatar.saveFailed'), true)
+    } finally {
+      busy = false
+      syncControls()
+    }
+  }
+
+  fileInput.addEventListener('change', () => {
+    const file = fileInput.files?.[0]
+    if (!file || busy) {
+      fileInput.value = ''
+      return
+    }
+    void (async () => {
+      busy = true
+      requestSeq += 1
+      setFeedback(errBox, noteBox)
+      syncControls()
+      let encoded: string
+      try {
+        encoded = await encodeFile(file)
+      } catch (error: unknown) {
+        const isTooLarge = error instanceof OwnerAvatarFileError && error.code === 'too_large'
+        setFeedback(
+          errBox,
+          noteBox,
+          t(isTooLarge ? 'companion.settings.ownerAvatar.tooLarge' : 'companion.settings.ownerAvatar.invalidImage'),
+          true,
+        )
+        busy = false
+        fileInput.value = ''
+        syncControls()
+        return
+      }
+      fileInput.value = ''
+      if (!validateOwnerAvatarDataUrl(encoded)) {
+        setFeedback(errBox, noteBox, t('companion.settings.ownerAvatar.invalidImage'), true)
+        busy = false
+        syncControls()
+        return
+      }
+      busy = false
+      await persistAvatar(encoded)
+    })()
+  })
+
+  actions.append(fileInput, pickBtn, resetBtn)
+  topRow.append(main, actions)
+  card.append(topRow)
+  if (presetsSection) card.append(presetsSection)
+  group.append(heading, card, errBox, noteBox)
+  container.replaceChildren(group)
+  renderPreview(savedAvatar)
+  syncControls()
+
+  onLocaleChange(() => {
+    heading.textContent = t('companion.settings.ownerAvatar.heading')
+    title.textContent = t('companion.settings.ownerAvatar.label')
+    desc.textContent = t('companion.settings.ownerAvatar.desc')
+    resetBtn.textContent = t('companion.settings.ownerAvatar.reset')
+    syncPresetLabels()
+    syncControls()
+  })
+
+  async function load(): Promise<void> {
+    if (busy) return
+    const seq = ++requestSeq
+    try {
+      const result = parseApiResult(await api.http('preferencesRead'))
+      if (seq !== requestSeq || busy) return
+      const prefs = isRecord(result?.data?.preferences) ? result.data.preferences : null
+      if (result?.ok && result.data?.ok && prefs) {
+        savedAvatar = validateOwnerAvatarDataUrl(prefs.ownerAvatar)
+        renderPreview(savedAvatar)
+        setFeedback(errBox, noteBox)
+        syncControls()
+      } else {
+        setFeedback(errBox, noteBox, errorText(result, t('companion.settings.ownerAvatar.loadFailed')), true)
+      }
+    } catch {
+      if (seq === requestSeq && !busy) {
+        setFeedback(errBox, noteBox, t('companion.settings.ownerAvatar.loadFailed'), true)
+      }
     }
   }
 

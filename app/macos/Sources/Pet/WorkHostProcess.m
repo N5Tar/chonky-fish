@@ -224,7 +224,11 @@ static BOOL ValidWorkReportEvent(NSDictionary *event) {
 - (BOOL)launch {
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@CHONKYFISH_NODE];
+#ifdef CHONKYFISH_NODE_COMPILE_CACHE_PRELOAD
+    task.arguments = @[@"--import", @CHONKYFISH_NODE_COMPILE_CACHE_PRELOAD, @CHONKYFISH_WORK_SERVER];
+#else
     task.arguments = @[@CHONKYFISH_WORK_SERVER];
+#endif
     NSMutableDictionary *environment = [NSMutableDictionary dictionary];
     NSDictionary *parent = NSProcessInfo.processInfo.environment;
     // Leave login and configuration discovery to the user's installed CLI.

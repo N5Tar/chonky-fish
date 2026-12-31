@@ -57,6 +57,7 @@ static void PetInstallMainMenu(void) {
     PetBubbleController *_bubbleController;
     NSStatusItem *_status;
     NSMenuItem *_preventSleepItem;
+    BOOL _hostWasReadyOnce;
 }
 
 - (void)syncPreventSleepMenuState {
@@ -118,7 +119,11 @@ static void PetInstallMainMenu(void) {
 }
 
 - (void)onHostReady:(NSNotification *)notification {
-    [self unloadContributions];
+    (void)notification;
+    BOOL restorePanel = PetShouldRestorePanelOnLaunch() || [PanelWelcome shouldOpenOnLaunch];
+    BOOL preservePreStage = !_hostWasReadyOnce && restorePanel && [PanelWelcome hasActivePreStage];
+    _hostWasReadyOnce = YES;
+    [self unloadContributionsPreservingPreStage:preservePreStage];
     if ([PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_AVATAR]) [self showAvatar];
     BOOL quickChat = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_QUICK_CHAT];
     BOOL notices = [PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_WORK_NOTICE];
@@ -145,7 +150,7 @@ static void PetInstallMainMenu(void) {
                                                      name:ChonkyFishPreventSleepChangedNotification object:nil];
     }
     [self buildStatusMenu];
-    if (PetShouldRestorePanelOnLaunch() || [PanelWelcome shouldOpenOnLaunch]) PetOpenMenu(nil);
+    if (restorePanel) PetOpenMenu(nil);
 }
 
 - (void)onHostStopped:(NSNotification *)notification {
@@ -161,6 +166,10 @@ static void PetInstallMainMenu(void) {
 }
 
 - (void)unloadContributions {
+    [self unloadContributionsPreservingPreStage:NO];
+}
+
+- (void)unloadContributionsPreservingPreStage:(BOOL)preservePreStage {
     SetWorkNoticeHandler(nil);
     [PetHostProcess.shared setScheduledWorkHandler:nil];
     [PetHostProcess.shared setWorkHandoffHandler:nil];
@@ -173,7 +182,7 @@ static void PetInstallMainMenu(void) {
     [_panel orderOut:nil];
     [_panel setContentView:nil];
     _panel = nil;
-    PetClosePages();
+    if (!preservePreStage) PetClosePages();
 }
 
 - (void)showAvatar {

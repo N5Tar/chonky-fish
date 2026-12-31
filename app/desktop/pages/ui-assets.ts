@@ -88,6 +88,38 @@ export function readDesktopBrowserScript(file: string, opts: Omit<ReadUiAssetOpt
   return readUiAsset(file, { ...opts, stripTypes: true }).toString('utf8')
 }
 
+let cachedCompanionStyle: string | null = null
+
+function readNormalizedUiText(file: string): string {
+  return readUiAsset(file).toString('utf8').replace(/\r\n?/g, '\n')
+}
+
+/**
+ * Read shared conversation CSS relative to `app/desktop/ui/`.
+ * Consumers should load `tokens.css` and `components.css` before these styles.
+ */
+export function readConversationStyles({ includeCodeBlock = true, includeTable = true, includeDiagram = false } = {}): string {
+  const files = ['conversation/message.css', 'conversation/composer.css']
+  if (includeCodeBlock) files.push('work/markdown/code-block.css')
+  if (includeTable) files.push('work/markdown/table.css')
+  if (includeDiagram) files.push('work/markdown/diagram.css')
+  return files.map(readNormalizedUiText).join('\n')
+}
+
+export function readCompanionStyles(): string {
+  if (cachedCompanionStyle !== null) return cachedCompanionStyle
+  let css: string
+  try {
+    css = readNormalizedUiText('companion.css')
+  } catch (error: unknown) {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error
+    css = [readConversationStyles({ includeDiagram: true }), readNormalizedUiText('companion/companion.css')].join('\n')
+  }
+  if (/<\/style/i.test(css)) throw new Error('Companion stylesheet contains an invalid closing style tag')
+  cachedCompanionStyle = css
+  return css
+}
+
 function sendAssetEntry(entry: UiAssetEntry, method: string | undefined, response: UiAssetResponse): true {
   if (method !== 'GET' && method !== 'HEAD') {
     response.writeHead(405, { allow: 'GET, HEAD' })

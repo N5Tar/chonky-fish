@@ -10,6 +10,7 @@ export interface WelcomeSpec {
   readonly minLoadingMs?: number
   readonly maxLoadingMs?: number
   readonly fadeOutMs?: number
+  readonly maxElapsedMs?: number
 }
 
 export interface WelcomeTimings {
@@ -28,6 +29,7 @@ export interface WelcomePlanVisible {
   readonly surface: WelcomeSurface
   readonly locale: WelcomeLocale
   readonly reducedMotion: boolean
+  readonly elapsedMs: number
   readonly timings: WelcomeTimings
 }
 
@@ -69,7 +71,7 @@ export function normalizeLocale(value: unknown): WelcomeLocale {
 export function resolveWelcomePlan(
   snapshot: unknown,
   spec: WelcomeSpec | null | undefined,
-  { reducedMotion = false }: { readonly reducedMotion?: boolean } = {},
+  { reducedMotion = false, loadMs = 0 }: { readonly reducedMotion?: boolean, readonly loadMs?: number } = {},
 ): WelcomePlan {
   if (!snapshot || typeof snapshot !== 'object' || !('active' in snapshot) || snapshot.active !== true) {
     return { show: false }
@@ -80,9 +82,19 @@ export function resolveWelcomePlan(
   const mode: WelcomeMode = rawMode === 'first' || rawMode === 'loading' || rawMode === 'handoff' ? rawMode : 'loading'
   const surface = normalizeSurface(rawSurface, 'companion')
   const locale = normalizeLocale(rawLocale)
-  const minLoadingMs = reducedMotion ? 140 : (mode === 'handoff' ? 320 : (spec?.minLoadingMs ?? 1150))
+  const maxElapsedMs = spec?.maxElapsedMs
+  const rawElapsed = 'elapsedMs' in snapshot ? snapshot.elapsedMs : undefined
+  // The native runner advances while the WebView waits to process the load reply.
+  const replyDelay = Number.isFinite(loadMs) ? Math.max(0, loadMs) : 0
+  const elapsedMs =
+    !reducedMotion && surface === 'work' && mode === 'loading' &&
+    typeof maxElapsedMs === 'number' && Number.isFinite(maxElapsedMs) && maxElapsedMs > 0 &&
+    typeof rawElapsed === 'number' && Number.isFinite(rawElapsed) && rawElapsed > 0
+      ? Math.min(rawElapsed + replyDelay, maxElapsedMs)
+      : 0
+  const minLoadingMs = reducedMotion ? 140 : (spec?.minLoadingMs ?? 320)
   const maxLoadingMs = spec?.maxLoadingMs ?? 3600
-  const fadeOutMs = reducedMotion ? 120 : (spec?.fadeOutMs ?? 280)
+  const fadeOutMs = reducedMotion ? 120 : (spec?.fadeOutMs ?? 180)
 
   return {
     show: true,
@@ -90,6 +102,7 @@ export function resolveWelcomePlan(
     surface,
     locale,
     reducedMotion: Boolean(reducedMotion),
+    elapsedMs,
     timings: { minLoadingMs, maxLoadingMs, fadeOutMs },
   }
 }

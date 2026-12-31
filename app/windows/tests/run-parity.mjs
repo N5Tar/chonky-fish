@@ -209,9 +209,118 @@ try {
   const macWelcome = readFileSync(new URL('../../macos/Sources/Pet/PanelWelcome.m', import.meta.url), 'utf8')
   const winWelcome = readFileSync(new URL('../native/Welcome.cs', import.meta.url), 'utf8')
   const winPanel = readFileSync(new URL('../native/Panel.cs', import.meta.url), 'utf8')
+  const welcomePreviewSrc = readFileSync(new URL('../../desktop/ui/welcome/art/' + DESKTOP.welcome.preview, import.meta.url))
+  const welcomePreviewOut = readFileSync(join(welcomeDir, DESKTOP.welcome.resources, DESKTOP.welcome.preview))
+  assert.ok(welcomePreviewOut.equals(welcomePreviewSrc), 'buildWelcome must copy preview artwork verbatim')
+  assert.match(macConfig, /WELCOME_PREVIEW:\s*DESKTOP\.welcome\.preview/)
+  assert.match(winCompanion, /record WelcomeConfig\([^)]*string Preview,/)
   assert.match(macWelcome, /!\[entry\.surface isEqualToString:@"work"\]\s*&&\s*workActive/)
   assert.match(winWelcome, /pageSurface\s*!=\s*"work"\s*&&\s*workAvailable\(\)/)
   assert.match(winPanel, /!Allowed\(source/)
+  assert.match(winPanel, /Welcome\.CreatePreStage\(host\.Config\.Welcome,\s*host\.IsEnglish\)/)
+  // Native pre-stage must render cover-cropped preview art with safe fallback and no blue gradient.
+  for (const [label, source] of [['macOS', macWelcome], ['Windows', winWelcome]]) {
+    assert.doesNotMatch(source, /NSGradient|LinearGradientBrush|0x37\s*\/\s*255|0xcf\s*\/\s*255|0x4c\s*\/\s*255|0x37,\s*0x9f|0xcf,\s*0xf7|0x4c,\s*0xc1|379fff|cff7ff|4cc1fe/i, label + ' pre-stage blue gradient regression')
+  }
+  assert.match(macWelcome, /CHONKYFISH_WELCOME_PREVIEW/)
+  assert.match(macWelcome, /0\.665[\s\S]*0\.68/)
+  assert.match(macWelcome, /正在启动大肥鱼…/)
+  assert.match(macWelcome, /Starting ChonkyFish…/)
+  assert.match(winWelcome, /spec\.Preview/)
+  assert.match(winWelcome, /0\.665[\s\S]*0\.32/)
+  assert.match(winWelcome, /正在启动大肥鱼…/)
+  assert.match(winWelcome, /Starting ChonkyFish…/)
+  assert.match(winWelcome, /IsHitTestVisible\s*=\s*false/)
+  // Seeded generative property check for shared cover-crop math (matches surfStage 16:9 focal point).
+  const { surfStage, surfFrame } = await import('../../desktop/ui/welcome/algorithms/surf.ts')
+  let seed = 0x20261231
+  const nextRand = () => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000)
+  const coverRect = (viewW, viewH, imgW, imgH) => {
+    if (!(viewW > 0 && viewH > 0 && imgW > 0 && imgH > 0 && [viewW, viewH, imgW, imgH].every(Number.isFinite))) {
+      return { x: 0, y: 0, w: 0, h: 0 }
+    }
+    const scale = Math.max(viewW / imgW, viewH / imgH)
+    const w = imgW * scale, h = imgH * scale
+    return { x: (viewW - w) * 0.665, y: (viewH - h) * 0.32, w, h }
+  }
+  for (let i = 0; i < 120; i++) {
+    const viewW = 1 + nextRand() * 4000, viewH = 1 + nextRand() * 2500
+    const imgW = i < 40 ? 1600 : 1 + nextRand() * 4000, imgH = i < 40 ? 900 : 1 + nextRand() * 2500
+    const r = coverRect(viewW, viewH, imgW, imgH)
+    assert.ok(r.w + 1e-6 >= viewW && r.h + 1e-6 >= viewH, 'cover must fill viewport')
+    assert.ok(r.x <= 1e-6 && r.x + r.w + 1e-6 >= viewW && r.y <= 1e-6 && r.y + r.h + 1e-6 >= viewH, 'cover must leave no gap')
+    assert.ok(Math.abs((r.w / r.h) - (imgW / imgH)) / (imgW / imgH) < 1e-9, 'cover must preserve aspect ratio')
+    const yAppKit = (viewH - r.h) * 0.68
+    assert.ok(Math.abs((viewH - (yAppKit + r.h)) - r.y) < 1e-6, 'AppKit bottom-up anchor matches top-down')
+    if (i < 40) {
+      const stage = surfStage(viewW, viewH, 1)
+      const factor = viewH / 900
+      assert.ok(Math.abs(stage.art[0] * factor - r.x) < 1e-6 && Math.abs(stage.art[1] * factor - r.y) < 1e-6, 'matches surfStage framing')
+    }
+  }
+  for (const bad of [[0, 100, 1600, 900], [100, -1, 1600, 900], [100, 100, 0, 900], [NaN, 100, 1600, 900], [Infinity, 100, 1600, 900]]) {
+    assert.deepEqual(coverRect(...bad), { x: 0, y: 0, w: 0, h: 0 })
+  }
+  // Early-start native runner animation & handoff parity checks (compatible with parallel shared updates).
+  assert.match(winCompanion, /record WelcomeConfig\([^)]*string Preview,\s*string Stride,\s*string Motion,\s*int HandoffMs,/)
+  assert.match(winWelcome, /Stopwatch\.GetTimestamp\(\)/, 'Windows pre-stage must use monotonic clock')
+  assert.match(winWelcome, /ClientAreaAnimation/, 'Windows pre-stage must respect reduced motion')
+  assert.match(winWelcome, /CroppedBitmap/, 'Windows pre-stage must crop sprite cells once without per-frame decode')
+  assert.match(winWelcome, /CompositionTarget\.Rendering\s*\+=/)
+  assert.match(winWelcome, /CompositionTarget\.Rendering\s*-=/)
+  assert.match(winWelcome, /case "painted":[\s\S]*pageSurface != "work"/)
+  assert.match(winWelcome, /elapsedMs/)
+  assert.match(winPanel, /void ShowPreStage\(\)/)
+  assert.match(winPanel, /BindWorkPreStage/)
+  assert.match(winPanel, /ClosedDuringStartup/)
+  assert.match(winPanel, /DispatcherTimer/)
+  assert.match(winPanel, /PageFailed/)
+  assert.match(winNative, /PageFailed\?\.Invoke\(\)/)
+  // Program must create/show the single Panel pre-stage before awaiting PORT without reading user data early.
+  const preStageIdx = winProgram.indexOf('panel.ShowPreStage()')
+  const waitReadyIdx = winProgram.indexOf('await host.WaitUntilReady()')
+  const newWelcomeIdx = winProgram.indexOf('new Welcome(')
+  const newAppearanceIdx = winProgram.indexOf('new Appearance(')
+  assert.ok(preStageIdx > 0 && waitReadyIdx > preStageIdx, 'Windows must start pre-stage before host.WaitUntilReady()')
+  assert.ok(newWelcomeIdx > waitReadyIdx && newAppearanceIdx > waitReadyIdx, 'Windows must not read user state before PORT')
+  assert.match(winProgram, /panel\.Initialize\([^)]*appearance,\s*welcome\)/, 'Windows must reuse the same Panel after PORT')
+  {
+    assert.equal(DESKTOP.welcome.stride, 'stride.webp')
+    assert.equal(DESKTOP.welcome.motion, 'motion.json')
+    assert.ok(Number.isFinite(DESKTOP.welcome.handoffMs) && DESKTOP.welcome.handoffMs > 0)
+    const strideSrc = readFileSync(new URL('../../desktop/ui/welcome/art/' + DESKTOP.welcome.stride, import.meta.url))
+    const strideOut = readFileSync(join(welcomeDir, DESKTOP.welcome.resources, DESKTOP.welcome.stride))
+    assert.ok(strideOut.equals(strideSrc), 'buildWelcome must copy stride sprite sheet verbatim')
+    const motion = JSON.parse(readFileSync(join(welcomeDir, DESKTOP.welcome.resources, DESKTOP.welcome.motion), 'utf8'))
+    assert.ok(Number.isInteger(motion.stepMs) && motion.stepMs > 0, 'motion stepMs must be a positive integer')
+    assert.ok(Array.isArray(motion.frames) && motion.frames.length > 0, 'motion frames must be non-empty')
+    assert.ok((motion.frames.length - 1) * motion.stepMs >= DESKTOP.plugins.startupTimeoutMs)
+    for (const row of motion.frames) {
+      assert.ok(Array.isArray(row) && row.length === 4, 'motion row must be [frame, x, top, size]')
+      const [frame, x, top, size] = row
+      assert.ok(Number.isInteger(frame) && frame >= 0 && frame < 8, 'motion frame index out of range')
+      assert.ok([x, top, size].every(Number.isFinite) && size > 0, 'motion row values must be finite with positive size')
+    }
+    const sampleRow = elapsedMs => {
+      const idx = Math.floor(Math.max(0, elapsedMs) / motion.stepMs)
+      return idx >= motion.frames.length ? motion.frames.length - 1 : idx
+    }
+    assert.equal(sampleRow(0), 0)
+    assert.equal(sampleRow(motion.stepMs * 2.9), 2)
+    assert.equal(sampleRow(1e9), motion.frames.length - 1)
+    for (let i = 0; i < 40; i++) {
+      const viewW = 320 + nextRand() * 2400, viewH = 240 + nextRand() * 1400
+      const k = sampleRow(nextRand() * DESKTOP.plugins.startupTimeoutMs)
+      const [frame, x, top, size] = motion.frames[k]
+      const pose = surfFrame(k * motion.stepMs, null, DESKTOP.welcome, false)
+      const factor = viewH / 900
+      const span = surfStage(viewW, viewH, 1).span
+      assert.equal(frame, pose.frame)
+      assert.ok(Math.abs((x * viewW - size * viewH / 2) - factor * (span * pose.x - pose.size / 2)) < 0.003)
+      assert.ok(Math.abs(top * viewH - factor * (pose.foot - pose.size * (0.98 + pose.lift))) < 0.002)
+      assert.ok(Math.abs(size * viewH - factor * pose.size) < 0.002)
+    }
+  }
   console.log('PASS 启动欢迎与加载幕共享构建及双端主窗口桥接一致')
 
   const mac = await page('macOS', buildWorkPage, 1)

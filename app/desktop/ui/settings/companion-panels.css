@@ -82,6 +82,141 @@
 .cp-copy strong { font-size: 13px; font-weight: 540; color: var(--cf-ink); line-height: 1.35; }
 .cp-copy span { font-size: 12px; color: var(--prefs-muted); line-height: 1.42; overflow-wrap: anywhere; }
 .cp-switch-wrap { flex: none; margin: 0; }
+.cp-owner-avatar-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+.cp-owner-avatar-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  width: 100%;
+}
+.cp-owner-avatar-main { display: flex; align-items: center; gap: 14px; flex: 1 1 220px; min-width: 0; }
+.cp-owner-avatar-preview {
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--cf-accent) 11%, var(--cf-surface-solid));
+  color: color-mix(in srgb, var(--cf-accent) 82%, var(--cf-ink));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cf-accent) 22%, var(--cf-ring-strong));
+  margin: 0;
+  pointer-events: none;
+}
+.cp-owner-avatar-preview img { width: 100%; height: 100%; display: block; object-fit: cover; }
+.cp-owner-avatar-preview svg {
+  width: 58%;
+  height: 58%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cp-owner-avatar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; flex: none; }
+.cp-owner-avatar-input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.cp-owner-avatar-presets-section {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--prefs-hair, var(--cf-ring));
+}
+.cp-owner-avatar-presets-label {
+  font-size: 12px;
+  font-weight: 520;
+  color: var(--prefs-muted);
+  line-height: 1.35;
+}
+.cp-owner-avatar-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 4px;
+}
+.cp-owner-avatar-preset {
+  position: relative;
+  flex: 0 0 42px;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--cf-surface-solid);
+  box-shadow: 0 0 0 1px var(--cf-ring-strong);
+  cursor: pointer;
+  appearance: none;
+  transition: transform 140ms var(--cf-ease-out), box-shadow 140ms var(--cf-ease-out);
+}
+.cp-owner-avatar-preset img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 50%;
+  object-fit: cover;
+  pointer-events: none;
+}
+.cp-owner-avatar-preset:enabled:hover:not(.is-selected) {
+  transform: scale(1.06);
+  box-shadow:
+    0 2px 8px rgba(20, 38, 63, 0.14),
+    0 0 0 2px color-mix(in srgb, var(--cf-accent) 42%, transparent);
+}
+.cp-owner-avatar-preset:enabled:active {
+  transform: scale(0.95);
+}
+.cp-owner-avatar-preset:focus-visible {
+  outline: 2px solid var(--cf-accent);
+  outline-offset: 2px;
+}
+.cp-owner-avatar-preset.is-selected {
+  box-shadow:
+    0 0 0 2px var(--prefs-card, var(--cf-surface-solid)),
+    0 0 0 4px var(--cf-accent);
+}
+.cp-owner-avatar-preset.is-selected:focus-visible {
+  outline: 2px solid var(--cf-accent);
+  outline-offset: 5px;
+}
+.cp-owner-avatar-preset:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.cp-owner-avatar-check {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  display: none;
+  place-items: center;
+  background: var(--cf-accent);
+  color: var(--prefs-on-accent, #ffffff);
+  box-shadow: 0 0 0 1.5px var(--prefs-card, var(--cf-surface-solid));
+  pointer-events: none;
+}
+.cp-owner-avatar-check svg {
+  width: 9px;
+  height: 9px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.cp-owner-avatar-preset.is-selected .cp-owner-avatar-check {
+  display: grid;
+}
+.cp-owner-avatar-card + .cp-error,
+.cp-owner-avatar-card + .cp-error + .cp-note { margin-top: 8px; margin-bottom: 0; }
 
 /* Voice banner & structured form layout */
 .cp-voice-banner {
@@ -230,8 +365,13 @@
 @media (max-width: 560px) {
   .cp-card { padding: 11px 13px; gap: 12px; }
   .cp-stack { padding: 12px 13px; }
+  .cp-owner-avatar-presets { gap: 10px; }
+  .cp-owner-avatar-preset { flex-basis: 40px; width: 40px; height: 40px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .cp-provider-btn { transition: none; }
-  .cp-provider-btn:active:enabled { transform: none; }
+  .cp-provider-btn,
+  .cp-owner-avatar-preset { transition: none; }
+  .cp-provider-btn:active:enabled,
+  .cp-owner-avatar-preset:enabled:hover:not(.is-selected),
+  .cp-owner-avatar-preset:enabled:active { transform: none; }
 }

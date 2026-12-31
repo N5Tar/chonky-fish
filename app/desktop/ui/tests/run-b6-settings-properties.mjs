@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { build } from 'esbuild'
 import { DESKTOP, LIMITS, ROUTES } from '../../../../core/contracts/spec.ts'
+import { validateOwnerAvatarDataUrl } from '../../algorithms/owner-avatar.ts'
+import { ownerAvatarPresetsDefine, readDefaultOwnerAvatarPresets } from '../settings/companion-build.mjs'
 import { companionSettingsRoutes } from '../../modules/companion-settings-routes.ts'
 import { cuaRoutes } from '../../modules/cua-routes.ts'
 import { mcpRoutes } from '../../modules/mcp-routes.ts'
@@ -365,7 +369,7 @@ function createFakeDom() {
   }
 }
 
-async function bundleCjs(relPath, extraExternal = []) {
+async function bundleCjs(relPath, extraExternal = [], define = {}) {
   const result = await build({
     entryPoints: [fileURLToPath(new URL(relPath, uiDir))],
     bundle: true,
@@ -374,6 +378,7 @@ async function bundleCjs(relPath, extraExternal = []) {
     platform: 'node',
     target: 'node24',
     external: ['react', 'react-dom', 'react-dom/client', 'react/jsx-runtime', ...extraExternal],
+    define,
   })
   return result.outputFiles[0].text
 }
@@ -412,6 +417,8 @@ function loadBundled(code, extraGlobals = {}) {
     Date,
     RegExp,
     AbortController,
+    atob: globalThis.atob,
+    btoa: globalThis.btoa,
     console,
     navigator: { platform: 'MacIntel', userAgent: 'Mozilla/5.0 Macintosh' },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
@@ -1201,4 +1208,217 @@ test('companion-client createHttpApi 拒绝原型属性越权、校验 UUIDv4 �
   const tooBig = await api.voiceSynthesize({ text: 'hi' })
   assert.equal(tooBig.ok, false)
   assert.equal(tooBig.status, 413)
+})
+
+test('mountOwnerAvatarCard 与 encodeOwnerAvatarFile：无障碍、预设模型属性测试与竞态', async () => {
+  const PNG_A = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  const PNG_B = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const BAD = 'data:image/svg+xml;base64,PHN2Zz4='
+  const [FAIL, BIG, INV] = ['保存头像失败，已保留原头像。', '图片过大，请换一张更小的图片。', '请选择有效的 PNG、JPEG 或 WebP 图片。']
+  const [KEEP, REQ, okP] = [Symbol('keep'), Symbol('req'), p => ({ ok: true, data: { ok: true, preferences: p } })]
+  const [ids, map] = [[...DESKTOP.ownerAvatar.presetIds], readDefaultOwnerAvatarPresets()]
+  const bySrc = new Map(ids.map(id => [map[id], id]))
+  const env = createFakeDom()
+  const bundled = await bundleCjs('./settings/companion-panels.ts', ['../i18n.ts'], ownerAvatarPresetsDefine())
+  const { mountOwnerAvatarCard, encodeOwnerAvatarFile } = loadBundled(bundled, { ...env.globals, document: env.doc })
+  const bf = s => ({ size: s.length, arrayBuffer: async () => new TextEncoder().encode(s).buffer })
+  const over = { size: DESKTOP.ownerAvatar.maxInputBytes + 1, arrayBuffer: async () => new ArrayBuffer(8) }
+  for (const [f, re] of [
+    [{ size: 0, arrayBuffer: async () => new ArrayBuffer(0) }, /invalid/],
+    [over, /too_large/],
+    [bf('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), /invalid/],
+    [bf('hello world'), /invalid/],
+  ]) await assert.rejects(() => encodeOwnerAvatarFile(f), re)
+  const W = [
+    ['echo', p => okP({ ownerAvatar: p.ownerAvatar }), REQ, ''],
+    ['alt', () => okP({ ownerAvatar: PNG_B }), PNG_B, ''],
+    ['null', () => okP({ ownerAvatar: null }), null, ''],
+    ['missing', () => okP({}), KEEP, FAIL],
+    ['bad', () => okP({ ownerAvatar: BAD }), KEEP, FAIL],
+    ['413', () => ({ ok: false, status: 413, data: { ok: false, error: 'owner-avatar-too-large' } }), KEEP, BIG],
+    ['inv', () => ({ ok: false, status: 400, data: { ok: false, error: 'invalid-owner-avatar' } }), KEEP, INV],
+    ['disk', () => ({ ok: false, status: 500, data: { ok: false, error: 'disk-error' } }), KEEP, 'disk-error'],
+    ['throw', () => Promise.reject(new Error('offline')), KEEP, FAIL],
+  ]
+  const R = [
+    ['null', () => okP({ ownerAvatar: null }), null, ''],
+    ['missing', () => okP({}), null, ''],
+    ['bad', () => okP({ ownerAvatar: BAD }), null, ''],
+    ['png', () => okP({ ownerAvatar: PNG_A }), PNG_A, ''],
+    ['preset', () => okP({ ownerAvatar: map.seal }), map.seal, ''],
+    ['fail', () => ({ ok: false, status: 500, data: { ok: false, error: 'read-boom' } }), KEEP, 'read-boom'],
+    ['throw', () => Promise.reject(new Error('offline')), KEEP, '读取头像设置失败。'],
+  ]
+  const mkM = () => ({ saved: null, busy: false, err: '', note: '', writes: [], changed: [], reads: 0 })
+  const mount = (defEnc = false) => {
+    const host = env.doc.createElement('div')
+    const st = { reads: 0, writes: [], changed: [], read: () => okP({}), write: W[0][1], encode: async () => PNG_A }
+    const q = s => host.querySelector(s)
+    const ctrl = mountOwnerAvatarCard(host, {
+      http: async (op, p) => (op === 'preferencesRead' ? (st.reads += 1, st.read()) : (st.writes.push(p), st.write(p))),
+    }, { onChanged: v => st.changed.push(v), ...(defEnc ? {} : { encodeFile: f => st.encode(f) }) })
+    const btns = q('#ownerAvatarPresets').querySelectorAll('.cp-owner-avatar-preset')
+    const byId = id => btns.find(b => b.dataset.ownerAvatarPreset === id)
+    const check = (m, ctx) => {
+      const [want, choose] = [bySrc.get(m.saved) ?? null, m.saved ? '更换图片' : '选择图片']
+      const icon = q('#ownerAvatarGroup .cp-owner-avatar-preview').childNodes[0]
+      assert.deepEqual(m.saved ? [icon.tagName, icon.src] : [icon.tagName], m.saved ? ['IMG', m.saved] : ['SVG'], ctx)
+      assert.deepEqual(btns.filter(b => b.getAttribute('aria-pressed') === 'true').map(b => b.dataset.ownerAvatarPreset), want ? [want] : [], ctx)
+      assert.ok(btns.every(b => b.classList.contains('is-selected') === (b.dataset.ownerAvatarPreset === want) && b.disabled === m.busy), ctx)
+      assert.deepEqual([q('#ownerAvatarChoose').textContent, q('#ownerAvatarInput').getAttribute('aria-label'), q('#ownerAvatarChoose').disabled, q('#ownerAvatarInput').disabled, q('#ownerAvatarReset').disabled], [choose, choose, m.busy, m.busy, m.busy || !m.saved], ctx)
+      assert.deepEqual([q('.cp-error').hidden, q('.cp-note').hidden, q('.cp-error').textContent, q('.cp-note').textContent], [!m.err, !m.note, m.err, m.note], ctx)
+      assert.deepEqual([st.writes.map(w => ({ ...w })), st.changed, st.reads], [m.writes, m.changed, m.reads], ctx)
+    }
+    const send = async (files, fn) => {
+      if (fn) st.encode = fn
+      q('#ownerAvatarInput').files = files
+      q('#ownerAvatarInput').dispatchEvent(new Event('change'))
+      await flush(10)
+    }
+    return { ctrl, st, q, btns, byId, check, send }
+  }
+  const reopen = async (stored, want, ctx) => {
+    const r = mount()
+    r.st.read = () => okP(stored === undefined ? {} : { ownerAvatar: stored })
+    await r.ctrl.load()
+    r.check({ ...mkM(), reads: 1, saved: want }, ctx)
+  }
+  const def = mount(true)
+  await def.send([over])
+  def.check({ ...mkM(), err: BIG }, 'default-encoder-too-large')
+  const c = mount()
+  assert.deepEqual([ids.length, bySrc.size, c.btns.map(b => b.dataset.ownerAvatarPreset)], [9, 9, ids])
+  assert.deepEqual([c.q('#ownerAvatarPresets').getAttribute('role'), c.q('#ownerAvatarPresets').getAttribute('aria-labelledby')], ['group', 'ownerAvatarPresetsLabel'])
+  for (const id of ids) {
+    const url = `data:image/webp;base64,${readFileSync(new URL(`../../../../${DESKTOP.ownerAvatar.presetDir}/${id}.webp`, import.meta.url)).toString('base64')}`
+    const btn = c.byId(id)
+    assert.equal(validateOwnerAvatarDataUrl(url), url)
+    assert.deepEqual([btn.querySelector('img').src, btn.getAttribute('aria-pressed')], [url, 'false'])
+    assert.match(btn.getAttribute('aria-label'), /^使用默认头像：.+/)
+  }
+  syncLocale({ resolvedLocale: 'en' })
+  try {
+    assert.deepEqual([c.q('#ownerAvatarPresetsLabel').textContent, c.byId('tabby').getAttribute('aria-label'), c.byId('capybara').title], ['Default avatars', 'Use default avatar: Tabby cat', 'Capybara'])
+  } finally { syncLocale({ resolvedLocale: 'zh-CN' }) }
+  assert.deepEqual([c.q('#ownerAvatarPresetsLabel').textContent, c.byId('tabby').getAttribute('aria-label')], ['默认头像', '使用默认头像：狸花猫'])
+  const runOn = (ui, m) => {
+    let server = null
+    const wire = wc => async p => {
+      const r = await wc[1](p)
+      if (wc[2] !== KEEP) server = wc[2] === REQ ? p.ownerAvatar : wc[2]
+      return r
+    }
+    const apply = (req, [, , next, err]) => {
+      m.writes.push({ ownerAvatar: req })
+      if (next === KEEP) return Object.assign(m, { err, note: '' })
+      m.changed.push(next === REQ ? req : next)
+      return Object.assign(m, { saved: m.changed.at(-1), err: '', note: m.changed.at(-1) ? '已更新我的头像。' : '已恢复默认头像。' })
+    }
+    const write = async (target, wc, act) => {
+      ui.st.write = wire(wc)
+      await act()
+      await flush(10)
+      apply(target, wc)
+    }
+    const run = async (op, arg, wc, ctx) => {
+      if (op === 'pick') {
+        const [target, el] = arg ? [map[arg], ui.byId(arg)] : [null, ui.q('#ownerAvatarReset')]
+        if (arg ? m.saved !== target : m.saved) await write(target, wc, () => el.click())
+        else await (el.click(), flush(8))
+      } else if (op === 'upload') {
+        if (arg === 'cancel') await ui.send([])
+        else if (arg === 'err' || arg === 'bad') {
+          await ui.send([{ size: 64 }], arg === 'err' ? async () => { throw new Error('bad') } : async () => BAD)
+          Object.assign(m, { err: INV, note: '' })
+        } else await write(arg, wc, () => ui.send([{ size: 128 }], async () => arg))
+      } else if (op === 'load') {
+        m.reads += 1
+        ui.st.read = arg[1]
+        await ui.ctrl.load()
+        Object.assign(m, { err: arg[3], note: '', ...(arg[2] === KEEP ? {} : { saved: arg[2] }) })
+      } else if (op === 'late' || op === 'busy') {
+        const gate = Promise.withResolvers()
+        if (op === 'late') {
+          m.reads += 1
+          ui.st.read = () => gate.promise
+          const stale = ui.ctrl.load()
+          await flush(2)
+          await write(map[arg], wc, () => ui.byId(arg).click())
+          gate.resolve(okP({ ownerAvatar: m.saved === PNG_A ? PNG_B : PNG_A }))
+          await stale
+        } else {
+          ui.st.write = () => gate.promise
+          ui.byId(arg).click()
+          await flush(2)
+          ui.check({ ...m, busy: true, err: '', note: '', writes: [...m.writes, { ownerAvatar: map[arg] }] }, `${ctx}-busy`)
+          for (const fn of [() => ui.ctrl.load(), () => ui.byId(ids[0]).click(), () => ui.q('#ownerAvatarReset').click()]) fn()
+          gate.resolve(wire(wc)({ ownerAvatar: map[arg] }))
+          await flush(10)
+          apply(map[arg], wc)
+        }
+      } else return reopen(server, server, ctx)
+      ui.check(m, ctx)
+    }
+    return { run, server: () => server }
+  }
+  const tour = runOn(c, mkM())
+  for (const [op, arg, wc, tag] of [
+    ['load', R[0], W[0], 'init'], ['pick', 'tabby', W[0], 'regress-tabby'], ['pick', 'penguin', W[3], 'regress-missing-keeps-tabby'],
+    ...ids.flatMap(id => [['pick', id, W[0], id], ['pick', id, W[0], `rep-${id}`]]), ['pick', null, W[0], 'tour-reset'],
+  ]) await tour.run(op, arg, wc, tag)
+  for (const [s, want, tag] of [...ids.map(id => [map[id], map[id], id]), [null, null, 'null'], [undefined, null, 'missing'], [PNG_A, PNG_A, 'custom'], [BAD, null, 'bad']]) await reopen(s, want, `reopen-${tag}`)
+  for (const seed of [0xb6a0a701, 0xb6a0a702, 0xb6a0a703, 0xb6a0a704, 0xb6a0a705, 0xb6a0a706]) {
+    const [rng, trace, m, ui] = [mulberry32(seed), [], mkM(), mount()]
+    const r = runOn(ui, m)
+    for (let step = 0; step < 36; step += 1) {
+      const [raw, wc, cur] = [pick(rng, ['pick', 'pick', 'upload', 'reset', 'load', 'late', 'busy', 'reopen']), pick(rng, W), bySrc.get(m.saved)]
+      const alt = () => pick(rng, ids.filter(x => map[x] !== m.saved))
+      const arg = {
+        pick: () => (cur && rng() < 0.35 ? cur : pick(rng, ids)),
+        upload: () => pick(rng, ['cancel', 'err', 'bad', PNG_A, PNG_B, map[pick(rng, ids)]]),
+        load: () => pick(rng, R), late: alt, busy: alt,
+      }[raw]?.() ?? null
+      trace.push([raw, Array.isArray(arg) ? arg[0] : (typeof arg === 'string' && arg.startsWith('data:') ? 'img' : arg), wc[0]])
+      await r.run(raw === 'reset' ? 'pick' : raw, arg, wc, `seed=0x${seed.toString(16)} step=${step} trace=${JSON.stringify(trace)}`)
+    }
+    await reopen(r.server(), r.server(), `seed=0x${seed.toString(16)}-final`)
+  }
+})
+test('readDefaultOwnerAvatarPresets 按目录隔离缓存、感知文件更新并拒绝坏素材', async t => {
+  const repoDir = fileURLToPath(new URL(`../../../../${DESKTOP.ownerAvatar.presetDir}`, import.meta.url))
+  const root = mkdtempSync(join(tmpdir(), 'cf-owner-avatars-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const [dirA, dirB, seal] = [join(root, 'a'), join(root, 'b'), join(root, 'a', 'seal.webp')]
+  for (const dir of [dirA, dirB]) cpSync(repoDir, dir, { recursive: true })
+  const [read, orig] = [(d, refresh) => readDefaultOwnerAvatarPresets({ presetsDir: d, refresh }), readFileSync(join(repoDir, 'seal.webp'))]
+  const writeSeal = (buf, ms) => {
+    rmSync(seal, { force: true })
+    writeFileSync(seal, buf)
+    utimesSync(seal, new Date(Date.now() + ms), new Date(Date.now() + ms))
+  }
+  const [repo, a1, b1] = [readDefaultOwnerAvatarPresets(), read(dirA), read(dirB)]
+  assert.ok(Object.isFrozen(repo) && readDefaultOwnerAvatarPresets() === repo && a1 !== repo && a1 !== b1 && read(dirA) === a1)
+  writeSeal(readFileSync(join(dirA, 'tabby.webp')), 5000)
+  const a2 = read(dirA)
+  assert.ok(a2 !== a1 && a2.seal === a2.tabby && read(dirB) === b1 && b1.seal !== b1.tabby)
+  const b2 = read(dirB, true)
+  assert.ok(b2 !== b1 && read(dirB) === b2)
+  for (const [fn, re] of [
+    [() => writeFileSync(seal, Buffer.from('not-a-webp')), /格式无效/],
+    [() => writeFileSync(seal, Buffer.alloc(0)), /大小无效/],
+    [() => writeFileSync(seal, Buffer.alloc(DESKTOP.ownerAvatar.maxBytes + 1, 0x52)), /大小无效/],
+    [() => rmSync(seal), /missing-file/],
+    [() => symlinkSync(join(dirA, 'tabby.webp'), seal), /symlink/],
+  ]) {
+    fn()
+    assert.throws(() => read(dirA), re)
+  }
+  writeSeal(orig, 10000)
+  assert.ok(read(dirA).seal === repo.seal && read(dirA) === read(dirA) && read(dirB) === b2)
+  const env = createFakeDom()
+  const def = { __OWNER_AVATAR_PRESETS__: JSON.stringify({ tabby: 'data:image/svg+xml;base64,PHN2Zz4=', constructor: repo.tabby }) }
+  const { mountOwnerAvatarCard } = loadBundled(await bundleCjs('./settings/companion-panels.ts', [], def), { ...env.globals, document: env.doc })
+  const host = env.doc.createElement('div')
+  mountOwnerAvatarCard(host, { http: async () => ({ ok: true, data: { ok: true, preferences: {} } }) })
+  assert.ok(host.querySelector('#ownerAvatarPresets') === null && host.querySelector('#ownerAvatarChoose').tagName === 'BUTTON')
 })

@@ -4,6 +4,7 @@ import {
   foamLine,
   footSpray,
   horizon,
+  runnerTop,
   sunGlints,
   surfFrame,
   surfStage,
@@ -143,7 +144,7 @@ function drawRunner(ctx: CanvasRenderingContext2D, stride: HTMLImageElement, pos
   }
   ctx.globalAlpha = 1
   ctx.drawImage(stride, (frame % 4) * cell, Math.floor(frame / 4) * cell, cell, cell,
-    -size / 2, -size * (0.98 + lift), size, size)
+    -size / 2, runnerTop(size, lift), size, size)
   for (const bead of footSpray(pose)) {
     ctx.globalAlpha = bead.opacity
     ctx.fillStyle = '#f0ffff'
@@ -217,7 +218,12 @@ function isSurfLayer(value: string | undefined): value is SurfLayerName {
   return value === 'ocean' || value === 'stride' || value === 'reach'
 }
 
-export function mountSurf(shadow: ShadowRoot, plan: WelcomePlanVisible, onFinish: () => void): () => void {
+export function mountSurf(
+  shadow: ShadowRoot,
+  plan: WelcomePlanVisible,
+  onFinish: () => void,
+  onPainted?: () => void,
+): () => void {
   const doc = shadow.ownerDocument
   const canvas = doc.createElement('canvas')
   canvas.className = 'surf'
@@ -229,33 +235,100 @@ export function mountSurf(shadow: ShadowRoot, plan: WelcomePlanVisible, onFinish
   const retry = doc.createElement('button')
   retry.type = 'button'
   retry.textContent = en ? 'Retry' : '重新读取'
+  retry.hidden = true
   status.append(retry)
   status.hidden = true
-  shadow.append(canvas, status)
 
   const ctx = canvas.getContext('2d')
   const art: SurfArtwork = {}
   const images: HTMLImageElement[] = []
   const source = doc.getElementById('work-surf')
-  if (source instanceof HTMLTemplateElement) {
-    for (const layer of source.content.querySelectorAll('img')) {
-      const name = layer.dataset.layer
-      if (!isSurfLayer(name) || (plan.reducedMotion && name !== 'reach')) continue
-      const img = new Image()
-      img.src = layer.src
-      art[name] = img
-      images.push(img)
-    }
-  }
-
+  const existingOcean = doc.getElementById('work-ocean')
+  const poster = existingOcean instanceof HTMLImageElement ? existingOcean : undefined
   const workspace = doc.querySelector<HTMLElement>('.workspace')
   const { timings, reducedMotion } = plan
-  const start = performance.now()
+  const start = performance.now() - plan.elapsedMs
+  let posterLoaded = Boolean(poster && poster.complete && poster.naturalWidth > 0)
+  let posterFailed = Boolean(poster && poster.complete && poster.naturalWidth === 0)
+  let view = ''
   let stage: SurfStage | undefined
   let frame: number | null = null
   let readyAt: number | null = null
   let decoded = false
+  let painted = false
   let stopped = false
+  let slowFired = false
+  let slow: ReturnType<typeof setTimeout> | undefined
+
+  function syncView(next: 'fallback' | 'poster' | 'painted'): void {
+    const hidePoster = next === 'painted' || posterFailed
+    if (next === view && (!poster || poster.hidden === hidePoster)) return
+    view = next
+    canvas.classList.toggle('painted', next === 'painted')
+    canvas.classList.toggle('fallback', next === 'fallback')
+    if (poster) poster.hidden = hidePoster
+    if (next === 'fallback') status.hidden = false
+    else if (readyAt != null || retry.hidden) status.hidden = true
+  }
+
+  function resetSlow(): void {
+    slowFired = false
+    if (slow !== undefined) clearTimeout(slow)
+    slow = setTimeout(() => {
+      slowFired = true
+      showStatus(true)
+    }, timings.maxLoadingMs)
+  }
+
+  function showStatus(withRetry: boolean): void {
+    if (stopped) return
+    if (withRetry && readyAt == null) retry.hidden = false
+    if (readyAt == null || view === 'fallback') status.hidden = false
+  }
+
+  function onPosterLoad(): void {
+    if (stopped || posterFailed || posterLoaded) return
+    posterLoaded = true
+    if (view !== 'painted') syncView('poster')
+  }
+
+  function onPosterError(): void {
+    if (stopped || posterFailed) return
+    posterFailed = true
+    if (view === 'painted') return syncView('painted')
+    syncView('fallback')
+    showStatus(!reducedMotion || !art.reach)
+  }
+
+  if (poster) {
+    poster.className = 'surf-poster'
+    poster.alt = ''
+    poster.setAttribute('aria-hidden', 'true')
+    poster.decoding = 'sync'
+    if (!posterLoaded && !posterFailed) {
+      poster.addEventListener('load', onPosterLoad, { once: true })
+      poster.addEventListener('error', onPosterError, { once: true })
+    }
+    if (!reducedMotion) {
+      art.ocean = poster
+      images.push(poster)
+    }
+  }
+  if (source instanceof HTMLTemplateElement) {
+    for (const layer of source.content.querySelectorAll('img')) {
+      const name = layer.dataset.layer
+      const src = layer.getAttribute('src')?.trim() ?? ''
+      if (!isSurfLayer(name) || !src || (reducedMotion && name !== 'reach')) continue
+      if (name === 'ocean' && poster) continue
+      const img = new Image()
+      img.src = src
+      art[name] = img
+      images.push(img)
+    }
+  }
+  shadow.append(...(poster ? [poster, canvas, status] : [canvas, status]))
+
+  const fallbackView = (): 'poster' | 'fallback' => (poster && posterLoaded && !posterFailed ? 'poster' : 'fallback')
   const observer = new MutationObserver(sync)
   const resize = new ResizeObserver(() => {
     if (!canvas.clientWidth || !canvas.clientHeight) return
@@ -291,47 +364,61 @@ export function mountSurf(shadow: ShadowRoot, plan: WelcomePlanVisible, onFinish
       return
     }
     if (isHostPageReady(doc, 'work')) {
-      readyAt ??= performance.now() - start
-      status.hidden = true
-    } else {
+      readyAt ??= Math.max(0, performance.now() - start)
+      retry.hidden = true
+      status.hidden = view !== 'fallback'
+    } else if (readyAt != null) {
       readyAt = null
+      if (slowFired) showStatus(true)
+      else resetSlow()
     }
     schedule()
   }
 
-  function tick(now: number): void {
+  function tick(): void {
     frame = null
-    const elapsed = Math.max(0, now - start)
+    // Image decoding can delay the callback while the native runner keeps moving.
+    const elapsed = Math.max(0, performance.now() - start)
     const pose = surfFrame(elapsed, readyAt, timings, reducedMotion)
     if (pose.finished) return finish()
     if (ctx && stage && decoded) {
+      let didPaintFrame = false
       try {
+        const hasBackdrop = Boolean(pose.closeUp ? art.reach : art.ocean)
         drawSurf(ctx, art, stage, pose, elapsed, reducedMotion)
-        if (!canvas.classList.contains('painted')) canvas.classList.add('painted')
+        syncView(hasBackdrop ? 'painted' : fallbackView())
+        didPaintFrame = !reducedMotion && !pose.closeUp && Boolean(art.ocean?.naturalWidth && art.stride?.naturalWidth)
       } catch {
         // An unavailable canvas must never block the native readiness gate.
         decoded = false
-        canvas.classList.remove('painted')
-        showStatus()
+        syncView(fallbackView())
+        showStatus(true)
+      }
+      if (didPaintFrame && !painted && !stopped) {
+        painted = true
+        onPainted?.()
       }
     }
     if (readyAt != null || (!reducedMotion && decoded)) schedule()
   }
 
-  function showStatus(): void {
-    if (readyAt == null) status.hidden = false
-  }
-  let slow = setTimeout(showStatus, timings.maxLoadingMs)
+  resetSlow()
   retry.onclick = () => {
-    if (stopped || readyAt != null || status.hidden) return
-    status.hidden = true
-    clearTimeout(slow)
-    slow = setTimeout(showStatus, timings.maxLoadingMs)
+    if (stopped || readyAt != null || status.hidden || retry.hidden) return
+    status.hidden = view !== 'fallback'
+    retry.hidden = true
+    resetSlow()
     source?.dispatchEvent(new Event('retry'))
   }
   observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['data-work-launch'] })
   resize.observe(canvas)
-  Promise.all(images.map(img => img.decode())).then(() => {
+  Promise.all(images.map(img => img.decode().then(
+    () => { if (img === poster) onPosterLoad() },
+    (error: unknown) => {
+      if (img === poster) onPosterError()
+      throw error
+    },
+  ))).then(() => {
     if (stopped) return
     if (ctx && !reducedMotion && art.ocean) {
       // Keep the original painting if the WebView cannot allocate the layers.
@@ -339,7 +426,12 @@ export function mountSurf(shadow: ShadowRoot, plan: WelcomePlanVisible, onFinish
     }
     decoded = Boolean(ctx)
     schedule()
-  }, showStatus)
+  }, () => showStatus(true))
+  if (posterLoaded) syncView('poster')
   sync()
+  if (!posterLoaded && view !== 'painted' && !stopped) {
+    syncView('fallback')
+    showStatus(!poster || posterFailed)
+  }
   return finish
 }

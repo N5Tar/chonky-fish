@@ -87,6 +87,7 @@ export function petBuildConfig() {
   }
   const config = {
     NODE: process.execPath,
+    NODE_COMPILE_CACHE_PRELOAD: new URL('../desktop/compile-cache.mjs', import.meta.url).href,
     PRODUCT_DIR: DESKTOP.productDir,
     APPEARANCE_DIR: DESKTOP.appearance.directory,
     APPEARANCE_STATE: DESKTOP.appearance.state,
@@ -104,6 +105,10 @@ export function petBuildConfig() {
     WELCOME_STATE: DESKTOP.welcome.state,
     WELCOME_RESOURCES: DESKTOP.welcome.resources,
     WELCOME_SCRIPT: DESKTOP.welcome.script,
+    WELCOME_PREVIEW: DESKTOP.welcome.preview,
+    WELCOME_STRIDE: DESKTOP.welcome.stride,
+    WELCOME_MOTION: DESKTOP.welcome.motion,
+    WELCOME_HANDOFF_MS: DESKTOP.welcome.handoffMs,
     WELCOME_SCHEMA: DESKTOP.welcome.schema,
     WELCOME_STATE_BYTES: DESKTOP.welcome.maxStateBytes,
     PAGE_SERVER: fileURLToPath(new URL('../desktop/page-server.ts', import.meta.url)),

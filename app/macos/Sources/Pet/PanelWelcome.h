@@ -9,7 +9,9 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)shouldOpenOnLaunch;
 + (NSString *)preferredSurface;
 + (void)recordSurface:(NSString *)surface;
++ (BOOL)hasActivePreStage;
 + (void)showPreStageOnLaunch:(NSWindow *)window;
++ (void)finishPreStageNavigation:(WKWebView *)web inWindow:(nullable NSWindow *)window;
 + (void)clearPreStageForWindow:(nullable NSWindow *)window;
 + (void)configure:(WKWebViewConfiguration *)config onChooseWork:(dispatch_block_t)openWork;
 + (void)installScript:(WKUserContentController *)controller;

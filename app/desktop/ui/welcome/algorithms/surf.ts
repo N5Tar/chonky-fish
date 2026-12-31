@@ -43,6 +43,46 @@ export type SunGlint = readonly [number, number, number]
 const unit = (x: number): number => Math.max(0, Math.min(1, x))
 const smooth = (x: number): number => x * x * (3 - 2 * x)
 
+export const REVEAL_DELAY_MS = 360
+export const LEAP_MS = 300
+export const STAGE_HEIGHT = 900
+export const MOTION_STEP_MS = 17
+const RUNNER_FOOT_OFFSET = 0.98
+const SPRAY_START_MS = 170
+const SPRAY_DURATION_MS = REVEAL_DELAY_MS - SPRAY_START_MS
+
+export type SurfMotionFrame = readonly [frame: number, x: number, top: number, size: number]
+
+export interface SurfMotion {
+  readonly stepMs: number
+  readonly frames: readonly SurfMotionFrame[]
+}
+
+const round6 = (value: number): number => Math.round(value * 1e6) / 1e6 || 0
+
+export function runnerTop(size: number, lift: number): number {
+  return -size * (RUNNER_FOOT_OFFSET + lift)
+}
+
+export function surfMotion(
+  durationMs: number,
+  timings: WelcomeTimings,
+  stepMs = MOTION_STEP_MS,
+): SurfMotion {
+  const count = 1 + Math.ceil(durationMs / stepMs)
+  const frames: SurfMotionFrame[] = new Array(count)
+  for (let i = 0; i < count; i += 1) {
+    const pose = surfFrame(i * stepMs, null, timings, false)
+    frames[i] = [
+      pose.frame,
+      round6(pose.x),
+      round6((pose.foot + runnerTop(pose.size, pose.lift)) / STAGE_HEIGHT),
+      round6(pose.size / STAGE_HEIGHT),
+    ]
+  }
+  return { stepMs, frames }
+}
+
 export function surfFrame(
   elapsed: number,
   readyAt: number | null | undefined,
@@ -50,9 +90,9 @@ export function surfFrame(
   reduced: boolean,
 ): SurfPose {
   const end = readyAt == null ? -Infinity : elapsed - Math.max(timings.minLoadingMs, readyAt)
-  const fade = unit((end - (reduced ? 0 : 710)) / timings.fadeOutMs)
+  const fade = unit((end - (reduced ? 0 : REVEAL_DELAY_MS)) / timings.fadeOutMs)
   // The run can loop indefinitely. Only a ready workspace cues the final leap.
-  const leap = smooth(unit(end / 300))
+  const leap = smooth(unit(end / LEAP_MS))
   const approach = 1 - (1 - unit(elapsed / 1300)) ** 2
   const step = elapsed / 272
   const hop = Math.max(0, Math.sin(Math.PI * (step % 1 - 0.22)))
@@ -64,7 +104,7 @@ export function surfFrame(
     size: 165 + 320 * approach + 196 * leap,
     lift: hop * 0.069 + 0.105 * Math.sin(Math.PI * leap),
     closeUp: reduced || leap >= 0.92,
-    spray: reduced ? 0 : Math.sin(Math.PI * unit((end - 136) / 258)) ** 2,
+    spray: reduced ? 0 : Math.sin(Math.PI * unit((end - SPRAY_START_MS) / SPRAY_DURATION_MS)) ** 2,
     fade,
     finished: fade === 1,
   }

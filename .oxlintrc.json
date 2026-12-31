@@ -26,7 +26,7 @@
   "overrides": [
     {
       "files": ["app/desktop/ui/companion/client.ts"],
-      "globals": { "__COMPANION_CSS__": "readonly", "__COMPANION_ICONS__": "readonly" }
+      "globals": { "__COMPANION_ICONS__": "readonly" }
     },
     {
       "files": ["app/desktop/ui/work/**"],
@@ -65,6 +65,10 @@
     {
       "files": ["app/desktop/ui/appearance/client.ts"],
       "globals": { "__APPEARANCE__": "readonly", "__APPEARANCE_CATALOG__": "readonly", "__APPEARANCE_AVATARS__": "readonly" }
+    },
+    {
+      "files": ["app/desktop/ui/settings/companion-panels.ts"],
+      "globals": { "__OWNER_AVATAR_PRESETS__": "readonly" }
     },
     {
       "files": ["app/shared/audio/web/capture.worklet.ts"],

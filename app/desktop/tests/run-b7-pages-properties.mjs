@@ -44,6 +44,7 @@ import { scheduledTasksPageHtml } from '../pages/scheduled-tasks-page.ts'
 import { settingsPageHtml } from '../pages/settings-page.ts'
 import { skillsPageHtml } from '../pages/skills-page.ts'
 import { pluginsPageHtml } from '../plugins-page.ts'
+import { readConversationStyles } from '../ui/conversation/build.mjs'
 
 function mulberry32(seed) {
   let a = seed >>> 0
@@ -486,6 +487,8 @@ test('embeddedPageHtml and homePageHtml invariants: view gating, bridge isolatio
     ['work.workspace', []],
   ]
 
+  const styleTag = `<style id="cf-companion-style">${readConversationStyles({ includeDiagram: true })}\n${readFileSync(new URL('../ui/companion/companion.css', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')}</style>`
+
   for (let trial = 0; trial < 80; trial += 1) {
     const active = []
     const plugins = optionalPlugins.map(([id, views]) => {
@@ -493,9 +496,10 @@ test('embeddedPageHtml and homePageHtml invariants: view gating, bridge isolatio
       if (on) active.push(id)
       return { id, views, enabled: on, status: on ? 'active' : 'disabled', pendingRestart: randBool(rng, 0.15) }
     })
+    const resolvedLocale = pick(rng, ['zh-CN', 'en'])
     const hostContext = {
       catalog: { revision: `r-${trial}`, active, plugins },
-      localeState: () => ({ resolvedLocale: pick(rng, ['zh-CN', 'en']) }),
+      localeState: () => ({ resolvedLocale }),
       shell: { webview2: randBool(rng), name: randBool(rng) ? 'Windows' : 'macOS' },
     }
     const bridge = { endpoint: ROUTES.state, sessionEndpoint: ROUTES.session, routes: ROUTES, paths: { personalProfile: '/tmp/profile' } }
@@ -505,9 +509,20 @@ test('embeddedPageHtml and homePageHtml invariants: view gating, bridge isolatio
         assert.throws(() => embeddedPageHtml({ view, stateBridge: bridge, hostContext }), /Inactive desktop view/)
         continue
       }
-      const html = embeddedPageHtml({ view, stateBridge: bridge, hostContext, notice: '<img src=x>', avatarSrc: 'data:image/png;base64,AAA' })
+      const opts = { view, stateBridge: bridge, hostContext, notice: '<img src=x>', avatarSrc: 'data:image/png;base64,AAA' }
+      const html = embeddedPageHtml(opts)
       assert.ok(!html.includes('<img src=x>'), 'notice must be escaped')
       if (view === 'chat') {
+        const stylePos = html.indexOf(styleTag)
+        const headEnd = html.indexOf('</head>')
+        const tokens = html.indexOf(DESKTOP.routes.uiTokens)
+        const components = html.indexOf(DESKTOP.routes.uiComponentsCss)
+        assert.ok(0 <= tokens && tokens < components && components < stylePos && stylePos < headEnd && headEnd < html.indexOf('<body'), `trial=${trial} locale=${resolvedLocale}`)
+        assert.equal(html.indexOf('cf-companion-style'), html.lastIndexOf('cf-companion-style'))
+        assert.equal(embeddedPageHtml(opts), html)
+        const scriptPos = html.lastIndexOf(`<script src="${DESKTOP.routes.companionBundle}"`)
+        assert.ok(scriptPos > headEnd && html.slice(0, scriptPos).includes(styleTag))
+        assert.ok(html.replace(/<script\b[\s\S]*?(?:<\/script>|$)/gi, '').includes(styleTag))
         assert.ok(!html.includes(DESKTOP.routes.runtime))
         assert.ok(!html.includes(hostContext.catalog.revision))
         assert.equal(html.includes(DESKTOP.routes.voiceBundle), active.includes('companion.voice'))
@@ -525,6 +540,7 @@ test('embeddedPageHtml and homePageHtml invariants: view gating, bridge isolatio
         assert.equal(Object.hasOwn(cfgObj.routes, 'models'), active.includes('connections.models'))
         assert.equal(Object.hasOwn(cfgObj.routes, 'session'), active.includes('companion.proactive'))
       } else {
+        assert.equal(html.includes('cf-companion-style'), false)
         assert.ok(html.includes(`src="${DESKTOP.routes.runtime}"`))
         assert.ok(!html.includes(DESKTOP.routes.companionBundle))
         assert.deepEqual(html.match(/class="cf-section" id="\w+-panel"/g), [`class="cf-section" id="${view}-panel"`])
@@ -546,6 +562,7 @@ test('embeddedPageHtml and homePageHtml invariants: view gating, bridge isolatio
     }), /Unsupported embedded desktop view/)
 
     const homeHtml = homePageHtml({ notice: '<script>n()</script>', hostContext, avatarSrc: 'data:image/png;base64,AA', petSrc: 'data:image/png;base64,BB' })
+    assert.equal(homeHtml.includes('cf-companion-style'), false)
     assert.ok(!homeHtml.includes('<script>n()</script>'))
     assert.ok(!homeHtml.includes('<details class="group-dev" open'))
     assert.ok(!homeHtml.includes('data-count-for="abs"'))

@@ -465,25 +465,27 @@ test('纯算法独立 oracle 属性测试：avatar-layout、composer、scroll（
   }
   for (let t0 = 0; t0 < 200; t0++) {
     const n = randInt(rng, 0, 20)
-    const msgs = Array.from({ length: n }, () => ({
+    const msgs = Array.from({ length: n }, () => (rng() < 0.05 ? null : {
       role: pick(rng, ['user', 'assistant', 'system', 'notice', undefined]),
-      turnId: pick(rng, [undefined, 't1', 't2']),
+      turnId: pick(rng, [undefined, '', 't1', 't2']),
     }))
+    const ctx = `seed=0x6c617465 case=${t0} msgs=${JSON.stringify(msgs)}`
     const speakers = resolveConversationSpeakers(msgs, { assistantCharacter: 'fish', ownerCharacter: 'me' })
     for (let i = 0; i < n; i++) {
       const m = msgs[i]
-      if (m.role !== 'user' && m.role !== 'assistant') {
-        assert.equal(speakers[i], null)
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) {
+        assert.equal(speakers[i], null, ctx)
+        assert.equal(messageSpeakerSignature(speakers[i]), '', ctx)
       } else {
         const prev = i > 0 ? msgs[i - 1] : null
-        const cont = prev?.role === m.role && (!prev?.turnId || !m.turnId || prev.turnId === m.turnId)
-        assert.equal(speakers[i].continued, cont)
-        assert.equal(speakers[i].showAvatar, !cont)
-        assert.equal(speakers[i].kind, m.role === 'user' ? 'owner' : 'main')
+        const cont = m.role === 'user' && prev?.role === 'user' && (!prev.turnId || !m.turnId || prev.turnId === m.turnId)
+        assert.equal(speakers[i].continued, cont, ctx)
+        assert.equal(speakers[i].showAvatar, !cont, ctx)
+        assert.equal(speakers[i].kind, m.role === 'user' ? 'owner' : 'main', ctx)
+        assert.equal(speakers[i].character, m.role === 'user' ? 'me' : 'fish', ctx)
+        if (m.role === 'assistant' && prev?.role === 'assistant') assert.equal(messageSpeakerSignature(speakers[i]), messageSpeakerSignature(speakers[i - 1]), ctx)
+        if (m.role === 'user' && prev?.role === 'user' && !speakers[i - 1].continued && cont) assert.notEqual(messageSpeakerSignature(speakers[i]), messageSpeakerSignature(speakers[i - 1]), ctx)
       }
-    }
-    if (n > 1) {
-      assert.equal(messageSpeakerSignature(speakers[0]), messageSpeakerSignature(speakers[0]))
     }
   }
 

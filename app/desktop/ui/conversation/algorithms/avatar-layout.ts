@@ -45,8 +45,10 @@ export function resolveConversationSpeakers(
     const item = messages[i]
     const role = item?.role
     if (role !== 'user' && role !== 'assistant') continue
-    const prev = i > 0 ? messages[i - 1] : null
-    const samePrev = prev?.role === role && (!prev?.turnId || !item?.turnId || prev.turnId === item.turnId)
+    // Companion chat treats each assistant item as an independent message (paragraphs stay inside one item),
+    // so keep continued=false and showAvatar=true to avoid .is-continued hiding the avatar or tightening spacing.
+    const prev = role === 'user' && i > 0 ? messages[i - 1] : null
+    const samePrev = prev?.role === 'user' && (!prev.turnId || !item?.turnId || prev.turnId === item.turnId)
     result[i] = {
       kind: role === 'user' ? 'owner' : 'main',
       character: role === 'user' ? ownerCharacter : assistantCharacter,

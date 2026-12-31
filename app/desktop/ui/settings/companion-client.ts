@@ -11,6 +11,7 @@ import {
   mountCompanionLocaleCard,
   mountCompanionStorage,
   mountKeepAwakeCard,
+  mountOwnerAvatarCard,
   type CompanionPanelHandle,
   type CompanionSettingsApi,
   type CompanionStorageHandle,
@@ -313,6 +314,7 @@ function start(): void {
   globalThis.__cfFocusSettingsEntry = () => {
     entry.focus({ preventScroll: true })
     document.dispatchEvent(new Event('cf-models-changed'))
+    document.dispatchEvent(new Event('cf-preferences-changed'))
   }
 
   const hostWindow: CompanionClientWindow = window
@@ -389,8 +391,16 @@ function start(): void {
     onChanged: () => window.location.reload(),
   })
   general.append(localeHost)
+  let ownerAvatar: CompanionPanelHandle | null = null
   let keepAwake: CompanionPanelHandle | null = null
   if (active.preferences) {
+    const avatarHost = document.createElement('div')
+    ownerAvatar = mountOwnerAvatarCard(avatarHost, api, {
+      onChanged(nextAvatar) {
+        document.dispatchEvent(new CustomEvent('cf-owner-avatar-changed', { detail: { ownerAvatar: nextAvatar } }))
+      },
+    })
+    general.append(avatarHost)
     const keepHost = document.createElement('div')
     keepAwake = mountKeepAwakeCard(keepHost, api, { sleepDescription: meta.sleepDescription || '' })
     general.append(keepHost)
@@ -471,6 +481,7 @@ function start(): void {
       else storageCtrl?.hide()
       if (id === 'general') {
         void localeCard.load()
+        void ownerAvatar?.load()
         void keepAwake?.load()
       } else {
         companionSections.select(id)

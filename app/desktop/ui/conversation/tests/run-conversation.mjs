@@ -138,7 +138,8 @@ test('公共会话模块不依赖工作台全局、workspace 或原生桥，且�
   }
 })
 
-test('头像布局与连续发言人合并算法保持宽窄边界精确', () => {
+test('头像布局与连续发言人合并算法保持宽窄边界精确', t => {
+  installFakeDocument(t)
   assert.equal(resolveMessageAvatarLayout(51, 51, 51), 'outside')
   assert.equal(resolveMessageAvatarLayout(51.9, 51, 51), 'outside')
   assert.equal(resolveMessageAvatarLayout(50.9, 51, 51), 'header')
@@ -148,21 +149,47 @@ test('头像布局与连续发言人合并算法保持宽窄边界精确', () =>
   const speakers = resolveConversationSpeakers([
     { id: 'u1', role: 'user', turnId: 't1' },
     { id: 'u2', role: 'user', turnId: 't1' },
+    { id: 'u3', role: 'user', turnId: 't2' },
     { id: 'a1', role: 'assistant', turnId: 't1' },
     { id: 'a2', role: 'assistant', turnId: 't1' },
     { id: 'a3', role: 'assistant', turnId: 't2' },
     { id: 's1', role: 'system' },
+    { id: 'a4', role: 'assistant' },
+    { id: 'a5', role: 'assistant' },
+    { id: 'u4', role: 'user' },
+    { id: 'u5', role: 'user' },
   ], { assistantCharacter: 'fish' })
 
   assert.deepEqual(speakers.map(s => s && [s.kind, s.showAvatar, s.continued, s.character]), [
     ['owner', true, false, ''],
     ['owner', false, true, ''],
+    ['owner', true, false, ''],
     ['main', true, false, 'fish'],
-    ['main', false, true, 'fish'],
+    ['main', true, false, 'fish'],
     ['main', true, false, 'fish'],
     null,
+    ['main', true, false, 'fish'],
+    ['main', true, false, 'fish'],
+    ['owner', true, false, ''],
+    ['owner', false, true, ''],
   ])
-  assert.notEqual(messageSpeakerSignature(speakers[2]), messageSpeakerSignature(speakers[3]))
+  assert.notEqual(messageSpeakerSignature(speakers[0]), messageSpeakerSignature(speakers[1]))
+  assert.equal(messageSpeakerSignature(speakers[3]), messageSpeakerSignature(speakers[4]))
+
+  for (const idx of [7, 8]) {
+    const row = createFakeEl('article', 'message')
+    const slot = createFakeEl('span', 'msg-avatar')
+    applyMessageAvatar(row, slot, speakers[idx])
+    assert.equal(row.classList.contains('has-avatar'), true)
+    assert.equal(row.classList.contains('is-continued'), false)
+    assert.equal(slot.children.length, 1)
+  }
+  const contUserRow = createFakeEl('article', 'message user')
+  const contUserSlot = createFakeEl('span', 'msg-avatar')
+  applyMessageAvatar(contUserRow, contUserSlot, speakers[1])
+  assert.equal(contUserRow.classList.contains('has-avatar'), true)
+  assert.equal(contUserRow.classList.contains('is-continued'), true)
+  assert.equal(contUserSlot.children.length, 0)
 })
 
 test('增量 reconcileRows 支持同长度改写、保留无关行、原地更新头像与销毁移除行', t => {

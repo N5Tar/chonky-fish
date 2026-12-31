@@ -41,6 +41,7 @@ interface ResolvedLocaleState {
 
 interface PreferencesState {
   preventIdleSleep: boolean
+  readonly ownerAvatar?: string | null
 }
 
 export interface DesktopControlExtension {
@@ -452,7 +453,14 @@ export async function startPageServer({
       hostHandle.workReport = coordinator
     }
     const home = active.get('desktop.home')
-    installViewRouter({ registry, resources, hostContext, home: isHomePage(home) ? home : undefined, isActive: id => active.has(id) })
+    installViewRouter({
+      registry,
+      resources,
+      hostContext,
+      home: isHomePage(home) ? home : undefined,
+      isActive: id => active.has(id),
+      getOwnerAvatar: () => modules.preferences?.get?.().ownerAvatar ?? null,
+    })
     return hostHandle
   } catch (error) {
     await close()

@@ -1142,6 +1142,7 @@ test('property: settings statusKey is prototype-safe and createWorkSettings guar
   reg('settledRetentionGroup')
   reg('memorySettings')
   reg('storageSettings')
+  reg('ownerAvatarHost')
   reg('keepAwakeHost')
 
   for (const name of ['general', 'chat', 'memories', 'providers', 'agentRoles', 'spellbook', 'worktrees', 'monitor', 'storage', 'mcp', 'cua', 'quickDecision']) {
@@ -1179,7 +1180,7 @@ test('property: settings statusKey is prototype-safe and createWorkSettings guar
         sync() {},
       }
     }`,
-    '../settings/companion-panels.ts': `export const mountKeepAwakeCard = () => ({ load() {} })`,
+    '../settings/companion-panels.ts': `export const mountKeepAwakeCard = () => ({ load() {} }); export const mountOwnerAvatarCard = () => ({ load() {} })`,
     '../settings/companion-sections.ts': `export const createCompanionSections = () => ({ sync() {}, select() {}, stopPreview() {} })`,
     '../i18n.ts': `export const onLocaleChange = () => () => {}; export const t = (k, p) => p ? k + ':' + JSON.stringify(p) : k`,
     './provider-panel.tsx': `export const providerPanel = () => ({ show(v) { globalThis.__events.push(['providers', v]) }, sync() {} })`,

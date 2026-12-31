@@ -1,4 +1,5 @@
 import { syncLocale, t } from '../i18n.ts'
+import { validateOwnerAvatarDataUrl } from '../../algorithms/owner-avatar.ts'
 import { mountMessage } from '../conversation/markdown.tsx'
 import { createStandardMessageRow, applyMessageAvatar } from '../conversation/row.ts'
 import { resolveConversationSpeakers, type ConversationSpeaker } from '../conversation/algorithms/avatar-layout.ts'
@@ -39,7 +40,6 @@ import {
 } from './chat-bridge.ts'
 import { createModelSelector, type ModelSelectorController } from './model-selector.ts'
 
-declare const __COMPANION_CSS__: string | undefined
 declare const __COMPANION_ICONS__: string | undefined
 
 interface CompanionVoiceBundle {
@@ -63,8 +63,8 @@ export interface CompanionPageConfig {
   readonly reportSession?: boolean
   readonly modelsEnabled?: boolean
   readonly voiceEnabled?: boolean
-  readonly assets?: { readonly avatar?: string }
-  readonly routes?: CompanionChatRoutes
+  readonly assets?: { readonly avatar?: string; readonly ownerAvatar?: string | null }
+  readonly routes?: CompanionChatRoutes & { readonly preferences?: string }
   readonly limits?: { readonly maxDraftChars?: number }
 }
 
@@ -113,9 +113,7 @@ interface LastClearedSend {
 type CompanionDisplayRow = CompanionDisplayMessage<CompanionHostDisplayMessage>
 type CompanionRowEntry = ReconcileRowEntry<CompanionDisplayRow, ConversationSpeaker>
 
-const STYLE_ID = 'cf-companion-style'
 const SPRITE_ID = 'cf-companion-file-icons'
-const STYLE_TEXT = typeof __COMPANION_CSS__ === 'string' ? __COMPANION_CSS__ : ''
 const ICON_SPRITE_TEXT = typeof __COMPANION_ICONS__ === 'string' ? __COMPANION_ICONS__ : ''
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -130,15 +128,6 @@ function isButtonElement(el: HTMLElement | null): el is HTMLButtonElement {
 
 function isSelectElement(el: HTMLElement | null): el is HTMLSelectElement {
   return el !== null && el.tagName === 'SELECT'
-}
-
-function injectStyles(): void {
-  if (typeof document === 'undefined' || !STYLE_TEXT) return
-  if (document.getElementById(STYLE_ID)) return
-  const style = document.createElement('style')
-  style.id = STYLE_ID
-  style.textContent = STYLE_TEXT
-  document.head.appendChild(style)
 }
 
 function injectIconSprite(): void {
@@ -211,12 +200,16 @@ export function mountCompanionPage(
     voiceBundle = globalThis.ChonkyFishVoiceBundle,
   }: MountCompanionPageOptions = {},
 ): CompanionPageHandle {
-  injectStyles()
   injectIconSprite()
   syncLocale(config)
 
   const get = (id: string): HTMLElement | null => document.getElementById(id)
   const avatarSrc = typeof config.assets?.avatar === 'string' ? config.assets.avatar : ''
+  const hasInitialOwnerAvatar = Boolean(config.assets && Object.hasOwn(config.assets, 'ownerAvatar'))
+  let ownerAvatarSrc = validateOwnerAvatarDataUrl(config.assets?.ownerAvatar) ?? ''
+  let ownerAvatarEtag = ''
+  let ownerAvatarSeq = 0
+  let ownerAvatarInFlightSeq = 0
   const routes = config.routes || {}
   const stateBridge = globalThis.__CHONKYFISH_STATE__ || null
 
@@ -256,6 +249,55 @@ export function mountCompanionPage(
   let pendingSeq = 0
   let pendingTurns: PendingTurn[] = []
   const entries = new Map<string, CompanionRowEntry>()
+  const userAvatarSpeakers = new WeakMap<CompanionRowEntry, { current: ConversationSpeaker | null }>()
+
+  const getOwnerAvatarSrc = (): string => ownerAvatarSrc
+
+  function refreshOwnerAvatars(): void {
+    for (const entry of entries.values()) {
+      const speakerRef = userAvatarSpeakers.get(entry)
+      if (speakerRef && entry.updateAvatar) {
+        entry.updateAvatar(speakerRef.current)
+      }
+    }
+  }
+
+  function resolveOwnerAvatarValue(value: unknown): string | null {
+    if (value === null || value === '') return ''
+    return validateOwnerAvatarDataUrl(value)
+  }
+
+  function setOwnerAvatarSrc(next: string): void {
+    if (next === ownerAvatarSrc) return
+    ownerAvatarSrc = next
+    refreshOwnerAvatars()
+  }
+
+  async function hydrateOwnerAvatar(force = false): Promise<void> {
+    const endpoint = routes.preferences
+    if (disposed || !endpoint || typeof fetcher !== 'function') return
+    if (!force && ownerAvatarInFlightSeq !== 0 && ownerAvatarInFlightSeq === ownerAvatarSeq) return
+    const seq = ++ownerAvatarSeq
+    ownerAvatarInFlightSeq = seq
+    try {
+      const response = await fetcher(endpoint, {
+        cache: 'no-store',
+        ...(ownerAvatarEtag ? { headers: { 'if-none-match': ownerAvatarEtag } } : {}),
+      })
+      if (disposed || seq !== ownerAvatarSeq) return
+      if (response.status === 304 || !response.ok) return
+      const payload = await response.json().catch(() => null)
+      if (disposed || seq !== ownerAvatarSeq || !isRecord(payload)) return
+      const prefs = isRecord(payload.preferences) ? payload.preferences : null
+      if (!prefs || !Object.hasOwn(prefs, 'ownerAvatar')) return
+      ownerAvatarEtag = response.headers?.get?.('etag') || ''
+      setOwnerAvatarSrc(resolveOwnerAvatarValue(prefs.ownerAvatar) ?? '')
+    } catch {
+      /* keep current avatar on transient error */
+    } finally {
+      if (ownerAvatarInFlightSeq === seq) ownerAvatarInFlightSeq = 0
+    }
+  }
 
   const renderAssistantAvatar = (): HTMLImageElement => {
     const img = document.createElement('img')
@@ -913,18 +955,32 @@ export function mountCompanionPage(
         const entry = createStandardMessageRow(item, {
           speaker,
           mount: mountMessage,
+          getOwnerAvatarSrc,
           renderAssistantAvatar,
           getUserLabel: () => t('timeline.me'),
           getAssistantLabel: () => petName,
           getSystemLabel: () => t('conversation.systemNotice'),
         })
         if (item.role === 'user') {
-          syncUserRowPending(entry.row, item)
-          const baseUpdate = entry.update
-          entry.update = (next, streaming, context) => {
-            syncUserRowPending(entry.row, next)
+          const speakerRef = { current: speaker }
+          const baseUpdateAvatar = entry.updateAvatar
+          const resultEntry: CompanionRowEntry = baseUpdateAvatar
+            ? {
+              ...entry,
+              updateAvatar: next => {
+                speakerRef.current = next
+                baseUpdateAvatar(next)
+              },
+            }
+            : entry
+          userAvatarSpeakers.set(resultEntry, speakerRef)
+          syncUserRowPending(resultEntry.row, item)
+          const baseUpdate = resultEntry.update
+          resultEntry.update = (next, streaming, context) => {
+            syncUserRowPending(resultEntry.row, next)
             baseUpdate(next, streaming, context)
           }
+          return resultEntry
         } else if (entry.row.dataset) {
           entry.row.dataset.messageId = item.id
         }
@@ -1010,17 +1066,39 @@ export function mountCompanionPage(
   const syncPanelFocus = (focused: boolean) => {
     chat.reportActiveSession(chat.getSessionId(), Boolean(focused))
   }
-  const onVisibility = () => syncPanelFocus(!document.hidden)
-  const onFocus = () => syncPanelFocus(true)
+  const onOwnerAvatarChanged = (event: Event) => {
+    if (disposed) return
+    const detail = (event as CustomEvent<unknown>).detail
+    if (!isRecord(detail) || !Object.hasOwn(detail, 'ownerAvatar')) return
+    const next = resolveOwnerAvatarValue(detail.ownerAvatar)
+    if (next === null) return
+    ownerAvatarSeq += 1
+    ownerAvatarEtag = ''
+    setOwnerAvatarSrc(next)
+  }
+  const onPreferencesChanged = () => {
+    if (disposed) return
+    void hydrateOwnerAvatar(true)
+  }
+  const onVisibility = () => {
+    if (config.reportSession) syncPanelFocus(!document.hidden)
+    if (!document.hidden && routes.preferences) void hydrateOwnerAvatar()
+  }
+  const onFocus = () => {
+    if (config.reportSession) syncPanelFocus(true)
+    if (routes.preferences) void hydrateOwnerAvatar()
+  }
   const onPagehide = () => {
     if (config.reportSession) syncPanelFocus(false)
     dispose()
   }
-  if (config.reportSession) {
-    syncPanelFocus(!document.hidden)
+  if (config.reportSession) syncPanelFocus(!document.hidden)
+  if (config.reportSession || routes.preferences) {
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('focus', onFocus)
   }
+  document.addEventListener('cf-owner-avatar-changed', onOwnerAvatarChanged)
+  document.addEventListener('cf-preferences-changed', onPreferencesChanged)
   window.addEventListener('pagehide', onPagehide)
 
   function dispose(): void {
@@ -1036,6 +1114,8 @@ export function mountCompanionPage(
     latestButton?.removeEventListener('click', onLatestClick)
     feed?.removeEventListener('scroll', onFeedScroll)
     document.removeEventListener('visibilitychange', onVisibility)
+    document.removeEventListener('cf-owner-avatar-changed', onOwnerAvatarChanged)
+    document.removeEventListener('cf-preferences-changed', onPreferencesChanged)
     window.removeEventListener('focus', onFocus)
     window.removeEventListener('pagehide', onPagehide)
     layoutObserver?.disconnect()
@@ -1057,6 +1137,7 @@ export function mountCompanionPage(
 
   handleChatChange()
   void hydrateState()
+  if (routes.preferences && !hasInitialOwnerAvatar) void hydrateOwnerAvatar()
   void chat.ensure()
 
   return { chat, composer, modelSelector, hydrateState, feedFish, dispose }

@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
 import vm from 'node:vm'
 import { build } from 'esbuild'
 import { buildCompanionBundle } from '../build.mjs'
+import { readConversationStyles } from '../../conversation/build.mjs'
+import { embeddedPageHtml } from '../../../embedded-page.ts'
 import { createCompanionChat } from '../chat-bridge.ts'
 import { createModelSelector } from '../model-selector.ts'
 import { createI18n } from '../../../../shared/i18n/index.ts'
@@ -257,7 +260,6 @@ async function loadCompanionMountModule() {
     entryPoints: [entry], bundle: true, write: false, format: 'cjs', platform: 'node', target: 'node22',
     define: {
       'process.env.NODE_ENV': '"production"',
-      __COMPANION_CSS__: JSON.stringify('/* test */'),
       __COMPANION_ICONS__: JSON.stringify(''),
     },
     plugins: [{
@@ -301,6 +303,7 @@ async function installPageHarness({ config, fetcher, EventSourceCtor, voiceBundl
     getSelection: () => null,
     addEventListener: docHub.addEventListener,
     removeEventListener: docHub.removeEventListener,
+    dispatchEvent: evt => docHub.emit(evt.type, evt),
   }
   const win = {
     location: { href: 'http://127.0.0.1/page?view=chat' },
@@ -316,28 +319,34 @@ async function installPageHarness({ config, fetcher, EventSourceCtor, voiceBundl
     setTimeout: timers?.setTimeout ?? setTimeout,
     clearTimeout: timers?.clearTimeout ?? clearTimeout,
     ...(sessionStorage ? { sessionStorage } : {}),
-    URL, crypto: globalThis.crypto,
+    URL, crypto: globalThis.crypto, atob: globalThis.atob, btoa: globalThis.btoa,
     JSON, Math, Date, Number, String, Boolean, Array, Object, Set, Map, Error, Promise, RegExp, parseFloat, isFinite,
     getComputedStyle: () => ({ getPropertyValue: () => '51' }),
     fetch: fetcher, EventSource: EventSourceCtor,
   })
   const page = mod.exports.mountCompanionPage(config, { fetcher, EventSourceCtor, voiceBundle })
-  return { byId, win, chip, page }
+  assert.equal(head.children.length, 0)
+  return { byId, doc, win, chip, page }
 }
 
-test('buildCompanionBundle 返回缓存的合法 IIFE，内含公共会话与桌宠样式，无工作台桥或演示回复', () => {
+const companionStyle = `<style id="cf-companion-style">${readConversationStyles({ includeDiagram: true })}\n${readFileSync(new URL('../companion.css', import.meta.url), 'utf8').replace(/\r\n?/g, '\n')}</style>`
+const chatHead = embeddedPageHtml({ view: 'chat' }).split('</head>', 1)[0]
+
+test('buildCompanionBundle 返回缓存的合法 IIFE，样式位于首帧 head，保留图标逻辑且无注入器或演示回复', () => {
   const first = buildCompanionBundle()
   assert.equal(first, buildCompanionBundle())
   assert.ok(first.length > 10_000)
   assert.doesNotThrow(() => new vm.Script(first))
+  assert.ok(chatHead.includes(companionStyle))
   for (const pattern of [
     /\.chat-markdown/, /\.cf-conv-messages/, /\.cf-conv-composer/, /\.chat-markdown-codeblock/,
     /\.chat-markdown-table-container/, /\.cf-companion-root/, /\.tool-icon/, /stroke:\s*currentColor/,
     /\.cf-conv-column/, /\.cf-conv-send svg/, /\.cf-conv-stop svg/, /table-copy-menu/,
-    /data-pierre-icon/, /t3-file-icon/, /data-wrap/, /chat-input/,
-  ]) assert.match(first, pattern)
+  ]) assert.match(chatHead, pattern)
+  for (const pattern of [/table-copy-menu/, /data-pierre-icon/, /t3-file-icon/, /data-wrap/, /chat-input/]) assert.match(first, pattern)
   for (const pattern of [
     /cf-companion-stage|cf-companion-topbar|pet-avatar|pet-say|cf-companion-bubble|cf-companion-glow|cf-companion-sea-floor/,
+    /cf-companion-style|document\.createElement\(["']style["']\)|cf-companion-spin|cf-companion-pulse/,
     /__COMPANION_CSS__|__COMPANION_ICONS__|__MARKDOWN_CACHE_CHARS__|__WORK_COMPOSER__|__TABLE_IMAGE_LIMIT__/,
     /window\.webkit|messageHandlers|先用本地演示回复|fishReply/,
   ]) assert.doesNotMatch(first, pattern)
@@ -877,10 +886,9 @@ function hostFrame(ev, u, prev, replyId = 'f1') {
   return [false, prev.slice(), null]
 }
 
-test('buildCompanionBundle 包含等待提示与 reduced-motion 规则', () => {
-  const bundle = buildCompanionBundle()
+test('首帧聊天样式包含等待提示与 reduced-motion 规则', () => {
   for (const re of [/\.cf-companion-waiting/, /\.message\.user\.is-pending/, /prefers-reduced-motion:\s*no-preference/, /prefers-reduced-motion:\s*reduce/, /cf-companion-spin/, /cf-companion-pulse/]) {
-    assert.match(bundle, re)
+    assert.match(chatHead, re)
   }
 })
 
@@ -1417,4 +1425,163 @@ test('feedFish/hydrateState 在 dispose 后零 DOM/请求/定时器副作用并�
     }
     harness.page.dispose()
   }
+})
+
+test('陪伴聊天个人头像：SSR、实时刷新、连续独立消息、ETag/304、反例回归与销毁清理', async () => {
+  const PNG_A = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+  const PNG_B = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const FISH = 'data:image/png;base64,fish', SVG_BAD = 'data:image/svg+xml;base64,PHN2Zz4=', PREFS = '/desktop/preferences'
+  const mediaOf = row => row.children.find(c => c.classList?.contains('msg-avatar'))?.firstChild ?? null
+  const userRows = el => el.children.filter(r => r.classList?.contains('user'))
+  const fishRows = el => el.children.filter(r => r.dataset?.speaker === 'main')
+  const prefRes = (status, etag, ownerAvatar) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: k => (k.toLowerCase() === 'etag' ? etag : null) },
+    json: async () => (status === 304 ? null : { ok: true, preferences: { preventIdleSleep: true, ownerAvatar } }),
+  })
+  const assertAvatars = (el, roles, owner, ctx) => {
+    assert.equal(el.children.length, roles.length, `${ctx}: len`)
+    roles.forEach((role, i) => {
+      const row = el.children[i], media = mediaOf(row)
+      if (role === 'fish') {
+        assert.equal(row.classList.contains('is-continued'), false, `${ctx}[${i}]: fish cont`)
+        assert.equal(media?.src, FISH, `${ctx}[${i}]: fish src`)
+      } else if (i > 0 && roles[i - 1] === 'user') assert.equal(media, null, `${ctx}[${i}]: user cont`)
+      else {
+        assert.equal(media?.tagName, owner ? 'IMG' : 'SVG', `${ctx}[${i}]: user tag`)
+        if (owner) assert.equal(media?.src, owner, `${ctx}[${i}]: user src`)
+      }
+    })
+  }
+  const initMsgs = [{ id: 'u1', role: 'user', text: 'first' }, { id: 'f1', role: 'fish', text: 'reply' }, { id: 'u2', role: 'user', text: 'second' }]
+  const sse = createSseSpy(), calls = [], pending = []
+  let mode = 'auto', serverAvatar = PNG_B, serverEtag = '"v2"'
+  const fetcher = async (url, init = {}) => {
+    const inm = init.headers?.['if-none-match'] ?? null
+    calls.push([url, inm])
+    if (url === ROUTES_TEST.chat) return jsonRes(chatSnapshot({ messages: initMsgs }))
+    if (url !== PREFS) return jsonRes({ ok: true })
+    if (mode === 'defer') { const gate = deferred(); pending.push({ gate, inm }); return gate.promise }
+    return inm && inm === serverEtag ? prefRes(304, serverEtag) : prefRes(200, serverEtag, serverAvatar)
+  }
+  const prefCalls = () => calls.filter(([u]) => u === PREFS)
+  const mount = async assets => {
+    const h = await installPageHarness({ config: pageConfig({ assets, routes: { ...ROUTES_TEST, preferences: PREFS } }), fetcher, EventSourceCtor: sse.Ctor })
+    await tick(3)
+    return h
+  }
+
+  const h = await mount({ avatar: FISH, ownerAvatar: null })
+  const el = h.byId.get('messages')
+  assert.equal(prefCalls().length, 0)
+  assertAvatars(el, ['user', 'fish', 'user'], '', 'ssr-null')
+
+  const SEED = 0x61766174, rand = mulberry32(SEED)
+  const pick = list => list[Math.floor(rand() * list.length)]
+  const validOf = v => (v === PNG_A || v === PNG_B ? v : '')
+  let raw = initMsgs.slice(), owner = '', etag = '', seq = 0, inFlight = 0, msgSeq = 3
+  const inflight = [], trace = []
+  const push = next => { raw = next; sse.push({ running: false, messages: raw }) }
+  const startPref = async (trigger, label) => {
+    const n0 = prefCalls().length
+    const dedup = trigger !== 'cf-preferences-changed' && inFlight !== 0 && inFlight === seq
+    if (trigger === 'focus') h.win.emit('focus')
+    else if (trigger === 'vis') { h.doc.hidden = false; h.doc.dispatchEvent({ type: 'visibilitychange' }) }
+    else h.doc.dispatchEvent({ type: 'cf-preferences-changed' })
+    await tick()
+    if (dedup) return assert.equal(prefCalls().length, n0, `${label}: dedup`)
+    assert.equal(prefCalls().length, n0 + 1, `${label}: sent`)
+    const req = pending.at(-1)
+    assert.equal(req.inm, etag || null, `${label}: inm`)
+    inFlight = ++seq
+    inflight.push({ ...req, seq })
+  }
+  const settle = async (req, status, nextEtag, avatar) => {
+    req.gate.resolve(prefRes(status, nextEtag, avatar))
+    await tick(2)
+    if (inFlight === req.seq) inFlight = 0
+    if (req.seq === seq && status === 200) { etag = nextEtag; owner = validOf(avatar) }
+  }
+  const emitLocal = (detail, valid, label) => {
+    const prevFish = fishRows(el).map(mediaOf), prevUser = userRows(el).map(mediaOf)
+    h.doc.dispatchEvent({ type: 'cf-owner-avatar-changed', detail })
+    assert.deepEqual(fishRows(el).map(mediaOf), prevFish, `${label}: fish untouched`)
+    if (!valid) return assert.deepEqual(userRows(el).map(mediaOf), prevUser, `${label}: invalid noop`)
+    const next = validOf(detail.ownerAvatar)
+    seq += 1
+    etag = ''
+    if (next === owner) assert.deepEqual(userRows(el).map(mediaOf), prevUser, `${label}: same reuse`)
+    owner = next
+  }
+
+  try {
+    h.doc.dispatchEvent({ type: 'cf-preferences-changed' }); await tick(3)
+    owner = PNG_B; etag = '"v2"'
+    const before304 = userRows(el).map(mediaOf), nVis = prefCalls().length
+    h.doc.hidden = true; h.doc.dispatchEvent({ type: 'visibilitychange' }); await tick()
+    assert.equal(prefCalls().length, nVis)
+    h.win.emit('focus'); await tick(3)
+    assert.equal(prefCalls().at(-1)[1], '"v2"')
+    assert.deepEqual(userRows(el).map(mediaOf), before304)
+
+    mode = 'defer'
+    // Deterministic A/B prefix (bypass dedup, same-value block, invalid no-side-effect & ETag keep) + seeded ops.
+    const ops = [
+      ['focus'], ['vis'], ['pref'], ['settle', -1, PNG_A, '"vp"'], ['settle', 0, PNG_B, '"vold"'],
+      ['focus'], ['local', PNG_A], ['settle', 0, PNG_B, '"vsame"'],
+      ['focus'], ['invalid', { ownerAvatar: SVG_BAD }], ['invalid', {}], ['invalid', Object.create({ ownerAvatar: PNG_B })], ['invalid', null],
+      ['settle', 0, PNG_B, '"vkept"'], ['invalid', { ownerAvatar: SVG_BAD }], ['focus'], ['local', null], ['settle', 0, PNG_A, '"vreset"'],
+      ...Array.from({ length: 48 }, () => [pick(['fishPair', 'userPair', 'remove', 'stream', 'local', 'invalid', 'pref', 'focus', 'settle'])]),
+    ]
+    for (let i = 0; i < ops.length; i++) {
+      const [op, a, b, c] = ops[i], label = `${i}:${op}`
+      trace.push(label)
+      if (op === 'fishPair') push([...raw, { id: `f${msgSeq++}`, role: 'fish', text: 'a' }, { id: `f${msgSeq++}`, role: 'fish', text: 'b' }])
+      else if (op === 'userPair') push([...raw, { id: `u${msgSeq++}`, role: 'user', text: 'a' }, { id: `u${msgSeq++}`, role: 'user', text: 'b' }])
+      else if (op === 'remove' && raw.length > 1) push(raw.filter((_, j) => j !== Math.floor(rand() * raw.length)))
+      else if (op === 'stream') {
+        const prevFish = fishRows(el).map(mediaOf)
+        sse.push({ running: true, messages: [...raw, { id: 'streaming', role: 'fish', text: '流', streaming: true }] })
+        const streamRow = el.children.at(-1), streamMedia = mediaOf(streamRow)
+        emitLocal({ ownerAvatar: pick([PNG_A, PNG_B, null, '']) }, true, label)
+        assert.equal(mediaOf(streamRow), streamMedia)
+        assert.deepEqual(fishRows(el).slice(0, -1).map(mediaOf), prevFish)
+        push([...raw, { id: `f${msgSeq++}`, role: 'fish', text: '定' }])
+      } else if (op === 'local') emitLocal({ ownerAvatar: a === undefined ? pick([PNG_A, PNG_B, null, '']) : a }, true, label)
+      else if (op === 'invalid') emitLocal(a !== undefined ? a : pick([{ ownerAvatar: SVG_BAD }, {}, Object.create({ ownerAvatar: PNG_B }), null]), false, label)
+      else if (op === 'pref' || op === 'focus' || op === 'vis') await startPref(op === 'pref' ? 'cf-preferences-changed' : op, label)
+      else if (op === 'settle' && a !== undefined) await settle(a < 0 ? inflight.pop() : inflight.shift(), 200, c, b)
+      else if (inflight.length) {
+        const req = inflight.splice(Math.floor(rand() * inflight.length), 1)[0]
+        await settle(req, pick([200, 200, 304]), pick([`"g${i}"`, '']), pick([PNG_A, PNG_B, null, 'https://evil.example/x.png']))
+      }
+      assertAvatars(el, raw.map(m => m.role), owner, label)
+    }
+    while (inflight.length) await settle(inflight.pop(), 200, '"end"', PNG_A)
+    assertAvatars(el, raw.map(m => m.role), owner, 'drained')
+  } catch (error) {
+    throw new Error(`seed=0x${SEED.toString(16)} owner=${owner || 'default'} trace=${JSON.stringify(trace.slice(-12))}\n${error.message}`, { cause: error })
+  }
+
+  mode = 'defer'
+  h.doc.dispatchEvent({ type: 'cf-preferences-changed' }); await tick()
+  const late = pending.at(-1), callsAtDispose = calls.length
+  h.page.dispose()
+  late.gate.resolve(prefRes(200, '"late"', PNG_B))
+  h.doc.dispatchEvent({ type: 'cf-owner-avatar-changed', detail: { ownerAvatar: null } })
+  h.doc.dispatchEvent({ type: 'cf-preferences-changed' })
+  h.win.emit('focus'); await tick(3)
+  assert.equal(calls.length, callsAtDispose)
+  assertAvatars(el, raw.map(m => m.role), owner, 'post-dispose')
+
+  mode = 'auto'; serverAvatar = PNG_A; serverEtag = '"v4"'
+  const invalidSsr = await mount({ avatar: '', ownerAvatar: 'https://evil.example/a.png' })
+  assert.ok(userRows(invalidSsr.byId.get('messages')).every(r => mediaOf(r)?.tagName === 'SVG'))
+  invalidSsr.page.dispose()
+  const noSsrCalls = prefCalls().length
+  const noSsr = await mount({ avatar: '' })
+  assert.equal(prefCalls().length, noSsrCalls + 1)
+  assert.ok(userRows(noSsr.byId.get('messages')).every(r => mediaOf(r)?.src === PNG_A))
+  noSsr.page.dispose()
 })

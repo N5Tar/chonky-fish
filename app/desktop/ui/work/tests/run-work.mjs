@@ -12,6 +12,7 @@ import React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { validateOwnerAvatarDataUrl } from '../../../algorithms/owner-avatar.ts'
 import { homePageHtml } from '../../../home-page.ts'
 import { workWindow } from '../../../work/manifest.ts'
 import { contextMonitorView, formatChars, formatDuration, monitorView } from '../algorithms/monitor.ts'
@@ -298,6 +299,19 @@ test('工作页使用本机资源和严格 CSP，审阅与发送仅经专有桥�
     assert.match(html, /\.message\.user\s*>\s*\.body,\s*\.message\.user\s*>\s*\.msg-main\s*>\s*\.body/)
     assert.match(html, /\.msg-avatar\.is-owner/)
     assert.match(html, /\.msg-avatar\.is-owner\s+img\s*\{[^}]*object-fit:\s*cover/)
+    assert.match(html, /\.cp-owner-avatar-preset\s*\{/)
+    const workScript = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'))
+    for (const id of DESKTOP.ownerAvatar.presetIds) {
+      const bytes = readFileSync(new URL(`../../../../../${DESKTOP.ownerAvatar.presetDir}/${id}.webp`, import.meta.url))
+      const chunk = bytes.subarray(12, 16).toString('ascii')
+      const width = chunk === 'VP8X' ? 1 + bytes.readUIntLE(24, 3) : chunk === 'VP8L' ? 1 + (bytes.readUInt32LE(21) & 0x3fff) : chunk === 'VP8 ' ? bytes.readUInt16LE(26) & 0x3fff : 0
+      const height = chunk === 'VP8X' ? 1 + bytes.readUIntLE(27, 3) : chunk === 'VP8L' ? 1 + ((bytes.readUInt32LE(21) >> 14) & 0x3fff) : chunk === 'VP8 ' ? bytes.readUInt16LE(28) & 0x3fff : 0
+      assert.equal(width, DESKTOP.ownerAvatar.maxDimension, id)
+      assert.equal(height, DESKTOP.ownerAvatar.maxDimension, id)
+      const expectedUrl = `data:image/webp;base64,${bytes.toString('base64')}`
+      assert.equal(validateOwnerAvatarDataUrl(expectedUrl), expectedUrl, id)
+      assert.ok(workScript.includes(expectedUrl), `work bundle missing owner avatar preset ${id}`)
+    }
     assert.match(html, /\.msg-avatar\.is-main/)
     assert.match(html, /\.msg-avatar\.is-agent/)
     assert.match(html, /--column-limit,\s*744px/)

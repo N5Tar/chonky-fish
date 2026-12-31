@@ -116,6 +116,23 @@ internal sealed partial class Program : Application
                     L("大肥鱼", "ChonkyFish"));
                 await Quit(true);
             });
+            panel = new Panel(host, OpenWorkspace, null, null, smoke, coldSwitch != null, section =>
+            {
+                if (!host.Has("work")) return;
+                workspace ??= CreateWorkspace();
+                panel!.ShowSettingsOverlay(workspace, section);
+            }, async (projectId, threadId, turnId) =>
+            {
+                if (!host.Has("work") || exiting) return (false, "work_disabled");
+                workspace ??= CreateWorkspace();
+                panel!.AttachWorkspaceHidden(workspace);
+                var result = await workspace.OpenScheduledWorkRunAsync(projectId, threadId, turnId);
+                if (result.Ok && !exiting) panel!.ShowWorkspace(workspace);
+                return result;
+            });
+            MainWindow = panel;
+            // Pure display phase runs in parallel with host ACL/lock startup; never reads or writes user data.
+            if (!verifyAllPages) panel.ShowPreStage();
             await host.WaitUntilReady();
             var webData = Path.Join(home, config.WebDataDir);
             if (new DirectoryInfo(webData).LinkTarget != null) throw new InvalidDataException("浏览器资料目录不可用。");
@@ -132,23 +149,8 @@ internal sealed partial class Program : Application
                 () => host.Has("work"), () => host.CurrentLocale, OpenWorkspace);
             bool openWorkOnLaunch = !verifyAllPages && host.Has("work") &&
                 (startWorkbench || !welcome.Completed || welcome.LastSurface == "work");
-            panel = new Panel(host, OpenWorkspace, appearance, welcome, smoke, coldSwitch != null, section =>
-            {
-                if (!host.Has("work")) return;
-                workspace ??= CreateWorkspace();
-                panel!.ShowSettingsOverlay(workspace, section);
-            }, async (projectId, threadId, turnId) =>
-            {
-                if (!host.Has("work") || exiting) return (false, "work_disabled");
-                workspace ??= CreateWorkspace();
-                panel!.AttachWorkspaceHidden(workspace);
-                var result = await workspace.OpenScheduledWorkRunAsync(projectId, threadId, turnId);
-                if (result.Ok && !exiting) panel!.ShowWorkspace(workspace);
-                return result;
-            });
-            MainWindow = panel;
             if (!smoke && host.Has("work") && host.IsScheduledTasksAuthorized()) host.Send(new { type = "scheduledWorkReady" });
-            await panel.Initialize(webData, verifyAllPages, openWorkOnLaunch).WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));
+            await panel.Initialize(webData, verifyAllPages, openWorkOnLaunch, appearance, welcome).WaitAsync(TimeSpan.FromMilliseconds(config.StartupTimeoutMs));
             if (exiting) return;
             if (coldSwitch != null)
             {
@@ -180,7 +182,7 @@ internal sealed partial class Program : Application
             SetupTray();
             if (!smoke)
             {
-                if (openWorkOnLaunch) OpenWorkspace();
+                if (openWorkOnLaunch && !panel.ClosedDuringStartup) OpenWorkspace();
                 if (!startWorkbench) pet?.Show();
                 return;
             }
@@ -206,6 +208,7 @@ internal sealed partial class Program : Application
             if (smoke) Console.WriteLine(error);
             else if (!exiting)
             {
+                panel?.Hide();
                 var message = error is WebView2RuntimeNotFoundException
                     ? "缺少 Microsoft Edge WebView2 Runtime，请重新运行安装程序。"
                     : "无法启动大肥鱼。请检查是否已在运行、当前账户是否可以访问资料目录，以及安装文件是否完整。";

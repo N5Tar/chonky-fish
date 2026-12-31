@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -16,16 +17,19 @@ internal sealed class Panel : Window
 {
     private readonly System.Windows.Controls.Grid pages = new();
     private readonly WebView2 view = new();
-    private readonly FrameworkElement? preStage;
+    private readonly Welcome.PreStage? preStage;
+    private DispatcherTimer? handoffTimer;
     private Workspace? workspace;
     private readonly Companion host;
     private readonly Action work;
     private readonly Action<string?>? openSettings;
     private readonly Func<string, string, string, Task<(bool Ok, string? Reason)>>? openWorkRun;
-    private readonly Appearance? appearance;
-    private readonly Welcome? welcome;
+    private Appearance? appearance;
+    private Welcome? welcome;
     private readonly CompanionVoice companionVoice;
     private readonly bool smoke;
+    private bool initialized, preStageShown, workLoadNotified, workPreStageRetired;
+    internal bool ClosedDuringStartup { get; private set; }
     private bool pending;
     private bool exiting;
     private bool trusted;
@@ -67,18 +71,29 @@ internal sealed class Panel : Window
         MinHeight = 520;
         Background = new SolidColorBrush(Color.FromRgb(243, 249, 255));
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
+        if (smoke) { ShowActivated = false; ShowInTaskbar = false; Opacity = 0; }
         if (!smoke || forcePreStage)
         {
-            preStage = Welcome.CreatePreStage();
+            preStage = Welcome.CreatePreStage(host.Config.Welcome, host.IsEnglish);
             pages.Children.Add(preStage);
             view.Visibility = Visibility.Hidden;
         }
-        pages.Children.Add(view);
         view.IsVisibleChanged += (_, _) => { if (!view.IsVisible) companionVoice.Stop(); };
         Content = pages;
-        Closing += (_, e) => { if (!exiting) { e.Cancel = true; Hide(); } };
+        Closing += (_, e) =>
+        {
+            if (exiting) return;
+            if (preStageShown && !companionLoaded && !workspaceLoaded)
+            {
+                ClosedDuringStartup = true;
+                StopHandoff(false);
+            }
+            e.Cancel = true;
+            Hide();
+        };
         Closed += (_, _) =>
         {
+            StopHandoff(true);
             CancelPendingScheduledTasks(false);
             companionVoice.Dispose();
             host.PluginResult -= PluginResult;
@@ -88,15 +103,33 @@ internal sealed class Panel : Window
         };
     }
 
-    public async Task Initialize(string dataDirectory, bool verifyPages, bool deferInitialNavigate = false)
+    // Pure display phase before PORT: never touches user data or WebView2 userDataFolder.
+    public void ShowPreStage()
     {
-        if (smoke)
-        {
-            ShowActivated = false;
-            ShowInTaskbar = false;
-            Opacity = 0;
-        }
-        Show();
+        if (exiting || preStage == null || workPreStageRetired) return;
+        preStageShown = true;
+        if (!IsVisible) Show();
+        preStage.Start();
+    }
+
+    public async Task Initialize(string dataDirectory, bool verifyPages, bool deferInitialNavigate = false,
+        Appearance? runtimeAppearance = null, Welcome? runtimeWelcome = null)
+    {
+        if (initialized || exiting) return;
+        initialized = true;
+        appearance = runtimeAppearance ?? appearance;
+        welcome = runtimeWelcome ?? welcome;
+        welcome?.BindWorkPreStage(
+            () => showingWorkspace && !workPreStageRetired && preStage != null ? preStage.ConsumeElapsedMs() : 0,
+            requireLoaded =>
+            {
+                if (exiting || !showingWorkspace || workspace == null || workPreStageRetired) return false;
+                if (requireLoaded) workLoadNotified = true;
+                if (!requireLoaded || workspaceLoaded) StopHandoff(true, true);
+                return true;
+            });
+        if (!pages.Children.Contains(view)) pages.Children.Add(view);
+        if (!preStageShown && !IsVisible) Show();
         var environment = await Appearance.Environment(dataDirectory, host.Origin, appearance);
         await view.EnsureCoreWebView2Async(environment);
         if (smoke) Program.TrackBrowser(environment);
@@ -118,15 +151,12 @@ internal sealed class Panel : Window
         Browser.NavigationCompleted += (_, e) =>
         {
             trusted = e.IsSuccess && Allowed(Browser.Source);
-            if (!verifyPages && trusted)
+            if (!verifyPages && trusted) companionLoaded = true;
+            if (!verifyPages && !showingWorkspace && (trusted || (!e.IsSuccess && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)))
             {
-                companionLoaded = true;
-                if (!showingWorkspace)
-                {
-                    if (preStage != null) preStage.Visibility = Visibility.Collapsed;
-                    view.Visibility = Visibility.Visible;
-                    if (IsActive) view.Focus();
-                }
+                StopHandoff(true);
+                view.Visibility = Visibility.Visible;
+                if (trusted && IsActive) view.Focus();
             }
         };
         Browser.FrameNavigationStarting += (_, e) => e.Cancel = true;
@@ -161,10 +191,15 @@ internal sealed class Panel : Window
             if (exiting || workspace != page) return;
             if (showingWorkspace)
             {
-                if (preStage != null) preStage.Visibility = Visibility.Collapsed;
-                view.Visibility = Visibility.Hidden;
-                page.Visibility = Visibility.Visible;
-                if (IsActive) page.FocusPage();
+                if (preStage == null || !preStage.IsAnimating || workPreStageRetired || workLoadNotified)
+                    StopHandoff(true, true);
+                else if (handoffTimer == null)
+                {
+                    var ms = host.Config.Welcome.HandoffMs > 0 ? host.Config.Welcome.HandoffMs : 500;
+                    handoffTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
+                    handoffTimer.Tick += (_, _) => StopHandoff(true, true);
+                    handoffTimer.Start();
+                }
             }
             else if (pendingOverlaySection != null)
             {
@@ -173,6 +208,7 @@ internal sealed class Panel : Window
                 _ = RevealSettingsOverlayAsync(page, target);
             }
         };
+        page.PageFailed += () => { if (!exiting && workspace == page && showingWorkspace) StopHandoff(true); };
         page.Visibility = Visibility.Hidden;
         pages.Children.Add(page);
     }
@@ -195,16 +231,12 @@ internal sealed class Panel : Window
         EnsureWorkspaceAttached(page);
         if (page.IsOverlayMode) _ = page.SetOverlayMode(false);
         welcome?.RecordSurface("work");
-        if (preStage == null || workspaceLoaded)
-        {
-            if (preStage != null) preStage.Visibility = Visibility.Collapsed;
-            view.Visibility = Visibility.Hidden;
-            page.Visibility = Visibility.Visible;
-        }
+        if (preStage == null || workspaceLoaded) StopHandoff(true, true);
         else
         {
             view.Visibility = Visibility.Hidden;
             preStage.Visibility = Visibility.Visible;
+            if (!workPreStageRetired && !exiting) preStage.Start();
         }
         Title = L("工作台 · 大肥鱼", "Workbench · ChonkyFish");
         Open();
@@ -270,6 +302,7 @@ internal sealed class Panel : Window
             pendingOverlaySection = null;
             ++overlayRequest;
             showingWorkspace = false;
+            StopHandoff(preStage == null || companionLoaded);
             if (workspace != null)
             {
                 if (workspace.IsOverlayMode) _ = workspace.SetOverlayMode(false);
@@ -280,16 +313,8 @@ internal sealed class Panel : Window
             string? navTarget = target ?? (!Allowed(source) ? DefaultView : null);
             if (navTarget != null && view.CoreWebView2 != null && host.Pages.TryGetValue(navTarget, out var url) && source != url)
                 Browser.Navigate(url);
-            if (preStage == null || companionLoaded)
-            {
-                if (preStage != null) preStage.Visibility = Visibility.Collapsed;
-                view.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                view.Visibility = Visibility.Hidden;
-                preStage.Visibility = Visibility.Visible;
-            }
+            if (preStage == null || companionLoaded) view.Visibility = Visibility.Visible;
+            else { view.Visibility = Visibility.Hidden; preStage.Visibility = Visibility.Visible; }
             Title = L("大肥鱼", "ChonkyFish");
         }
         if (!IsVisible) Show();
@@ -349,9 +374,24 @@ internal sealed class Panel : Window
     public void Shutdown()
     {
         exiting = true;
+        StopHandoff(true);
         CancelPendingScheduledTasks(false);
         companionVoice.Dispose();
         Close();
+    }
+
+    private void StopHandoff(bool collapse, bool revealWork = false)
+    {
+        workPreStageRetired = true;
+        handoffTimer?.Stop();
+        handoffTimer = null;
+        preStage?.Stop(collapse);
+        if (revealWork && !exiting && showingWorkspace && workspace != null)
+        {
+            view.Visibility = Visibility.Hidden;
+            workspace.Visibility = Visibility.Visible;
+            if (IsActive) workspace.FocusPage();
+        }
     }
 
     private void OnHostDisconnected() => CancelPendingScheduledTasks(false);

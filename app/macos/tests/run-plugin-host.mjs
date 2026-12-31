@@ -22,6 +22,8 @@ const buildConfig = petBuildConfig()
 assert.ok(buildConfig.includes('#define CHONKYFISH_PRODUCT_DIR ".chonkyfish"'))
 const server = JSON.parse(buildConfig.match(/^#define CHONKYFISH_PAGE_SERVER (.+)$/m)[1])
 assert.equal(server, fileURLToPath(new URL('../../desktop/page-server.ts', import.meta.url)))
+const preload = JSON.parse(buildConfig.match(/^#define CHONKYFISH_NODE_COMPILE_CACHE_PRELOAD (.+)$/m)[1])
+assert.equal(preload, new URL('../../desktop/compile-cache.mjs', import.meta.url).href)
 const pages = buildConfig.match(/^#define CHONKYFISH_PANEL_PAGES (.+)$/m)[1]
 assert.doesNotMatch(pages, /view=sense|companion\.events/)
 const { routes } = DESKTOP
@@ -42,6 +44,7 @@ const file = name => join(temp, name)
 try {
   writeFileSync(file('PetBuildConfig.h'), [
     '#define CHONKYFISH_NODE ' + JSON.stringify(process.execPath),
+    '#define CHONKYFISH_NODE_COMPILE_CACHE_PRELOAD ' + JSON.stringify(preload),
     '#define CHONKYFISH_PRODUCT_DIR ' + JSON.stringify(DESKTOP.productDir),
     '#define CHONKYFISH_PAGE_SERVER ' + JSON.stringify(file('fixture.mjs')),
     '#define CHONKYFISH_ROUTE_PREFERENCES ' + JSON.stringify(DESKTOP.routes.preferences),
@@ -179,7 +182,7 @@ int main(void) {
     file('main.m'), join(src, 'PetHostProcess.m'), join(src, 'PetPowerGuard.m'),
   ])
   execFileSync(file('test'), [], { cwd: temp, timeout: 10000,
-    env: { ...process.env, HOME: temp, CFFIXED_USER_HOME: temp, DSH_HOME: file('cli'), CHONKYFISH_DESKTOP_HOME: '' } })
+    env: { ...process.env, HOME: temp, CFFIXED_USER_HOME: temp, TMPDIR: temp, TMP: temp, TEMP: temp, DSH_HOME: file('cli'), CHONKYFISH_DESKTOP_HOME: '' } })
   assert.deepEqual(JSON.parse(readFileSync(file('drained.json'), 'utf8')), [
     { type: 'plugins.set', id: 'pet.avatar', enabled: false, revision: 'a' },
     { type: 'plugins.set', id: 'pet.avatar', enabled: true, revision: 'b' },

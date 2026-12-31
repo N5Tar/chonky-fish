@@ -96,7 +96,7 @@ const GROUP_DEFS: readonly (readonly [SettingsGroupId, string])[] = [
 
 const sections: readonly SectionDef[] = [
   // 公共配置 (shared across both surfaces; each appears once)
-  ['general', 'shared', 'settings.section.general', '语言 language english 中文 鱼鱼提醒 工作通知 notifications 待我处理 结束 防休眠 锁屏 睡眠 keep awake sleep idle'],
+  ['general', 'shared', 'settings.section.general', '语言 language english 中文 我的头像 个人头像 头像 照片 更换头像 owner avatar profile photo 鱼鱼提醒 工作通知 notifications 待我处理 结束 防休眠 锁屏 睡眠 keep awake sleep idle'],
   ['appearance', 'shared', 'settings.section.appearance', '主题 theme appearance 皮肤 背景 壁纸 图片 深色 dark 浅色 light 系统 配色 透明度 玻璃 模糊 遮罩 材质 导入 导出'],
   ['providers', 'shared', 'settings.section.providers', '智能体提供方 providers Codex Antigravity agy Cursor Grok DSH DeepSeek CLI 登录 login 认证 账号 模型 model 环境变量 启动参数 运行环境 用量 配额 后台检查 CODEX_HOME API 密钥 连接 厂商 文本生成器 用途 版本控制 语音后处理 记忆整理 模型厂商 vendors purposes connections text generators'],
   ['storage', 'shared', 'settings.section.storage', '存储空间 磁盘 占用 storage disk usage space cache 缓存 清理 clean worktrees 模型 资料'],

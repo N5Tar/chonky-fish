@@ -318,6 +318,27 @@ export const DESKTOP = Object.freeze({
   }),
   preferences: Object.freeze({
     preventIdleSleep: true,
+    ownerAvatar: null as string | null,
+  }),
+  ownerAvatar: Object.freeze({
+    allowedMimeTypes: Object.freeze(['image/png', 'image/jpeg', 'image/webp']),
+    maxInputBytes: 8 * 1024 * 1024,
+    maxBytes: 128 * 1024,
+    maxDataUrlChars: 192 * 1024,
+    maxDimension: 192,
+    maxRequestBytes: 256 * 1024,
+    presetDir: 'assets/owner-avatars',
+    presetIds: Object.freeze([
+      'tabby',
+      'seal',
+      'red-panda',
+      'bunny',
+      'goldfish',
+      'black-cat',
+      'shiba',
+      'capybara',
+      'penguin',
+    ] as const),
   }),
   locale: Object.freeze({
     options: Object.freeze(['system', 'zh-CN', 'en']),
@@ -624,8 +645,9 @@ export const DESKTOP = Object.freeze({
   }),
   welcome: Object.freeze({
     directory: 'welcome', state: 'state.json',
-    resources: 'Welcome', script: 'welcome.js', schema: 1,
-    maxStateBytes: 4096, minLoadingMs: 1150, maxLoadingMs: 3600, fadeOutMs: 280,
+    resources: 'Welcome', script: 'welcome.js', preview: 'ocean.webp',
+    stride: 'stride.webp', motion: 'motion.json', handoffMs: 500, schema: 1,
+    maxStateBytes: 4096, minLoadingMs: 320, maxLoadingMs: 3600, fadeOutMs: 180,
     surfaces: Object.freeze(['companion', 'work']),
   }),
   storage: Object.freeze({

@@ -15,7 +15,8 @@ internal record Factory(string Native, string Version, string[] Requires);
 internal record ChatConfig(int MaxBodyBytes);
 internal record AppearanceConfig(string Directory, string State, string Images, string Scheme, string Resources, string Script,
     int MaxBytes, int MaxPixels, int MaxStateBytes);
-internal record WelcomeConfig(string Directory, string State, string Resources, string Script,
+internal record WelcomeConfig(string Directory, string State, string Resources, string Script, string Preview,
+    string Stride, string Motion, int HandoffMs,
     int Schema, int MaxStateBytes, int MinLoadingMs, int MaxLoadingMs, int FadeOutMs, string[] Surfaces);
 internal record ScheduledTasksConfig(string PluginId, string View, string Command, string Reply, string[] Actions,
     int RequestBytes, int RequestIdChars, string[] WorkOps);

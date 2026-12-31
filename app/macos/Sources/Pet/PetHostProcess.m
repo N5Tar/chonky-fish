@@ -395,7 +395,11 @@ static NSSet<NSString *> *ActivePlugins(NSDictionary *catalog) {
     }
     NSTask *task = [NSTask new];
     task.executableURL = [NSURL fileURLWithPath:@CHONKYFISH_NODE];
+#ifdef CHONKYFISH_NODE_COMPILE_CACHE_PRELOAD
+    task.arguments = @[@"--import", @CHONKYFISH_NODE_COMPILE_CACHE_PRELOAD, @CHONKYFISH_PAGE_SERVER];
+#else
     task.arguments = @[@CHONKYFISH_PAGE_SERVER];
+#endif
     NSMutableDictionary *environment = [NSProcessInfo.processInfo.environment mutableCopy];
     environment[@"CHONKYFISH_DESKTOP_HOME"] = PetHostProcess.productRoot;
     environment[@"CHONKYFISH_DESKTOP_PARENT"] = @"1";

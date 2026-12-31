@@ -108,10 +108,11 @@ export interface ViewRouterOptions {
   }
   isActive(id: string): boolean
   readonly home?: { render(): string } | null
+  readonly getOwnerAvatar?: () => string | null
 }
 
 // 兼容旧嵌入页地址。只有已发布的视图能命中，主页自身可独立停用。
-export function installViewRouter({ registry, resources, hostContext, isActive, home }: ViewRouterOptions): void {
+export function installViewRouter({ registry, resources, hostContext, isActive, home, getOwnerAvatar }: ViewRouterOptions): void {
   const notice = registry.notice
   const pluginsByView = new Map<string, string[]>()
   for (const plugin of hostContext.catalog.plugins) {
@@ -189,6 +190,7 @@ export function installViewRouter({ registry, resources, hostContext, isActive, 
         notice,
         hostContext,
         avatarSrc: view === 'chat' ? readAssets().avatar : undefined,
+        ownerAvatarSrc: view === 'chat' && getOwnerAvatar ? (getOwnerAvatar() ?? null) : undefined,
       })
     }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })

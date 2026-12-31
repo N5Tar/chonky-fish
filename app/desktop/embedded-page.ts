@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { DEFAULT_PANEL_PROMPT, DESKTOP, PERSONAL_PROFILE_OVERVIEW_FILE, ROUTES, STORAGE_KEYS } from '../../core/contracts/spec.ts'
 import { activeMenus, hostI18n, hostLocale, isPluginActive, isViewActive, type PageHostContext } from './nav.ts'
 import { escapeHtml, safeJsonScript } from './pages/page-shell.ts'
+import { readCompanionStyles } from './pages/ui-assets.ts'
 import { desktopUiHeadTags, renderDesktopDocument, renderDesktopWindow } from './pages/ui-shell.ts'
 import { sectionHtml, type DesktopSectionView } from './ui/sections/page.ts'
 
@@ -19,6 +20,7 @@ export interface EmbeddedPageOptions {
   notice?: string
   hostContext?: PageHostContext | null
   avatarSrc?: string
+  ownerAvatarSrc?: string | null
 }
 
 interface CompanionChatPageOptions {
@@ -26,8 +28,10 @@ interface CompanionChatPageOptions {
   notice?: string
   hostContext?: PageHostContext | null
   avatarSrc?: string
+  ownerAvatarSrc?: string | null
   voice: boolean
   models: boolean
+  preferences: boolean
   reportSession: boolean
   viewTitle: string
 }
@@ -187,7 +191,7 @@ function sectionFallbackRoute(view: DesktopSectionView): string {
   }
 }
 
-function companionChatPageHtml({ bridge, notice, hostContext, avatarSrc, voice, models, reportSession, viewTitle }: CompanionChatPageOptions): string {
+function companionChatPageHtml({ bridge, notice, hostContext, avatarSrc, ownerAvatarSrc, voice, models, preferences, reportSession, viewTitle }: CompanionChatPageOptions): string {
   const { t } = hostI18n(hostContext)
   const resolvedLocale = hostLocale(hostContext)
   const showWallet = isViewActive(hostContext, 'wallet')
@@ -201,6 +205,7 @@ function companionChatPageHtml({ bridge, notice, hostContext, avatarSrc, voice, 
     sessionId: DESKTOP.sessionId,
     assets: {
       avatar: avatarSrc || '',
+      ...(ownerAvatarSrc !== undefined ? { ownerAvatar: ownerAvatarSrc } : {}),
     },
     routes: {
       chat: DESKTOP.routes.chat,
@@ -209,6 +214,7 @@ function companionChatPageHtml({ bridge, notice, hostContext, avatarSrc, voice, 
       chatReset: DESKTOP.routes.chatReset,
       chatStop: DESKTOP.routes.chatStop,
       ...(models && { models: ROUTES.models }),
+      ...(preferences && { preferences: DESKTOP.routes.preferences }),
       state: ROUTES.state,
       ...(reportSession && { session: ROUTES.session }),
       config: ROUTES.config,
@@ -265,12 +271,14 @@ ${voice ? `<script src="${DESKTOP.routes.voiceBundle}"></script>` : ''}
     notice,
     hostContext,
     rightExtra: toolbarControls,
+    headExtra: `<style id="cf-companion-style">${readCompanionStyles()}</style>`,
+    bodyClass: 'cf-companion-body',
     bodyHtml,
     tailHtml,
-  }).replace('<body class="cf-app-body">', '<body class="cf-app-body cf-companion-body">')
+  })
 }
 
-export function embeddedPageHtml({ view, stateBridge, notice, hostContext = null, avatarSrc }: EmbeddedPageOptions): string {
+export function embeddedPageHtml({ view, stateBridge, notice, hostContext = null, avatarSrc, ownerAvatarSrc }: EmbeddedPageOptions): string {
   if (!isViewActive(hostContext, view)) throw new Error('Inactive desktop view')
   const reportSession = isPluginActive(hostContext, 'companion.proactive')
   const hasState = Boolean(stateBridge && isPluginActive(hostContext, 'companion.state'))
@@ -278,11 +286,12 @@ export function embeddedPageHtml({ view, stateBridge, notice, hostContext = null
   if (view === 'chat') {
     const voice = isPluginActive(hostContext, 'companion.voice')
     const models = isViewActive(hostContext, 'models')
+    const preferences = isPluginActive(hostContext, 'desktop.preferences')
     const bridge = hasState && stateBridge ? {
       endpoint: stateBridge.endpoint,
       sessionEndpoint: reportSession ? stateBridge.sessionEndpoint : undefined,
     } : null
-    return companionChatPageHtml({ bridge, notice, hostContext, avatarSrc, voice, models, reportSession, viewTitle })
+    return companionChatPageHtml({ bridge, notice, hostContext, avatarSrc, ownerAvatarSrc, voice, models, preferences, reportSession, viewTitle })
   }
   if (!isSectionView(view)) throw new Error(`Unsupported embedded desktop view: ${view}`)
 

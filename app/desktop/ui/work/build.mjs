@@ -8,6 +8,7 @@ import { getBuiltInSpriteSheet } from '@pierre/trees'
 import { ASSETS, DESKTOP } from '../../../../core/contracts/spec.ts'
 import { conversationEsbuildOptions, readConversationStyles } from '../conversation/build.mjs'
 import { buildDefaultAgentAvatarCss } from '../appearance/build.mjs'
+import { ownerAvatarPresetsDefine } from '../settings/companion-build.mjs'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
 const hash = text => "'sha256-" + createHash('sha256').update(text).digest('base64') + "'"
@@ -65,6 +66,7 @@ export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
       __VISUAL_LAYOUT__: JSON.stringify(DESKTOP.work.visualLayout),
       __VISUAL_PREVIEW__: JSON.stringify(DESKTOP.work.visualPreview),
       __VISUAL_SCHEME__: JSON.stringify(DESKTOP.work.visualScheme),
+      ...ownerAvatarPresetsDefine(),
     },
   })
   const css = [read('../tokens.css'), read('../components.css'), agentAvatarCss,
@@ -92,12 +94,14 @@ export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
   const { avatar } = JSON.parse(read('../../../../' + ASSETS.file))
   if (!/^data:image\/(webp|png);base64,[a-zA-Z0-9+/=]+$/.test(avatar)) throw new Error('工作台头像资源无效')
   const icons = getBuiltInSpriteSheet('complete') + read('markdown/file-icons.svg')
-  // Keep launch images inert until the native welcome bridge selects this page.
-  const surfArt = ['ocean', 'stride', 'reach'].map(name => {
+  // Decode the ocean backdrop up front; keep the remaining layers inert in the template.
+  const surfOcean = 'data:image/webp;base64,' + readFileSync(new URL('../welcome/art/' + DESKTOP.welcome.preview, import.meta.url)).toString('base64')
+  const surfArt = ['stride', 'reach'].map(name => {
     const bytes = readFileSync(new URL('../welcome/art/' + name + '.webp', import.meta.url))
     return '<img alt="" data-layer="' + name + '" src="data:image/webp;base64,' + bytes.toString('base64') + '">'
   }).join('')
   const body = read('body.html').replace('{{AVATAR}}', avatar)
+    .replace('{{SURF_OCEAN}}', surfOcean)
     .replace('{{SURF_ART}}', surfArt)
     .replace('{{PAGE}}', String(DESKTOP.work.settledInitialCount)).replace('{{MORE}}', String(DESKTOP.work.settledPageCount))
     .replace(/{{(CODEX|GROK|DSH|CURSOR)}}/g, (_, id) => Buffer.from(read(id.toLowerCase() + '.svg')).toString('base64'))

@@ -7,6 +7,7 @@ import type { HostSnapshotError, HostSnapshotStatus, HostVisibleMessage } from '
 export interface FetchResponseLike {
   readonly ok: boolean
   readonly status: number
+  readonly headers?: { get?(name: string): string | null }
   json(): Promise<unknown>
 }
 

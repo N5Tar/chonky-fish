@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { ASSETS, DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.ts'
 import { browserPage } from '../../desktop/work/algorithms/browser-page.ts'
 import { shellConfig, stageHostResources } from '../build.mjs'
 import { buildWindowsWorkPage } from '../build-work.mjs'
+import { readConversationStyles } from '../../desktop/ui/conversation/build.mjs'
 
 const here = resolve(fileURLToPath(new URL('.', import.meta.url)))
 const root = resolve(here, '../../..')
@@ -63,7 +65,9 @@ try {
   assert.ok(scheduledTasksJs.length > 1000)
   assert.equal(existsSync(join(res, 'app/desktop/ui/scheduled-tasks')), false, 'staged resources must exclude app/desktop/ui/scheduled-tasks')
   assert.equal(existsSync(join(res, 'app/dsh')), false)
+  assert.equal(existsSync(join(res, 'app/desktop/ui/conversation')), false, 'staged resources must exclude app/desktop/ui/conversation')
   assert.equal(existsSync(join(res, 'app/desktop/ui/companion')), false)
+  const expectedCss = `${readConversationStyles({ includeDiagram: true })}\n${readText('app/desktop/ui/companion/companion.css').replace(/\r\n?/g, '\n')}`
   const voiceJs = readFileSync(join(res, 'app/windows/voice.js'), 'utf8')
   assert.match(voiceJs, /createDesktopVoiceController/)
   assert.match(voiceJs, /createVoiceComposerControl/)
@@ -75,6 +79,7 @@ try {
 
   const probe = `
     import assert from 'node:assert/strict'
+    import { createHash } from 'node:crypto'
     import { readFileSync } from 'node:fs'
     import { windowsHostOptions } from './app/windows/host/main.mjs'
     import { companionModels } from './app/desktop/providers/companion.ts'
@@ -165,6 +170,7 @@ try {
     })
     const home = await call(routes.get(DESKTOP.routes.page), 'GET', DESKTOP.routes.page)
     assert.equal(home.status, 200, 'home')
+    assert.equal(home.body.includes('cf-companion-style'), false, 'home must not include companion style')
     const assets = JSON.parse(readFileSync(ASSETS.file, 'utf8'))
     assert.ok(home.body.includes(assets.poses.idle), 'home must include idle pose')
     assert.ok(home.body.includes(assets.avatar), 'home must include avatar')
@@ -173,20 +179,44 @@ try {
     assert.match(script.body, /function mountDesktopSection/)
     assert.ok(!windowsPlugins.some(plugin => plugin.id === 'companion.events'))
     const pages = ${JSON.stringify(cfg.pages)}
+    const chat = await call(routes.get(DESKTOP.routes.page), 'GET', pages.chat)
+    assert.equal(chat.status, 200, 'chat')
+    const openTag = '<style id="cf-companion-style">', stylePos = chat.body.indexOf(openTag)
+    const styleEnd = chat.body.indexOf('</style>', stylePos + openTag.length)
+    const css = stylePos >= 0 && styleEnd > stylePos ? chat.body.slice(stylePos + openTag.length, styleEnd) : ''
+    assert.ok(stylePos > chat.body.indexOf(DESKTOP.routes.uiTokens) && stylePos > chat.body.indexOf(DESKTOP.routes.uiComponentsCss) && chat.body.indexOf(DESKTOP.routes.uiTokens) >= 0 && chat.body.indexOf(DESKTOP.routes.uiComponentsCss) >= 0 && styleEnd < chat.body.indexOf('</head>') && chat.body.indexOf('</head>') < chat.body.indexOf('<body'), 'chat style order')
+    assert.equal(chat.body.indexOf('cf-companion-style'), chat.body.lastIndexOf('cf-companion-style'), 'unique chat style')
+    assert.equal(Buffer.byteLength(css), ${Buffer.byteLength(expectedCss)}, 'chat style bytes')
+    assert.equal(createHash('sha256').update(css).digest('hex'), ${JSON.stringify(createHash('sha256').update(expectedCss).digest('hex'))}, 'chat style sha256')
+    assert.doesNotMatch(readFileSync('./app/windows/companion.js', 'utf8'), /cf-companion-style|__COMPANION_CSS__|document\\.createElement\\(["']style["']\\)/)
     for (const view of ['wallet', 'settings', 'diary', 'social']) {
       const page = await call(routes.get(DESKTOP.routes.page), 'GET', pages[view])
       assert.equal(page.status, 200, view)
+      assert.equal(page.body.includes('cf-companion-style'), false, view)
       assert.ok(page.body.includes('id="' + view + '-panel"'), view)
       assert.ok(page.body.includes('src="' + DESKTOP.routes.runtime + '"'), view)
     }
     console.log('STAGED_OK')
   `
-  const out = execFileSync(process.execPath, ['--input-type=module', '-e', probe], {
+  const cacheTmp = join(stage, 'tmp')
+  mkdirSync(cacheTmp, { recursive: true })
+  const out = execFileSync(process.execPath, ['--import', pathToFileURL(join(res, 'app/desktop/compile-cache.mjs')).href, '--input-type=module', '-e', probe], {
     cwd: res,
+    env: {
+      PATH: process.env.PATH || '',
+      HOME: join(stage, 'home'),
+      CHONKYFISH_DESKTOP_HOME: join(stage, 'home'),
+      TMPDIR: cacheTmp,
+      TMP: cacheTmp,
+      TEMP: cacheTmp,
+      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+    },
     encoding: 'utf8',
     timeout: 15000,
   })
   assert.match(out, /STAGED_OK/)
+  assert.equal(existsSync(join(res, 'node-compile-cache')), false, 'compile cache must not write into staged resources')
+  assert.equal(readdirSync(join(cacheTmp, 'node-compile-cache'), { recursive: true }).some(name => statSync(join(cacheTmp, 'node-compile-cache', name)).isFile()), true)
   assert.ok(settingsJs.length > 1000)
 
   // Verify the actual Windows work UI build artifact builds cleanly and includes Round 3/4 features.
@@ -206,6 +236,7 @@ try {
 
 // 3. Verify Windows C# source & overlay safety invariants.
 const companionCs = readText('app/windows/native/Companion.cs')
+const nativeProcessCs = readText('app/windows/native/NativeProcess.cs')
 const programCs = readText('app/windows/native/Program.cs')
 const workConnCs = readText('app/windows/native/WorkConnections.cs')
 const workspaceCs = readText('app/windows/native/Workspace.cs')
@@ -216,6 +247,8 @@ const panelsJs = readText('app/desktop/ui/settings/companion-panels.ts')
 assert.match(programCs, /Activated\.Where\(id => id == "connections\.models"/)
 assert.match(workspaceCs, /"startTurn".*grants\.Contains\("connections\.models"\)/)
 
+assert.match(nativeProcessCs, /compile-cache\.mjs[\s\S]*--import[\s\S]*AbsoluteUri/)
+assert.doesNotMatch(nativeProcessCs, /NODE_COMPILE_CACHE|NODE_OPTIONS/)
 assert.match(companionCs, /if \(!Active\.Contains\(plugin\.Id\) \|\| !plugin\.Enabled\) continue;/)
 for (const feature of ['voice', 'migration']) {
   assert.ok(programCs.includes(feature + ' = host.Activated.Contains('))

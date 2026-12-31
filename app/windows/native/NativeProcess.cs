@@ -67,6 +67,12 @@ internal sealed class NativeProcess : IDisposable
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = utf8, StandardOutputEncoding = utf8
         };
+        var compileCachePreload = Path.GetFullPath(Path.Join(resources, "app", "desktop", "compile-cache.mjs"));
+        if (File.Exists(compileCachePreload))
+        {
+            start.ArgumentList.Add("--import");
+            start.ArgumentList.Add(new Uri(compileCachePreload).AbsoluteUri);
+        }
         start.ArgumentList.Add(Path.Join(resources, entry));
         start.Environment.Clear();
         foreach (var pair in BaselineEnvironment()) start.Environment[pair.Key] = pair.Value;

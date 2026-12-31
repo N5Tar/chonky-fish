@@ -29,7 +29,11 @@ function detectSurface(): WelcomeSurface {
 function request(action: string, data: Record<string, unknown> = {}): Promise<unknown> {
   const handler = getWelcomeHandler()
   if (!handler) return Promise.resolve(null)
-  return handler.postMessage({ action, ...data }).catch(() => null)
+  try {
+    return handler.postMessage({ action, ...data }).catch(() => null)
+  } catch {
+    return Promise.resolve(null)
+  }
 }
 
 function createSheet(text: string): CSSStyleSheet {
@@ -60,14 +64,17 @@ function mountCurtain(plan: WelcomePlanVisible): void {
     if ((editor instanceof HTMLTextAreaElement || editor instanceof HTMLInputElement) && !editor.disabled && editor.offsetParent !== null) {
       editor.focus()
     }
+  }, () => {
+    void request('painted', { surface: plan.surface })
   })
 }
 
 async function boot(): Promise<void> {
   const surface = detectSurface()
+  const requestedAt = performance.now()
   const snapshot = await request('load', { surface })
   const reducedMotion = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-  const plan = resolveWelcomePlan(snapshot, spec, { reducedMotion })
+  const plan = resolveWelcomePlan(snapshot, spec, { reducedMotion, loadMs: performance.now() - requestedAt })
   if (!plan.show) return
   mountCurtain(plan)
 }

@@ -1,7 +1,7 @@
 import { mountMcpPanel } from '../mcp-panel.ts'
 import { mountCuaPanel } from '../cua-panel.ts'
 import { createSettingsShell, type SettingsShellHandle } from '../settings/shell.ts'
-import { mountKeepAwakeCard, type CompanionPanelHandle } from '../settings/companion-panels.ts'
+import { mountKeepAwakeCard, mountOwnerAvatarCard, type CompanionPanelHandle } from '../settings/companion-panels.ts'
 import { createCompanionSections, type CompanionSectionsHandle } from '../settings/companion-sections.ts'
 import { onLocaleChange, t } from '../i18n.ts'
 import { providerPanel, type ProviderPanelHostState, type ProviderProject } from './provider-panel.tsx'
@@ -400,6 +400,7 @@ export function createWorkSettings(
   const quick = quickBridge && quickPane ? mountQuickDecision(quickPane, input => quickBridge.postMessage(input)) : null
   if (!quickBridge) quickPane?.remove()
   const companionBridge = hostWindow.webkit?.messageHandlers?.workCompanionSettings
+  const ownerAvatarHost = get('ownerAvatarHost')
   const keepAwakeHost = get('keepAwakeHost')
   const companionApi = companionBridge ? {
     http: (op: string, input?: unknown, extra?: { readonly expectedRevision?: string }) => companionBridge.postMessage({
@@ -413,6 +414,7 @@ export function createWorkSettings(
     mcpRequest: (action: string, input: unknown) => companionBridge.postMessage({ action: 'mcp', op: action, input }),
     cuaRequest: (action: string, input: unknown) => companionBridge.postMessage({ action: 'cua', op: action, input }),
   }) : null
+  let ownerAvatarCtrl: CompanionPanelHandle | null = null
   let keepAwakeCtrl: CompanionPanelHandle | null = null
   let shell: SettingsShellHandle | undefined
   const settledRetentionSettings = mountSettledRetentionSettings(get('settledRetentionGroup'), workspace, settledRetention)
@@ -438,6 +440,12 @@ export function createWorkSettings(
     if (!isCompanionMeta(meta) || !companionApi) return
     shell?.setCompanionName(typeof meta.petName === 'string' ? meta.petName : '')
     const active = meta.active ?? {}
+    if (ownerAvatarHost) {
+      ownerAvatarHost.hidden = !active.preferences
+      if (active.preferences && !ownerAvatarCtrl) {
+        ownerAvatarCtrl = mountOwnerAvatarCard(ownerAvatarHost, companionApi)
+      }
+    }
     if (keepAwakeHost) {
       keepAwakeHost.hidden = !active.preferences
       if (active.preferences && !keepAwakeCtrl) {
@@ -471,8 +479,10 @@ export function createWorkSettings(
       memorySettings.show(id === 'memories')
       monitor.show(id === 'monitor')
       storageSettings.show(id === 'storage')
-      if (id === 'general') keepAwakeCtrl?.load()
-      else companionSections?.select(id)
+      if (id === 'general') {
+        void ownerAvatarCtrl?.load()
+        void keepAwakeCtrl?.load()
+      } else companionSections?.select(id)
       if (id === 'worktrees') void scan()
     },
     afterClose() {

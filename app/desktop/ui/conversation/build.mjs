@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { DESKTOP } from '../../../../core/contracts/spec.ts'
+export { readConversationStyles } from '../../pages/ui-assets.ts'
 
 const require = createRequire(import.meta.url)
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
@@ -30,21 +31,6 @@ export function conversationEsbuildOptions({ define = {}, alias = {} } = {}) {
       ...define,
     },
   }
-}
-
-/**
- * Read shared conversation CSS. Consumers should load `../tokens.css` and
- * `../components.css` before these styles.
- */
-export function readConversationStyles({ includeCodeBlock = true, includeTable = true, includeDiagram = false } = {}) {
-  const parts = [
-    read('message.css'),
-    read('composer.css'),
-  ]
-  if (includeCodeBlock) parts.push(read('../work/markdown/code-block.css'))
-  if (includeTable) parts.push(read('../work/markdown/table.css'))
-  if (includeDiagram) parts.push(read('../work/markdown/diagram.css'))
-  return parts.join('\n')
 }
 
 export function readConversationLicense() {
