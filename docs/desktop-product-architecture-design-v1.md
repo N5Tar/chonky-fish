@@ -23,7 +23,7 @@
 | [全局陪伴与自由活动](desktop-companion-presence-design-v1.md) | 自由活动形态、交互与隐私边界、状态关系、远期场景联动预留 | 形态确认，交互建议 |
 | [统一模型设置与会话选模](desktop-model-providers-design-v1.md) | `全局设置 → 模型 → 连接/用途`、权限隔离、迁移与验收 | 原型完成，待实施 |
 
-相关文档：[需求转交和结果汇报](desktop-companion-work-handoff-design-v1.md) · [公共会话界面及模型接入](desktop-conversation-design-v1.md) · [插件化与工作台设计](desktop-plugins-and-work-design-v1.md) · [双端功能对等清单](workbench-feature-parity.md) · [长期记忆](desktop-episodic-memory-design-v1.md) · [工作台记忆管理](work-memories-design-v1.md) · [架构调整设计](architecture-refactoring-design-v1.md)。
+相关文档：[需求转交和结果汇报](desktop-companion-work-handoff-design-v1.md) · [公共会话界面及模型接入](desktop-conversation-design-v1.md) · [插件化与工作台设计](desktop-plugins-and-work-design-v1.md) · [双端功能对等清单](workbench-feature-parity.md) · [长期记忆](desktop-episodic-memory-design-v1.md) · [架构调整设计](architecture-refactoring-design-v1.md)。
 
 ## 1. 产品定位（确认方向）
 

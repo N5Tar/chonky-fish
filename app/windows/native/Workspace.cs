@@ -46,6 +46,8 @@ internal sealed partial class Workspace : Grid, IDisposable
     private Task writer = Task.CompletedTask;
     private Task? shutdown;
     private bool stopped, disconnected, navigating, running, overlayMode;
+    private bool dispatchingModuleTarget;
+    private string? pendingModuleTarget;
     private int overlaySeq;
     private string locale = "zh-CN";
     private string? memoryResetRequest;
@@ -142,6 +144,35 @@ internal sealed partial class Workspace : Grid, IDisposable
         }
         catch { return (false, "work_unavailable"); }
         finally { pendingScheduledJumps.Remove(requestId); }
+    }
+
+    public async Task OpenModuleAsync(string target)
+    {
+        if (target is not ("monitor" or "sessions") || stopped || disconnected) return;
+        pendingModuleTarget = target;
+        if (dispatchingModuleTarget) return;
+        dispatchingModuleTarget = true;
+        try
+        {
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            while (pendingModuleTarget != null && !stopped && !disconnected &&
+                view.CoreWebView2 != null && Browser.Source == Page)
+            {
+                var next = pendingModuleTarget;
+                pendingModuleTarget = null;
+                var arg = JsonSerializer.Serialize(next);
+                await Browser.ExecuteScriptAsync($"if (window === top && location.href === {JsonSerializer.Serialize(Page)}) globalThis.openWorkModule?.({arg})");
+            }
+        }
+        catch (Exception)
+        {
+            // A failed or timed-out first load drops this one-shot navigation request.
+        }
+        finally
+        {
+            pendingModuleTarget = null;
+            dispatchingModuleTarget = false;
+        }
     }
 
     private void CancelScheduledJumps()

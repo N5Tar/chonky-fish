@@ -16,6 +16,7 @@ export interface CallMonitorStepRow {
   readonly kind: string
   readonly title: string
   readonly status: string
+  readonly startedAt?: number | null
   readonly durationMs?: number | null
   readonly summary?: string | null
 }
@@ -54,7 +55,7 @@ export function measuredDuration(
   return end >= start ? end - start : null
 }
 
-function toolName({ kind, title, summary }: Pick<CallMonitorStepRow, 'kind' | 'title' | 'summary'>): string | null | undefined {
+export function toolName({ kind, title, summary }: Pick<CallMonitorStepRow, 'kind' | 'title' | 'summary'>): string | null | undefined {
   if (!kinds.has(kind)) return
   // RegExp.test historically coerced the summary, even on partial input rows.
   if (kind === 'mcp') return identifier.test(String(summary)) ? 'MCP · ' + summary : 'MCP'
@@ -79,8 +80,9 @@ function skillReads({ kind, summary, status }: Pick<CallMonitorStepRow, 'kind' |
 export function monitorCalls(
   steps: Iterable<CallMonitorStepRow>,
   drafts: Iterable<CallMonitorDraftRow>,
+  counts?: { skillTurns: Set<string>; tools: Map<string, number> },
 ): CallMonitorCallsData {
-  const tools = new Map<string, { name: string; count: number; timed: number; total: number }>()
+  const tools = new Map<string, { name: string; count: number; failed: number; timed: number; total: number }>()
   const skills = new Map<string, Set<string>>()
   function use(name: string | undefined, turnId: string): void {
     if (!name || name === '.' || name === '..') return
@@ -90,16 +92,19 @@ export function monitorCalls(
       skills.set(name, turns)
     }
     turns.add(turnId)
+    counts?.skillTurns.add(turnId)
   }
   for (const step of steps) {
     const name = toolName(step)
     if (!name) continue
     let row = tools.get(name)
     if (!row) {
-      row = { name, count: 0, timed: 0, total: 0 }
+      row = { name, count: 0, failed: 0, timed: 0, total: 0 }
       tools.set(name, row)
     }
     row.count++
+    counts?.tools.set(step.turnId, (counts.tools.get(step.turnId) ?? 0) + 1)
+    if (step.status === 'failed') row.failed++
     if (step.durationMs != null) {
       row.total += step.durationMs
       row.timed++
@@ -122,6 +127,47 @@ export function monitorCalls(
     })),
     skills: Array.from(skills, ([name, turns]) => ({ name, count: turns.size })),
   }
+}
+
+export interface MonitorCallsAccumulator {
+  readonly tools: Map<string, { name: string; count: number; failed: number; timed: number; total: number }>
+  readonly skills: Map<string, number>
+}
+
+export function createMonitorCallsAccumulator(): MonitorCallsAccumulator { return { tools: new Map(), skills: new Map() } }
+
+export function updateMonitorCallsAccumulator(accumulator: MonitorCallsAccumulator, group: CallMonitorCallsData, direction: 1 | -1): void {
+    for (const row of group.tools) {
+      let target = accumulator.tools.get(row.name)
+      if (!target) {
+        if (direction < 0) continue
+        target = { name: row.name, count: 0, failed: 0, timed: 0, total: 0 }
+        accumulator.tools.set(row.name, target)
+      }
+      target.count += direction * row.count
+      target.failed += direction * (row.failed ?? 0)
+      target.timed += direction * row.timed
+      if (row.total !== null) target.total += direction * row.total
+      if (target.count <= 0) accumulator.tools.delete(row.name)
+    }
+    for (const row of group.skills) {
+      const count = (accumulator.skills.get(row.name) ?? 0) + direction * row.count
+      if (count > 0) accumulator.skills.set(row.name, count)
+      else accumulator.skills.delete(row.name)
+    }
+  }
+export function monitorCallsFromAccumulator({ tools, skills }: MonitorCallsAccumulator): CallMonitorCallsData {
+  return {
+    tools: [...tools.values()].map(row => ({ ...row, total: row.timed ? row.total : null,
+      average: row.timed ? row.total / row.timed : null })),
+    skills: [...skills].map(([name, count]) => ({ name, count })),
+  }
+}
+
+export function mergeMonitorCalls(groups: Iterable<CallMonitorCallsData>): CallMonitorCallsData {
+  const accumulator = createMonitorCallsAccumulator()
+  for (const group of groups) updateMonitorCallsAccumulator(accumulator, group, 1)
+  return monitorCallsFromAccumulator(accumulator)
 }
 
 // Count instruction bodies as sent, excluding protocol envelopes and user input.

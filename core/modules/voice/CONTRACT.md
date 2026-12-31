@@ -45,7 +45,7 @@ selection })`. `start` never delays or fabricates this gesture result.
   unsubscribe`. `submit` resolves to `{accepted:true,evidence}` or
   `{accepted:false, outcome:'not_applied'|'unknown', rejected?:true, code?}`.
   `follow` batches use `{streamGeneration,cursor,reset,events}`. Event fields
-  follow the normalized DTOs below and `docs/voice-call-technical-v3.md`.
+  follow the normalized DTOs below. See the [desktop integration guide](../../../docs/voice-call-implementation-guide.md) for adapter behavior.
 - `synthesis`: `inspect()`,
   `synthesizeReply({source:{sessionId,seq},voice},{operation}) -> AsyncIterable`
   of `{type:'audio',data:Uint8Array,format}` and a final

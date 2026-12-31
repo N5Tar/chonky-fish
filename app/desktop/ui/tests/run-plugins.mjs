@@ -232,14 +232,18 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
   })
   assert.match(diaryHtml, /data-open-work="diary"/)
   assert.match(diaryHtml, /<a class="rail-btn is-active" aria-current="page" href="\/page\?view=chat" title="宠物陪伴" aria-label="宠物陪伴">/)
+  for (const [source, html] of [['home', homeHtml], ['chat', chatHtml], ['diary', diaryHtml], ['scheduled-tasks', tasksHtml]]) {
+    assert.equal([...html.matchAll(new RegExp(`data-open-work="${source}"`, 'g'))].length, 2, `${source} should expose work and monitor entries`)
+    assert.equal([...html.matchAll(/data-work-target="monitor"/g)].length, 1, `${source} should expose one monitor entry`)
+  }
 
   const withoutWork = pluginsPageHtml({ catalog: catalog(management, chat), hostContext: { catalog: catalog(management, chat) } })
   assert.match(withoutWork, /<a class="rail-btn is-active" aria-current="page" href="\/page\?view=chat" title="宠物陪伴" aria-label="宠物陪伴">/)
-  assert.doesNotMatch(withoutWork, /data-open-work/)
+  assert.doesNotMatch(withoutWork, /data-open-work|data-work-target/)
 
   const recoveryOnly = pluginsPageHtml({ catalog: catalog(management), hostContext: { catalog: catalog(management) } })
   assert.match(recoveryOnly, /<button type="button" class="rail-btn is-active" aria-current="page" title="宠物陪伴" aria-label="宠物陪伴">/)
-  assert.doesNotMatch(recoveryOnly, /data-open-work|href="\/page\?view=chat"/)
+  assert.doesNotMatch(recoveryOnly, /data-open-work|data-work-target|href="\/page\?view=chat"/)
 
   const enHtml = homePageHtml({ hostContext: { ...hostContext, localeState: () => ({ resolvedLocale: 'en' }) } })
   assert.match(enHtml, /aria-label="Navigation and tools"/)
@@ -273,9 +277,9 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
 
   // components.ts 经宿主类型擦除后仅在存在原生桥时显示公文包按钮，双端载荷各自保持原有契约。
   const componentsJs = readDesktopBrowserScript('components.ts', { sourceUrl: DESKTOP.routes.uiComponentsJs })
-  const makeButton = (view, webview2 = false) => ({
+  const makeButton = (view, webview2 = false, workTarget = undefined) => ({
     hidden: true,
-    dataset: { openWork: view, ...(webview2 ? { webview2: '' } : {}) },
+    dataset: { openWork: view, ...(webview2 ? { webview2: '' } : {}), ...(workTarget ? { workTarget } : {}) },
     handlers: {},
     addEventListener(type, fn) { this.handlers[type] = fn },
   })
@@ -297,20 +301,29 @@ test('宠物陪伴侧栏统一使用左侧窄栏切换器，图标顺序/可访�
   assert.equal(noBridgeBtn.hidden, true)
 
   const macCalls = []
-  const macHomeBtn = makeButton('home'), macChatBtn = makeButton('chat')
-  runComponents([macHomeBtn, macChatBtn], { webkit: { messageHandlers: { openWork: { postMessage(v) { macCalls.push(v) } } } } })
+  const macHomeBtn = makeButton('home'), macChatBtn = makeButton('chat'), macMonitorBtn = makeButton('diary', false, 'monitor')
+  runComponents([macHomeBtn, macChatBtn, macMonitorBtn], { webkit: { messageHandlers: { openWork: { postMessage(v) { macCalls.push(v) } } } } })
   assert.equal(macHomeBtn.hidden, false)
   assert.equal(macChatBtn.hidden, false)
   macHomeBtn.handlers.click()
   macChatBtn.handlers.click()
-  assert.deepEqual(macCalls.map(item => ({ ...item })), [{}, { view: 'chat' }])
+  macMonitorBtn.handlers.click()
+  assert.deepEqual(macCalls.map(item => ({ ...item })), [
+    { view: 'home', target: 'sessions' },
+    { view: 'chat', target: 'sessions' },
+    { view: 'diary', target: 'monitor' },
+  ])
 
   const winCalls = []
-  const winChatBtn = makeButton('chat', true)
-  runComponents([winChatBtn], { chrome: { webview: { postMessage(v) { winCalls.push(v) } } } })
+  const winChatBtn = makeButton('chat', true), winMonitorBtn = makeButton('home', true, 'monitor')
+  runComponents([winChatBtn, winMonitorBtn], { chrome: { webview: { postMessage(v) { winCalls.push(v) } } } })
   assert.equal(winChatBtn.hidden, false)
   winChatBtn.handlers.click()
-  assert.deepEqual(winCalls.map(item => ({ ...item })), [{ type: 'work.open' }])
+  winMonitorBtn.handlers.click()
+  assert.deepEqual(winCalls.map(item => ({ ...item })), [
+    { type: 'work.open', view: 'chat', target: 'sessions' },
+    { type: 'work.open', view: 'home', target: 'monitor' },
+  ])
 })
 
 test('统一设置路由清单与面板脚本满足安全约束，且无重复设置导航入口', async () => {

@@ -620,7 +620,7 @@ test('settings/shell 固定种子属性测试：搜索/分组/别名/快捷键/P
   const builtinIds = [
     'general', 'appearance', 'providers', 'storage',
     'companionFeatures', 'companionVoice', 'companionTransfer', 'companionMcp', 'companionCua',
-    'chat', 'agentRoles', 'spellbook', 'monitor', 'memories', 'mcp', 'cua', 'quickDecision', 'worktrees',
+    'chat', 'agentRoles', 'spellbook', 'memories', 'mcp', 'cua', 'quickDecision', 'worktrees',
   ]
   const dialog = env.doc.createElement('dialog')
   const entry = env.doc.createElement('button')
@@ -655,6 +655,7 @@ test('settings/shell 固定种子属性测试：搜索/分组/别名/快捷键/P
   const noneNode = dialog.querySelector('.prefs-none')
   const dupBtn = navButtons.filter(b => b.dataset.setting === 'general')
   assert.equal(dupBtn.length, 1, '重复 extraSections ID 必须被忽略')
+  assert.equal(navButtons.some(b => b.dataset.setting === 'monitor'), false, '监控不再是设置入口')
 
   // Historical commit invariants in search index.
   for (const [id, query] of [

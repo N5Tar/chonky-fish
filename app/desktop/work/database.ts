@@ -69,6 +69,10 @@ function hasColumn(db: DatabaseSync, table: string, name: string): boolean {
   return false
 }
 
+function hasTable(db: DatabaseSync, table: string): boolean {
+  return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table))
+}
+
 const agentConcurrencyStmts = new WeakMap<WorkDatabase, WorkStatement>()
 
 export function readAgentConcurrency(db: WorkDatabase): number {
@@ -253,7 +257,7 @@ export function openDatabase(directory: string, { configurationOnly = false }: O
     if (version < 9) conn.exec(`
       CREATE TABLE IF NOT EXISTS agentThread(
         messageId TEXT PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
-        nativeTurnId TEXT, childId TEXT NOT NULL, revision INTEGER NOT NULL
+        nativeTurnId TEXT, childId TEXT NOT NULL, revision INTEGER NOT NULL, observedAt TEXT
       ) STRICT;
       CREATE TABLE IF NOT EXISTS agentItem(
         seq INTEGER PRIMARY KEY, messageId TEXT NOT NULL REFERENCES agentThread(messageId) ON DELETE CASCADE,
@@ -704,6 +708,247 @@ export function openDatabase(directory: string, { configurationOnly = false }: O
         conn.exec('ALTER TABLE followUp ADD COLUMN spellBody TEXT')
       }
     }
+    if (version < 58) {
+      // Older stores have no monitoring ledger. Only the v57 gap layout needs a data copy.
+      const legacyGap = hasColumn(conn, 'observabilityGap', 'gapId')
+      if (legacyGap) conn.exec(`
+        CREATE TEMP TABLE observabilityGapLegacy AS SELECT * FROM observabilityGap;
+        DROP TABLE observabilityGap;
+      `)
+      conn.exec(`
+        CREATE TABLE IF NOT EXISTS contextObservation(
+          eventId TEXT PRIMARY KEY,
+          scope TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+          streamId TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          occurredAt TEXT NOT NULL,
+          type TEXT NOT NULL CHECK(type='context.injected'),
+          eventVersion INTEGER NOT NULL CHECK(eventVersion=1),
+          turnId TEXT NOT NULL REFERENCES turn(id) ON DELETE CASCADE,
+          residentChars INTEGER NOT NULL CHECK(residentChars >= 0),
+          memoryToolChars INTEGER NOT NULL CHECK(memoryToolChars >= 0),
+          workbenchChars INTEGER NOT NULL CHECK(workbenchChars >= 0),
+          otherChars INTEGER NOT NULL CHECK(otherChars >= 0)
+        ) STRICT;
+        CREATE UNIQUE INDEX IF NOT EXISTS context_observation_stream_seq ON contextObservation(streamId, seq);
+        CREATE TABLE IF NOT EXISTS contextObservationStream(
+          streamId TEXT PRIMARY KEY,
+          status TEXT NOT NULL CHECK(status IN ('open','closed','unknown')),
+          openedAt TEXT NOT NULL,
+          closedAt TEXT,
+          lastSeq INTEGER NOT NULL DEFAULT 0 CHECK(lastSeq >= 0)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS context_observation_scope_turn ON contextObservation(scope,turnId);
+        CREATE TABLE IF NOT EXISTS contextObservationConflict(
+          id TEXT PRIMARY KEY, eventId TEXT NOT NULL, scope TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+          reason TEXT NOT NULL CHECK(reason IN ('payload-conflict','sequence-conflict')), detectedAt TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS contextObservationUnknownGap(
+          id TEXT PRIMARY KEY, streamId TEXT NOT NULL REFERENCES contextObservationStream(streamId) ON DELETE CASCADE,
+          scope TEXT REFERENCES project(id) ON DELETE CASCADE, detectedAt TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS observabilityGap(
+          id TEXT PRIMARY KEY, scope TEXT REFERENCES project(id) ON DELETE CASCADE,
+          streamId TEXT NOT NULL, firstSeq INTEGER NOT NULL, lastSeq INTEGER NOT NULL,
+          eventCount INTEGER NOT NULL CHECK(eventCount > 0), discontinuous INTEGER NOT NULL CHECK(discontinuous IN (0,1)),
+          reason TEXT NOT NULL CHECK(reason IN ('overflow','write-failed','close-timeout')), recordedAt TEXT NOT NULL
+        ) STRICT;
+      `)
+      if (legacyGap) conn.exec(`
+        INSERT INTO observabilityGap(id,scope,streamId,firstSeq,lastSeq,eventCount,discontinuous,reason,recordedAt)
+          SELECT gapId,scope,streamId,firstSeq,lastSeq,eventCount,0,reason,recordedAt FROM temp.observabilityGapLegacy;
+        DROP TABLE temp.observabilityGapLegacy;
+        INSERT OR IGNORE INTO contextObservationStream(streamId,status,openedAt,closedAt,lastSeq)
+          SELECT streamId,'unknown',min(occurredAt),NULL,max(seq) FROM (
+            SELECT streamId,occurredAt,seq FROM contextObservation
+            UNION ALL SELECT streamId,recordedAt,lastSeq FROM observabilityGap
+          ) GROUP BY streamId;
+        INSERT OR IGNORE INTO contextObservationUnknownGap(id,streamId,scope,detectedAt)
+          SELECT streamId||':'||scope,streamId,scope,'' FROM (
+            SELECT streamId,scope FROM contextObservation
+            UNION SELECT streamId,scope FROM observabilityGap WHERE scope IS NOT NULL
+          );
+      `)
+    }
+    if (version < 59) conn.exec(`
+      CREATE TABLE IF NOT EXISTS taskAnalysis(
+        taskId TEXT PRIMARY KEY REFERENCES turn(id) ON DELETE CASCADE,
+        projectId TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        threadId TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+        sessionId TEXT,
+        turns INTEGER NOT NULL CHECK(turns > 0),
+        updatedAt TEXT NOT NULL,
+        relation TEXT NOT NULL CHECK(relation IN ('new','continue','refine','review','rework','unknown'))
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS task_analysis_recent ON taskAnalysis(updatedAt DESC);
+      CREATE TABLE IF NOT EXISTS taskAnalysisInput(
+        inputId TEXT PRIMARY KEY,
+        taskId TEXT NOT NULL REFERENCES taskAnalysis(taskId) ON DELETE CASCADE,
+        turnId TEXT NOT NULL REFERENCES turn(id) ON DELETE CASCADE,
+        waitStartedAt TEXT
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS task_analysis_input_turn ON taskAnalysisInput(turnId);
+      CREATE INDEX IF NOT EXISTS task_analysis_input_task ON taskAnalysisInput(taskId,turnId);
+      CREATE TRIGGER IF NOT EXISTS task_analysis_thread_delete AFTER DELETE ON thread BEGIN
+        DELETE FROM taskAnalysis WHERE threadId=OLD.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS task_analysis_project_delete AFTER DELETE ON project BEGIN
+        DELETE FROM taskAnalysis WHERE projectId=OLD.id;
+      END;
+      CREATE TRIGGER IF NOT EXISTS task_analysis_task_delete AFTER DELETE ON taskAnalysis BEGIN
+        DELETE FROM taskAnalysisInput WHERE taskId=OLD.taskId;
+      END;
+      CREATE TRIGGER IF NOT EXISTS task_analysis_turn_delete AFTER DELETE ON turn BEGIN
+        DELETE FROM taskAnalysisInput WHERE turnId=OLD.id;
+      END;
+    `)
+    if (version < 60 && hasTable(conn, 'observabilityGap') && !hasColumn(conn, 'observabilityGap', 'turnId')) {
+      conn.exec('ALTER TABLE observabilityGap ADD COLUMN turnId TEXT REFERENCES turn(id) ON DELETE SET NULL')
+    }
+    if (version < 60 && hasTable(conn, 'taskAnalysisInput') && !hasColumn(conn, 'taskAnalysisInput', 'isRetry')) {
+      conn.exec('ALTER TABLE taskAnalysisInput ADD COLUMN isRetry INTEGER CHECK(isRetry IN (0,1))')
+    }
+    if (hasTable(conn, 'agentThread') && !hasColumn(conn, 'agentThread', 'observedAt')) {
+      conn.exec('ALTER TABLE agentThread ADD COLUMN observedAt TEXT')
+    }
+    if (hasTable(conn, 'taskAnalysisInput') && !hasColumn(conn, 'taskAnalysisInput', 'waitStartedAt')) {
+      conn.exec('ALTER TABLE taskAnalysisInput ADD COLUMN waitStartedAt TEXT')
+    }
+    if (version < 61) conn.exec(`
+      CREATE TABLE IF NOT EXISTS monitorTurnAggregate(
+        turnId TEXT PRIMARY KEY REFERENCES turn(id) ON DELETE CASCADE,
+        data TEXT NOT NULL CHECK(length(data) <= ${DESKTOP.work.monitor.maxAggregateBytes})
+      ) STRICT;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_message_before_insert BEFORE INSERT ON message BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId=(SELECT turnId FROM message WHERE id=NEW.id);
+      END;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_message_insert AFTER INSERT ON message BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId=NEW.turnId;
+      END;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_message_update AFTER UPDATE ON message BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId IN (OLD.turnId,NEW.turnId);
+      END;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_message_delete AFTER DELETE ON message BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId=OLD.turnId;
+      END;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_step_insert AFTER INSERT ON stepInfo BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId=(SELECT turnId FROM message WHERE id=NEW.messageId);
+      END;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_step_update AFTER UPDATE ON stepInfo BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId IN (SELECT turnId FROM message WHERE id IN (OLD.messageId,NEW.messageId));
+      END;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_step_delete AFTER DELETE ON stepInfo BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId=(SELECT turnId FROM message WHERE id=OLD.messageId);
+      END;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_turn_update AFTER UPDATE ON turn BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId IN (OLD.id,NEW.id);
+      END;
+      CREATE TRIGGER IF NOT EXISTS monitor_aggregate_turn_delete AFTER DELETE ON turn BEGIN
+        DELETE FROM monitorTurnAggregate WHERE turnId=OLD.id;
+      END;
+    `)
+    if (version < 62) conn.exec(`
+      CREATE TABLE IF NOT EXISTS monitorTimeAggregate(
+        projectId TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        zone TEXT NOT NULL,
+        hourStart INTEGER NOT NULL,
+        dayKey TEXT NOT NULL,
+        data TEXT CHECK(data IS NULL OR length(data) <= ${DESKTOP.work.monitor.maxAggregateBytes}),
+        turns INTEGER NOT NULL CHECK(turns >= 0),
+        skillTurns INTEGER NOT NULL CHECK(skillTurns >= 0 AND skillTurns <= turns),
+        PRIMARY KEY(projectId,zone,hourStart)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS monitorTimeAggregateTurn(
+        turnId TEXT PRIMARY KEY,
+        projectId TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        zone TEXT NOT NULL,
+        hourStart INTEGER,
+        hasAggregate INTEGER NOT NULL CHECK(hasAggregate IN (0,1))
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS monitor_time_turn_bucket ON monitorTimeAggregateTurn(projectId,zone,hourStart);
+      CREATE TABLE IF NOT EXISTS monitorTimeAggregateProject(
+        projectId TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        zone TEXT NOT NULL,
+        PRIMARY KEY(projectId,zone)
+      ) STRICT;
+    `)
+    if (version < 63 && hasTable(conn, 'monitorTimeAggregate') && !hasColumn(conn, 'monitorTimeAggregate', 'dayKey')) {
+      conn.exec("ALTER TABLE monitorTimeAggregate ADD COLUMN dayKey TEXT NOT NULL DEFAULT ''")
+    }
+    if (version < 63 && hasTable(conn, 'monitorTimeAggregate')) {
+      conn.exec('CREATE INDEX IF NOT EXISTS monitor_time_day ON monitorTimeAggregate(projectId,zone,dayKey)')
+    }
+    if (version < 63) conn.exec(`
+      CREATE TABLE IF NOT EXISTS monitorTimeAggregateState(
+        id INTEGER PRIMARY KEY CHECK(id=1), zone TEXT NOT NULL
+      ) STRICT;
+      DROP TRIGGER IF EXISTS monitor_bucket_turn_insert;
+      DROP TRIGGER IF EXISTS monitor_bucket_turn_update;
+      DROP TRIGGER IF EXISTS monitor_bucket_turn_delete;
+      DROP TRIGGER IF EXISTS monitor_bucket_thread_update;
+      DROP TRIGGER IF EXISTS monitor_bucket_message_insert;
+      DROP TRIGGER IF EXISTS monitor_bucket_message_update;
+      DROP TRIGGER IF EXISTS monitor_bucket_message_delete;
+      DROP TRIGGER IF EXISTS monitor_bucket_step_insert;
+      DROP TRIGGER IF EXISTS monitor_bucket_step_update;
+      DROP TRIGGER IF EXISTS monitor_bucket_step_delete;
+      DROP TRIGGER IF EXISTS monitor_bucket_member_invalidate;
+      DROP TRIGGER IF EXISTS monitor_bucket_thread_project_update;
+      DELETE FROM monitorTimeAggregate;
+      DELETE FROM monitorTimeAggregateTurn;
+      DELETE FROM monitorTimeAggregateProject;
+      DELETE FROM monitorTimeAggregateState;
+      CREATE TRIGGER monitor_bucket_member_invalidate AFTER DELETE ON monitorTurnAggregate BEGIN
+        DELETE FROM monitorTimeAggregate WHERE projectId=(SELECT projectId FROM monitorTimeAggregateTurn WHERE turnId=OLD.turnId)
+          AND zone=(SELECT zone FROM monitorTimeAggregateTurn WHERE turnId=OLD.turnId)
+          AND hourStart=(SELECT hourStart FROM monitorTimeAggregateTurn WHERE turnId=OLD.turnId);
+        DELETE FROM monitorTimeAggregateTurn WHERE projectId=(SELECT projectId FROM monitorTimeAggregateTurn WHERE turnId=OLD.turnId)
+          AND zone=(SELECT zone FROM monitorTimeAggregateTurn WHERE turnId=OLD.turnId)
+          AND hourStart=(SELECT hourStart FROM monitorTimeAggregateTurn WHERE turnId=OLD.turnId);
+        DELETE FROM monitorTimeAggregateTurn WHERE turnId=OLD.turnId;
+      END;
+      CREATE TRIGGER monitor_bucket_turn_delete BEFORE DELETE ON turn BEGIN
+        DELETE FROM monitorTimeAggregate WHERE projectId=(SELECT projectId FROM monitorTimeAggregateTurn WHERE turnId=OLD.id)
+          AND zone=(SELECT zone FROM monitorTimeAggregateTurn WHERE turnId=OLD.id)
+          AND hourStart=(SELECT hourStart FROM monitorTimeAggregateTurn WHERE turnId=OLD.id);
+        DELETE FROM monitorTimeAggregateTurn WHERE projectId=(SELECT projectId FROM monitorTimeAggregateTurn WHERE turnId=OLD.id)
+          AND zone=(SELECT zone FROM monitorTimeAggregateTurn WHERE turnId=OLD.id)
+          AND hourStart=(SELECT hourStart FROM monitorTimeAggregateTurn WHERE turnId=OLD.id);
+        DELETE FROM monitorTimeAggregateTurn WHERE turnId=OLD.id;
+      END;
+      CREATE TRIGGER monitor_bucket_thread_project_update AFTER UPDATE OF projectId ON thread BEGIN
+        DELETE FROM monitorTimeAggregate WHERE projectId=OLD.projectId AND (zone,hourStart) IN (
+          SELECT m.zone,m.hourStart FROM monitorTimeAggregateTurn m JOIN turn t ON t.id=m.turnId
+          WHERE t.threadId=NEW.id AND m.projectId=OLD.projectId AND m.hourStart IS NOT NULL
+        );
+        DELETE FROM monitorTimeAggregateTurn WHERE projectId=OLD.projectId AND (zone,hourStart) IN (
+          SELECT m.zone,m.hourStart FROM monitorTimeAggregateTurn m JOIN turn t ON t.id=m.turnId
+          WHERE t.threadId=NEW.id AND m.projectId=OLD.projectId AND m.hourStart IS NOT NULL
+        );
+      END;
+    `)
+    if (version < 64) conn.exec(`
+      CREATE TABLE IF NOT EXISTS taskAnalysisProgress(
+        threadId TEXT PRIMARY KEY REFERENCES thread(id) ON DELETE CASCADE,
+        baselineSeq INTEGER NOT NULL DEFAULT 0 CHECK(baselineSeq >= 0)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS taskAnalysisPending(
+        inputId TEXT PRIMARY KEY,
+        projectId TEXT NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+        threadId TEXT NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+        turnId TEXT NOT NULL REFERENCES turn(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL CHECK(seq > 0),
+        sessionId TEXT,
+        retryOfTurnId TEXT,
+        waitStartedAt TEXT,
+        settledAt INTEGER,
+        due INTEGER NOT NULL DEFAULT 0 CHECK(due IN (0,1)),
+        processed INTEGER NOT NULL DEFAULT 0 CHECK(processed IN (0,1)),
+        UNIQUE(threadId,seq)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS task_analysis_pending_batch ON taskAnalysisPending(threadId,settledAt,seq);
+      CREATE INDEX IF NOT EXISTS task_analysis_pending_turn ON taskAnalysisPending(turnId);
+    `)
     if (version < DESKTOP.work.schema) conn.exec(`PRAGMA user_version = ${DESKTOP.work.schema}`)
     // A companion configuration write shares SQLite transactions only. Never
     // acquire the scheduler lock, recover live turns or initialize a workspace.

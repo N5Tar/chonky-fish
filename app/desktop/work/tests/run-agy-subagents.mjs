@@ -821,14 +821,18 @@ test('recordAgents clears nativeSessionId only on explicit clearNativeSession fl
   t.after(() => db.close())
   db.exec(`
     CREATE TABLE message(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, threadId TEXT NOT NULL, turnId TEXT NOT NULL, role TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, status TEXT NOT NULL);
-    CREATE TABLE agentThread(messageId TEXT PRIMARY KEY, nativeTurnId TEXT, childId TEXT NOT NULL, revision INTEGER NOT NULL, nativeSessionId TEXT, instanceId TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', roleId TEXT, avatar TEXT NOT NULL DEFAULT '');
+    CREATE TABLE agentThread(messageId TEXT PRIMARY KEY, nativeTurnId TEXT, childId TEXT NOT NULL, revision INTEGER NOT NULL, nativeSessionId TEXT, instanceId TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', roleId TEXT, avatar TEXT NOT NULL DEFAULT '', observedAt TEXT);
     CREATE TABLE agentItem(seq INTEGER PRIMARY KEY AUTOINCREMENT, messageId TEXT NOT NULL, itemKey TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(messageId,itemKey));
   `)
   const insert = db.prepare('INSERT INTO message(id,threadId,turnId,role,title,text,status) VALUES(?,?,?,?,?,?,?)')
   const record = recordAgents(db, insert, 't1', 'u1')
   const sid = '40000000-0000-4000-8000-000000000091'
   const first = record({ agentId: 'a1', name: 'Worker', status: 'running', nativeSessionId: sid }, () => {})
+  const observedAt = db.prepare('SELECT observedAt FROM agentThread WHERE messageId=?').get(first.id).observedAt
+  assert.equal(typeof observedAt, 'string')
+  assert.ok(Number.isFinite(Date.parse(observedAt)))
   record({ agentId: 'a1', name: 'Worker', status: 'running', nativeSessionId: undefined }, () => {})
+  assert.equal(db.prepare('SELECT observedAt FROM agentThread WHERE messageId=?').get(first.id).observedAt, observedAt)
   assert.equal(cardSession(db, first.id), sid)
   record({ agentId: 'a1', name: 'Worker', status: 'running', nativeSessionId: '', clearNativeSession: true }, () => {})
   assert.equal(cardSession(db, first.id), null)

@@ -211,6 +211,7 @@ export function createSidebar(
   const addProjectBtn = reqButton('addProject')
   const scopeOptions = reqEl('scopeOptions')
   const issuePage = reqEl('issuePage')
+  const isInConversation = (): boolean => Boolean(issuePage.hidden)
   const scope = new Set<string>()
   const collapsed = new Set<SidebarSectionKey>()
   const restore = reqEl('restoreIssueFilters')
@@ -340,7 +341,7 @@ export function createSidebar(
       }
     }
     const now = Date.now()
-    const inConversation = Boolean(issuePage.hidden)
+    const inConversation = isInConversation()
     for (const section of SECTION_ORDER) {
       const entries = groups[section]
       if (!entries.length) continue
@@ -503,7 +504,7 @@ export function createSidebar(
     // Streaming output changes messages constantly, but rarely changes a row.
     // Busy only toggles action disabled states; patch them in place instead of rebuilding rows.
     const locale = currentLocale()
-    const inConversation = Boolean(issuePage.hidden)
+    const inConversation = isInConversation()
     if (sameSidebarSnap(prevSnap, view, locale, inConversation)) {
       if (listDisabled !== disabled) {
         listDisabled = disabled

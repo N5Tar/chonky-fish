@@ -7,6 +7,7 @@ import { createThreadDetails } from './details/panel.tsx'
 import type { DetailsJob, DetailsRepository, DetailsResponse, DetailsScript, DetailsScriptIcon, DetailsServer, DetailsUsage, GitDiffFile, GitInfo } from './details/types.ts'
 import type { GitOptionKey } from './algorithms/details.ts'
 import { createIssues } from './issues.tsx'
+import { createMonitorPage } from './monitor-page.ts'
 import { bindComposerInteractions, fitTextarea, observeTextareaWidth } from '../conversation/composer.ts'
 import { createComposer } from './composer.ts'
 import { isSpellDraft } from './composer-menu.ts'
@@ -33,15 +34,19 @@ import { createInspector } from './inspector.tsx'
 import { installLinkTooltip } from './link-tooltip.ts'
 import { createTimeline, element, get, patch, providerLabel, statusLabel } from './timeline.ts'
 
+type WorkModule = 'monitor' | 'sessions'
+
 declare const __WORK_TITLE_CHARS__: number
 // esbuild replaces this exact globalThis property in the desktop bundle.
 declare const globalThis: {
   readonly __SETTLED_RETENTION__?: SettledRetentionUiPolicy
+  openWorkModule?: (module: WorkModule) => boolean
 }
 declare global {
   interface Window {
     receiveWork?: (reply: unknown) => void
     flushWorkDrafts?: () => Promise<boolean>
+    openWorkModule?: (module: WorkModule) => boolean
     openScheduledWorkRun?: (target?: {
       readonly projectId?: string
       readonly threadId?: string
@@ -339,8 +344,24 @@ const issues = createIssues(workspace, {
   drawer,
   jump: sidebar.reveal,
   beforePage() {
+    monitorPage.close({ restoreFocus: false, rerender: false })
     beforePanel()
     timeline.dismissSelection()
+  },
+})
+const monitorPage = createMonitorPage(workspace, {
+  beforeOpen() {
+    timeline.capture()
+    issues.close()
+    inspector.close()
+    beforePanel()
+    timeline.dismissSelection()
+  },
+  drawer,
+  onAfterOpen: () => render(),
+  onAfterClose() {
+    render('monitor-return')
+    queueMicrotask(markVisibleRead)
   },
 })
 
@@ -379,7 +400,7 @@ function rememberSelection({ ready, project, thread, persisted }: WorkspaceView)
 }
 
 function markVisibleRead(): void {
-  if (document.hidden || !document.hasFocus() || !reqEl('issuePage').hidden ||
+  if (document.hidden || !document.hasFocus() || !reqEl('issuePage').hidden || !reqEl('monitorPage').hidden ||
       reqEl('conversation').hidden || document.body.classList.contains('show-nav')) return
   workspace.markRead()
 }
@@ -387,6 +408,7 @@ window.addEventListener('focus', markVisibleRead)
 document.addEventListener('visibilitychange', markVisibleRead)
 
 function drawer(open: boolean): void {
+  if (open && monitorPage.isOpen()) return
   sidebar.close()
   if (open) {
     modelPicker.close()
@@ -394,17 +416,21 @@ function drawer(open: boolean): void {
   }
   document.body.classList.toggle('show-nav', open)
   reqEl('menu').setAttribute('aria-expanded', String(open))
+  monitorPage.syncDrawer(open)
   const main = document.querySelector('main')
   if (main) main.inert = open
   if (open) reqEl('findThread').focus()
+  else if (monitorPage.isOpen()) monitorPage.focusDrawerTrigger()
   else if (reqEl('menu').offsetWidth) reqEl('menu').focus()
   if (!open) queueMicrotask(markVisibleRead)
 }
 
 function select(projectId: string, threadId: string): void {
+  const closedMonitor = monitorPage.close({ restoreFocus: false, rerender: false })
   issues.close()
   if (document.body.classList.contains('show-nav')) drawer(false)
   workspace.select(projectId, threadId)
+  if (closedMonitor) render()
 }
 
 function requestNew(event: MouseEvent | KeyboardEvent, fromSidebar = false): void {
@@ -424,6 +450,7 @@ function requestNew(event: MouseEvent | KeyboardEvent, fromSidebar = false): voi
 }
 
 function newSession(id: string | { readonly fromThreadId: string; readonly expectedWorktreePath: string } | undefined): void {
+  const closedMonitor = monitorPage.close({ restoreFocus: false, rerender: false })
   issues.close()
   sidebar.close()
   sidebar.resetSearch()
@@ -431,6 +458,7 @@ function newSession(id: string | { readonly fromThreadId: string; readonly expec
   if (id === 'scratch') workspace.action('openScratch')
   else if (id === 'add') workspace.action('chooseProject')
   else workspace.action('newSession', id)
+  if (closedMonitor) render()
 }
 
 function renderDraft(view: WorkspaceView): void {
@@ -476,7 +504,18 @@ function renderDraft(view: WorkspaceView): void {
   selectEl.value = project.id
 }
 
-function renderHealth({ state, ready, busy, thread, project, running }: WorkspaceView): void {
+function renderRailReminder({ state, ready, busy }: WorkspaceView): void {
+  const notice = reqSelect('notice')
+  const reminder = reqEl('reminder')
+  reminder.hidden = !state.noticeEnabled
+  notice.disabled = !ready || busy
+  notice.value = state.noticeLevel || 'off'
+  reminder.title = t('notice.tooltip', { label: notice.selectedOptions[0]?.textContent || '' })
+  reminder.classList.toggle('muted', notice.value === 'off')
+}
+
+function renderHealth(view: WorkspaceView): void {
+  const { state, ready, busy, thread, project, running } = view
   const provider = thread?.provider || 'codex'
   const health = state.providers?.[provider]
   const displayName = health?.displayName || health?.name || providerLabel[provider] || provider
@@ -515,13 +554,7 @@ function renderHealth({ state, ready, busy, thread, project, running }: Workspac
   retry.disabled = busy
   retry.textContent = project?.unavailable && !project.scratch ? t('composer.rechooseFolder') : t('composer.retry')
   retry.hidden = Boolean(health?.checking) && !project?.unavailable
-  const notice = reqSelect('notice')
-  const reminder = reqEl('reminder')
-  reminder.hidden = !state.noticeEnabled
-  notice.disabled = !ready || busy
-  notice.value = state.noticeLevel || 'off'
-  reminder.title = t('notice.tooltip', { label: notice.selectedOptions[0]?.textContent || '' })
-  reminder.classList.toggle('muted', notice.value === 'off')
+  renderRailReminder(view)
 }
 
 function renderAttention({ state, thread, project, ready, busy, canRetry }: WorkspaceView): void {
@@ -600,13 +633,25 @@ function renderControls(view: FollowUpsView): void {
 function render(reason?: string, fromWorkspace = false): void {
   const view = workspace.view()
   syncLocale(view.state)
+  if (monitorPage.isOpen()) {
+    rememberSelection(view)
+    renderRailReminder(view)
+    monitorPage.sync()
+    settings.sync(view)
+    usage.sync(view)
+    details.sync({ ...toDetailsView(view), ready: false })
+    const root = document.documentElement
+    const launch = workLaunchState(view)
+    if (root.dataset.workLaunch !== launch) root.dataset.workLaunch = launch
+    return
+  }
   const { ready, busy, project, thread, editorDraft, disconnected } = view
   if (reason === 'status') {
     renderControls(view)
     return
   }
   rememberSelection(view)
-  timeline.capture()
+  if (reason !== 'monitor-return') timeline.capture()
   renderDraft(view)
   renderAttention(view)
   renderHealth(view)
@@ -614,6 +659,7 @@ function render(reason?: string, fromWorkspace = false): void {
   modelPicker.sync(view)
   branchToolbar.sync(view)
   issues.sync(view)
+  monitorPage.sync()
   sidebar.sync(view)
   newThreadPicker.sync(view)
   settings.sync(view)
@@ -721,13 +767,23 @@ reqEl('menu').addEventListener('click', () => drawer(!document.body.classList.co
 reqEl('scrim').addEventListener('click', () => drawer(false))
 document.addEventListener('keydown', event => {
   if (event.metaKey && !event.ctrlKey && (event.code === 'KeyN' || event.key.toLowerCase() === 'n') &&
-      !event.defaultPrevented && !event.repeat && !event.isComposing && !composing && !document.querySelector('dialog:modal')) {
+      !event.defaultPrevented && !event.repeat && !event.isComposing && !composing &&
+      !monitorPage.isOpen() && !document.querySelector('dialog:modal')) {
     event.preventDefault()
     requestNew(event)
   }
-  if (event.key === 'Escape' && document.body.classList.contains('show-nav')) drawer(false)
+  if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) {
+    if (document.body.classList.contains('show-nav')) {
+      event.preventDefault()
+      drawer(false)
+    } else {
+      monitorPage.handleEscape(event)
+    }
+  }
 })
-window.matchMedia('(max-width: 720px)').addEventListener('change', () => drawer(false))
+window.matchMedia('(max-width: 720px)').addEventListener('change', () => {
+  if (document.body.classList.contains('show-nav')) drawer(false)
+})
 reqEl('start').addEventListener('click', () => workspace.action(workspace.view().ready ? 'chooseProject' : 'snapshot'))
 reqEl('draftScratch').addEventListener('click', () => workspace.action('openScratch', 'move'))
 reqEl('startScratch').addEventListener('click', () => newSession('scratch'))
@@ -740,8 +796,10 @@ reqSelect('draftProject').addEventListener('change', event => {
   if (target === 'add') workspace.action('chooseProject', 'move')
   else workspace.action('moveSessionDraft', target)
 })
+reqEl('sessionsNav').addEventListener('click', () => openWorkModule('sessions'))
 reqEl('companion').addEventListener('click', () => workspace.action('openCompanion'))
 reqEl('scheduledTasks').addEventListener('click', () => workspace.action('openScheduledTasks'))
+reqEl('monitorNav').addEventListener('click', () => openWorkModule('monitor'))
 reqEl('earlier').addEventListener('click', () => workspace.action('history'))
 reqSelect('notice').addEventListener('change', event => {
   if (event.currentTarget instanceof HTMLSelectElement) workspace.action('setNotice', event.currentTarget.value)
@@ -781,8 +839,20 @@ window.addEventListener('pagehide', event => {
   }
 })
 
+function openWorkModule(target: unknown): boolean {
+  if (target !== 'monitor' && target !== 'sessions') return false
+  if (target === 'monitor') {
+    monitorPage.open()
+    return true
+  }
+  monitorPage.close({ restoreFocus: false })
+  if (document.body.classList.contains('show-nav')) drawer(false)
+  return true
+}
+
 window.receiveWork = reply => workspace.receive(reply)
 window.flushWorkDrafts = () => Promise.resolve(true)
+globalThis.openWorkModule = openWorkModule
 window.openScheduledWorkRun = async ({ projectId, threadId, turnId } = {}) => {
   if (!projectId || !threadId) return { ok: false, reason: 'work_thread_missing' }
   if (!workspace.view().ready) {
@@ -795,6 +865,7 @@ window.openScheduledWorkRun = async ({ projectId, threadId, turnId } = {}) => {
   const result = workspace.openScheduledRun({ projectId, threadId })
   if (!result.ok) return result
   beforePanel()
+  monitorPage.close({ restoreFocus: false, rerender: false })
   reqEl('issuePage').hidden = true
   issues.close?.()
   sidebar.reveal(result.thread)

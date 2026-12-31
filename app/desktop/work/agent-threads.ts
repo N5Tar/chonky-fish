@@ -74,8 +74,8 @@ export function recordAgents(
     if (!prior) {
       const avatar: AgentAvatarId | '' = isFixedAgentAvatarId(event.agentAvatar) ? event.agentAvatar : ''
       insert.run(child.id, threadId, turnId, 'agent', name, '', status ?? null)
-      insertAgent ??= db.prepare('INSERT INTO agentThread(messageId,nativeTurnId,childId,revision,nativeSessionId,instanceId,model,roleId,avatar) VALUES(?,?,?,1,?,?,?,?,?)')
-      insertAgent.run(child.id, nativeTurnId || null, agentId, event.nativeSessionId || null, event.instanceId || '', event.model || '', event.roleId || null, avatar)
+      insertAgent ??= db.prepare('INSERT INTO agentThread(messageId,nativeTurnId,childId,revision,nativeSessionId,instanceId,model,roleId,avatar,observedAt) VALUES(?,?,?,1,?,?,?,?,?,?)')
+      insertAgent.run(child.id, nativeTurnId || null, agentId, event.nativeSessionId || null, event.instanceId || '', event.model || '', event.roleId || null, avatar, new Date().toISOString())
       child.avatar = avatar
       children.set(key, child)
     } else {

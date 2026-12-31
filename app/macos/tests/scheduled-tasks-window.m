@@ -416,6 +416,14 @@ static int runAuthorized(PetHostProcess *host, NSString *shotDir, NSDictionary *
     evalJs(workWeb, @"document.getElementById('scheduledTasks').click();true");
     CHECK(waitUntil(^BOOL { return HomeWindow.contentView == CompanionWeb && [CompanionWeb.URL isEqual:tasksURL]; }, 6));
     CHECK(waitUntil(^BOOL { return [evalJs(CompanionWeb, @"document.body.innerText.includes('已匹配当前会话中的原轮次')") boolValue]; }, 6));
+    CHECK(waitUntil(^BOOL { return [evalJs(CompanionWeb, @"!!document.querySelector('[data-open-work=\"scheduled-tasks\"][data-work-target=\"monitor\"]:not([hidden])')") boolValue]; }, 5));
+    evalJs(CompanionWeb, @"document.querySelector('[data-open-work=\"scheduled-tasks\"][data-work-target=\"monitor\"]').click();true");
+    CHECK(waitUntil(^BOOL { return HomeWindow.contentView == workWeb && [evalJs(workWeb, @"document.getElementById('monitorPage')?.hidden===false") boolValue]; }, 6));
+    evalJs(workWeb, @"document.getElementById('sessionsNav').click();true");
+    CHECK(waitUntil(^BOOL { return [evalJs(workWeb, @"document.getElementById('monitorPage')?.hidden===true && !document.body.classList.contains('monitor-mode')") boolValue]; }, 5));
+    CHECK([evalJs(workWeb, @"document.getElementById('status').textContent==='执行中' && document.getElementById('draft').value==='保留的工作台草稿' && Math.abs(document.getElementById('feed').scrollTop - window.__stScroll) <= 2") boolValue]);
+    evalJs(workWeb, @"document.getElementById('scheduledTasks').click();true");
+    CHECK(waitUntil(^BOOL { return HomeWindow.contentView == CompanionWeb && [CompanionWeb.URL isEqual:tasksURL]; }, 6));
     NSLog(@"PASS Workbench <-> Scheduled Tasks preserves Workbench session, draft, and scroll");
 
     // Jump to original turn in companion chat!

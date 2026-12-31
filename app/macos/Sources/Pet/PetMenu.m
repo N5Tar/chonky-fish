@@ -421,8 +421,14 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
     if (openWork) {
         NSString *view = PageIdentifier(expected, port);
         if (!view || ![host isPluginActive:@CHONKYFISH_PLUGIN_WORK] || ![body isKindOfClass:NSDictionary.class]) return;
-        BOOL valid = [view isEqual:@"home"] ? !body.count : (body.count == 1 && [view isEqual:body[@"view"]]);
-        if (valid) OpenWorkWindow();
+        id targetValue = body[@"target"];
+        BOOL explicitTarget = targetValue != nil;
+        BOOL valid = explicitTarget
+            ? (body.count == 2 && [body[@"view"] isKindOfClass:NSString.class] && [view isEqual:body[@"view"]] &&
+                ([targetValue isEqual:@"monitor"] || [targetValue isEqual:@"sessions"]))
+            : ([view isEqual:@"home"] ? !body.count : (body.count == 1 && [view isEqual:body[@"view"]]));
+        if (valid && explicitTarget) OpenWorkWindowForModule(targetValue);
+        else if (valid) OpenWorkWindow();
         return;
     }
     if (![message.name isEqual:@"desktopPlugins"] || ![host isPluginActive:@CHONKYFISH_PLUGIN_PLUGINS] ||

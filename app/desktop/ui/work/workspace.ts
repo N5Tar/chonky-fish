@@ -9,6 +9,7 @@ import type { QuestionField } from '../../work/algorithms/answers.ts'
 import { type CachedWorktreeEntry, cachedWorktreeMatches, isReusableWorktreeThread, resolveThreadWorktreeTarget } from './algorithms/worktree-session.ts'
 import { isPendingFollowUpVisible, pendingUserBubble } from './algorithms/send-start-render.ts'
 import type { PendingStartTask } from './algorithms/send-start-render.ts'
+import type { MonitorQuery } from '../../work/call-monitor-types.ts'
 
 type RecordLike = Record<string, unknown>
 
@@ -1582,9 +1583,9 @@ export function createWorkspace({
     memories: (input: RecordLike): Promise<unknown> => actionRequest('memories', input, { allowCancelled: true }),
     agentRoles: (input: RecordLike): Promise<unknown> => actionRequest('agentRoles', input),
     spells: (input: RecordLike): Promise<unknown> => actionRequest('spells', input),
-    async callMonitor(): Promise<unknown> {
+    async callMonitor(input?: MonitorQuery): Promise<unknown> {
       if (!ready) throw new Error('Disconnected')
-      const result = await requestWithState({ type: 'callMonitor' }, 'Monitor unavailable', { applyIfPresent: false })
+      const result = await requestWithState({ type: 'callMonitor', ...(input !== undefined ? { input } : {}) }, 'Monitor unavailable', { applyIfPresent: false })
       return result.ok ? result.data : undefined
     },
     async storage(input: RecordLike): Promise<unknown> {

@@ -6,7 +6,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ASSETS, DESKTOP } from '../../../core/contracts/spec.ts'
 import { workWindow } from '../work/manifest.ts'
-import { hostI18n, hostLocale, isPluginActive, isViewActive, MENU_ICONS, renderNavItems, renderSidebarGroups } from '../nav.ts'
+import { hostI18n, hostLocale, isPluginActive, isViewActive, renderNavItems, renderSidebarGroups } from '../nav.ts'
+import { renderActivityRail } from '../ui/rail.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../../..')
@@ -126,29 +127,13 @@ export function renderDesktopToolbar({ activeId, hostContext, title = '', notice
 export function renderDesktopSidebar({ activeId, hostContext, railOnly = false }: DesktopSidebarOptions = {}): string {
   const { t } = hostI18n(hostContext)
   const avatar = readAvatarSrc()
-  const avatarImg = avatar
-    ? `<img src="${avatar}" width="22" height="22" alt=""/>`
-    : `<span class="cf-page-switch-fallback" aria-hidden="true">🐟</span>`
-  const workLabel = escapeHtml(t('nav.work'))
-  const companionLabel = escapeHtml(t('nav.companion'))
-  const tasksLabel = escapeHtml(t('nav.scheduledTasks'))
   const workEnabled = Boolean(hostContext?.catalog?.active.includes(workWindow.id))
-  const workBtn = workEnabled
-    ? `<button type="button" class="rail-btn" data-open-work="${escapeHtml(activeId || 'home')}"${hostContext?.shell?.webview2 ? ' data-webview2' : ''} title="${workLabel}" aria-label="${workLabel}" hidden>${MENU_ICONS.work}</button>`
-    : ''
   const onTasks = activeId === DESKTOP.scheduledTasks.view
   const canOpenChat = activeId !== 'chat' && isViewActive(hostContext, 'chat')
+  const companionChatHref = `${DESKTOP.routes.page}?view=chat`
   const companionHref = canOpenChat
-    ? `${DESKTOP.routes.page}?view=chat`
+    ? companionChatHref
     : (isViewActive(hostContext, 'home') ? DESKTOP.routes.page : DESKTOP.routes.plugins)
-  const companion = onTasks
-    ? `<a class="rail-btn" href="${companionHref}" data-rail-nav="companion" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</a>`
-    : canOpenChat
-      ? `<a class="rail-btn is-active" aria-current="page" href="${DESKTOP.routes.page}?view=chat" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</a>`
-      : `<button type="button" class="rail-btn is-active" aria-current="page" title="${companionLabel}" aria-label="${companionLabel}">${avatarImg}</button>`
-  const tasksBtn = onTasks
-    ? `<button type="button" class="rail-btn is-active" aria-current="page" data-rail-nav="scheduled-tasks" title="${tasksLabel}" aria-label="${tasksLabel}">${MENU_ICONS.scheduledTasks}</button>`
-    : `<a class="rail-btn" href="${DESKTOP.routes.scheduledTasksPage}" data-rail-nav="scheduled-tasks" title="${tasksLabel}" aria-label="${tasksLabel}">${MENU_ICONS.scheduledTasks}</a>`
   const active = (id: string): boolean => isPluginActive(hostContext, id)
   const settingsMeta = {
     workActive: workEnabled,
@@ -170,7 +155,27 @@ export function renderDesktopSidebar({ activeId, hostContext, railOnly = false }
       cua: active('connections.cua'),
     },
   }
-  const rail = `<div class="activity-rail" aria-label="${escapeHtml(t('sidebar.rail'))}"><nav class="page-switch" aria-label="${escapeHtml(t('nav.switchPage'))}">${workBtn}${companion}${tasksBtn}</nav><span class="rail-sep" aria-hidden="true"></span><div class="rail-tools"></div><div class="rail-bottom" data-cf-settings-meta="${escapeHtml(JSON.stringify(settingsMeta))}"></div></div>`
+  const rail = renderActivityRail({
+    mode: 'shell',
+    activeModule: onTasks ? 'scheduledTasks' : 'companion',
+    sourceView: activeId || 'home',
+    workEnabled,
+    webview2: Boolean(hostContext?.shell?.webview2),
+    avatarSrc: avatar,
+    companionHref,
+    companionChatHref,
+    canOpenChat,
+    tasksHref: DESKTOP.routes.scheduledTasksPage,
+    labels: {
+      rail: t('sidebar.rail'),
+      switchPage: t('nav.switchPage'),
+      work: t('nav.work'),
+      companion: t('nav.companion'),
+      scheduledTasks: t('nav.scheduledTasks'),
+      monitor: t('nav.monitor'),
+    },
+    bottomAttrs: ` data-cf-settings-meta="${escapeHtml(JSON.stringify(settingsMeta))}"`,
+  })
   const navLabel = escapeHtml(t('companion.nav.desktopNav'))
   return railOnly
     ? `<aside class="cf-sidebar is-rail-only" aria-label="${navLabel}">${rail}</aside>`

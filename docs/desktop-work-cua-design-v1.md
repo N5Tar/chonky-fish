@@ -90,7 +90,7 @@ app/macos/
 - **登记**（`core/modules/cua/registry.js`）：声明支持的后端（一期 `cua-driver`，二期预留 `cua-sandbox`）、默认超时、截图载荷上限、危险/敏感工具默认分类（如 `kill_app` 可默认提示或允许按工具单独关闭）、绑定的投影与裁剪算法。
 - **算法**（`core/modules/cua/algorithms/`）：
   - `policy.js`：只接收配置、原生 CLI 清单与工具列表，输出 `{ attach, reason, allowedTools }`（决定是否向某工作台会话注入 Cua、过滤哪些工具）。
-  - `projection.js`：把 `cua-driver` 的工具名（`get_window_state`, `click`, `type_text`, `launch_app`, `hotkey`, `scroll` 等）与参数映射为工作台统一的 `{ kind: 'computer', title, summary, appId }`，供 [computer.js](../app/desktop/ui/work/computer.js) 解析原生 macOS App 图标。
+  - `projection.js`：把 `cua-driver` 的工具名（`get_window_state`, `click`, `type_text`, `launch_app`, `hotkey`, `scroll` 等）与参数映射为工作台统一的 `{ kind: 'computer', title, summary, appId }`，供 [computer.ts](../app/desktop/ui/work/computer.ts) 解析原生 macOS App 图标。
 
 ---
 
@@ -153,7 +153,7 @@ flowchart LR
      - Codex 冲突策略（仅工作台端显示）：「Codex 已有原生 Computer Use 时自动让位（默认）」/「始终使用 Cua」。
    - **工具列表与单工具开关**：拉取 `cua-driver` 实际暴露的工具列表，按「窗口感知 / 界面操作 / 应用生命周期」分组，支持逐项开关。
 2. **工作台对话步骤卡片**：
-   - 在 [codex-computer.ts](../app/desktop/work/algorithms/codex-computer.ts) 与 [computer.js](../app/desktop/ui/work/computer.js) 中识别 `chonkyfish_cua` / `cua-driver` 调用，展示目标应用图标（经原生 `workCodexAppIcon` 读取真实 macOS App Icon）与简洁动作说明（如 `Finder · 点击「下载」`、`Safari · 读取窗口状态`），不把大段无障碍树 JSON 摊在主消息流里。
+   - 在 [codex-computer.ts](../app/desktop/work/algorithms/codex-computer.ts) 与 [computer.ts](../app/desktop/ui/work/computer.ts) 中识别 `chonkyfish_cua` / `cua-driver` 调用，展示目标应用图标（经原生 `workCodexAppIcon` 读取真实 macOS App Icon）与简洁动作说明（如 `Finder · 点击「下载」`、`Safari · 读取窗口状态`），不把大段无障碍树 JSON 摊在主消息流里。
 
 ---
 

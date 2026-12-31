@@ -4,10 +4,18 @@ export type UsageTokenTotals = {
   uncachedInputTokens: number; cachedInputTokens: number; cacheCreationTokens: number
   outputTokens: number; reasoningTokens: number
 }
+export interface UsageMonitorEvidence {
+  readonly requestDigest: string
+  readonly turnDigest?: string
+  readonly inputReported: boolean
+  readonly readReported: boolean
+  readonly writeReported: boolean
+  readonly outputReported: boolean
+}
 export interface UsageRecord {
   provider?: string; sessionId: string; timestampMs: number; model: string; rateModel?: string
   totals: UsageTokenTotals; reportedCostUsd: number | null; speed: UsageSpeed; dedupeKey: string | null
-  cacheCreation1hTokens?: number; unresolvedServiceTierTurnId?: string
+  cacheCreation1hTokens?: number; unresolvedServiceTierTurnId?: string; monitor?: UsageMonitorEvidence
 }
 export interface PriceOverride {
   inputCostPerMillionTokens: number; outputCostPerMillionTokens: number

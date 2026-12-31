@@ -192,8 +192,8 @@
 
 | 现有入口 | 可复用信息与边界 |
 | --- | --- |
-| [工作台数据库](../app/desktop/work/database.js) · [轮次执行](../app/desktop/work/timeline.js) | 会话、轮次、消息、来源、执行状态与中途输入。仍需识别任务边界和真实结果 |
-| [调用监控](../app/desktop/work/algorithms/call-monitor.ts) · [指标类型](../app/desktop/work/call-monitor-types.ts) · [查询入口](../app/desktop/work/store.js) | 现有记录按轮次累加分块字符数，无法还原每次发送的顺序和内容变化 |
+| [工作台数据库](../app/desktop/work/database.ts) · [轮次执行](../app/desktop/work/timeline.ts) | 会话、轮次、消息、来源、执行状态与中途输入。仍需识别任务边界和真实结果 |
+| [调用监控](../app/desktop/work/algorithms/call-monitor.ts) · [指标类型](../app/desktop/work/call-monitor-types.ts) · [查询入口](../app/desktop/work/store.ts) | 现有记录按轮次累加分块字符数，无法还原每次发送的顺序和内容变化 |
 | [Codex 历史用量](../app/desktop/work/usage/algorithms/codex.ts) · [DeepSeek Harness 历史用量及汇总](../app/desktop/work/usage/algorithms/history.ts) | Codex 的 `input_tokens` 已含缓存部分，读取量取 `cached_input_tokens`。Harness 的 `inputTokens`、`cacheReadTokens`、`cacheWriteTokens` 互斥，三项相加得到总输入。三项中任一项缺失且无法独立确认总输入时，输入总量和命中率均记为未知。现有解析会把缺失的缓存字段补零，实验需保留原始字段是否存在的信息 |
 | [Codex 实时回调](../app/desktop/work/protocol/codex.ts) · [用量页面](../app/desktop/ui/work/usage.tsx) | 实时用量回调只转发最近用量、上下文窗口和累计总量等信息。用量页已有缓存读写汇总，尚不能据此还原每个任务的逐请求命中率 |
 | [长期记忆设计](desktop-episodic-memory-design-v1.md) · [历史消息筛选](../app/desktop/work/memories/history.ts) | 可参考用户消息与最终答复的筛选方式。自省还需要保留失败和中断信号，不能只看已完成的轮次 |

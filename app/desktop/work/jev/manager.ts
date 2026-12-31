@@ -73,11 +73,13 @@ export interface QuickDecisionManager {
   handle(request: QuickDecisionRequest): Promise<QuickDecisionResponse>
   status(): QuickDecisionStatus
   decide(stateText: string, question: string, choices: readonly string[], caller?: AbortSignal): Promise<DecisionReply>
+  decideReady(stateText: string, question: string, choices: readonly string[], caller?: AbortSignal): Promise<DecisionReply>
   readonly parallelism: number
   acquire(): Promise<QuickDecisionLease | undefined>
   readonly requested: boolean
   close(): Promise<void>
   onCapacityChange?: () => void
+  onStateChange?: () => void
 }
 
 interface SavedPreference {
@@ -154,6 +156,11 @@ export function quickDecisions(
   let standby: NodeJS.Timeout | undefined
   let closed = false
   let active = 0
+  let stateChanged: (() => void) | undefined
+  let authorizationRevoked = false
+  function notifyStateChange(): void {
+    try { stateChanged?.() } catch { /* State observers cannot affect JEV operations. */ }
+  }
   let drainingSwitch: PromiseWithResolvers<void> | undefined
   let access = new AbortController()
   const validCount = (n: unknown): n is number =>
@@ -182,6 +189,7 @@ export function quickDecisions(
     revoke()
     const safe = error instanceof Error && !('code' in error && error.code) && /^[\u4e00-\u9fff]/.test(error.message)
     Object.assign(state, { enabled: false, phase: 'error' as const, error: safe ? error.message.slice(0, 150) : '本地模型无法启动，请重试或修复安装。' })
+    notifyStateChange()
   }
 
   // Count only live decisions, including queued work. Page loads hold no model slot.
@@ -197,6 +205,7 @@ export function quickDecisions(
       if (owner !== lifetime || active || !running()) return
       state.phase = state.enabled ? 'sleeping' : 'idle'
       void unload()
+      notifyStateChange()
     }, Math.max(0, idleSince + timeout - Date.now()))
     standby.unref()
   }
@@ -269,6 +278,7 @@ export function quickDecisions(
         state.enabled = action !== 'install' && action !== 'standby'
         state.phase = 'ready'
         scheduleIdle()
+        notifyStateChange()
       } catch (e) {
         const cancelled = signal.aborted
         await unload()
@@ -279,6 +289,7 @@ export function quickDecisions(
         } else if (!cancelled) fail(e)
       } finally {
         if (job === working) job = undefined
+        notifyStateChange()
       }
     })()
   }
@@ -294,12 +305,15 @@ export function quickDecisions(
 
   function status(): QuickDecisionStatus {
     const authorized = !closed && allowed()
-    if (!authorized && !closed && (state.enabled || running() || (job && job.action !== 'inspect'))) {
+    if (authorized) authorizationRevoked = false
+    if (!authorized && !closed && !authorizationRevoked && (state.enabled || running() || (job && job.action !== 'inspect'))) {
+      authorizationRevoked = true
       revoke()
       job?.controller.abort()
       state.enabled = false
       state.phase = state.installed ? 'idle' : 'absent'
       void unload()
+      notifyStateChange()
     }
     return {
       ...state, maxTabs: DESKTOP.work.browserMaxTabs, active, capacity: worker?.capacity,
@@ -327,6 +341,7 @@ export function quickDecisions(
         return
       }
     }
+    notifyStateChange()
     scheduleIdle(false)
   }
 
@@ -355,6 +370,7 @@ export function quickDecisions(
         state.phase = state.installed ? 'idle' : 'absent'
         state.error = ''
         persist(file, state, false)
+        notifyStateChange()
       } else if (action === 'cancel') {
         if (job?.action === 'install') {
           job.controller.abort()
@@ -384,15 +400,30 @@ export function quickDecisions(
 
   // The service survives an idle unload or a device change. Neither a tab
   // nor a conversation receives a reference to a native inference context.
-  async function decide(stateText: string, question: string, choices: readonly string[], caller?: AbortSignal): Promise<DecisionReply> {
+  async function runDecision(stateText: string, question: string, choices: readonly string[], caller: AbortSignal | undefined, wake: boolean): Promise<DecisionReply> {
     const permit = access.signal
-    if (!await ready() || !worker) throw Error('本地决策服务不可用。')
+    if (wake ? !await ready() : (() => {
+      const current = status()
+      return !current.allowed || !current.installed || !current.enabled || current.phase !== 'ready' ||
+        !current.running || current.switching || !worker
+    })()) throw Error('本地决策服务不可用。')
+    const activeWorker = worker
+    if (!activeWorker) throw Error('本地决策服务不可用。')
     permit.throwIfAborted()
     caller?.throwIfAborted()
     clearTimeout(standby)
     active++
     try {
-      return await worker.decide(stateText, question, choices, caller)
+      const reply = await activeWorker.decide(stateText, question, choices, caller)
+      if (!wake) {
+        permit.throwIfAborted()
+        caller?.throwIfAborted()
+        const current = status()
+        if (closed || worker !== activeWorker || !current.allowed || !current.enabled || current.phase !== 'ready' || !current.running || current.switching) {
+          throw Error('本地决策服务状态已变化。')
+        }
+      }
+      return reply
     } finally {
       active--
       if (!active && switching && !closed && status().enabled && !job) {
@@ -403,6 +434,11 @@ export function quickDecisions(
       } else scheduleIdle()
     }
   }
+  const decide = (stateText: string, question: string, choices: readonly string[], caller?: AbortSignal): Promise<DecisionReply> =>
+    runDecision(stateText, question, choices, caller, true)
+  // This path never calls ready() and cannot wake a sleeping model.
+  const decideReady = (stateText: string, question: string, choices: readonly string[], caller?: AbortSignal): Promise<DecisionReply> =>
+    runDecision(stateText, question, choices, caller, false)
 
   const service: QuickDecisionLease['worker'] = {
     decide,
@@ -412,7 +448,8 @@ export function quickDecisions(
   }
 
   const serviceManager: QuickDecisionManager = {
-    handle, status, decide,
+    handle, status, decide, decideReady,
+    set onStateChange(listener: (() => void) | undefined) { stateChanged = listener },
     get parallelism() { return state.parallelism },
     async acquire() {
       if (closed) return undefined

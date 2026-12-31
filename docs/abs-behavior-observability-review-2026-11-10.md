@@ -60,21 +60,23 @@
 
 ## 3. 源码确认的问题
 
+本节中的 JavaScript 文件路径和行号均对应 2026-11-10 的审查版本，仅供历史追溯。
+
 ### 3.1 数值不是行为决策模型
 
-[ABS README](<../core/modules/abs/README.md#L1-L28>) 明确：当前是 self-review slice，ABS 不再生成动机、评分候选或派任务。[service](<../core/modules/abs/service.js#L40-L52>) 会归档并清空旧动机/执行列表。
+[ABS README](<../core/modules/abs/README.md#L1-L28>) 明确：当前是 self-review slice，ABS 不再生成动机、评分候选或派任务。service（`core/modules/abs/service.js#L40-L52`） 会归档并清空旧动机/执行列表。
 
 因此满足度变化符合公式，只能证明状态层运行，不能证明模型理解、采用或据此行动。当前没有训练或奖励优化过程；这里的“加分”是状态回填，不是模型学会了某种行为。
 
 ### 3.2 内心独白有愿望，但没有持久的兴趣对象
 
-[review](<../core/modules/abs/review.js#L25-L39>) 按五档缺口输出固定文案；[渲染末尾](<../core/modules/abs/review.js#L79-L91>) 以“最近有没有什么让我在意……”提问，再以“不急着非做点什么……发会儿呆”结束。
+review（`core/modules/abs/review.js#L25-L39`） 按五档缺口输出固定文案；渲染末尾（`core/modules/abs/review.js#L79-L91`） 以“最近有没有什么让我在意……”提问，再以“不急着非做点什么……发会儿呆”结束。
 
 源码可确认：模板不带兴趣主题、上次活动未解决的问题或待续内容。合理但未验证的假设是：反复泛化的愿望加上允许不行动，容易产生口头回应而不是具体探索。不能因此取消“不行动”的权利；应试验增加具体、真实且由鱼自己维护的关注点。
 
 ### 3.3 观察器覆盖的是工具子集，不是生活经历
 
-[host](<../core/modules/abs/host.js#L110-L175>) 只观察 `web_search/read/read_image/write/edit/bash`：
+host（`core/modules/abs/host.js#L110-L175`） 只观察 `web_search/read/read_image/write/edit/bash`：
 
 - 不覆盖 `web_fetch`、`social_send_owner_message`、日记或技能工具结果。
 - bash 无语义验证器，浏览器自动化即使成功，通常也仅是 `unverified_activity`。
@@ -87,15 +89,15 @@
 
 ### 3.4 跨渠道社交反馈不闭合
 
-[host](<../core/modules/abs/host.js#L118-L122>) 排除所有 `isChannelUserMessage`；[社交来源识别](<../core/modules/social/policy.js#L7-L8>) 包括钉钉进入的渠道消息。这意味着已绑定主人在钉钉回复，也不会通过这条观察路径增加社交满足度。
+host（`core/modules/abs/host.js#L118-L122`） 排除所有 `isChannelUserMessage`；社交来源识别（`core/modules/social/policy.js#L7-L8`） 包括钉钉进入的渠道消息。这意味着已绑定主人在钉钉回复，也不会通过这条观察路径增加社交满足度。
 
 修复不能简单接受所有外部消息：应使用 Host 验证过的主人绑定身份，只接纳真实主人消息、排除机器人回声，并按平台 messageId 去重。陌生人、群聊和模型自述不可伪装成主人互动。
 
-另有能力文案不一致：[persona](<../core/modules/social/persona.js#L5-L7>) 允许主动分享近况/聊两句，而[发送工具](<../core/modules/social/tools.js#L9-L12>) 写“只在确实需要主动提醒或告知”时用。可能抑制轻量主动聊天，影响需实际对照验证。调整应统一允许范围与打扰边界，而不是强迫每轮发送。
+另有能力文案不一致：persona（`core/modules/social/persona.js#L5-L7`） 允许主动分享近况/聊两句，而发送工具（`core/modules/social/tools.js#L9-L12`） 写“只在确实需要主动提醒或告知”时用。可能抑制轻量主动聊天，影响需实际对照验证。调整应统一允许范围与打扰边界，而不是强迫每轮发送。
 
 ### 3.5 调度节奏和状态动力学混在倍率里
 
-[调度](<../core/modules/abs/service.js#L119-L154>) 以 ABS 时间计算审查，受倍率和现实时间约束；失败后同样计算下一轮，agent-busy 没有专用短重试路径（[wake](<../core/modules/abs/service.js#L238-L274>)）。
+调度（`core/modules/abs/service.js#L119-L154`） 以 ABS 时间计算审查，受倍率和现实时间约束；失败后同样计算下一轮，agent-busy 没有专用短重试路径（wake（`core/modules/abs/service.js#L238-L274`））。
 
 1× 参数下，单次探索 +0.15 相当于 `0.15 / 0.004 = 37.5` 小时自然衰减；单条主人消息 +0.05 相当于 `0.05 / 0.008 = 6.25` 小时。仅是未截断时的数值等价，不表示系统必然休眠这么久。
 
@@ -103,15 +105,15 @@
 
 ### 3.6 UI 展示的不是行为闭环
 
-当前[页面组合](<../core/modules/abs/lab.js#L320-L329>) 主要是主人状态、鱼的满足度、时间设置与事件抽取。旧审计/变化账本组件仍在源码，但不在这一页面组合内。
+当前页面组合（`core/modules/abs/lab.js#L320-L329`） 主要是主人状态、鱼的满足度、时间设置与事件抽取。旧审计/变化账本组件仍在源码，但不在这一页面组合内。
 
-[事件面板](<../core/modules/abs/events-panel.js#L61-L85>) 展示最新 30 条对话抽取，正确标注“自述/意图不代表执行”，但它并不是行动证据库。只把它改成更漂亮的时间线，仍回答不了“为什么这轮没行动、探索收获是什么”。
+事件面板（`core/modules/abs/events-panel.js#L61-L85`） 展示最新 30 条对话抽取，正确标注“自述/意图不代表执行”，但它并不是行动证据库。只把它改成更漂亮的时间线，仍回答不了“为什么这轮没行动、探索收获是什么”。
 
 ### 3.7 次级工程风险
 
-- [host](<../core/modules/abs/host.js#L92-L101>) 对 flush 未确认返回 `accepted:true,status:reconcile`，而 [service](<../core/modules/abs/service.js#L254-L266>) 仅按 accepted 记 ReviewDelivered。当前导出样本没有这种 reconcile，属于口径风险，不是已经确认的本次故障。
-- 现实最小间隔主要通过 nextWakeAt 实现；manual 绕过 NOT_DUE（[gate](<../core/modules/abs/service.js#L132-L137>)），不宜视为不可绕过的对外联系硬限流。
-- [存储](<../core/modules/abs/store.js#L6-L7>) 只有最近 2000 条 / 8MiB 审计，观察与账本各约 200 条。仅按条数截断，活跃时覆盖时长更短，长期统计会失真。
+- host（`core/modules/abs/host.js#L92-L101`） 对 flush 未确认返回 `accepted:true,status:reconcile`，而 service（`core/modules/abs/service.js#L254-L266`） 仅按 accepted 记 ReviewDelivered。当前导出样本没有这种 reconcile，属于口径风险，不是已经确认的本次故障。
+- 现实最小间隔主要通过 nextWakeAt 实现；manual 绕过 NOT_DUE（gate（`core/modules/abs/service.js#L132-L137`）），不宜视为不可绕过的对外联系硬限流。
+- 存储（`core/modules/abs/store.js#L6-L7`） 只有最近 2000 条 / 8MiB 审计，观察与账本各约 200 条。仅按条数截断，活跃时覆盖时长更短，长期统计会失真。
 
 ## 4. 新的观察单位：一个行为片段，而不是一条工具日志
 
@@ -173,7 +175,7 @@ ABS 行为观察模块命名为 **“内心活动”**，用于回看唤醒后�
 
 **“内心活动”和现有的“LLM 事件抽取”分别作为 ABS 实验台首页的独立卡片，点击进入各自详情页。** 模块名称确认为“LLM 事件抽取”，不是专门的“时间抽取”。
 
-已确认的交互原型：[ABS 实验台 HTML 设计](prototypes/abs-integrated.html)。当前是使用示例数据的设计原型，未连接真实接口；页面设计确认不代表观测链路或正式产品功能已实现。
+当时确认的 ABS 实验台交互仅使用示例数据。下文记录设计目标，实际观测链路和产品功能需单独验证。
 
 首页保留主人状态、大肥鱼内部满足度及可折叠的时间设置。两张观察入口卡片位于其下，展示简短说明、最近一条记录和当日数量；完整记录进入详情页查看。
 

@@ -5,6 +5,9 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { setImmediate as settle } from 'node:timers/promises'
 import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { createAnalysisScheduler } from '../../analysis/scheduler.ts'
+import { createTaskAnalysis } from '../../analysis/task-analysis.ts'
+import { openDatabase } from '../../database.ts'
 import { totalBytes } from '../installer.ts'
 import { quickDecisions } from '../manager.ts'
 
@@ -23,7 +26,7 @@ function fixture(t) {
   const file = join(home, config.preference)
   const managers = []
   const f = {
-    allowed:true, calls:[], backends:[], file, model,
+    allowed:true, calls:[], backends:[], file, home, model,
     preference:() => existsSync(file) && JSON.parse(readFileSync(file,'utf8')).enabled,
     start() {
       const manager = quickDecisions(home, () => f.allowed, {
@@ -56,7 +59,12 @@ function fixture(t) {
           f.crash = () => { live = false; lost() }
           return {
             backend,
-            async decide(value) { await f.wait?.promise; return {value,backend} },
+            async decide(value, _question, choices) {
+              await f.wait?.promise
+              if (typeof value === 'number') return {value,backend}
+              const index = choices.indexOf(f.choice ?? 'new')
+              return {index,probabilities:choices.map((_, item) => item === index ? 0.95 : 0.01)}
+            },
             get alive() { return live && !signal.aborted },
             async close() { live = false; f.calls.push('close') },
           }
@@ -136,6 +144,8 @@ test('idle eviction starts after inference even with a tab open and shares one c
   assert.equal(m.status().phase,'sleeping')
   assert.ok(m.requested && m.status().enabled && !m.status().running)
   assert.ok(!a.signal.aborted)
+  await assert.rejects(m.decideReady('state','question',['choice']), /不可用/)
+  assert.deepEqual(f.backends,['gpu'])
   assert.deepEqual(await Promise.all([a.worker.decide(2),m.decide(3)]),[{value:2,backend:'gpu'},{value:3,backend:'gpu'}])
   await configure(m,'auto',0)
   t.mock.timers.tick(86400000)
@@ -146,6 +156,60 @@ test('idle eviction starts after inference even with a tab open and shares one c
   assert.equal(m.status().running,false)
   await command(m,'disable')
   assert.equal(await m.acquire(),undefined)
+})
+
+test('idle task analysis wakes a sleeping enabled model once, records ownership, then sleeps without restart after disable', async t => {
+  t.mock.timers.enable({apis:['setTimeout','Date']})
+  const {f,m} = warm(t,{idleMinutes:1})
+  await settle()
+  assert.equal(m.status().phase,'ready')
+
+  const database = openDatabase(f.home)
+  const {db,transaction} = database
+  db.prepare('INSERT INTO project(id,name,path,device,inode) VALUES(?,?,?,?,?)').run('project-a','project-a',f.home,'device-a','inode-a')
+  db.prepare('INSERT INTO thread(id,projectId,provider,updatedAt) VALUES(?,?,?,?)').run('thread-a','project-a','codex',new Date().toISOString())
+  db.prepare(`INSERT INTO turn(id,threadId,inputId,status,error,updatedAt,startedAt,source)
+    VALUES('turn-a','thread-a','input-a','completed','','now','now','workbench')`).run()
+  db.prepare(`INSERT INTO message(id,threadId,turnId,role,title,text,status)
+    VALUES('message-a','thread-a','turn-a','user','','做一个明确的新任务','')`).run()
+  const scheduler = createAnalysisScheduler({db})
+  const analysis = createTaskAnalysis({db,transaction,scheduler,quick:m})
+  m.onStateChange = () => analysis.stateChanged()
+  t.after(async () => { m.onStateChange = undefined; await analysis.close(); database.close() })
+
+  t.mock.timers.tick(60000)
+  assert.equal(m.status().phase,'sleeping')
+  assert.deepEqual(f.backends,['gpu'])
+  const event = {threadId:'thread-a',projectId:'project-a',turnId:'turn-a',inputId:'input-a',sessionId:'session-a'}
+  analysis.observe({kind:'started',...event})
+  analysis.observe({kind:'settled',threadId:event.threadId,projectId:event.projectId,turnId:event.turnId,status:'completed',sessionId:event.sessionId})
+  assert.equal((await command(m,'status')).quickDecision.phase,'sleeping')
+  assert.equal(analysis.data().status,'stopped')
+  assert.equal(db.prepare('SELECT count(*) n FROM taskAnalysisInput').get().n,0)
+  assert.equal(db.prepare('SELECT count(*) n FROM taskAnalysis').get().n,0)
+  assert.deepEqual(f.backends,['gpu'])
+
+  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs)
+  for (let pass=0;pass<8;pass++) {
+    await settle()
+    await analysis.idle()
+    t.mock.timers.tick(0)
+  }
+  assert.deepEqual(f.backends,['gpu','gpu'])
+  assert.equal(db.prepare('SELECT taskId FROM taskAnalysisInput WHERE inputId=?').get('input-a')?.taskId,'turn-a')
+  const result = db.prepare('SELECT projectId,threadId,sessionId,relation FROM taskAnalysis WHERE taskId=?').get('turn-a')
+  assert.deepEqual({...result}, {projectId:'project-a',threadId:'thread-a',sessionId:'session-a',relation:'new'})
+
+  t.mock.timers.tick(60000)
+  assert.equal(m.status().phase,'sleeping')
+  assert.deepEqual(f.backends,['gpu','gpu'])
+  await command(m,'disable')
+  assert.equal(m.status().enabled,false)
+  assert.equal(m.status().running,false)
+  t.mock.timers.tick(86400000)
+  await settle()
+  assert.equal(m.status().running,false)
+  assert.deepEqual(f.backends,['gpu','gpu'])
 })
 
 test('GPU initialization failure falls back locally, CPU-only machines skip the GPU',async t=>{
@@ -320,8 +384,11 @@ test('permission gates installation and startup and revocation stops a running l
   f.allowed = true
   await command(m,'enable')
   const lease = await m.acquire()
+  let stateNotifications = 0
+  m.onStateChange = () => { stateNotifications++; m.status() }
   f.allowed = false
   assert.equal(m.status().enabled, false)
+  assert.equal(stateNotifications, 1)
   assert.equal(lease.signal.aborted, true)
   assert.equal(await m.acquire(), undefined)
   assert.equal((await command(m,'disable')).ok, true)

@@ -69,7 +69,7 @@ interface ChonkyFishHostGlobal {
   ChonkyFishUI?: ChonkyFishUIApi
   matchMedia?: (query: string) => MediaQueryList
   webkit?: { messageHandlers?: { openWork?: { postMessage(message: Record<string, string>): void } } }
-  chrome?: { webview?: { postMessage(message: { type: string }): void } }
+  chrome?: { webview?: { postMessage(message: { type: 'work.open' } | { type: 'work.open'; view: string; target: 'sessions' | 'monitor' }): void } }
 }
 
 interface Window {
@@ -844,7 +844,12 @@ interface Window {
     if (typeof webview?.postMessage === 'function') {
       document.querySelectorAll<HTMLElement>('[data-open-work][data-webview2]').forEach(button => {
         button.hidden = false
-        button.addEventListener('click', () => { webview.postMessage({ type: 'work.open' }) })
+        button.addEventListener('click', () => {
+          const view = button.dataset.openWork
+          const target = button.dataset.workTarget === 'monitor' ? 'monitor' : 'sessions'
+          if (view) webview.postMessage({ type: 'work.open', view, target })
+          else webview.postMessage({ type: 'work.open' })
+        })
       })
     }
     if (typeof work?.postMessage === 'function') {
@@ -852,7 +857,9 @@ interface Window {
         button.hidden = false
         button.addEventListener('click', () => {
           const view = button.dataset.openWork
-          work.postMessage(view && view !== 'home' ? { view } : {})
+          const target = button.dataset.workTarget === 'monitor' ? 'monitor' : 'sessions'
+          if (view) work.postMessage({ view, target })
+          else work.postMessage({})
         })
       })
     }

@@ -428,7 +428,7 @@ export function createBranchToolbar(
   document.addEventListener('pointerdown', outside, true)
   document.addEventListener('focusin', outside)
   document.addEventListener('keydown', event => {
-    if (event.isComposing || event.keyCode === 229 || strip.hidden || document.body.classList.contains('show-nav')) return
+    if (event.isComposing || event.keyCode === 229 || strip.hidden || document.body.classList.contains('show-nav') || get('monitorPage')?.hidden === false) return
     const key = event.key.toLowerCase()
     if (event.metaKey && event.shiftKey && !event.altKey && !event.ctrlKey && !event.repeat) {
       const action = key === 'x' ? () => toggle(scope)

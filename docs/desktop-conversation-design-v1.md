@@ -20,8 +20,8 @@
 | --- | --- | --- |
 | 页面 | [桌面嵌入页](../app/desktop/embedded-page.ts)装配桌面[分区页面](../app/desktop/ui/sections/page.ts)和[交互脚本](../app/desktop/ui/sections/runtime.ts) | [独立工作页](../app/desktop/ui/work/build.mjs)，通过原生桥连接工作宿主 |
 | 正文与头像 | 纯文本气泡，每条鱼鱼消息显示头像和时间 | [消息组件](../app/desktop/ui/work/markdown/message.tsx)渲染 Markdown、代码、表格等，按连续发言和可用宽度安排头像 |
-| 历史与流式更新 | 页面截取最近 80 条，文本变化可能重建列表并滚到底部 | [时间线](../app/desktop/ui/work/timeline.js)按消息 ID 更新，支持更早消息、阅读位置和选区保护 |
-| 输入 | 单行输入框，缺少中文输入法组合保护，发送请求失败可能转入本地演示回复 | [Composer](../app/desktop/ui/work/composer.js)支持多行、草稿、附件、引用、听写和待发消息 |
+| 历史与流式更新 | 页面截取最近 80 条，文本变化可能重建列表并滚到底部 | [时间线](../app/desktop/ui/work/timeline.ts)按消息 ID 更新，支持更早消息、阅读位置和选区保护 |
+| 输入 | 单行输入框，缺少中文输入法组合保护，发送请求失败可能转入本地演示回复 | [Composer](../app/desktop/ui/work/composer.ts)支持多行、草稿、附件、引用、听写和待发消息 |
 | 主对话 | [会话运行时](../app/desktop/fish-runtime.ts)优先使用已配置厂商自行运行模型与工具循环，无可用厂商时才尝试可选 Pi 驱动 | [执行器](../app/desktop/work/turn-executor.ts)启动或复用[本机 CLI](../app/desktop/work/drivers.ts) |
 
 旧 [Pi 驱动](../app/desktop/pi-host.ts)通过 RPC 启动本机进程。[桌面插件登记](../app/desktop/modules/index.ts)把它列为默认关闭的全权限兼容驱动，[Windows 清单](../app/windows/host/plugins.ts)没有纳入它。新的桌宠直连路径无需开启这个插件。
@@ -47,7 +47,7 @@
 
 ## 4. 桌宠语音通话
 
-沿用[通话设计 v4](windows-voice-call-design-v4.md)与[语音技术方案 v3](voice-call-technical-v3.md)。公共 Composer 负责按钮位置、焦点和状态展示。[桌面通话控制器](../app/desktop/voice/bootstrap.ts)通过[桌面语音模块](../app/desktop/modules/voice.ts)接入桌宠会话。工作台继续使用[听写](../app/desktop/ui/work/dictation.js)编辑草稿。
+通话接入和回归要求见[桌面语音接入与维护](voice-call-implementation-guide.md)。公共 Composer 负责按钮位置、焦点和状态展示。[桌面通话控制器](../app/desktop/voice/bootstrap.ts)通过[桌面语音模块](../app/desktop/modules/voice.ts)接入桌宠会话。工作台继续使用[听写](../app/desktop/ui/work/dictation.ts)编辑草稿。
 
 | 用户操作 | 桌宠预期行为 |
 | --- | --- |

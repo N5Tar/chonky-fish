@@ -1,5 +1,6 @@
 import { createReadStream, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import type { Dirent, Stats } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdDecompressSync } from 'node:zlib'
 import { basename, dirname, join } from 'node:path'
@@ -16,7 +17,9 @@ import type { UsageCache } from './cache.ts'
 export type UsageDriver = 'agy' | 'codex' | 'grok' | 'dsh'
 export interface ScanEntry { id: string; driver: UsageDriver; dirs: readonly string[] }
 export interface ScanResult { sources: SummarySource[]; warnings: string[] }
+export interface ScanManifest { fingerprint: string; warnings: string[] }
 type CacheEntry = { kind: 'agy'; version: string; rows: AntigravityMetadata } | { kind: 'transcript'; version: string; rows: UsageRecord[] }
+type SourceFile = { path: string; key: string; version: string; modified: number }
 
 const { maxLineBytes } = DESKTOP.work.usage
 const paths = DESKTOP.files.usageSources
@@ -37,6 +40,47 @@ function* walk(root: string, driver: UsageDriver): Generator<string> {
       : driver === 'dsh' ? /^session(?:\.v\d+)?\.jsonl(?:\.zstd)?$/.test(item.name)
       : item.name.endsWith('.jsonl'))) yield path
   }
+}
+
+function sourceFile(file: string, driver: UsageDriver): SourceFile | undefined {
+  const path = realpathSync(file), stat = lstatSync(path)
+  const wal: Stats | undefined = driver === 'agy' ? lstatSync(path + '-wal', { throwIfNoEntry: false }) : undefined
+  if (!stat.isFile()) return undefined
+  return {
+    path,
+    key: driver + ':' + path,
+    version: [stat.ino, stat.size, stat.ctimeMs, wal?.ctimeMs, wal?.size].join(':'),
+    modified: Math.max(stat.mtimeMs, wal?.mtimeMs ?? 0),
+  }
+}
+
+const fingerprintFields = (hash: ReturnType<typeof createHash>, fields: readonly string[]): void => {
+  for (const field of fields) hash.update(String(field.length)).update(':').update(field).update(';')
+}
+
+/** Fast source-set/version validation for precomputed monitor summaries. */
+export function scanManifest(entries: readonly ScanEntry[], since: number): ScanManifest {
+  const visited = new Set<string>(), warnings = new Set<string>(), rows: string[][] = []
+  for (const { id, driver, dirs } of entries) {
+    rows.push(['provider', id, driver])
+    for (const root of dirs) {
+      try {
+        for (const file of walk(root, driver)) {
+          try {
+            const source = sourceFile(file, driver)
+            if (!source || visited.has(source.key)) continue
+            visited.add(source.key)
+            if (source.modified >= since) rows.push(['file', id, driver, source.key, source.version])
+          } catch { warnings.add(id) }
+        }
+      } catch { warnings.add(id) }
+    }
+  }
+  rows.sort((a, b) => a.join('\0').localeCompare(b.join('\0')))
+  const hash = createHash('sha256')
+  for (const row of rows) fingerprintFields(hash, row)
+  for (const warning of [...warnings].sort()) fingerprintFields(hash, ['warning', warning])
+  return { fingerprint: hash.digest('hex'), warnings: [...warnings] }
 }
 
 function metadata(path: string, modified: number): AntigravityMetadata {
@@ -103,7 +147,9 @@ async function transcript(path: string, driver: Exclude<UsageDriver, 'agy'>): Pr
   return records
 }
 
-export async function scan(entries: readonly ScanEntry[], since: number, persistent?: UsageCache | undefined): Promise<ScanResult> {
+export async function scan(entries: readonly ScanEntry[], since: number, persistent?: UsageCache | undefined,
+  batchWrites = false): Promise<ScanResult> {
+  const batch = batchWrites ? persistent?.createBatchWriter?.() : undefined
   const visited = new Set<string>(), sources: SummarySource[] = [], warnings = new Set<string>()
   for (const { id, driver, dirs } of entries) {
     const agyData: AntigravityMetadata[] = [], transcriptData: UsageRecord[][] = []
@@ -111,13 +157,11 @@ export async function scan(entries: readonly ScanEntry[], since: number, persist
       try {
         for (const file of walk(root, driver)) {
           try {
-            const path = realpathSync(file), stat = lstatSync(path)
-            const wal: Stats | undefined = driver === 'agy' ? lstatSync(path + '-wal', { throwIfNoEntry: false }) : undefined
-            const modified = Math.max(stat.mtimeMs, wal?.mtimeMs ?? 0), key = driver + ':' + path
-            if (!stat.isFile() || visited.has(key)) continue
+            const source = sourceFile(file, driver)
+            if (!source || visited.has(source.key)) continue
+            const { path, modified, key, version } = source
             visited.add(key)
             if (modified < since) continue
-            const version = [stat.ino, stat.size, stat.ctimeMs, wal?.ctimeMs, wal?.size].join(':')
             let entry = cache.get(key)
             if (entry?.version !== version) {
               if (driver === 'agy') entry = { kind: 'agy', version, rows: metadata(path, modified) }
@@ -125,7 +169,7 @@ export async function scan(entries: readonly ScanEntry[], since: number, persist
                 let rows: UsageRecord[] | undefined = persistent?.get(key, version)
                 if (!rows) {
                   rows = await transcript(path, driver)
-                  if (persistent) rows = persistent.put(key, version, rows)
+                  if (persistent) rows = batch ? batch.put(key, version, rows) : persistent.put(key, version, rows)
                 }
                 entry = { kind: 'transcript', version, rows }
               }
@@ -139,6 +183,7 @@ export async function scan(entries: readonly ScanEntry[], since: number, persist
     }
     sources.push({ id, driver, records: driver === 'agy' ? combineDatabases(agyData) : transcriptData.flat() })
   }
+  batch?.flush()
   for (const key of cache.keys()) if (!visited.has(key)) cache.delete(key)
   if (!warnings.size) persistent?.prune(visited)
   return { sources, warnings: [...warnings] }

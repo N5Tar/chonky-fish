@@ -1,9 +1,11 @@
 // Adapted from T3 Code bc0f04d (MIT), see app/desktop/ui/work/T3-LICENSE.txt.
 import type { UsageRecord, UsageSpeed } from './pricing.ts'
+import { monitorEvidenceDigest } from './monitor-evidence.ts'
 
 export interface CodexTokenUsage {
   input_tokens: number; cached_input_tokens: number; cache_write_input_tokens: number
   output_tokens: number; reasoning_output_tokens: number; total_tokens: number
+  inputReported?: boolean; readReported?: boolean; writeReported?: boolean; outputReported?: boolean
 }
 interface CodexAttribution { timestampMs: number; model: string; turnId: string; speed: UsageSpeed; sawThreadSettings: boolean }
 interface PendingCodexRequest extends CodexAttribution { usage: CodexTokenUsage }
@@ -14,6 +16,8 @@ export interface CodexScanState {
   malformedRecords: number; malformedRecordTimestamps?: number[]; sawSessionMeta: boolean
   modelProvider: string; turnId: string; sawThreadSettings: boolean; suppressingForkCopies: boolean; forkCopyAnchorMs: number
 }
+
+const nativeTurnDigests = new WeakMap<CodexScanState, { sessionId: string; turnId: string; digest: string }>()
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 const parseTimestampMs = (v: unknown): number | null => { if (typeof v !== 'string') return null; const n = Date.parse(v); return Number.isFinite(n) ? n : null }
@@ -34,6 +38,10 @@ const subtractUsage = (a: CodexTokenUsage, b: CodexTokenUsage): CodexTokenUsage 
   cache_write_input_tokens: a.cache_write_input_tokens - b.cache_write_input_tokens,
   output_tokens: a.output_tokens - b.output_tokens, reasoning_output_tokens: a.reasoning_output_tokens - b.reasoning_output_tokens,
   total_tokens: a.total_tokens - b.total_tokens,
+  inputReported: a.inputReported === true && b.inputReported === true,
+  readReported: a.readReported === true && b.readReported === true,
+  writeReported: a.writeReported === true && b.writeReported === true,
+  outputReported: a.outputReported === true && b.outputReported === true,
 })
 
 function readCodexTokenUsage(value: unknown): CodexTokenUsage | null {
@@ -46,7 +54,10 @@ function readCodexTokenUsage(value: unknown): CodexTokenUsage | null {
   const total = value['total_tokens'] === undefined ? input + output : value['total_tokens']
   if (!isNonNegSafeInt(input) || !isNonNegSafeInt(cached) || !isNonNegSafeInt(write) ||
       !isNonNegSafeInt(output) || !isNonNegSafeInt(reasoning) || !isNonNegSafeInt(total)) return null
-  const usage: CodexTokenUsage = { input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: write, output_tokens: output, reasoning_output_tokens: reasoning, total_tokens: total }
+  const usage: CodexTokenUsage = { input_tokens: input, cached_input_tokens: cached, cache_write_input_tokens: write,
+    output_tokens: output, reasoning_output_tokens: reasoning, total_tokens: total,
+    inputReported: true, readReported: value['cached_input_tokens'] !== undefined,
+    writeReported: value['cache_write_input_tokens'] !== undefined, outputReported: true }
   return isCodexTokenUsage(usage) ? usage : null
 }
 
@@ -155,10 +166,11 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): UsageRecord[]
       state.lastCumulativeUsage = advanceCodexUsage(state.lastCumulativeUsage, usage)
       dateCodexBaseline(state, timestampMs)
       delete state.unreportedRequests
-      return [
-        ...pending.map(request => codexRequestRecord(state, request.usage, request)),
-        { ...codexRequestRecord(state, usage, codexAttribution(state, timestampMs)), dedupeKey: JSON.stringify(['codex', state.sessionId, responseId]) },
-      ]
+      const records: UsageRecord[] = []
+      for (const request of pending) records.push(codexRequestRecord(state, request.usage, request))
+      records.push(codexRequestRecord(state, usage, codexAttribution(state, timestampMs), responseId,
+        JSON.stringify(['codex', state.sessionId, responseId])))
+      return records
     }
     state.requestLedgerActive = false
     ;(state.unreportedRequests ??= []).push({ ...codexAttribution(state, timestampMs), usage })
@@ -236,7 +248,10 @@ function parseCodexRecord(parsed: unknown, state: CodexScanState): UsageRecord[]
     dateCodexBaseline(state, timestampMs)
   }
   state.lastUsageSignature = signature
-  return [...unreported.map(r => codexRequestRecord(state, r.usage, r)), codexRequestRecord(state, last, codexAttribution(state, timestampMs))]
+  const records: UsageRecord[] = []
+  for (const request of unreported) records.push(codexRequestRecord(state, request.usage, request))
+  records.push(codexRequestRecord(state, last, codexAttribution(state, timestampMs)))
+  return records
 }
 
 function noteMalformedRecord(state: CodexScanState, timestampMs: number, count = 1): void {
@@ -247,8 +262,12 @@ function noteMalformedRecord(state: CodexScanState, timestampMs: number, count =
 const codexAttribution = (state: CodexScanState, timestampMs: number): CodexAttribution => ({
   timestampMs, model: state.model, turnId: state.turnId, speed: state.speed, sawThreadSettings: state.sawThreadSettings,
 })
-function codexRequestRecord(state: CodexScanState, usage: CodexTokenUsage, { timestampMs, model, turnId, speed, sawThreadSettings }: CodexAttribution): UsageRecord {
+function codexRequestRecord(state: CodexScanState, usage: CodexTokenUsage,
+  { timestampMs, model, turnId, speed, sawThreadSettings }: CodexAttribution,
+  responseId?: string, dedupeKey?: string): UsageRecord {
   const inputTokens = usage.input_tokens, cachedInputTokens = usage.cached_input_tokens, cacheCreationTokens = usage.cache_write_input_tokens
+  const requestIdentity = responseId || JSON.stringify([timestampMs, inputTokens, cachedInputTokens, cacheCreationTokens,
+    usage.output_tokens, usage.readReported === true, usage.writeReported === true])
   return {
     provider: 'codex', timestampMs, model, sessionId: state.sessionId,
     // Codex reports `input_tokens` inclusive of the cached portion; reasoning sits inside output_tokens.
@@ -258,8 +277,23 @@ function codexRequestRecord(state: CodexScanState, usage: CodexTokenUsage, { tim
     },
     reportedCostUsd: null, speed,
     ...(!sawThreadSettings && state.modelProvider === 'openai' && state.sessionId.length > 0 && turnId.length > 0 ? { unresolvedServiceTierTurnId: turnId } : {}),
-    dedupeKey: null,
+    dedupeKey: dedupeKey ?? null,
+    monitor: {
+      requestDigest: monitorEvidenceDigest('codex-request', state.sessionId, turnId, requestIdentity),
+      ...(turnId && state.sessionId ? { turnDigest: codexTurnDigest(state, turnId) } : {}),
+      inputReported: usage.inputReported === true,
+      readReported: usage.readReported === true,
+      writeReported: usage.writeReported === true,
+      outputReported: usage.outputReported === true,
+    },
   }
+}
+function codexTurnDigest(state: CodexScanState, turnId: string): string {
+  const sessionId = state.sessionId, cached = nativeTurnDigests.get(state)
+  if (cached?.sessionId === sessionId && cached.turnId === turnId) return cached.digest
+  const digest = monitorEvidenceDigest('native-turn', sessionId, turnId)
+  nativeTurnDigests.set(state, { sessionId, turnId, digest })
+  return digest
 }
 const codexSpeed = (serviceTier: unknown): UsageSpeed =>
   serviceTier === 'priority' || serviceTier === 'fast' ? 'fast' : serviceTier === 'ultrafast' ? 'ultrafast' : 'standard'

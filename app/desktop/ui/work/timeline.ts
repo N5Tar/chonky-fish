@@ -331,10 +331,12 @@ export function createTimeline(
     },
   )
 
+  const inMonitor = (): boolean => get('monitorPage')?.hidden === false
   function remember(): void {
     scroll.remember()
   }
   function trackScroll(): void {
+    if (inMonitor()) return
     scroll.trackScroll()
   }
   function capture(): void {
@@ -639,6 +641,7 @@ export function createTimeline(
   latest.addEventListener('click', toEnd)
   feed.addEventListener('scroll', trackScroll)
   function followLayout(): void {
+    if (inMonitor()) return
     const layoutChanged = syncAvatarLayout()
     trackScroll()
     restore()
@@ -648,7 +651,7 @@ export function createTimeline(
   resize.observe(feed)
   resize.observe(messages)
   feed.addEventListener('visualresize', event => {
-    if (!scroll.restored || !feed.clientHeight || !position) return
+    if (inMonitor() || !scroll.restored || !feed.clientHeight || !position) return
     const target = event.target instanceof Element ? event.target : null
     if (!target || position.previousTail === visible.at(-1)?.id || target.closest('.message') !== messages.lastElementChild) {
       followLayout()
@@ -682,7 +685,7 @@ export function createTimeline(
     ) {
       return
     }
-    if (document.querySelector('dialog[open]') || !get('issuePage')?.hidden) return
+    if (document.querySelector('dialog[open]') || !get('issuePage')?.hidden || inMonitor()) return
     if (/^[123]$/.test(event.key)) {
       const layout = buttons[Number(event.key) - 1]?.dataset.layout
       if (layout === 'inline' || layout === 'split' || layout === 'full') choose(layout)

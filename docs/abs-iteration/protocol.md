@@ -1,6 +1,6 @@
 # ABS Agent 迭代 · 操作协议
 
-本文是 [ABS Agent 迭代闭环设计](../superpowers/specs/2026-11-25-abs-agent-iteration-loop-design.md) 的仓内操作摘要；评分口径见 [scorecard.md](./scorecard.md)。
+本文概述 ABS Agent 迭代闭环的仓内操作步骤。评分口径见 [scorecard.md](./scorecard.md)。
 
 ## 角色
 

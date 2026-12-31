@@ -2,6 +2,7 @@
 #import "WorkNotice.h"
 
 void OpenWorkWindow(void);
+void OpenWorkWindowForModule(NSString *module);
 void OpenWorkScheduledRun(NSString *projectId, NSString *threadId, NSString *turnId, void (^reply)(NSDictionary *result));
 void OpenWorkSettingsOverlay(NSString *section);
 void CloseWorkSettingsOverlay(void);

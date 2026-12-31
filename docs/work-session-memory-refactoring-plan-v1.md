@@ -68,7 +68,7 @@
 | --- | --- | --- |
 | A　修复消息确认 | `protocol/agy.js`、`follow-ups.js`、`timeline.js` | 插话成功、早拒绝、晚拒绝、多个请求逆序返回均按各自结果结算。原回复继续输出不会确认插话 |
 | B　稳定工具提供 | `turn-executor.js`、`memories/turn-access.js`、`protocol/`、`agent-bridge.js` | 开关切换不替换执行器，附件顺序不影响查询、保存和跳过。检查 FishAgent、FishPanel、FishBrowser、FishVisual、FishWait 的授权与说明，移除普通正文前缀造成的差异 |
-| C　按完整对话整理 | `timeline.js`、`memories/pending-inputs.js`、`memories/extraction.js`、[提取适配器](../app/desktop/modules/episode-memory.ts)、[提取规则](../core/modules/memory/episode-tools.js) | 第 1 节样例通过。压缩和闲置读取同一批合格消息。长回复分片、自动续跑、插话、纠错引用、显式保存与跳过均有回归用例 |
+| C　按完整对话整理 | `timeline.js`、`memories/pending-inputs.js`、`memories/extraction.js`、[提取适配器](../app/desktop/modules/episode-memory.ts)、[提取规则](../core/modules/memory/episode-tools.ts) | 第 1 节样例通过。压缩和闲置读取同一批合格消息。长回复分片、自动续跑、插话、纠错引用、显式保存与跳过均有回归用例 |
 | D　清理耦合并验收 | [记忆服务](../app/desktop/work/memories/index.ts)、角色手册、相关测试与产品说明 | 全局暂停会话记忆不影响已授权的角色手册。移除失效分支和仅允许用户原话的旧断言。更新工作台帮助、远程模型数据范围及长期记忆设计 |
 
 表内未带目录前缀的源码位于 `app/desktop/work/`。双端共享实现。桌宠仍沿用自己的消息来源和触发规则，共享提取器的改动要覆盖桌宠回归。

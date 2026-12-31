@@ -367,7 +367,23 @@ test('antigravity decodes multi-byte/overflow varints, merges databases determin
   assert.equal(combined.length, 1)
   assert.equal(combined[0].timestampMs, 1790000050000)
   assert.deepEqual(combined[0].totals, { uncachedInputTokens: 120, cachedInputTokens: 25, cacheCreationTokens: 5, outputTokens: 50, reasoningTokens: 12 })
+  assert.deepEqual(combined[0].monitor, {
+    requestDigest: combined[0].monitor.requestDigest, inputReported: false, readReported: false, writeReported: false, outputReported: false,
+  })
+  assert.equal(combined[0].monitor.requestDigest.includes('req-1'), false)
   assert.equal(antigravityRateModel('gemini-pro-orchestrator-neon'), 'gemini-4-neon')
+
+  const zeroDb = new DatabaseSync(':memory:')
+  t.after(() => zeroDb.close())
+  zeroDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB)')
+  zeroDb.prepare('INSERT INTO steps VALUES(0, ?)').run(Buffer.from([
+    ...fBytes(1, mkTs(1790000000)), ...fBytes(9, mkUsage(1018, 10, 0, 0, 'zero-request', 'zero-alt', 0, 0)),
+  ]))
+  const zeroRecord = combineDatabases([readMetadata(zeroDb, 'zero-session', 1790000000000)])[0]
+  assert.deepEqual(zeroRecord.monitor, {
+    requestDigest: zeroRecord.monitor.requestDigest, inputReported: true, readReported: true, writeReported: true, outputReported: true,
+  })
+  assert.deepEqual(zeroRecord.totals, { uncachedInputTokens: 10, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 0, reasoningTokens: 0 })
 
   // Reject malformed varint (10th byte > 1), field number 0, bad wire type, truncated length, bad UTF-8.
   for (const bad of [
@@ -398,6 +414,54 @@ test('antigravity decodes multi-byte/overflow varints, merges databases determin
     }] },
   ])
   assert.equal(conflict[0].model, 'antigravity-model-1018')
+})
+
+test('AGY monitor evidence distinguishes reported zero and keeps cross-table conflicts poisoned across seeded orderings', () => {
+  const candidate = (cacheRead, output, { hasRead = true, hasOutput = true, normalInput = 7, write = 3,
+    inputReported = true, hasWrite = true } = {}) => ({
+    record: { provider: 'antigravity', sessionId: 'private-session', timestampMs: 100, model: 'gemini-3-flash-preview',
+      totals: { uncachedInputTokens: normalInput, cachedInputTokens: cacheRead, cacheCreationTokens: write, outputTokens: output, reasoningTokens: 0 },
+      reportedCostUsd: null, speed: 'standard', dedupeKey: 'secret-request',
+      monitor: { requestDigest: 'candidate-local', inputReported, readReported: hasRead,
+        writeReported: hasWrite, outputReported: hasOutput } },
+    modelId: 1018, modelQuality: 4, keys: ['stable-request-key'], timestampQuality: 1,
+  })
+  const candidates = [candidate(30, 10), candidate(20, 15), candidate(30, 10)]
+  const r = makeRng(SEED + 0xa6f)
+  for (let trial = 0; trial < 80; trial++) {
+    const ordered = [...candidates]
+    for (let i = ordered.length - 1; i > 0; i--) { const j = randInt(r, i + 1); [ordered[i], ordered[j]] = [ordered[j], ordered[i]] }
+    const records = combineDatabases(ordered.map(item => ({ models: new Map(), candidates: [item] })))
+    assert.equal(records.length, 1)
+    assert.deepEqual(records[0].totals, { uncachedInputTokens: 7, cachedInputTokens: 30, cacheCreationTokens: 3, outputTokens: 15, reasoningTokens: 0 })
+    assert.deepEqual(records[0].monitor, {
+      requestDigest: records[0].monitor.requestDigest, inputReported: false, readReported: false,
+      writeReported: true, outputReported: false,
+    })
+    assert.equal(records[0].monitor.requestDigest.includes('private-session'), false)
+    assert.equal(records[0].monitor.requestDigest.includes('stable-request-key'), false)
+  }
+  const completeButLegacySumDiffers = combineDatabases([
+    { models: new Map(), candidates: [candidate(30, 1, { normalInput: 70, write: 0 })] },
+    { models: new Map(), candidates: [candidate(20, 1, { normalInput: 80, write: 0 })] },
+  ])[0]
+  assert.deepEqual(completeButLegacySumDiffers.totals, {
+    uncachedInputTokens: 80, cachedInputTokens: 30, cacheCreationTokens: 0, outputTokens: 1, reasoningTokens: 0,
+  })
+  assert.equal(completeButLegacySumDiffers.monitor.inputReported, false)
+  assert.equal(completeButLegacySumDiffers.monitor.outputReported, true)
+  const completeAndPartial = combineDatabases([
+    { models: new Map(), candidates: [candidate(30, 1, { normalInput: 70, write: 0 })] },
+    { models: new Map(), candidates: [candidate(50, 1, { normalInput: 80, write: 0, inputReported: false, hasRead: false, hasWrite: false })] },
+  ])[0]
+  assert.equal(completeAndPartial.monitor.inputReported, false)
+  assert.equal(completeAndPartial.monitor.readReported, false)
+  const zeroAndMissing = combineDatabases([
+    { models: new Map(), candidates: [candidate(0, 0, { hasRead: true, hasOutput: true })] },
+    { models: new Map(), candidates: [candidate(0, 0, { hasRead: false, hasOutput: false })] },
+  ])[0]
+  assert.equal(zeroAndMissing.monitor.readReported, true)
+  assert.equal(zeroAndMissing.monitor.outputReported, true)
 })
 
 test('limits boundary rules, readLimits notices/mocked fetch, and cache security/corruption recovery', async t => {

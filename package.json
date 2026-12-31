@@ -7,6 +7,7 @@
   "description": "大肥鱼 ChonkyFish，支持 macOS 和 Windows 的桌面陪伴与工作台。",
   "scripts": {
     "typecheck": "node scripts/quality/check.mjs typecheck",
+    "test:observability": "node --test app/desktop/observability/tests/run-pipeline.mjs app/desktop/work/tests/run-context-observation.mjs app/desktop/work/tests/run-analysis-scheduler.mjs app/desktop/work/tests/run-task-analysis.mjs app/desktop/work/tests/run-task-progress.mjs app/desktop/work/tests/run-monitor-dashboard.mjs app/desktop/work/tests/run-monitor-health.mjs app/desktop/work/tests/run-monitor-execution.mjs app/desktop/work/tests/run-monitor-usage.mjs app/desktop/work/tests/run-codex-usage-algorithms.mjs app/desktop/ui/work/tests/run-monitor-data.mjs app/desktop/ui/work/tests/run-monitor-dashboard.mjs",
     "lint": "node scripts/quality/check.mjs lint",
     "lint:arch": "node scripts/quality/check.mjs arch",
     "hooks:install": "node scripts/quality/hooks.mjs install",
@@ -25,7 +26,7 @@
     "package:windows": "node app/windows/build.mjs --package",
     "test:windows": "node app/windows/tests/run.mjs",
     "test:windows:signing": "powershell.exe -NoProfile -NonInteractive -File app/windows/tests/check-dev-signing.ps1",
-    "test:parity": "node app/windows/tests/run-parity.mjs && node app/windows/work/tests/run-b11-winwork-properties.mjs && node app/windows/tests/run-b11-winui-properties.mjs && node app/desktop/work/tests/run-b11-page-properties.mjs",
+    "test:parity": "node app/windows/tests/run-parity.mjs && node app/windows/work/tests/run-b11-winwork-properties.mjs && node app/windows/tests/run-b11-winui-properties.mjs && node app/desktop/work/tests/run-b11-page-properties.mjs && node --test app/desktop/ui/tests/run-work-monitor-macos-bridge.mjs app/desktop/ui/tests/run-work-monitor-windows-bridge.mjs",
     "test:jev": "node app/desktop/work/jev/tests/run-jev.mjs && node app/desktop/work/jev/tests/run-jev-choice.mjs && node app/desktop/work/jev/tests/run-jev-installer.mjs && node app/desktop/work/jev/tests/run-jev-interact.mjs && node app/desktop/work/jev/tests/run-jev-goal.mjs && node app/desktop/work/jev/tests/run-jev-manager.mjs && node app/desktop/work/jev/tests/run-jev-parallel.mjs",
     "test:voice:aliyun": "node app/shared/storage/voice/tests/run-credentials.mjs && node app/shared/voice/tests/run-aliyun-provider.mjs && node app/shared/adapters/voice/tests/run-http.mjs",
     "test:voice:aliyun:live": "node scripts/voice/verify-aliyun.mjs",

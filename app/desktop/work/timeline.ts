@@ -11,6 +11,8 @@ import type { AgentContextLike, CliRuntime, ProjectIdentity, TurnOptions, TurnRe
 import { validAnswers } from './algorithms/answers.ts'
 import type { QuestionAnswer, QuestionField } from './algorithms/answers.ts'
 import { measuredDuration } from './algorithms/call-monitor.ts'
+import type { CallMonitorContextLengths } from './algorithms/call-monitor.ts'
+import type { WorkTurnObservation } from './turn-observation.ts'
 import { deriveContinuationDisposition, normalizeTurnSource } from './algorithms/companion-report.ts'
 import { decodeDraft, draftSummary, isNativeCommand } from './algorithms/composer.ts'
 import { defersHistory, finalReply, handoffBudget, handoffText, historyMessages } from './algorithms/handoff.ts'
@@ -118,7 +120,7 @@ interface RunnerRunOptions {
   readonly approve: (request: ApprovalRequest) => Promise<string | QuestionAnswer[] | undefined>
   readonly ask: (fields: readonly QuestionField[]) => Promise<string | QuestionAnswer[] | undefined>
   readonly memoryCommand?: (...args: readonly unknown[]) => unknown; readonly resident?: MemoryTurnHandle['resident']
-  readonly onContext: (lengths: { readonly residentChars: number; readonly memoryToolChars: number; readonly workbenchChars: number; readonly otherChars: number }) => void
+  readonly onContext: (lengths: CallMonitorContextLengths) => void
   readonly panelCommand?: (command: unknown, args: unknown) => unknown
   readonly canApprove: () => boolean; readonly fork: SqlRow | null; readonly handoffError: string | undefined
   readonly onNativeFork: () => void; readonly readReply: (id: string) => ReturnType<typeof responseSource>
@@ -179,6 +181,8 @@ export interface TimelineDeps {
   readonly workspaces: TimelineWorkspaces; readonly issues?: TimelineIssues | null
   readonly memories?: TimelineMemories | null; readonly onReportEvent?: (event: ReportEventPayload) => void
   readonly clock?: BackgroundClock; readonly monitorLimits?: MonitorLimits; readonly onMonitorEvent?: (event: MonitorEvent) => void
+  readonly bindContextObservation?: (scope: string, turnId: string) => (lengths: CallMonitorContextLengths) => void
+  readonly onTurnObservation?: (event: WorkTurnObservation) => void
 }
 
 // Only the current, live driver can attach a callback to a persisted pending item.
@@ -186,7 +190,7 @@ export interface TimelineDeps {
 export function timeline({
   db, transaction, available, runner, resolveApi, translate,
   inspect = runner.inspect, agentProviders = () => [], agentRoles, push, notice,
-  workspaces, issues, memories, onReportEvent = () => {}, clock, monitorLimits, onMonitorEvent,
+  workspaces, issues, memories, onReportEvent = () => {}, clock, monitorLimits, onMonitorEvent, bindContextObservation, onTurnObservation,
 }: TimelineDeps) {
   const live = new Map<string, TimelineTask>()
   const readTurnSource = db.prepare('SELECT source FROM turn WHERE id=?')
@@ -253,10 +257,6 @@ export function timeline({
   const updateStepMessage = db.prepare('UPDATE message SET title=?,text=?,status=? WHERE id=?')
   const pendingBytesStmt = db.prepare('SELECT coalesce(sum(length(CAST(body AS BLOB))),0) n FROM pending')
   const insertPendingStmt = db.prepare('INSERT INTO pending VALUES(?,?,?)')
-  const upsertTurnContext = db.prepare(`INSERT INTO turnContext(turnId,projectId,residentChars,memoryToolChars,workbenchChars,otherChars)
-    VALUES(?,?,?,?,?,?) ON CONFLICT(turnId) DO UPDATE SET
-    residentChars=residentChars+excluded.residentChars, memoryToolChars=memoryToolChars+excluded.memoryToolChars,
-    workbenchChars=workbenchChars+excluded.workbenchChars, otherChars=otherChars+excluded.otherChars`)
   const insertNativeTurn = db.prepare(`INSERT INTO nativeTurn(turnId,sessionId,nativeId,cwd)
     SELECT ?,sessionId,?,? FROM providerSession WHERE threadId=? AND provider=?`)
   const setForkHandoff = db.prepare('UPDATE turn SET forkHandoffFrom=? WHERE id=?')
@@ -352,7 +352,7 @@ export function timeline({
     if (!input) reject('这一轮已结束或已重试。')
     const draft = asStr(historyBody.get(input.seq)?.text)
     return start({ ...request, inputId: randomUUID(), draft }, true, undefined, 'workbench',
-      { body: typeof input.spellBody === 'string' ? input.spellBody : null })
+      { body: typeof input.spellBody === 'string' ? input.spellBody : null }, request.turnId)
   }
 
   function start(
@@ -361,6 +361,7 @@ export function timeline({
     wake?: BackgroundTaskIdentity,
     source = 'workbench',
     frozenSpell?: { readonly body: string | null },
+    retryOfTurnId?: string,
   ): TimelineStartResult {
     const acceptedSource = normalizeTurnSource(source)
     // The draft may change between the native snapshot and acceptance.
@@ -484,6 +485,9 @@ export function timeline({
         task.startedAtMs = (clock?.now ?? Date.now)()
         background.noteTurnStart(threadId, task.startedAtMs)
         memories?.onTurnStart?.(threadId)
+        const userInput = !wake && acceptedSource === 'workbench' && !task.scheduled && !isNativeCommand(deliveryText)
+        onTurnObservation?.({ kind: 'started', threadId, projectId: threadProjectId, turnId,
+          ...(userInput && { inputId, sessionId, ...(retryOfTurnId && { retryOfTurnId }) }) })
         live.set(turnId, task)
         task.done = new Promise<void>(resolve => setImmediate(resolve)).then(() => execute(task))
       },
@@ -538,6 +542,7 @@ export function timeline({
   async function execute(task: TimelineTask): Promise<void> {
     const { threadId, turnId, provider, model, effort, sessionId, text, questions, controller } = task
     const { signal } = controller
+    let actualSessionId = sessionId
     let assistant: ReplyState | null = null, events = 0, chars = 0, fault = false, usageRevision = 0
     const contextCount = (): number | undefined => asOptNum(occupancyUsed.get(threadId)?.used)
     let memory: MemoryTurnHandle | undefined
@@ -601,6 +606,7 @@ export function timeline({
           // Record the dispatched choice only after the CLI accepted it. A
           // draft edited meanwhile belongs to the next turn.
           upsertProviderSession.run(threadId, task.instanceId, event.sessionId, model)
+          actualSessionId = event.sessionId
           if (!model && event.model) setTurnModel.run(event.model, turnId)
           setStatus.run(running(turnId), '', now(), turnId)
         } else if (type === 'steered' || type === 'steerFailed') {
@@ -662,7 +668,10 @@ export function timeline({
           const prior = steps.get(event.id)
           let compaction: StepState['compaction']
           if (event.kind === 'compaction') {
-            if (!prior?.compaction && !hostAgentEvent) memories?.onCompaction?.({ threadId })
+            if (!prior?.compaction && !hostAgentEvent) {
+              memories?.onCompaction?.({ threadId })
+              onTurnObservation?.({ kind: 'compacted', threadId, projectId: task.projectId, turnId })
+            }
             compaction = prior?.compaction ?? { before: contextCount(), revision: usageRevision }
             if (status === 'completed') {
               // Codex recomputes usage just before item/completed. Otherwise
@@ -794,6 +803,7 @@ export function timeline({
         }
         const panelCommandFn = workspaces.details?.command
         const memoryCmd = memory?.command
+        const observeContext = bindContextObservation?.(task.projectId, turnId)
         const agentContext: AgentContextLike = {
           db, runner, inspect, providerRoster: () => agentProviders(task.projectId),
           agentRoles,
@@ -820,9 +830,11 @@ export function timeline({
               : { ok: false, error: 'EPISODE_DISABLED' }
             : undefined,
           resident: memory?.resident,
-          onContext({ residentChars, memoryToolChars, workbenchChars, otherChars }: { readonly residentChars: number; readonly memoryToolChars: number; readonly workbenchChars: number; readonly otherChars: number }) {
+          onContext(lengths: CallMonitorContextLengths) {
             if (native || signal.aborted || live.get(turnId) !== task) return
-            update(() => upsertTurnContext.run(turnId, task.projectId, residentChars, memoryToolChars, workbenchChars, otherChars))
+            try {
+              observeContext?.(lengths)
+            } catch { /* observations never affect execution */ }
           },
           ...(panelCommandFn && {
             panelCommand: (command: unknown, args: unknown) => {
@@ -843,7 +855,10 @@ export function timeline({
           },
           onSessionCreated(id: string) {
             // Persist the resumable handle separately from acceptance of the selected model.
-            update(() => createProviderSession.run(threadId, task.instanceId, id))
+            update(() => {
+              createProviderSession.run(threadId, task.instanceId, id)
+              actualSessionId = id
+            })
           },
           onNativeTurn(nativeId: string) {
             update(() => insertNativeTurn.run(turnId, nativeId, project.path, threadId, task.instanceId))
@@ -912,6 +927,7 @@ export function timeline({
     const final = finalReply([...allReplies].filter(reply => reply.body.trim()))
     let continued: FollowUpAdvanceResult = { continued: false, source: null, held: [], heldReason: null }
     let heldRows: FollowUpHeldRow[] = []
+    let waitStartedAt: string | undefined
     try {
       transaction(() => {
         heldRows = follow.settle(task, advance, recordSteer)
@@ -928,7 +944,9 @@ export function timeline({
           failAllRunningMsgs.run(turnId)
         }
         if (result.retrySuggested) markRetrySuggested.run(turnId)
-        setStatus.run(retained ? 'background' : finalStatus, result.error || '', now(), turnId)
+        const settledAt = now()
+        setStatus.run(retained ? 'background' : finalStatus, result.error || '', settledAt, turnId)
+        if (retained && task.background?.waiting) waitStartedAt = settledAt
         // A failed handshake or prompt must not consume the pending context.
         if (finalStatus === 'completed' && !task.deferHistory) advanceSeenSeq.run(turnId, threadId, task.instanceId)
         const backgroundPending = retained || (Boolean(task.monitorWake) && Boolean(background.snapshot(threadId).backgroundWaiting))
@@ -936,6 +954,8 @@ export function timeline({
       })
       // Retaining a non-awaited command also frees the foreground for other threads.
       memories?.onTurnSettled?.(threadId)
+      onTurnObservation?.({ kind: 'settled', threadId, projectId: task.projectId, turnId,
+        sessionId: actualSessionId, status: finalStatus, ...(waitStartedAt ? { waitStartedAt } : {}) })
       if (advance) continued = follow.advance(turnId, startForCommit)
     } catch {
       runner.release?.(threadId)

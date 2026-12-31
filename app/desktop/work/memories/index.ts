@@ -11,6 +11,8 @@ import type { EpisodeClient } from '../../../shared/storage/memory/episode-clien
 import type { EpisodeEventSnapshot } from '../../../shared/adapters/memory/episode-events.ts'
 import { episodePaths } from '../../../shared/resources/episodes.ts'
 import { WorkError } from '../database.ts'
+import { createAnalysisScheduler } from '../analysis/scheduler.ts'
+import type { AnalysisScheduler } from '../analysis/scheduler.ts'
 import { residentItemCount } from './algorithms/memory-page.ts'
 import type { MemoryDisplayItem } from './algorithms/memory-page.ts'
 import { memoryWorkspace } from './workspace.ts'
@@ -55,6 +57,7 @@ export interface CreateMemoriesOptions {
   readonly enabled: () => boolean
   readonly push?: () => void
   readonly backgroundWaiting?: (threadId: string) => boolean
+  readonly analysisScheduler?: AnalysisScheduler
 }
 
 export interface ProjectContextMetric {
@@ -69,7 +72,7 @@ function fail(message: string): never {
   throw new WorkError(message)
 }
 
-export function createMemories({ db, transaction, directory, textGeneration, enabled, push, backgroundWaiting }: CreateMemoriesOptions) {
+export function createMemories({ db, transaction, directory, textGeneration, enabled, push, backgroundWaiting, analysisScheduler }: CreateMemoriesOptions) {
   const paths = { home: join(directory, DESKTOP.files.workDirectory) }
   const stores = new Map<string, EpisodeClient>()
   let closed = false, cleanupFailed = false, residentCleanupFailed = false
@@ -90,10 +93,11 @@ export function createMemories({ db, transaction, directory, textGeneration, ena
     return typeof id === 'string' ? id : undefined
   }
   const inputs = pendingInputs(db)
+  const sharedScheduler = analysisScheduler ?? createAnalysisScheduler({ db, backgroundWaiting })
   function recordCount(id: string, result: EpisodeEventSnapshot): void {
     if (!closed) transaction(() => count(id, result))
   }
-  const jobs = extraction({ db, transaction, textGeneration, inputs, active, available, backgroundWaiting,
+  const jobs = extraction({ db, analysisScheduler: sharedScheduler, transaction, textGeneration, inputs, active, available,
     streamOf, storeFor, residentFor, count, recordCount, notify })
   const access = turnAccess({
     db, directory, available, streamOf, storeFor, residentFor, notify, inputs, extraction: jobs,
@@ -278,6 +282,7 @@ export function createMemories({ db, transaction, directory, textGeneration, ena
       closed = true
       pause()
       await idle()
+      jobs.close()
     },
   }
 }

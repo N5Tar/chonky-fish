@@ -146,7 +146,7 @@ internal sealed partial class Program : Application
                     JsonSerializer.Serialize(new { schema = config.Welcome.Schema, completed = true, surface = coldSwitch }));
             }
             welcome = new Welcome(config.Welcome, home, verifyAllPages, startWorkbench && host.Has("work"),
-                () => host.Has("work"), () => host.CurrentLocale, OpenWorkspace);
+                () => host.Has("work"), () => host.CurrentLocale, () => OpenWorkspace());
             bool openWorkOnLaunch = !verifyAllPages && host.Has("work") &&
                 (startWorkbench || !welcome.Completed || welcome.LastSurface == "work");
             if (!smoke && host.Has("work") && host.IsScheduledTasksAuthorized()) host.Send(new { type = "scheduledWorkReady" });
@@ -528,11 +528,12 @@ internal sealed partial class Program : Application
         }
     }
 
-    private void OpenWorkspace()
+    private void OpenWorkspace(string? target = null)
     {
         if (exiting || host?.Running != true || !host.Has("work")) return;
         workspace ??= CreateWorkspace();
         panel!.ShowWorkspace(workspace);
+        if (target is "monitor" or "sessions") _ = workspace.OpenModuleAsync(target);
     }
 
     private Forms.ContextMenuStrip BuildTrayMenu()

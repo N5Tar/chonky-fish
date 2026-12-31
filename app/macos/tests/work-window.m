@@ -573,10 +573,13 @@ static int run(BOOL enabled, NSURL *project) {
     CHECK([script(home,@"document.querySelector('.desktop-back').click();true") boolValue]);
     CHECK(waitUntil(^BOOL {return !home.loading && [home.URL isEqual:PageURL(port,@CHONKYFISH_ROUTE_PAGE)] &&
         [script(home,@"!!document.getElementById('open-work')") boolValue];},5));
-    CHECK([script(home,@"document.getElementById('open-work').click();true") boolValue]);
+    CHECK([script(home,@"document.querySelector('[data-open-work=home][data-work-target=monitor]:not([hidden])').click();true") boolValue]);
     CHECK(waitUntil(^BOOL {return CurrentWork && !CurrentWork.web.loading && CurrentWork.web.URL;}, 6));
     WKWebView *work = CurrentWork.web;
     CHECK(work != home && CurrentWork.window == panel && HomeWindow.contentView == work && [work.URL isEqual:CurrentWork.document]);
+    CHECK(waitUntil(^BOOL {return [script(work,@"document.getElementById('monitorPage')?.hidden===false") boolValue];}, 5));
+    CHECK([script(work,@"document.getElementById('sessionsNav').click();true") boolValue]);
+    CHECK(waitUntil(^BOOL {return [script(work,@"document.getElementById('monitorPage')?.hidden===true && !document.body.classList.contains('monitor-mode')") boolValue];}, 4));
     CHECK(work.URL.isFileURL && !work.configuration.websiteDataStore.persistent);
     CHECK(checkAppearance(work,home) == 0);
     CHECK(checkPanelTitleBar() == 0);
@@ -598,6 +601,12 @@ static int run(BOOL enabled, NSURL *project) {
     NSDictionary *response = request(work,@{@"type":@"openProject", @"path":project.path});
     CHECK([response[@"ok"] isEqual:@NO]);
     response = request(work,@{@"type":@"chooseProject", @"path":project.path});
+    CHECK([response[@"ok"] isEqual:@NO]);
+    response = request(work,@{@"type":@"callMonitor"});
+    CHECK([response[@"ok"] boolValue] && [response[@"data"][@"tools"] isKindOfClass:NSArray.class]);
+    response = request(work,@{@"type":@"callMonitor", @"input":@{@"days":@7}});
+    CHECK([response[@"ok"] boolValue] && [response[@"data"][@"dashboard"][@"trend"] count] == 7);
+    response = request(work,@{@"type":@"callMonitor", @"input":@{@"days":@3}});
     CHECK([response[@"ok"] isEqual:@NO]);
     response = request(work,@{@"type":@"refreshModels", @"provider":@"codex"});
     CHECK([response[@"error"] isEqual:@"工作台请求无效。"]);
@@ -1383,7 +1392,8 @@ static int runRestore(void) {
     NSString *railMetricsJS = @"(()=>{const r=document.querySelector('.activity-rail')?.getBoundingClientRect();"
         "const btns=Array.from(document.querySelectorAll('.page-switch .rail-btn'));"
         "const b=btns[0]?.getBoundingClientRect(),a=btns[1]?.getBoundingClientRect(),c=btns[2]?.getBoundingClientRect();"
-        "return r && btns.length===3 ? JSON.stringify({rw:Math.round(r.width),"
+        "return r && btns.length>=3 ? JSON.stringify({rw:Math.round(r.width),"
+        "count:btns.length,monitor:btns[3]?.id==='monitorNav' && btns[3].getAttribute('aria-controls')==='monitorPage' && btns[3].getBoundingClientRect().width>0,"
         "bx:Math.round(b.left),by:Math.round(b.top),bw:Math.round(b.width),bh:Math.round(b.height),"
         "ax:Math.round(a.left),ay:Math.round(a.top),aw:Math.round(a.width),ah:Math.round(a.height),"
         "cx:Math.round(c.left),cy:Math.round(c.top),cw:Math.round(c.width),ch:Math.round(c.height),"
@@ -1392,7 +1402,7 @@ static int runRestore(void) {
         "bTag:btns[0].tagName,aTag:btns[1].tagName,cTag:btns[2].tagName,"
         "gear:!!document.querySelector('.rail-bottom .rail-btn')?.getBoundingClientRect().width,"
         "sep:(()=>{const s=document.querySelector('.rail-sep');return !!s && getComputedStyle(s).display!=='none' && s.getBoundingClientRect().height>0})(),"
-        "overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth}) : null})()";
+        "overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth}) : '{}'})()";
     for (NSNumber *width in @[@1100, @720]) {
         [panel setContentSize:NSMakeSize(width.doubleValue, 560)];
         CHECK(waitUntil(^BOOL { return !CompanionWeb.loading && [CompanionWeb.URL isEqual:PageURL(port, @CHONKYFISH_ROUTE_CHAT_PAGE)]; }, 3));
@@ -1401,6 +1411,7 @@ static int runRestore(void) {
         CHECK(waitUntil(^BOOL { return panel.contentView == CurrentWork.web; }, 3));
         NSDictionary *workM = [NSJSONSerialization JSONObjectWithData:[(NSString *)script(CurrentWork.web, railMetricsJS) dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL];
         CHECK(compM && workM);
+        CHECK([compM[@"count"] intValue] == 4 && [workM[@"count"] intValue] == 4 && [workM[@"monitor"] boolValue]);
         for (NSString *k in @[@"rw", @"bx", @"by", @"bw", @"bh", @"ax", @"ay", @"aw", @"ah", @"cx", @"cy", @"cw", @"ch", @"bLabel", @"aLabel", @"cLabel"]) {
             CHECK([compM[k] isEqual:workM[k]]);
         }

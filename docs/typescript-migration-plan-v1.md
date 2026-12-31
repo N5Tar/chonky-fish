@@ -39,7 +39,7 @@
 | D · 用量 | [usage.ts](../app/desktop/ui/work/algorithms/usage.ts)。区分原始会话 ID 集合与汇总后的会话数，更新 `usage.jsx` 和测试 | 重复会话只计一次，空数据不产生无效坐标，未知重置时间不显示进度刻度 | `work/tests/run-usage.mjs`，重点核对底部余量条。后续单独迁移 `usage.jsx` |
 | E · 监控宿主 | [call-monitor.ts](../app/desktop/work/algorithms/call-monitor.ts)。核对 `store.js`、`timeline.js`、`protocol/codex.js`、`protocol/agy.js` 的引用 | 技能按轮去重，缺失计时不进均值，注入量在压缩恢复后累计。宿主返回值可直接供 A、B 使用 | `work/tests/run-turns.mjs` 中“调用监控按持久步骤”“注入计量按轮”，再跑协议与双端打包检查 |
 
-**跨层契约只保留一份。** A 将仅供展示的行类型留在 UI，把 `callMonitor` 的传输结构放在 [call-monitor-types.ts](../app/desktop/work/call-monitor-types.ts) 中。A、B、E 都用 `import type` 引入，避免把数据库或 Node 依赖打进页面。以 [callMonitor 实际返回值](../app/desktop/work/store.js#L994) 做集成测试，覆盖空库、旧记录和缺字段。禁止用类型断言把未经检查的输入直接当作有效响应。
+**跨层契约只保留一份。** A 将仅供展示的行类型留在 UI，把 `callMonitor` 的传输结构放在 [call-monitor-types.ts](../app/desktop/work/call-monitor-types.ts) 中。A、B、E 都用 `import type` 引入，避免把数据库或 Node 依赖打进页面。以 [callMonitor 实际返回值](../app/desktop/work/store.ts#L1495) 做集成测试，覆盖空库、旧记录和缺字段。禁止用类型断言把未经检查的输入直接当作有效响应。
 
 **首轮完成条件**。A–E 合计迁移 5 个实现文件，其中 1 个 TSX。其他文件不变时，原有 34 个 TS 实现加上这 5 个，共 39 个实现，另计纯类型文件。至少一组隔离测试库的数据经过宿主统计、传输和视图计算，验证字段和显示结果。若 E 的打包验证受阻，可独立交付 A–D，E 保持未完成。
 

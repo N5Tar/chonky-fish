@@ -1110,8 +1110,16 @@ test('监控算法：进度分类过滤噪声，3/5/10/20 分钟精确计时不�
   assert.match(text, /NOT a completion result and NOT user input/)
   assert.match(text, /read\/send\/stop/)
   assert.match(text, /Delegation review #1/)
+  assert.match(text, /Check each subagent's recent actions\/results against its assignment and latest user-confirmed goal\/scope\/acceptance/)
+  assert.match(text, /If unclear, read; if clearly off target, cite evidence, message its original task to correct course, and preserve valid work/)
   assert.match(text, new RegExp('agt_' + 'a'.repeat(32)))
   assert.ok(!text.includes('secret-pid'))
+  for (const reasons of [['stalled'], ['review'], ['stalled', 'review']]) {
+    const subagentPrompt = monitorPrompt({ reasons, elapsedMs: 600_000, reviewCount: 1, items: [item()], limits })
+    assert.match(subagentPrompt, /Check each subagent's recent actions\/results/)
+  }
+  const commandPrompt = monitorPrompt({ reasons: ['stalled', 'review'], elapsedMs: 600_000, reviewCount: 1, items: [item({ kind: 'command' })], limits })
+  assert.doesNotMatch(commandPrompt, /Check each subagent's recent actions\/results/)
 })
 
 test('可控时钟端到端：3m本地检查、5m无进展唤醒不重复骚扰、进展恢复重计时、10m与20m复盘不中断正常任务且不污染用户消息/草稿', async t => {

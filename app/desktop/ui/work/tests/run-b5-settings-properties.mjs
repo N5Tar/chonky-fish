@@ -9,6 +9,7 @@ import {
   parseSettledRetentionDaysInput,
 } from '../algorithms/settled-retention.ts'
 import { mountSettledRetentionSettings } from '../settled-retention-settings.ts'
+import { parseCallMonitorData, parseTaskAnalysisData } from '../monitor-data.ts'
 import { syncLocale } from '../../i18n.ts'
 
 const workDir = new URL('../', import.meta.url)
@@ -1145,7 +1146,7 @@ test('property: settings statusKey is prototype-safe and createWorkSettings guar
   reg('ownerAvatarHost')
   reg('keepAwakeHost')
 
-  for (const name of ['general', 'chat', 'memories', 'providers', 'agentRoles', 'spellbook', 'worktrees', 'monitor', 'storage', 'mcp', 'cua', 'quickDecision']) {
+  for (const name of ['general', 'chat', 'memories', 'providers', 'agentRoles', 'spellbook', 'worktrees', 'storage', 'mcp', 'cua', 'quickDecision']) {
     const pane = doc.createElement('section')
     pane.dataset.panel = name
     dialog.append(pane)
@@ -1185,7 +1186,6 @@ test('property: settings statusKey is prototype-safe and createWorkSettings guar
     '../i18n.ts': `export const onLocaleChange = () => () => {}; export const t = (k, p) => p ? k + ':' + JSON.stringify(p) : k`,
     './provider-panel.tsx': `export const providerPanel = () => ({ show(v) { globalThis.__events.push(['providers', v]) }, sync() {} })`,
     './memory-settings.tsx': `export const mountMemorySettings = () => ({ show(v) { globalThis.__events.push(['memories', v]) }, syncStatus() {} })`,
-    './monitor.tsx': `export const mountMonitor = () => ({ show(v) { globalThis.__events.push(['monitor', v]) } })`,
     './storage-settings.tsx': `export const mountStorageSettings = () => ({ show(v) { globalThis.__events.push(['storage', v]) } })`,
     './agent-roles-settings.ts': `export const mountAgentRolesSettings = () => ({ show(v) { globalThis.__events.push(['agentRoles', v]) } })`,
     './quick-decision.ts': `export const mountQuickDecision = () => ({ show(v) { globalThis.__events.push(['quick', v]) } })`,
@@ -1229,10 +1229,80 @@ export const element = (tag, text = '', className = '') => { const n = document.
       }],
     },
   }
-  assert.deepEqual(structuredClone(mod.exports.parseCallMonitorData(monitorPayload)), monitorPayload)
-  assert.deepEqual(structuredClone(mod.exports.parseCallMonitorData({ tools: [], skills: [] })), { tools: [], skills: [] })
-  assert.throws(() => mod.exports.parseCallMonitorData(null), /Monitor unavailable/)
-  assert.throws(() => mod.exports.parseCallMonitorData({ tools: [], skills: [], context: { bad: true } }), /Monitor unavailable/)
+  assert.deepEqual(structuredClone(parseCallMonitorData(monitorPayload)), monitorPayload)
+  assert.deepEqual(structuredClone(parseCallMonitorData({ tools: [], skills: [] })), { tools: [], skills: [] })
+  assert.throws(() => parseCallMonitorData(null), /Monitor unavailable/)
+  assert.throws(() => parseCallMonitorData({ tools: [], skills: [], context: { bad: true } }), /Monitor unavailable/)
+
+  // parseCallMonitorData validates optional taskAnalysis strictly without breaking existing views.
+  const validTasks = [
+    { taskId: 'task-1', projectId: 'p1', turns: 2, updatedAt: '2026-12-31T08:00:00Z', relation: 'new' },
+    { taskId: 'task-2', projectId: 'p1', turns: 0, updatedAt: '2026-12-31T08:05:00Z', relation: 'continue' },
+    { taskId: 'task-3', projectId: 'p1', turns: 1, updatedAt: '2026-12-31T08:06:00Z', relation: 'refine' },
+    { taskId: 'task-4', projectId: 'p1', turns: 3, updatedAt: '2026-12-31T08:07:00Z', relation: 'review' },
+    { taskId: 'task-5', projectId: 'p1', turns: 4, updatedAt: '2026-12-31T08:08:00Z', relation: 'rework' },
+    { taskId: 'task-6', projectId: '', turns: 1, updatedAt: '', relation: 'unknown' },
+  ]
+  for (const status of ['ready', 'stopped', 'not-installed', 'unavailable']) {
+    const withTasks = { ...monitorPayload, taskAnalysis: { status, pending: 2, tasks: validTasks } }
+    assert.deepEqual(structuredClone(parseCallMonitorData(withTasks)), withTasks)
+  }
+  assert.deepEqual(parseTaskAnalysisData({ status: 'ready', pending: 1, tasks: validTasks.slice(0, 1) }), {
+    status: 'ready', pending: 1, tasks: validTasks.slice(0, 1),
+  })
+  assert.deepEqual(structuredClone(parseCallMonitorData({ tools: [], skills: [], taskAnalysis: undefined })), { tools: [], skills: [] })
+
+  const dirtyTaskPayload = {
+    ...monitorPayload,
+    taskAnalysis: {
+      status: 'ready',
+      pending: 1,
+      rawPrompt: 'TOP_SECRET',
+      tasks: [
+        { taskId: ' t-clean ', projectId: ' p1 ', turns: 2, updatedAt: ' 2026-12-31T08:00:00Z ', relation: '<script>evil</script>', rawText: 'SECRET_INPUT', prompt: 'SECRET_PROMPT' },
+        { taskId: 't-proto', projectId: 'constructor', turns: 1, updatedAt: '2026-12-31T08:01:00Z', relation: '__proto__' },
+        { taskId: '   ', projectId: 'p1', turns: 1, updatedAt: '', relation: 'new' },
+        { taskId: 't-neg', projectId: 'p1', turns: -1, updatedAt: '', relation: 'new' },
+        { taskId: 't-nan', projectId: 'p1', turns: Number.NaN, updatedAt: '', relation: 'new' },
+        { taskId: 't-float', projectId: 'p1', turns: 1.5, updatedAt: '', relation: 'new' },
+        { taskId: 't-ctrl\n', projectId: 'p1', turns: 1, updatedAt: '', relation: 'new' },
+        { taskId: 't-mid\u0000bad', projectId: 'p1', turns: 1, updatedAt: '', relation: 'new' },
+        { taskId: 't-long', projectId: 'p'.repeat(257), turns: 1, updatedAt: '', relation: 'new' },
+        null,
+      ],
+    },
+  }
+  assert.deepEqual(structuredClone(parseCallMonitorData(dirtyTaskPayload)), {
+    ...monitorPayload,
+    taskAnalysis: {
+      status: 'ready',
+      pending: 1,
+      tasks: [
+        { taskId: 't-clean', projectId: 'p1', turns: 2, updatedAt: '2026-12-31T08:00:00Z', relation: 'unknown' },
+        { taskId: 't-proto', projectId: 'constructor', turns: 1, updatedAt: '2026-12-31T08:01:00Z', relation: 'unknown' },
+      ],
+    },
+  })
+
+  for (const badTaskAnalysis of [
+    null,
+    'bad',
+    123,
+    [],
+    {},
+    { status: '__proto__', pending: 0, tasks: [] },
+    { status: 'evil', pending: 0, tasks: [] },
+    { status: 'ready', pending: -1, tasks: [] },
+    { status: 'ready', pending: Number.NaN, tasks: [] },
+    { status: 'ready', pending: 1.5, tasks: [] },
+    { status: 'ready', pending: '2', tasks: [] },
+    { status: 'ready', pending: 0, tasks: 'not-array' },
+  ]) {
+    assert.deepEqual(
+      structuredClone(parseCallMonitorData({ ...monitorPayload, taskAnalysis: badTaskAnalysis })),
+      monitorPayload,
+    )
+  }
 
   // parseMemoryListChunk preserves date: null, arbitrary workTopics, nextOffset: null, and rejects cancelled/malformed payloads.
   const chunkPayload = {

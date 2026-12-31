@@ -3,7 +3,7 @@
 - 日期：2026-11-11
 - 状态：V1 已实现基础代码与离线回归测试；尚未进行当前桌面 GUI / 真实跨电脑验收
 - 定位：迁移养成资料，不迁移运行环境
-- 技术落地：[架构、模块、功能与菜单方案](<data-migration-technical-v1.md>)
+- 技术落地：[迁移实现](../core/modules/migration/core.ts)与[迁移策略](../core/modules/migration/policy.ts)
 
 ## 1. 目标
 

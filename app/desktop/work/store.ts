@@ -13,6 +13,18 @@ import { apiConnections } from '../providers/api.ts'
 import { packCatalogs } from '../providers/algorithms/catalog-wire.ts'
 import { apiId, connectionNames, conversationId, validApiModel, type CatalogEdit } from '../providers/algorithms/catalog.ts'
 import type { StorageService } from '../storage/service.ts'
+import { createObservationPipeline, createScopedEventBus } from '../observability/pipeline.ts'
+import { contextObservationLengths, createContextObservationStore } from './context-observation.ts'
+import type { ContextObservation } from './context-observation.ts'
+import type { CallMonitorContextLengths } from './algorithms/call-monitor.ts'
+import type { TaskAnalysisData } from './call-monitor-types.ts'
+import { createMonitorDashboardPrebuilder, parseMonitorQuery, readMonitorDashboard, readMonitorTaskAnalysis } from './monitor-dashboard.ts'
+import { readMonitorHealth } from './monitor-health.ts'
+import { createMonitorUsageReader } from './usage/monitor.ts'
+import { createAnalysisScheduler } from './analysis/scheduler.ts'
+import { createTaskAnalysis } from './analysis/task-analysis.ts'
+import type { TaskAnalysisQuick } from './analysis/task-analysis.ts'
+import type { WorkTurnObservation } from './turn-observation.ts'
 import { bindProject, createProjectValidator, validateProject } from './project.ts'
 import type { QuestionAnswer } from './algorithms/answers.ts'
 import { decodeDraft } from './algorithms/composer.ts'
@@ -146,7 +158,13 @@ export interface WorkspaceRunner extends
   registerAgentStop?: (providerId: string, stop: () => void) => () => void
   close?: () => Promise<unknown> | void
 }
-export interface WorkspaceQuick { handle(request: Record<string, unknown>): unknown }
+export interface WorkspaceQuick {
+  handle(request: Record<string, unknown>): unknown
+  status?: TaskAnalysisQuick['status']
+  decideReady?: TaskAnalysisQuick['decideReady']
+  acquire?: TaskAnalysisQuick['acquire']
+  onStateChange?: (() => void) | undefined
+}
 type DetailsPanel = ReturnType<typeof createDetails>
 type WorkspaceDetailsRef = Pick<DetailsPanel, 'handle' | 'removed' | 'close'> &
   Partial<Pick<DetailsPanel, 'hasRunningJobs' | 'settled' | 'command' | 'created' | 'record'>>
@@ -472,7 +490,11 @@ function validate(request: Record<string, unknown>): asserts request is MutateRe
   if (type === 'startTurn' || type === 'retryTurn') {
     for (let i = 0; i < TURN_EXPECTED_KEYS.length; i++) checkOptional(TURN_EXPECTED_KEYS[i])
   }
-  if ((type === 'startTurn' || type === 'followUp') && Object.hasOwn(request, 'expectedDraft')) {
+  if (type === 'callMonitor' && Object.hasOwn(request, 'input')) {
+    // A monitor filter is an optional read query. Other commands require input.action.
+    if (!isRecord(request.input) || size(request.input) >= limits.maxRequestBytes / 2) reject('监控查询格式不正确。')
+    expectedCount++
+  } else if ((type === 'startTurn' || type === 'followUp') && Object.hasOwn(request, 'expectedDraft')) {
     checkOptional('expectedDraft')
   } else if (type === 'issues' && Object.hasOwn(request, 'threadId')) {
     checkOptional('threadId')
@@ -511,6 +533,15 @@ export function openWorkspace({
   const { db, transaction } = database
   installHistoryViews(db)
   installHistoryCache(db)
+  const contextObservations = createContextObservationStore(db, transaction)
+  const observability = createObservationPipeline<ContextObservation>({
+    ...DESKTOP.work.observability,
+    streamId: contextObservations.streamId,
+    writeBatch: contextObservations.persist,
+    onGap: contextObservations.recordGaps,
+    gapSubject: event => event.turnId,
+  })
+  const turnObservations = createScopedEventBus<WorkTurnObservation>()
   const policy = { protectedRoots: [...protectedRoots, directory] }
   const localeFile = join(directory, DESKTOP.files.locale)
   const translate = (key: string, values?: Record<string, unknown>) => createI18n(readResolvedLocale(localeFile).resolvedLocale).t(key, values)
@@ -634,6 +665,11 @@ export function openWorkspace({
     } catch { /* Losing a bubble must never affect execution. */ }
   }
   const settings = runner.configure ? providerSettings({ ...database, directory }, toProviderRunnerPort(runner), providerDrivers) : undefined
+  const monitorConfigs = (): UsageConfigItem[] => (settings?.handle({ action: 'read' }) ?? [])
+    .filter((item: { driver?: string; enabled?: boolean; usageEnabled?: boolean; overrides?: Record<string, boolean> }) =>
+      item.usageEnabled !== false && isDriverId(item.driver) && (item.enabled === true || Object.values(item.overrides ?? {}).includes(true)))
+  const monitorUsage = createMonitorUsageReader(db, runner.usage, monitorConfigs)
+  const monitorDashboardPrebuilder = createMonitorDashboardPrebuilder(db)
   const api = settings && allowTextGeneration ? apiConnections({ ...database, directory }) : null
   const canManage = (): boolean => !!api && modelsEnabled()
   let importError: true | undefined
@@ -657,11 +693,20 @@ export function openWorkspace({
     now, driverOf, resolveProvider: resolveAgentProvider, models: roleModels, isEffort,
   })
   let turns!: ReturnType<typeof timeline>
+  const analysisScheduler = createAnalysisScheduler({ db, backgroundWaiting: threadId => Boolean(turns?.background(threadId).backgroundWaiting) })
   const memories = createMemories({
     ...database, directory, enabled: memoriesEnabled, push,
     textGeneration: generators ? { runPrompt: async (task, prompt, opts) => (await generators.runPrompt(task, prompt, opts)) ?? '' } : null,
     backgroundWaiting: threadId => Boolean(turns.background(threadId).backgroundWaiting),
+    analysisScheduler,
   })
+  const taskQuick = quick?.status && quick.decideReady ? quick as WorkspaceQuick & TaskAnalysisQuick : undefined
+  const taskAnalysis = createTaskAnalysis({ db, transaction, scheduler: analysisScheduler, quick: taskQuick })
+  const unbindTaskAnalysis = turnObservations.subscribe('work-turn', event => taskAnalysis.observe(event))
+  const unbindMonitorUsage = turnObservations.subscribe('monitor-usage', event => {
+    if (event.kind === 'settled') monitorUsage.changed()
+  })
+  if (taskQuick) taskQuick.onStateChange = () => taskAnalysis.stateChanged()
   let memoryModel: unknown = generators?.memoryModel
   function refreshMemoryModel(): void {
     const next = generators?.memoryModel
@@ -751,6 +796,16 @@ export function openWorkspace({
     ...database, available, runner, inspect, resolveApi, translate, agentProviders, agentRoles: agentRolesFromTurn,
     push, notice, workspaces, issues, memories,
     onReportEvent: event => companionRef?.recordReportEvent(event),
+    bindContextObservation: (scope, turnId) => observability.bind(
+      () => scope,
+      (input: CallMonitorContextLengths) => {
+        const lengths = contextObservationLengths(input)
+        return lengths ? { type: 'context.injected', eventVersion: 1, turnId,
+          residentChars: lengths.residentChars, memoryToolChars: lengths.memoryToolChars,
+          workbenchChars: lengths.workbenchChars, otherChars: lengths.otherChars } : undefined
+      },
+    ),
+    onTurnObservation: event => turnObservations.publish('work-turn', event),
     clock, monitorLimits, onMonitorEvent,
   })
   const companion = createCompanionHandoff({
@@ -1493,6 +1548,29 @@ export function openWorkspace({
         return readAgent({ threadId: String(request.threadId), messageId: String(request.messageId), requestId }).catch(() => ({ requestId, ok: false }))
       }
       if (request.type === 'callMonitor') {
+        if (request.input !== undefined) {
+          const query = parseMonitorQuery(request.input)
+          if (!query) reject('监控查询格式不正确。')
+          if (query.projectId && !available(stmts.projectById.get(query.projectId))) reject('项目不可用。')
+          const current = Date.now()
+          const queued = observability.queued
+          const health = readMonitorHealth(db, query, current, queued)
+          observability.flushNow()
+          return monitorUsage.read(query, current).then(usageData => {
+            if (query.projectId && !available(stmts.projectById.get(query.projectId))) {
+              return { requestId, ok: false, error: '项目不可用。' }
+            }
+            const taskAnalysisData = readMonitorTaskAnalysis(db, taskAnalysis.data(), query, current)
+            const projectMetrics = memories.projectContextMetrics().filter(item => !query.projectId || item.projectId === query.projectId)
+            const result = readMonitorDashboard({ db, query, now: current, projectMetrics, usage: usageData.usage,
+              byTurn: usageData.byTurn, eventsByTurn: usageData.eventsByTurn, hitByDate: usageData.hitByDate, health,
+              usagePending: usageData.usagePending })
+            const data = { ...result.calls, context: result.context, taskAnalysis: taskAnalysisData, dashboard: result.dashboard }
+            if (size(data) > limits.maxResponseBytes - limits.maxRequestBytes) reject('监控记录过多。')
+            return { requestId, ok: true, data }
+          }).catch((error: unknown) => ({ requestId, ok: false, error: error instanceof WorkError ? error.message : '读取监控失败，请刷新后重试。' }))
+        }
+        observability.flushNow()
         const contextRows = Array.from(stmts.monitorContext.iterate(), row => ({
           projectId: str(row.projectId), residentChars: num(row.residentChars), memoryToolChars: num(row.memoryToolChars),
           workbenchChars: num(row.workbenchChars), otherChars: num(row.otherChars),
@@ -1504,7 +1582,14 @@ export function openWorkspace({
         const draftRows = Array.from(stmts.monitorDrafts.iterate('"skill"'), row => ({
           turnId: str(row.turnId), text: str(row.text),
         }))
-        const data = { ...monitorCalls(stepRows, draftRows), context: monitorContext(contextRows, memories.projectContextMetrics()) }
+        let taskAnalysisData: TaskAnalysisData
+        try { taskAnalysisData = taskAnalysis.data() }
+        catch { taskAnalysisData = { status: 'unavailable' as const, pending: 0, tasks: [] } }
+        const { tools, skills } = monitorCalls(stepRows, draftRows)
+        const data = {
+          tools: tools.map(({ name, count, timed, total, average }) => ({ name, count, timed, total, average })),
+          skills, context: monitorContext(contextRows, memories.projectContextMetrics()), taskAnalysis: taskAnalysisData,
+        }
         if (size(data) > limits.maxResponseBytes - limits.maxRequestBytes) reject('监控记录过多。')
         return { requestId, ok: true, data }
       }
@@ -1563,6 +1648,8 @@ export function openWorkspace({
     },
     onRemoved(ids: string[]) { afterRemoval(ids); push() },
   })
+  monitorDashboardPrebuilder.start()
+  monitorUsage.start()
   return {
     handle,
     handleScheduledWork: scheduledWork({
@@ -1587,15 +1674,25 @@ export function openWorkspace({
       companion.clearRefs()
       companion.clearReports()
       retention.close()
+      monitorDashboardPrebuilder.close()
       clearTimeout(timer)
       // Cancel discovery and ongoing turns together within the native quit timeout.
       const stopping = turns.shutdown()
       const closingMemories = memories.close()
+      unbindTaskAnalysis()
+      unbindMonitorUsage()
+      turnObservations.close()
+      const closingTaskAnalysis = taskAnalysis.close()
+      const closingMonitorUsage = monitorUsage.close()
+      if (taskQuick) taskQuick.onStateChange = undefined
       generators?.close()
       const closingPanel = panel?.close()
+      const closingObservability = stopping.then(async () => {
+        if (await observability.close()) contextObservations.closeStream()
+      })
       try { await runner.close?.() }
       finally {
-        await Promise.allSettled([stopping, closingMemories, closingPanel, workspaces.close(), storage?.close()])
+        await Promise.allSettled([stopping, closingMemories, closingTaskAnalysis, closingMonitorUsage, closingPanel, closingObservability, workspaces.close(), storage?.close()])
         database.close()
       }
     },

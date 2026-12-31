@@ -15,7 +15,7 @@
 使用纯 ESM 核心，注入平台和应用端口。宿主上下文、系统桥和 DOM 留在适配层。
 
 ```js
-import { createVoiceService, DEFAULT_VOICE_CONFIG } from '../core/modules/voice/index.js'
+import { createVoiceService, DEFAULT_VOICE_CONFIG } from '../core/modules/voice/index.ts'
 
 const voice = createVoiceService({
   capture, recognition, conversation, synthesis, playback,
@@ -56,6 +56,14 @@ const target = {
 | `config` | 对象 | 否 | 经版本校验的语音偏好；默认见核心配置模块 |
 
 每个方法和事件的准确字段见 [实现契约](../core/modules/voice/CONTRACT.md)。`unknown` 不能当作失败自动重试；取消本地等待也不代表宿主未接收。
+
+## 通话回归要点
+
+- **开始和结束。** 单个按钮控制持续收音和当前通话的自动播报。普通文字发送不启动播报。反复开关、切换会话、插件停用后都要检查麦克风、播放、监听和租约是否释放。
+- **闲置后重开。** 重新核对识别能力。准备期间挂断或重置，迟到的回调不得再次打开麦克风。分别验证采集、识别、合成和播放失败时的提示，检查按钮图标在实际宿主里可见。
+- **插话与重连。** 新输入不等旧回复或后台任务结束。只播放当前通话内已提交且尚未消费的片段。被打断或撤销的回复不能续播，重连不能重复播放历史消息或聚合终稿。
+- **提交与任务。** 接收结果不明时按原输入标识核对，不自动重发，也不阻塞下一句。挂断后，独立后台任务应能继续查询，取消须走任务协议。
+- **真实设备。** 分别用耳机和扬声器验证回声、连续打断、权限撤销与设备切换。记录系统、设备和未通过场景，避免把历史插件的验收结果套用到当前桌面端。
 
 ## 验证
 

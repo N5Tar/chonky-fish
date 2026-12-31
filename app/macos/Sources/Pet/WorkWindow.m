@@ -237,6 +237,12 @@ static BOOL ValidWorkMessage(NSDictionary *body) {
     if ([type isEqual:@"spells"]) return body.count == 3 && [body[@"input"] isKindOfClass:NSDictionary.class] &&
         ValidSpellsInput(body[@"input"]);
     if (body.count == 2) return [@[@"snapshot", @"callMonitor", @"loadModels", @"refreshModels", @"chooseProject", @"openScratch", @"openCompanion", @"openScheduledTasks", @"listWorktrees"] containsObject:type];
+    // Keep the legacy request above. The shared work store validates filter keys and ranges.
+    if ([type isEqual:@"callMonitor"]) {
+        NSDictionary *query = body[@"input"];
+        return body.count == 3 && [query isKindOfClass:NSDictionary.class] &&
+            [query[@"days"] isKindOfClass:NSNumber.class] && !ValidWorkFlag(query[@"days"]);
+    }
     if ([type isEqual:@"pinProject"]) return body.count == 4 && ValidWorkUUID(body[@"projectId"]) && ValidWorkFlag(body[@"pinned"]);
     if ([type isEqual:@"cleanWorktrees"]) {
         NSArray *ids = body[@"worktreeIds"];
@@ -386,6 +392,7 @@ static BOOL ConfirmWorktreeCleanup(NSArray<NSString *> *paths) {
 @property(nonatomic) BOOL settingsOverlay;
 @property(nonatomic) BOOL pickingMigration;
 @property(nonatomic, copy) NSString *pendingOverlaySection;
+@property(nonatomic, copy) NSString *pendingModuleTarget;
 @property(nonatomic, copy) NSDictionary *pendingScheduledJump;
 @property(nonatomic, copy) void (^pendingScheduledJumpReply)(NSDictionary *);
 @property(nonatomic, copy) NSNumber *revision;
@@ -399,6 +406,7 @@ static BOOL ConfirmWorktreeCleanup(NSArray<NSString *> *paths) {
 @property(nonatomic, copy) NSString *memoryResetRequest;
 @property(nonatomic, copy) NSDictionary<NSString *, NSString *> *cleanablePaths;
 - (BOOL)hasLiveWork;
+- (void)openModule:(NSString *)module;
 @end
 
 static WorkWindowController *CurrentWork;
@@ -824,7 +832,23 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
             _pendingScheduledJumpReply = nil;
             [self openScheduledRunProject:jump[@"projectId"] thread:jump[@"threadId"] turn:jump[@"turnId"] reply:jumpReply];
         }
+        if (_pendingModuleTarget.length) {
+            NSString *target = _pendingModuleTarget;
+            _pendingModuleTarget = nil;
+            [_web callAsyncJavaScript:@"globalThis.openWorkModule?.(target)" arguments:@{ @"target":target }
+                inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+        }
     }
+}
+
+- (void)openModule:(NSString *)module {
+    if (![module isEqual:@"monitor"] && ![module isEqual:@"sessions"]) return;
+    if (_web.loading || _initialLoad || ![_web.URL isEqual:_document]) {
+        _pendingModuleTarget = module;
+        return;
+    }
+    [_web callAsyncJavaScript:@"globalThis.openWorkModule?.(target)" arguments:@{ @"target":module }
+        inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
 }
 
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action
@@ -1719,6 +1743,13 @@ void OpenWorkWindow(void) {
         return;
     }
     [CurrentWork show];
+}
+
+void OpenWorkWindowForModule(NSString *module) {
+    if (![module isEqual:@"monitor"] && ![module isEqual:@"sessions"]) return;
+    if (!WorkEnabled()) return;
+    OpenWorkWindow();
+    [CurrentWork openModule:module];
 }
 
 void OpenWorkScheduledRun(NSString *projectId, NSString *threadId, NSString *turnId, void (^reply)(NSDictionary *result)) {

@@ -14,35 +14,7 @@
 <div class="workspace">
   <button id="scrim" aria-label="关闭项目列表" data-i18n-aria="nav.closeSidebar" tabindex="-1"></button>
   <aside id="sidebar" class="cf-sidebar" aria-label="项目与会话" data-i18n-aria="nav.projectsAndThreads">
-    <div class="activity-rail" aria-label="导航与工具" data-i18n-aria="sidebar.rail">
-      <nav class="page-switch" aria-label="切换页面" data-i18n-aria="nav.switchPage">
-        <button class="rail-btn is-active" id="sessionsNav" type="button" aria-current="page" title="工作台" data-i18n-title="nav.work" aria-label="工作台" data-i18n-aria="nav.work">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="3"/><path d="M8 6V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v1M3 12h18M12 11v3"/></svg>
-        </button>
-        <button class="rail-btn" id="companion" type="button" title="宠物陪伴" data-i18n-title="nav.companion" aria-label="宠物陪伴" data-i18n-aria="nav.companion">
-          <img src="{{AVATAR}}" width="22" height="22" alt="">
-        </button>
-        <button class="rail-btn" id="scheduledTasks" type="button" title="定时任务" data-i18n-title="nav.scheduledTasks" aria-label="定时任务" data-i18n-aria="nav.scheduledTasks">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-        </button>
-      </nav>
-      <span class="rail-sep" aria-hidden="true"></span>
-      <div class="rail-tools">
-        <div id="reminder" class="tool-icon rail-btn" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 5-2 5-2 8h16c0-3-2-3-2-8M10 20a2.5 2.5 0 0 0 4 0"/><path class="muted-bell" d="M3 3l18 18"/></svg>
-          <select id="notice" aria-label="鱼鱼的工作提醒" data-i18n-aria="sidebar.reminder">
-            <option value="off" data-i18n="notice.off">关闭</option>
-            <option value="attention" data-i18n="notice.attention">仅待我处理</option>
-            <option value="all" data-i18n="notice.all">待处理和结束</option>
-          </select>
-        </div>
-      </div>
-      <div class="rail-bottom">
-        <button id="settings" class="tool-icon rail-btn" type="button" aria-label="设置" data-i18n-aria="sidebar.settings" title="设置" data-i18n-title="sidebar.settings" aria-haspopup="dialog" aria-controls="workSettings" hidden>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.6 2-.5 2.3-2.4 1.4-2.2-.8L2 9.1l1.8 1.6v2.6L2 14.9l2.5 4.2 2.2-.8 2.4 1.4.5 2.3h4.8l.5-2.3 2.4-1.4 2.2.8 2.5-4.2-1.8-1.6v-2.6L22 9.1l-2.5-4.2-2.2.8-2.4-1.4-.5-2.3Z"/><circle cx="12" cy="12" r="3.5"/></svg>
-        </button>
-      </div>
-    </div>
+    {{ACTIVITY_RAIL}}
     <div class="sidebar-pane">
       <div class="thread-tools">
         <label class="thread-search">
@@ -68,6 +40,7 @@
   </aside>
   <main>
     <section id="issuePage" aria-label="议题详情" data-i18n-aria="issues.pageAria" hidden></section>
+    <section id="monitorPage" aria-label="调用监控" data-i18n-aria="settings.monitor.title" tabindex="-1" hidden></section>
     <div class="thread-area">
       <header class="bar">
         <button id="menu" class="tool-icon" aria-expanded="false" aria-controls="sidebar" aria-label="项目与会话" data-i18n-aria="nav.projectsAndThreads">
@@ -430,7 +403,6 @@
       <button class="cf-btn is-primary" id="cleanWorktrees" data-i18n="settings.worktrees.cleanSelected" disabled>清理所选</button>
     </footer>
   </section>
-  <section data-panel="monitor" hidden></section>
   <section data-panel="storage" hidden>
     <div id="storageSettings"></div>
   </section>

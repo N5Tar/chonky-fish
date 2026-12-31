@@ -2,7 +2,9 @@
 
 试验场：本机 DeepSeek Harness（desktop）。协议见 [protocol.md](./protocol.md)。手册见 [MONITOR_RUNBOOK.md](./MONITOR_RUNBOOK.md)。
 
-## 当前实验（R05 · 独立计时，60× 只加快唤醒）
+> R00 至 R05 的原始 JSON 快照已清理。各轮记录中的快照路径是历史文件名，统计摘要与结论保留在本文和 `cycles/` 中。
+
+## 最近一次实验（R05 · 独立计时，60× 只加快唤醒）
 
 | 项 | 值 |
 |---|---|

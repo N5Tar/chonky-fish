@@ -9,6 +9,20 @@ import { ASSETS, DESKTOP } from '../../../../core/contracts/spec.ts'
 import { conversationEsbuildOptions, readConversationStyles } from '../conversation/build.mjs'
 import { buildDefaultAgentAvatarCss } from '../appearance/build.mjs'
 import { ownerAvatarPresetsDefine } from '../settings/companion-build.mjs'
+import { renderActivityRail } from '../rail.ts'
+
+const WORK_RAIL_TOOLS = `<div id="reminder" class="tool-icon rail-btn" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 5-2 5-2 8h16c0-3-2-3-2-8M10 20a2.5 2.5 0 0 0 4 0"/><path class="muted-bell" d="M3 3l18 18"/></svg>
+          <select id="notice" aria-label="鱼鱼的工作提醒" data-i18n-aria="sidebar.reminder">
+            <option value="off" data-i18n="notice.off">关闭</option>
+            <option value="attention" data-i18n="notice.attention">仅待我处理</option>
+            <option value="all" data-i18n="notice.all">待处理和结束</option>
+          </select>
+        </div>`
+
+const WORK_RAIL_BOTTOM = `<button id="settings" class="tool-icon rail-btn" type="button" aria-label="设置" data-i18n-aria="sidebar.settings" title="设置" data-i18n-title="sidebar.settings" aria-haspopup="dialog" aria-controls="workSettings" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.6 2-.5 2.3-2.4 1.4-2.2-.8L2 9.1l1.8 1.6v2.6L2 14.9l2.5 4.2 2.2-.8 2.4 1.4.5 2.3h4.8l.5-2.3 2.4-1.4 2.2.8 2.5-4.2-1.8-1.6v-2.6L22 9.1l-2.5-4.2-2.2.8-2.4-1.4-.5-2.3Z"/><circle cx="12" cy="12" r="3.5"/></svg>
+        </button>`
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8').replace(/\r\n?/g, '\n')
 const hash = text => "'sha256-" + createHash('sha256').update(text).digest('base64') + "'"
@@ -100,7 +114,15 @@ export function buildWorkPage(outputFile, { bridge, style = '' } = {}) {
     const bytes = readFileSync(new URL('../welcome/art/' + name + '.webp', import.meta.url))
     return '<img alt="" data-layer="' + name + '" src="data:image/webp;base64,' + bytes.toString('base64') + '">'
   }).join('')
-  const body = read('body.html').replace('{{AVATAR}}', avatar)
+  const activityRail = renderActivityRail({
+    mode: 'work',
+    activeModule: 'work',
+    workEnabled: true,
+    avatarSrc: avatar,
+    toolsHtml: WORK_RAIL_TOOLS,
+    bottomHtml: WORK_RAIL_BOTTOM,
+  })
+  const body = read('body.html').replace('{{ACTIVITY_RAIL}}', () => activityRail)
     .replace('{{SURF_OCEAN}}', surfOcean)
     .replace('{{SURF_ART}}', surfArt)
     .replace('{{PAGE}}', String(DESKTOP.work.settledInitialCount)).replace('{{MORE}}', String(DESKTOP.work.settledPageCount))

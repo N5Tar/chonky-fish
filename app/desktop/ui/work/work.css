@@ -1,4 +1,4 @@
-:root { --work-toolbar-height: {{TOOLBAR_HEIGHT}}px; }
+:root { --work-toolbar-height: {{TOOLBAR_HEIGHT}}px; --work-sidebar-width: 286px; }
 body.cf-app-body { height: 100vh; height: 100dvh; overflow: hidden; display: flex; flex-direction: column; font-size: 14px; line-height: 1.55; }
 button { font-family: inherit; color: inherit; cursor: pointer; }
 :is(button, #feed, #changes, pre, summary, select):focus-visible { outline: 2px solid var(--cf-accent); outline-offset: -2px; }
@@ -10,7 +10,7 @@ button svg, nav svg, #reminder svg, #modelMenu footer svg, #projectPath svg { fl
 .cf-seg-btn.is-active svg, .cf-seg-btn:hover { color: var(--cf-accent); }
 span.cf-seg-btn { cursor: default; }
 .workspace { display: flex; min-height: 0; flex: 1; position: relative; }
-#sidebar { display: flex; flex-direction: row; position: relative; width: 286px; height: auto; overflow: hidden; padding: 0; gap: 0; }
+#sidebar { display: flex; flex-direction: row; position: relative; width: var(--work-sidebar-width); height: auto; overflow: hidden; padding: 0; gap: 0; }
 #menu, #scrim { display: none; }
 #quickNew { display: none; }
 .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: currentColor; color: var(--cf-ink-tertiary); opacity: .55; }
@@ -22,9 +22,23 @@ span.cf-seg-btn { cursor: default; }
 .truncate { flex: 1; }
 #projects p { margin: 4px 7px; color: var(--cf-ink-secondary); font-size: 12px; }
 /* A pointer click can focus the entire scrolling pane in WKWebView. */
-:root:not(.tab-navigation) :is(#feed, #changes, #agentFeed):focus { outline: none; }
+:root:not(.tab-navigation) :is(#feed, #changes, #agentFeed, #monitorPage):focus { outline: none; }
 main, #conversation, #review { display: flex; flex: 1; min-width: 0; min-height: 0; }
 main { position: relative; }
+body.monitor-mode #sidebar { width: var(--cf-rail-w); overflow: hidden; }
+body.monitor-mode #sidebar > .sidebar-pane,
+body.monitor-mode.show-nav #sidebar > .sidebar-pane,
+body.monitor-mode #scrim,
+body.monitor-mode.show-nav #scrim,
+body.monitor-mode #menu,
+body.monitor-mode #quotaBar { display: none; }
+.monitor-mode > .thread-area {
+  position: absolute;
+  inset: 0 0 0 calc(var(--work-sidebar-width) - var(--cf-rail-w));
+  visibility: hidden;
+  pointer-events: none;
+}
+.monitor-mode > #agentPane, .monitor-mode > #inspector, .monitor-mode > #issuePage { display: none; }
 #conversation, #review { flex-direction: column; }
 .thread-area {
   flex: 1; min-width: 0; display: grid; container: thread / inline-size;
@@ -231,9 +245,10 @@ html[data-fish=dark] img:is([alt="Cursor"],[alt="Grok"],[alt="Codex"]) { filter:
   .note { font-size: 11px; }
 }
 @media (max-width: 980px) {
-  #sidebar { width: 262px; }
+  :root { --work-sidebar-width: 262px; }
 }
 @media (max-width: 720px) {
+  :root { --work-sidebar-width: var(--cf-rail-w); }
   #sidebar { width: var(--cf-rail-w); overflow: visible; }
   #sidebar > .sidebar-pane { display: none; }
   #quickNew { display: flex; }

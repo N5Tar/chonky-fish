@@ -21,7 +21,7 @@ internal sealed class Panel : Window
     private DispatcherTimer? handoffTimer;
     private Workspace? workspace;
     private readonly Companion host;
-    private readonly Action work;
+    private readonly Action<string?> work;
     private readonly Action<string?>? openSettings;
     private readonly Func<string, string, string, Task<(bool Ok, string? Reason)>>? openWorkRun;
     private Appearance? appearance;
@@ -51,7 +51,7 @@ internal sealed class Panel : Window
         if (source == "work" && view.CoreWebView2 != null && !string.IsNullOrEmpty(Browser.Source)) Browser.Reload();
     }
 
-    public Panel(Companion host, Action work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false, Action<string?>? openSettings = null, Func<string, string, string, Task<(bool Ok, string? Reason)>>? openWorkRun = null)
+    public Panel(Companion host, Action<string?> work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false, Action<string?>? openSettings = null, Func<string, string, string, Task<(bool Ok, string? Reason)>>? openWorkRun = null)
     {
         this.host = host;
         this.work = work;
@@ -619,9 +619,27 @@ internal sealed class Panel : Window
                 Dispatcher.InvokeAsync(() => openSettings(section));
                 return;
             }
-            if (type.ValueEquals("work.open") && value.EnumerateObject().Count() == 1 && host.Has("work"))
+            if (type.ValueEquals("work.open") && host.Has("work"))
             {
-                Dispatcher.InvokeAsync(work);
+                if (!IsActive || view.Visibility != Visibility.Visible) return;
+                var count = value.EnumerateObject().Count();
+                if (count == 1)
+                {
+                    if (!host.Pages.ContainsValue(e.Source)) return;
+                    Dispatcher.InvokeAsync(() => work(null));
+                    return;
+                }
+                var names = value.EnumerateObject().Select(property => property.Name).ToArray();
+                var target = value.TryGetProperty("target", out var targetValue) && targetValue.ValueKind == JsonValueKind.String
+                    ? targetValue.GetString()
+                    : null;
+                if (count != 3 || names.Distinct(StringComparer.Ordinal).Count() != 3 ||
+                    !new HashSet<string>(names, StringComparer.Ordinal).SetEquals(new[] { "type", "view", "target" }) ||
+                    !value.TryGetProperty("view", out var viewEl) || viewEl.ValueKind != JsonValueKind.String ||
+                    target is null || !new[] { "monitor", "sessions" }.Contains(target, StringComparer.Ordinal)) return;
+                var sourceView = host.Pages.FirstOrDefault(entry => entry.Value == e.Source).Key;
+                if (string.IsNullOrEmpty(sourceView) || viewEl.GetString() != sourceView) return;
+                Dispatcher.InvokeAsync(() => work(target));
                 return;
             }
             if (type.ValueEquals(host.Config.ScheduledTasks.Command))

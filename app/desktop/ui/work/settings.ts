@@ -8,16 +8,6 @@ import { providerPanel, type ProviderPanelHostState, type ProviderProject } from
 import { mountMemorySettings, type MemorySettingsRequest, type MemorySettingsStatus } from './memory-settings.tsx'
 import type { MemoryListChunk } from './memory-list.tsx'
 import type { MemoryEvidenceView, MemoryListItem } from './algorithms/memory-list.ts'
-import { mountMonitor } from './monitor.tsx'
-import type {
-  CallMonitorContextBlock,
-  CallMonitorContextData,
-  CallMonitorData,
-  CallMonitorProjectContext,
-  CallMonitorSkill,
-  CallMonitorTool,
-  CallMonitorZones,
-} from '../../work/call-monitor-types.ts'
 import { mountStorageSettings, type StorageSettingsWorkspace } from './storage-settings.tsx'
 import { mountAgentRolesSettings, type AgentRolesWorkspace } from './agent-roles-settings.ts'
 import { mountQuickDecision, type QuickDecisionRequestInput, type QuickDecisionViewState } from './quick-decision.ts'
@@ -122,7 +112,6 @@ export interface WorkSettingsWorkspace extends
   SpellbookWorkspace {
   action(type: string, value?: string | number): void
   view(): WorkSettingsView
-  callMonitor(): Promise<unknown>
   memories(input: MemorySettingsRequest | { readonly action: 'list'; readonly offset?: number }): Promise<unknown>
   listWorktrees(): Promise<unknown>
   cleanWorktrees(ids: readonly string[]): Promise<unknown>
@@ -238,79 +227,10 @@ function parseWorktreeCleanResult(raw: unknown): WorktreeCleanResult | null {
   }
 }
 
-const MONITOR_BLOCK_NAMES = new Set(['residentMemory', 'memoryTools', 'workbenchInstructions', 'otherTools'])
 const MEMORY_STRING_KEYS = [
   'id', 'zone', 'topic', 'action', 'body', 'mistake', 'fix', 'updatedAt',
   'person', 'place', 'confirmation', 'projectId', 'project', 'threadId', 'thread', 'sourceRole', 'kind',
 ] as const
-
-function isCallMonitorTool(value: unknown): value is CallMonitorTool {
-  return isRecord(value) &&
-    typeof value.name === 'string' &&
-    typeof value.count === 'number' &&
-    typeof value.timed === 'number' &&
-    (value.total === null || typeof value.total === 'number') &&
-    (value.average === null || typeof value.average === 'number')
-}
-
-function isCallMonitorSkill(value: unknown): value is CallMonitorSkill {
-  return isRecord(value) && typeof value.name === 'string' && typeof value.count === 'number'
-}
-
-function isResidentZoneMetric(value: unknown): boolean {
-  return isRecord(value) && typeof value.count === 'number' && typeof value.chars === 'number'
-}
-
-function isCallMonitorZones(value: unknown): value is CallMonitorZones {
-  return isRecord(value) &&
-    isResidentZoneMetric(value.preferences) &&
-    isResidentZoneMetric(value.pitfalls) &&
-    isResidentZoneMetric(value.workflows) &&
-    isRecord(value.episodes) && typeof value.episodes.count === 'number'
-}
-
-function isCallMonitorProjectContext(value: unknown): value is CallMonitorProjectContext {
-  return isRecord(value) &&
-    typeof value.projectId === 'string' &&
-    typeof value.residentChars === 'number' &&
-    typeof value.budgetChars === 'number' &&
-    typeof value.truncated === 'boolean' &&
-    typeof value.turns === 'number' &&
-    typeof value.injectedResidentChars === 'number' &&
-    isCallMonitorZones(value.zones)
-}
-
-function isCallMonitorContextBlock(value: unknown): value is CallMonitorContextBlock {
-  return isRecord(value) &&
-    typeof value.name === 'string' && MONITOR_BLOCK_NAMES.has(value.name) &&
-    typeof value.count === 'number' &&
-    typeof value.totalChars === 'number' &&
-    (value.averageChars === null || typeof value.averageChars === 'number') &&
-    typeof value.maxChars === 'number'
-}
-
-function isCallMonitorContextData(value: unknown): value is CallMonitorContextData {
-  return isRecord(value) &&
-    typeof value.budgetChars === 'number' &&
-    typeof value.turns === 'number' &&
-    typeof value.injectedTurns === 'number' &&
-    typeof value.totalInjectedChars === 'number' &&
-    (value.averageInjectedChars === null || typeof value.averageInjectedChars === 'number') &&
-    typeof value.maxInjectedChars === 'number' &&
-    Array.isArray(value.blocks) && value.blocks.every(isCallMonitorContextBlock) &&
-    Array.isArray(value.projects) && value.projects.every(isCallMonitorProjectContext)
-}
-
-export function parseCallMonitorData(raw: unknown): CallMonitorData {
-  if (!isRecord(raw) ||
-    !Array.isArray(raw.tools) || !raw.tools.every(isCallMonitorTool) ||
-    !Array.isArray(raw.skills) || !raw.skills.every(isCallMonitorSkill)) {
-    throw new Error('Monitor unavailable')
-  }
-  if (raw.context === undefined) return { tools: raw.tools, skills: raw.skills }
-  if (!isCallMonitorContextData(raw.context)) throw new Error('Monitor unavailable')
-  return { tools: raw.tools, skills: raw.skills, context: raw.context }
-}
 
 function isMemoryEvidenceView(value: unknown): value is MemoryEvidenceView {
   return isRecord(value) &&
@@ -375,11 +295,6 @@ export function createWorkSettings(
     isOpen: () => dialog.open && !spellbookPane.hidden,
   }) : null
   const trees = requirePanel(dialog, 'worktrees')
-  const monitorPane = requirePanel(dialog, 'monitor')
-  const monitor = mountMonitor(monitorPane, {
-    callMonitor: async () => parseCallMonitorData(await workspace.callMonitor()),
-    view: () => ({ state: { projects: normalizeProjects(workspace.view().state.projects) } }),
-  })
   const storagePane = queryPanel(dialog, 'storage')
   const mcp = requirePanel(dialog, 'mcp')
   const bridge = hostWindow.webkit?.messageHandlers?.workMcp
@@ -477,7 +392,6 @@ export function createWorkSettings(
       spellbook?.show(id === 'spellbook')
       quick?.show(id === 'quickDecision')
       memorySettings.show(id === 'memories')
-      monitor.show(id === 'monitor')
       storageSettings.show(id === 'storage')
       if (id === 'general') {
         void ownerAvatarCtrl?.load()
@@ -492,7 +406,6 @@ export function createWorkSettings(
       spellbook?.show(false)
       memorySettings.show(false)
       quick?.show(false)
-      monitor.show(false)
       storageSettings.show(false)
       if (document.documentElement.dataset.settingsOverlay === 'true') {
         delete document.documentElement.dataset.settingsOverlay
@@ -570,7 +483,6 @@ export function createWorkSettings(
     agentRolesPane.dataset.available = String(Boolean(ready))
     if (spellbookPane) spellbookPane.dataset.available = String(Boolean(ready))
     trees.dataset.available = String(Boolean(state.supportsWorktrees && ready))
-    monitorPane.dataset.available = String(Boolean(ready))
     if (storagePane) storagePane.dataset.available = String(Boolean(ready))
     if (quick && quickPane) quickPane.dataset.available = String(Boolean(ready))
     providers.sync(ready, toProviderHostState(state))

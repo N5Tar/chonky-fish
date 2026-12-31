@@ -1,5 +1,6 @@
 import { createOverrideRateTable, createUsagePricer, lookupRate } from './pricing.ts'
 import type { PriceAccumulator, PriceOverride, RateTable, UsageRecord, UsageTokenTotals } from './pricing.ts'
+import { monitorEvidenceDigest } from './monitor-evidence.ts'
 
 export interface SummarySource { id: string; driver: string; records: readonly UsageRecord[] }
 export interface SummaryOptions { days: number; now: number; prices: Record<string, PriceOverride> }
@@ -35,17 +36,23 @@ export function deepseekRecord(line: string, sessionId: string): UsageRecord[] {
       !isRecord(source) || typeof source['model'] !== 'string' || !source['model']) return []
   const uncachedInputTokens = u['inputTokens'], cachedInputTokens = u['cacheReadTokens'] ?? 0
   const cacheCreationTokens = u['cacheWriteTokens'] ?? 0, outputTokens = u['outputTokens']
+  const readReported = isNonNegSafeInt(u['cacheReadTokens'])
+  const writeReported = isNonNegSafeInt(u['cacheWriteTokens'])
   if (!isNonNegSafeInt(uncachedInputTokens) || !isNonNegSafeInt(cachedInputTokens) ||
       !isNonNegSafeInt(cacheCreationTokens) || !isNonNegSafeInt(outputTokens)) return []
-  const messageId = message['id']
+  const messageId = message['id'], requestIdentity = typeof messageId === 'string' && messageId ? messageId
+    : Number.isInteger(seq) ? String(seq) : String(time)
   return [{
     sessionId, timestampMs: time, model: source['model'], speed: 'standard', reportedCostUsd: null,
     totals: { uncachedInputTokens, cachedInputTokens, cacheCreationTokens, outputTokens, reasoningTokens: 0 },
     dedupeKey: typeof messageId === 'string' && messageId ? messageId : Number.isInteger(seq) ? sessionId + ':' + seq : null,
+    monitor: { requestDigest: monitorEvidenceDigest('dsh-request', sessionId, requestIdentity),
+      inputReported: readReported && writeReported, readReported, writeReported, outputReported: true },
   }]
 }
 
 export function usageStart(now: number, days: number): number {
+  if (days === 0) return 0
   const d = new Date(now)
   d.setMinutes(0, 0, 0)
   if (days === 1) return +d - 23 * 3600000

@@ -5,7 +5,7 @@
 > 第 2、3、8、9 节涉及的两阶段记忆提炼和模型偏好自动同步已退役，下文仅保留设计沿革。当前实现见[桌面长期记忆](desktop-episodic-memory-design-v1.md)。角色绑定和工作手册仍由用户管理。
 
 适用范围：macOS / Windows 桌面端工作台（共用 `app/desktop/`，双端对等）  
-相关文档：[desktop-plugins-and-work-design-v1.md](desktop-plugins-and-work-design-v1.md)、[work-memories-design-v1.md](work-memories-design-v1.md)、[workbench-feature-parity.md](workbench-feature-parity.md)、[architecture-refactoring-design-v1.md](architecture-refactoring-design-v1.md)
+相关文档：[desktop-plugins-and-work-design-v1.md](desktop-plugins-and-work-design-v1.md)、[桌面长期记忆](desktop-episodic-memory-design-v1.md)、[workbench-feature-parity.md](workbench-feature-parity.md)、[architecture-refactoring-design-v1.md](architecture-refactoring-design-v1.md)
 
 ---
 
@@ -332,10 +332,10 @@ ALTER TABLE turn ADD COLUMN selectedEffort TEXT;
    - 名称和适用说明构成团队简介，执行绑定可由后续记忆偏好更新。
    - 支持新增、删除与恢复默认预置。
 2. **时间线 & `#agentPane` & 会话详情**（修补 4 处现有假设）：
-   - [agents.js](../app/desktop/ui/work/agents.js#L100)：当 `item.agentInstanceId` 非空（跨 CLI 子智能体）时，跳过对 `agy` 的 5 秒轮询（已有实时 `agentRevision` 推送）。
-   - [agents.js](../app/desktop/ui/work/agents.js#L134-L165)：同轮并行存在多个不同提供方子智能体时，每张卡片/行使用各自的 `item.agentInstanceId || item.provider` 图标，不拿 `items[0].provider` 代表整组。
-   - [agents.js](../app/desktop/ui/work/agents.js#L111,L205)：`#agentPane` 头部与渲染签名补入 `agentInstanceId` 与 `agentModel`。
-   - [details/panel.jsx](../app/desktop/ui/work/details/panel.jsx#L104)：子智能体列表行在存在 `agentInstanceId` 时展示对应提供方 Logo 与 `agentModel`。
+   - [agents.ts](../app/desktop/ui/work/agents.ts)：当 `item.agentInstanceId` 非空（跨 CLI 子智能体）时，跳过对 `agy` 的 5 秒轮询（已有实时 `agentRevision` 推送）。
+   - [agents.ts](../app/desktop/ui/work/agents.ts)：同轮并行存在多个不同提供方子智能体时，每张卡片/行使用各自的 `item.agentInstanceId || item.provider` 图标，不拿 `items[0].provider` 代表整组。
+   - [agents.ts](../app/desktop/ui/work/agents.ts)：`#agentPane` 头部与渲染签名补入 `agentInstanceId` 与 `agentModel`。
+   - [details/panel.tsx](../app/desktop/ui/work/details/panel.tsx)：子智能体列表行在存在 `agentInstanceId` 时展示对应提供方 Logo 与 `agentModel`。
 
 ---
 

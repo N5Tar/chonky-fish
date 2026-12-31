@@ -24,6 +24,7 @@ import { promptBlocks } from '../protocol/attachments.ts'
 import { defersHistory, handoffBudget, handoffText } from '../algorithms/handoff.ts'
 import { requiresNewTurn, supportsTextOnly } from '../algorithms/follow-up.ts'
 import { contextMonitorView, monitorView } from '../../ui/work/algorithms/monitor.ts'
+import { parseCallMonitorData } from '../../ui/work/monitor-data.ts'
 
 function fixture(t, issuesEnabled) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'cf-turn-')))
@@ -1300,7 +1301,9 @@ test('版本一草稿原样保留，崩溃残留的审批与任务不会再次�
   const { request, create, calls, thread, draft, start, reopen, notices } = fixture(t)
   const threadId = create()
   draft(threadId, '尚未发送')
-  await reopen(V5_SQL + `DROP TABLE pending; DROP TABLE message; DROP TABLE turn; DROP TABLE settings;
+  // v1 predates stepInfo. Remove its dependent triggers before dropping message.
+  await reopen(V5_SQL + `DROP TRIGGER IF EXISTS monitor_bucket_thread_project_update;
+    DROP TABLE pending; DROP TABLE stepInfo; DROP TABLE message; DROP TABLE turn; DROP TABLE settings;
     ALTER TABLE thread DROP COLUMN turnId; ALTER TABLE thread DROP COLUMN sessionId; ALTER TABLE thread DROP COLUMN accountKey;
     ALTER TABLE thread DROP COLUMN effort; ALTER TABLE thread DROP COLUMN model; ALTER TABLE thread DROP COLUMN title;
     PRAGMA user_version=1;`)
@@ -1526,8 +1529,37 @@ test('agy 子智能体保存原生会话 ID，运行中即可按需回源读取�
   assert.equal(afterUpgrade.agents[0].messages[0].text, '实现存储层')
 })
 
+test('调用监控属性：任意切换用量插件、刷新和搜索，关闭后立刻隔离缓存，重开只读新授权数据', async t => {
+  const { runner, reopen, handle } = fixture(t)
+  let usageEnabled = true, scans = 0, expected = 0, seed = 0x93a05
+  await reopen(null, { providerDrivers: ['codex'], runner: {
+    ...runner,
+    configure({ entries }) { entries.get('codex').usageAccess = true },
+    status: () => ({ plugin: true, usageEnabled }),
+    async usage({ monitor }) {
+      assert.ok(usageEnabled)
+      return { warnings: [], monitorRecords: [{
+        id: 'codex', driver: 'codex', requestDigest: 'sample', timestampMs: monitor.now,
+        input: ++scans, read: 0, write: 0, output: 1,
+        inputReported: true, readReported: true, writeReported: true, outputReported: true,
+      }] }
+    },
+  } })
+  for (let i = 0; i < 64; i++) {
+    seed = (Math.imul(1664525, seed) + 1013904223) >>> 0
+    const previous = usageEnabled
+    usageEnabled = i === 0 || (seed >>> 27) > 8
+    const refresh = (seed & 16) !== 0
+    if (usageEnabled && (!i || !previous || refresh)) expected++
+    const result = await handle({ type: 'callMonitor', input: { days: 0, refresh, search: String(seed) } })
+    assert.equal(result.ok, true)
+    assert.equal(scans, expected, 'scan count at operation ' + i)
+    assert.equal(result.data.dashboard.usage?.input ?? null, usageEnabled ? expected : null, 'usage at operation ' + i)
+  }
+})
+
 test('调用监控按持久步骤计数，技能按轮去重，缺失计时不进入均值', async t => {
-  const { request, create, complete, reopen } = fixture(t)
+  const { request, create, complete, reopen, handle } = fixture(t)
   const wire = value => JSON.parse(JSON.stringify(value))
   const monitor = () => request('callMonitor').data
   const empty = wire(monitor())
@@ -1555,6 +1587,12 @@ test('调用监控按持久步骤计数，技能按轮去重，缺失计时不�
   })
   const data = monitor()
   assert.deepEqual(data.tools.find(row => row.name === 'read'), { name: 'read', count: 3, timed: 2, total: 180, average: 90 })
+  const response = await handle({ type: 'callMonitor', input: { days: 0 } })
+  assert.equal(response.ok, true, response.error)
+  const page = parseCallMonitorData(wire(response.data))
+  assert.deepEqual(page.tools.find(row => row.name === 'read'), { ...data.tools.find(row => row.name === 'read'), failed: 1 })
+  assert.equal(page.dashboard.summary.skillTurns, 2)
+  assert.equal(page.dashboard.summary.turns, 2)
   assert.equal(data.tools.find(row => row.name === 'MCP · server · tool').average, 0)
   assert.equal(data.tools.find(row => row.name === 'MCP').total, null)
   assert.equal(data.tools.find(row => row.name === 'edit').total, null)
@@ -2692,6 +2730,146 @@ test('界面语言设置：支持跟随系统与中英文切换、持久化并�
   request('setLocale', {}, false)
 })
 
+test('调用监控按轮次事件分类，重开补跑未到期输入且不重复分析，未授权和压缩输入不登记', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date('2026-12-31T00:00:00.000Z') })
+  const { create, complete, reopen, request, start, finish, handle } = fixture(t)
+  const seen = []
+  const contexts = []
+  let installed = false
+  let allowed = true
+  const quick = {
+    status: () => ({ installed, allowed, enabled: installed, phase: installed ? 'ready' : 'absent', running: installed, switching: false }),
+    async decideReady(state, _question, choices) {
+      const { input, priorTask } = JSON.parse(state)
+      seen.push(input)
+      contexts.push(priorTask)
+      const index = choices.indexOf(priorTask ? 'continue' : 'new')
+      return { index, probabilities: choices.map((_, i) => Number(i === index)) }
+    },
+  }
+  const view = () => request('callMonitor').data.taskAnalysis
+  const idle = async () => { t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs); await setImmediate() }
+  await reopen(null, { quick })
+  await complete(create(), '安装前的旧输入')
+  assert.equal(view().status, 'not-installed')
+  installed = true
+  quick.onStateChange()
+  const thread = create()
+  const first = await complete(thread, '修复导出', call => {
+    for (const status of ['running', 'completed']) {
+      call.onEvent({ type: 'agent', name: 'private-name', agentId: 'private-child', status })
+    }
+    call.onContext({ residentChars: 3, memoryToolChars: 2, workbenchChars: 1, otherChars: 0 })
+  })
+  await complete(thread, '补齐导出测试')
+  assert.deepEqual(view(), { status: 'ready', pending: 0, tasks: [] })
+  await idle()
+  assert.deepEqual(seen, ['修复导出', '补齐导出测试'])
+  const result = view()
+  assert.deepEqual(result.tasks.map(row => [row.taskId, row.turns, row.relation]), [[first, 2, 'continue']])
+  assert.ok(!JSON.stringify(result).includes('导出'))
+  // Exercise the wire shape through the same parser used by the independent page.
+  const readDashboard = async input => {
+    const response = await handle({ type: 'callMonitor', input })
+    assert.equal(response.ok, true, response.error)
+    return parseCallMonitorData(JSON.parse(JSON.stringify(response.data)))
+  }
+  const projectId = result.tasks[0].projectId
+  const overview = await readDashboard({ days: 7, projectId })
+  assert.equal(overview.dashboard.summary.total, 1)
+  assert.equal(overview.dashboard.trend.length, 7)
+  assert.equal(overview.dashboard.recent[0].taskId, first)
+  assert.equal(overview.context.totalInjectedChars, 6)
+  const { dashboard } = await readDashboard({ days: 0, projectId, taskId: first })
+  assert.equal(dashboard.detail.task.taskId, first)
+  assert.equal(dashboard.detail.task.turns, 2)
+  assert.equal(dashboard.detail.events.filter(event => event.kind === 'start').length, 2)
+  assert.equal(dashboard.detail.events.filter(event => event.kind === 'finish').length, 2)
+  assert.equal(dashboard.detail.events.find(event => event.kind === 'context')?.chars, 6)
+  assert.equal(dashboard.detail.children, 1)
+  assert.equal(dashboard.detail.events.filter(event => event.kind === 'child').length, 1)
+  assert.doesNotMatch(JSON.stringify(dashboard), /private-child|private-name|修复导出/)
+  const filtered = await readDashboard({ days: 14, status: 'failed' })
+  assert.equal(filtered.dashboard.matched, 0)
+  assert.equal(filtered.dashboard.summary.total, 1)
+  for (const input of [null, { days: 1 }, { days: 7, page: -1 }, { days: 7, projectId: '' }, { days: 7, projectId: 'missing' }]) {
+    assert.equal((await handle({ type: 'callMonitor', input })).ok, false)
+  }
+  // Simulate the previous work database with task ownership but no progress ledger.
+  await reopen('DROP TABLE taskAnalysisPending; DROP TABLE taskAnalysisProgress; PRAGMA user_version=63', { quick })
+  await idle()
+  assert.deepEqual(view(), result)
+  assert.equal(seen.length, 2)
+  allowed = false
+  quick.onStateChange()
+  const unauthorizedTurn = await complete(thread, '无授权时不登记')
+  assert.equal(view().tasks.some(row => row.taskId === unauthorizedTurn), false)
+  allowed = true
+  quick.onStateChange()
+  await complete(thread, '尚未到期')
+  const beforeReopen = view()
+  t.mock.timers.tick(120000)
+  await reopen(null, { quick })
+  t.mock.timers.tick(DESKTOP.work.memories.idleDelayMs - 120001)
+  await setImmediate()
+  assert.equal(seen.length, 2)
+  t.mock.timers.tick(1)
+  await setImmediate()
+  assert.deepEqual(seen, ['修复导出', '补齐导出测试', '尚未到期'])
+  assert.equal(view().tasks.find(row => row.taskId === first)?.turns, 3)
+  assert.equal(view().tasks.find(row => row.taskId === first)?.relation, 'continue')
+  assert.equal(beforeReopen.tasks.find(row => row.taskId === first)?.turns, 2)
+  await reopen(null, { quick })
+  await idle()
+  assert.deepEqual(seen, ['修复导出', '补齐导出测试', '尚未到期'])
+  assert.equal(view().tasks.find(row => row.taskId === first)?.turns, 3)
+
+  const otherSession = create()
+  const otherTurn = await complete(otherSession, '另一个会话的新任务')
+  await idle()
+  assert.equal(seen.at(-1), '另一个会话的新任务')
+  assert.equal(contexts.at(-1), '')
+  assert.equal(view().tasks.find(row => row.taskId === otherTurn)?.relation, 'new')
+
+  const interruptedTurn = await complete(thread, '中断后恢复的输入', undefined, 'failed')
+  await idle()
+  assert.equal(seen.at(-1), '中断后恢复的输入')
+  const decisionsBeforeRetry = seen.length
+  request('retryTurn', { threadId: thread, turnId: interruptedTurn })
+  await setImmediate()
+  await finish()
+  await reopen(null, { quick })
+  await idle()
+  assert.equal(seen.length, decisionsBeforeRetry)
+  assert.equal(view().tasks.find(row => row.taskId === first)?.turns, 5)
+
+  // A failure after linking the input must roll back the task count and leave the input recoverable.
+  const pendingTurn = await complete(thread, '提交失败后继续')
+  await reopen(`CREATE TRIGGER fail_progress BEFORE UPDATE OF baselineSeq ON taskAnalysisProgress
+    BEGIN SELECT RAISE(ABORT,'simulated progress write failure'); END`, { quick })
+  await idle()
+  assert.equal(seen.at(-1), '提交失败后继续')
+  assert.equal(view().tasks.find(row => row.taskId === first)?.turns, 5)
+  await reopen(db => {
+    assert.ok(db.prepare('SELECT 1 FROM taskAnalysisPending WHERE turnId=? AND processed=0').get(pendingTurn))
+    assert.equal(db.prepare('SELECT 1 FROM taskAnalysisInput WHERE turnId=?').get(pendingTurn), undefined)
+    db.exec('DROP TRIGGER fail_progress')
+  }, { quick })
+  t.mock.timers.tick(0)
+  await setImmediate()
+  assert.equal(view().tasks.find(row => row.taskId === first)?.turns, 6)
+
+  const beforeCompact = seen.length
+  await complete(thread, '压缩前已完成')
+  const { call } = await start(thread, '/compact')
+  call.onEvent({ type: 'step', id: 'compact', kind: 'compaction', title: '压缩', status: 'completed' })
+  await setImmediate()
+  assert.equal(seen.length, beforeCompact)
+  await finish(call)
+  await setImmediate()
+  assert.deepEqual(seen.slice(beforeCompact), ['压缩前已完成'])
+})
+
 test('注入计量按轮持久化，压缩恢复累加，空轮不拉低均值，原生命令不计入', async t => {
   const { request, create, calls, complete, reopen } = fixture(t)
   const threadId = create()
@@ -2741,6 +2919,73 @@ test('注入计量按轮持久化，压缩恢复累加，空轮不拉低均值�
     }],
   ]) {
     check(contextMonitorView(JSON.parse(JSON.stringify(partial)), new Map()), label)
+  }
+})
+
+test('注入计量固定种子生成跨轮操作，按项目隔离并在重开后保持', async t => {
+  const { request, create, complete, reopen, root, calls } = fixture(t)
+  const projectB = join(root, 'private-client-b')
+  mkdirSync(projectB)
+  const threads = [create(), create(projectB)]
+  const projectIds = threads.map(id => request('snapshot').state.threads.find(row => row.id === id).projectId)
+  const seedStart = 0x51A7E
+  let seed = seedStart
+  const random = limit => ((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) % limit)
+  const expected = projectIds.map(() => ({ turns: 0, injectedTurns: 0, total: 0, max: 0,
+    blocks: [0, 0, 0, 0], blockCounts: [0, 0, 0, 0] }))
+  const operations = ['single', 'empty', 'incremental', 'compact-restore', 'native']
+
+  for (let i = 0; i < 20; i++) {
+    const kind = operations[i % operations.length]
+    const project = random(2)
+    const values = kind === 'native' ? [] : kind === 'empty' ? [[0, 0, 0, 0]]
+      : kind === 'incremental' || kind === 'compact-restore'
+        ? [Array.from({ length: 4 }, () => random(9)), Array.from({ length: 4 }, () => random(9))]
+        : [Array.from({ length: 4 }, () => random(9))]
+    const text = kind === 'native' ? '/compact' : `generated-${seedStart}-${i}`
+    await complete(threads[project], text, call => {
+      if (kind === 'compact-restore') call.onEvent({ type: 'step', id: `compact-${i}`, kind: 'compaction', title: '压缩恢复', status: 'completed' })
+      if (kind === 'native') call.onContext({ residentChars: 7, memoryToolChars: 5, workbenchChars: 3, otherChars: 2 })
+      else for (const [residentChars, memoryToolChars, workbenchChars, otherChars] of values) {
+        call.onContext({ residentChars, memoryToolChars, workbenchChars, otherChars })
+      }
+      if (kind === 'native') return
+      const aggregate = expected[project]
+      aggregate.turns++
+      const perTurn = [0, 0, 0, 0]
+      for (const sample of values) sample.forEach((value, index) => { perTurn[index] += value })
+      const total = perTurn.reduce((sum, value) => sum + value, 0)
+      if (total) aggregate.injectedTurns++
+      aggregate.total += total
+      aggregate.max = Math.max(aggregate.max, total)
+      perTurn.forEach((value, index) => {
+        aggregate.blocks[index] += value
+        if (value) aggregate.blockCounts[index]++
+      })
+    })
+    // A callback arriving after settlement must not be attached to a later turn.
+    calls.at(-1).onContext({ residentChars: 99, memoryToolChars: 99, workbenchChars: 99, otherChars: 99 })
+    if (i === 9) await reopen()
+  }
+
+  const context = request('callMonitor').data.context
+  const expectedTurns = expected.reduce((sum, project) => sum + project.turns, 0)
+  const expectedInjectedTurns = expected.reduce((sum, project) => sum + project.injectedTurns, 0)
+  const expectedTotal = expected.reduce((sum, project) => sum + project.total, 0)
+  assert.deepEqual([context.turns, context.injectedTurns, context.totalInjectedChars,
+    context.averageInjectedChars, context.maxInjectedChars],
+  [expectedTurns, expectedInjectedTurns, expectedTotal,
+    expectedInjectedTurns ? expectedTotal / expectedInjectedTurns : 0,
+    Math.max(...expected.map(project => project.max))],
+  JSON.stringify({ seedStart, expected, actual: context }, null, 2))
+  assert.deepEqual(context.blocks.map(block => [block.count, block.totalChars]),
+    [0, 1, 2, 3].map(index => [expected.reduce((count, project) => count + project.blockCounts[index], 0),
+      expected.reduce((sum, project) => sum + project.blocks[index], 0)]))
+  for (let project = 0; project < expected.length; project++) {
+    const row = context.projects.find(item => item.projectId === projectIds[project])
+    assert.ok(row, `project ${project} remains in its own scope (seed ${seedStart})`)
+    assert.equal(row.turns, expected[project].turns)
+    assert.equal(row.injectedResidentChars, expected[project].blocks[0])
   }
 })
 

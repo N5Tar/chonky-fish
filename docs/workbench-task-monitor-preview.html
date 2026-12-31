@@ -1,0 +1,430 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>大肥鱼 · 工作台 / 监控 · 交互设计稿</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--bg:#fff;--fg:#16223a;--m:#707c90;--l:#e3e8f0;--soft:#f6f8fc;--b:#346bf5;--g:#0ca583;--p:#8960eb;--o:#e89138;--r:#db5666}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#191c23;--fg:#f4f6fa;--m:#a7b2c6;--l:#343944;--soft:#232833;--b:#80a5ff;--g:#42c6a4;--p:#ba99ff;--o:#ffb361;--r:#ff858e}}
+body{margin:0;background:var(--bg);color:var(--fg);font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft Yahei",system-ui,sans-serif;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+main{max-width:900px;margin:auto;padding:16px 17px}
+button,select,input{color:inherit;font:inherit;background:none;border:0;padding:0;cursor:pointer;min-width:0}
+input{cursor:text}button{display:inline-flex;gap:5px;align-items:center;justify-content:center;white-space:nowrap}
+button:hover{color:var(--b)}button:disabled{cursor:default;opacity:.35;color:var(--m)}:focus-visible{outline:2px solid var(--b);outline-offset:2px}
+h1,h2,p{margin:0}h1{font-size:21px;line-height:1.3;letter-spacing:-.4px;font-weight:680}h2{font-size:14px;font-weight:650}
+b{font-weight:620}small{font-size:11.5px;color:var(--m)}svg{display:block;flex-shrink:0}
+.row,.bt,nav,.sel,.search{display:flex;align-items:center;gap:8px}.bt{justify-content:space-between}.wrap{flex-wrap:wrap}
+.mark{border-radius:10px;background:var(--b);color:#fff;width:32px;height:32px;display:grid;place-items:center}
+.sample{font-size:10.5px;color:var(--m);background:var(--soft);border:1px solid var(--l);padding:2px 6px;border-radius:6px;white-space:nowrap}
+.sel,.search,.outline{border:1px solid var(--l);border-radius:8px;position:relative;gap:6px;padding:7px 9px;font-size:12px;line-height:16px}
+.sel:hover,.outline:hover{background:var(--soft)}.sel select{position:absolute;inset:0;opacity:0;width:100%}
+.sel:focus-within,.search:focus-within{outline:2px solid var(--b)}.sel svg,.search svg{color:var(--m)}
+nav{gap:0;justify-content:space-between;border-bottom:1px solid var(--l);margin:12px 0 17px;flex-wrap:wrap}
+nav button{position:relative;padding:12px 4px;font-size:13px;color:var(--m);font-weight:500}
+nav button:hover,nav button.active{color:var(--b)}nav button.active{font-weight:650}
+.active:after{content:'';position:absolute;bottom:-1px;height:2px;background:var(--b);width:100%;border-radius:3px}
+.box{border-radius:13px;border:1px solid var(--l);box-shadow:0 1px 2px #0a1c4005;min-width:0;overflow:hidden}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin-bottom:14px}
+.card{padding:13px 13px 11px;text-align:left;display:block;white-space:normal}.card:hover{background:var(--soft);color:inherit}
+.cap{color:var(--m);gap:6px;font-size:12px;white-space:nowrap}
+.big{font-weight:630;font-size:clamp(21px,3.55vw,28px);line-height:1.24;letter-spacing:-.75px;white-space:nowrap;margin:7px 0}
+.trend{font-size:11px;color:var(--m);gap:3px;white-space:nowrap}.spark{width:45%;max-width:85px;height:24px}
+.charts{display:grid;grid-template-columns:minmax(0,1.57fr) minmax(0,1fr);gap:13px;margin-bottom:14px}
+.pad{padding:15px}.legend{font-size:11px;color:var(--m);gap:12px;flex-wrap:wrap}
+.key{display:flex;align-items:center;gap:6px}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none;background:var(--c)}
+.plot{position:relative;margin-top:11px}.plot>svg{width:100%;height:188px;overflow:visible}
+.tip{position:absolute;top:12px;background:var(--fg);color:var(--bg);font-size:11px;padding:6px 9px;border-radius:7px;pointer-events:none;white-space:nowrap;z-index:2}
+.line{opacity:0}.hit:hover+.line,.hit:focus+.line{opacity:1}
+.ring{width:122px;height:122px;margin:9px auto 6px;position:relative;display:grid;place-items:center}
+.ring>svg{position:absolute;inset:0}.center{text-align:center}.center b{font-size:22px;letter-spacing:-.65px;display:block;line-height:1.22}
+.ringRows{display:grid;gap:5px;font-size:12px}.ringRows .bt{gap:4px}
+.link{color:var(--b);font-size:12px;gap:2px}.head{padding:14px 15px;flex-wrap:wrap}.stack{margin-top:14px}
+.status{display:inline-flex;border-radius:6px;font-size:11px;color:var(--c);background:color-mix(in srgb,var(--c) 11%,transparent);padding:3px 7px;align-items:center;gap:5px;white-space:nowrap;font-weight:530}
+.status .dot{width:5px;height:5px}
+table{border-collapse:collapse;width:100%;text-align:right;font-size:12px;table-layout:fixed}
+th,td{padding:11px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-top:1px solid var(--l)}
+th{background:var(--soft);font-size:11.5px;color:var(--m);font-weight:500;padding-block:8px}
+td:first-child,th:first-child{text-align:left;padding-left:15px}td:last-child,th:last-child{padding-right:15px}
+tbody tr:hover{background:var(--soft)}td b{font-weight:550}td small{display:block;font-size:11px;margin-top:2px}
+.click{cursor:pointer}.task{display:block;text-align:left;text-overflow:ellipsis;overflow:hidden;max-width:100%;font-weight:550;font-size:12.5px}
+.task:hover{text-decoration:underline}.arrow{color:var(--m)}.arrow svg{margin-left:auto}
+.foot,.note{font-size:11.5px;line-height:1.7;color:var(--m)}.foot{margin-top:13px;gap:5px;flex-wrap:wrap}.foot button{font-size:11.5px}
+.note,.page{padding:11px 15px;border-top:1px solid var(--l)}.note{background:var(--soft)}
+.page{font-size:12px;color:var(--m)}.page button{width:26px;height:26px;padding:4px}.search input{width:130px;outline:none}
+.bar{height:5px;border-radius:8px;background:var(--l);margin-top:6px;overflow:hidden}
+.bar i,.segment i{height:100%;display:block;border-radius:8px}
+.segment{display:flex;height:13px;gap:2px;border-radius:6px;overflow:hidden;margin:13px 0}.segment i{border-radius:1px}
+.subhead{margin:4px 0 12px;flex-wrap:wrap}.subhead h2{font-size:16px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin:16px 0 4px}.stats b{display:block;margin-top:3px;font-size:17px;line-height:1.45}
+.grid{display:grid;gap:14px;grid-template-columns:1fr 1fr}
+.timeline{list-style:none;padding:0;margin:15px 0 0}
+.timeline li{position:relative;display:grid;grid-template-columns:64px 1fr auto;align-items:start;gap:10px;padding:0 0 20px 19px;font-size:12px}
+.timeline li:before{content:'';position:absolute;left:0;top:4px;height:7px;width:7px;border-radius:50%;background:var(--c);box-shadow:0 0 0 3px color-mix(in srgb,var(--c) 12%,transparent)}
+.timeline li:not(:last-child):after{content:'';position:absolute;top:15px;left:3px;bottom:1px;width:1px;background:var(--l)}
+.timeline li:last-child{padding-bottom:0}.timeline span{color:var(--m)}
+.item{font-size:12px;padding:9px 0}.item+.item{border-top:1px solid var(--l)}
+.empty{padding:30px;text-align:center;color:var(--m)}.muted{color:var(--m)}
+@media(max-width:630px){
+ main{padding:12px 8px}nav button{padding-inline:2px}nav button svg{display:none}
+ .cards{gap:7px}.card{padding:10px}.pad{padding:12px}.charts{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:9px}
+ .legend{gap:6px}.spark{width:38%}.cap{font-size:11px}.cap svg{width:13px}.head{padding:12px}.task{font-size:12px}td,th{padding-inline:5px}
+}
+@media(max-width:520px){
+ main{padding:10px 4px}.top .filters{width:100%}.top .sel{flex:1;justify-content:center}
+ nav{margin:7px 0 12px}nav button{font-size:12px;padding:10px 1px}
+ .cards{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:10px}.cap{font-size:12px}.card{padding:10px 12px}
+ .spark{width:48%;height:18px}.big{font-size:22px;margin:4px 0}
+ .charts,.grid{grid-template-columns:1fr;gap:10px;margin-bottom:10px}.ringInner{display:flex;align-items:center;gap:18px}
+ .ringRows{flex:1}.ring{margin:8px 0 0;width:110px;height:110px}.plot>svg{height:158px}.xs{display:none}
+ .stats{grid-template-columns:1fr 1fr;gap:10px}.stats b{font-size:15px}.search input{width:93px}.head{gap:8px}
+ .tasks th:first-child{width:49%!important}.tasks th:nth-child(2){width:24%!important}.tasks th:nth-child(3){width:19%!important}
+ .tasks td:last-child,.tasks th:last-child{padding-right:6px;width:8%!important}
+ th:first-child,td:first-child{padding-left:10px}.foot{font-size:11px}.timeline li{grid-template-columns:53px 1fr;gap:6px}
+ .timeline li>:last-child{grid-column:2}.legend{font-size:10.5px}.subhead h2{font-size:14px}
+}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const $ = id => document.getElementById(id)
+const paths = {
+  pulse:'M2 12h5l3-9 4 18 3-9h5',
+  folder:'M3 6a2 2 0 0 1 2-2h5l2 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  date:'M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM7 3v4m10-4v4M3 10h18',
+  down:'m6 9 6 6 6-6',next:'m9 6 6 6-6 6',back:'m15 6-6 6 6 6',
+  grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  tasks:'M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM8 2v4m8-4v4M8 12l3 3 5-6',
+  tools:'M15 4a6 6 0 0 0-7 8L3 17a2.5 2.5 0 0 0 4 4l5-6a6 6 0 0 0 8-8l-4 4-3-3 4-4z',
+  skills:'m10 4 2.5 7L19 13l-6.5 2.5L10 22l-2.5-6.5L1 13l6.5-2zM19 2v6m-3-3h6',
+  token:'M20 8c0 2-3.6 4-8 4S4 10 4 8s3.6-4 8-4 8 2 8 4ZM4 8v8c0 2 3.6 4 8 4s8-2 8-4V8M4 12c0 2 3.6 4 8 4s8-2 8-4',
+  context:'m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5',
+  check:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM8 12l3 3 5-6',
+  clock:'M21 12a9 9 0 1 1-9-9 9 9 0 0 1 9 9ZM12 7v5l3 2',
+  search:'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-2 6 6 6-6 6',
+  cache:'M4 9a8.5 8.5 0 0 1 15-3l2 3m0-5v5h-5M20 15a8.5 8.5 0 0 1-15 3l-2-3m0 5v-5h5'
+}
+const icon = (k,n=15,color='currentColor') => `<svg width="${n}" height="${n}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[k]}"/></svg>`
+const tabs=['总览','任务','工具','Skills','Token','上下文','采集健康']
+const syms=['grid','tasks','tools','skills','token','context','pulse']
+const projs=['全部项目','ChonkyFish','Workbench','Desktop UI']
+const titles=['优化任务监控查询性能','重构上下文注入模块','修复工作台会话切换异常','补齐跨平台回归测试','检查记忆检索结果','整理工具调用统计','分析构建耗时','调整设置页布局','校验事件去重逻辑','更新模型配置说明','追踪对话恢复流程','优化 SQLite 批量提交']
+const names=['Read','Shell','Search','Edit','Write','Browser','Fetch']
+const skills=['code-review','debug-with-evidence','architecture-design','frontend-design','release-check']
+const B='var(--b)', G='var(--g)', P='var(--p)', O='var(--o)', R='var(--r)', M='var(--m)'
+const sum=(a,f=x=>x)=>a.reduce((s,x)=>s+f(x),0)
+const pct=(a,b)=>b?(100*a/b).toFixed(1)+'%':'—'
+const fmt=x=>x.toLocaleString('en-US')
+const short=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1000?(n/1000).toFixed(1)+'K':fmt(n)
+const pad=n=>String(n).padStart(2,'0')
+const dur=n=>n<60?n+'秒':Math.floor(n/60)+'分'+pad(n%60)+'秒'
+const q=(arr,v)=>[...arr].sort((a,b)=>a-b)[Math.max(0,Math.ceil(arr.length*v)-1)]||0
+const date=d=>'12/'+pad(31-d)
+const time=x=>date(x.d)+' '+pad(Math.floor(x.start/60))+':'+pad(x.start%60)
+
+// 固定样本，便于从文档复现同一组数字。每个示例任务只有一轮和一笔模型请求。
+let seed=72593
+function r(n){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return Math.floor(seed/4294967296*n)}
+const data=[]
+for(let d=0;d<30;d++){
+  const count=[34,26,30,18,25,15,12,18,20,14,15,22,12,13][d]||12+r(19)
+  for(let j=0;j<count;j++){
+    const id=data.length, project=id%3+1, t=titles[id<5?id:r(titles.length)], start=1080-Math.floor(j*590/count)-r(6)
+    const state=id===0?'执行中':id===2||id%39===17?'失败':id%67===22?'取消':'已完成'
+    const runtime=30+r(215), calls=3+r(14), retry=state==='失败'||id%8===0?1:0
+    const model=id%5===0?'Harness':'Codex', known=id%19!==4, input=6800+r(17600)
+    const read=known?Math.floor(input*(.48+r(45)/100)):null
+    const write=model==='Harness'&&known?Math.floor((input-read)*.25):null, out=650+r(3400)
+    const events=Array.from({length:calls},(_,i)=>({name:names[Math.floor(Math.pow(r(100)/100,1.8)*names.length)],ms:75+r(1800),fail:state==='失败'&&i===calls-1}))
+    if(retry) events[events.length-2]={...events.at(-2),name:events.at(-1).name,fail:true}
+    const refs=[...new Set(Array.from({length:r(4)},()=>skills[Math.floor(Math.pow(r(100)/100,1.7)*skills.length)]))]
+    const parts=[520+r(1900),id%3?r(980):0,150+r(920),r(460)]
+    data.push({id,d,t,project,start,state,runtime,calls,retry,model,known,input,read,write,out,events,refs,parts,
+      child:id%3===0?2:id%4===1?1:0,verified:state==='已完成'&&id%3!==2,wait:5+r(18),gap:id%83===4})
+  }
+}
+let tab=0,proj=0,days=7,page=0,search='',state='全部状态',detail=null,sort=0,dir=-1
+const list=()=>data.filter(x=>x.d<days&&(!proj||x.project===proj))
+function stats(arr){
+  const done=arr.filter(x=>x.state==='已完成'||x.state==='失败')
+  const good=done.filter(x=>x.state==='已完成'), valid=arr.filter(x=>x.known), cost=done.map(x=>x.runtime)
+  const read=sum(valid,x=>x.read),den=sum(valid,x=>x.input)
+  return {n:arr.length,success:good.length,fail:done.length-good.length,rate:done.length?100*good.length/done.length:0,
+    median:q(cost,.5),p95:q(cost,.95),tokens:sum(arr,x=>x.input+x.out),inp:sum(arr,x=>x.input),read,den,
+    out:sum(arr,x=>x.out),coverage:valid.length,hit:den?100*read/den:0,gaps:arr.filter(x=>x.gap).length}
+}
+
+const dot=c=>`<i class="dot" style="--c:${c}"></i>`
+const badge=(x,c)=>`<span class="status" style="--c:${c}">${dot(c)}${x}</span>`
+const status=x=>badge(x.state,{'执行中':B,'已完成':G,'失败':R,'取消':M}[x.state])
+const go=(n,text)=>`<button class="link" data-tab="${n}">${text}${icon('next',13)}</button>`
+const head=(label,action='')=>`<div class="bt head"><h2>${label}</h2>${action}</div>`
+const note=text=>`<div class="note">${text}</div>`
+const bar=(x,c)=>`<div class="bar"><i style="width:${x}%;background:${c}"></i></div>`
+const matches=x=>x.toLowerCase().includes(search.trim().toLowerCase())
+const item=(k,v)=>`<div class="bt item"><span class="muted">${k}</span><b>${v}</b></div>`
+const empty='<div class="empty">没有符合条件的记录</div>'
+function sel(k,opts,v,ic){
+  const title={proj:'项目',days:'时间范围',state:'任务状态'}[k]
+  return `<label class="sel">${ic?icon(ic):''}${opts.find(([x])=>x===v)[1]}${icon('down',12)}
+    <select aria-label="${title}" data-sel="${k}">${opts.map(([x,l])=>`<option value="${x}" ${v===x?'selected':''}>${l}</option>`).join('')}</select></label>`
+}
+function summary(entries){
+  return `<div class="stats">${entries.map(([name,value])=>`<div><small>${name}</small><b>${value}</b></div>`).join('')}</div>`
+}
+function input(){
+  return `<label class="search row">${icon('search',14)}<input id="search" type="search" placeholder="搜索${tabs[tab]}" aria-label="搜索${tabs[tab]}"></label>`
+}
+function curve(pts){
+  return pts.map(([x,y],i)=>{
+    if(!i)return `M${x} ${y}`
+    const [px,py]=pts[i-1],m=(x+px)/2
+    return `C${m} ${py} ${m} ${y} ${x} ${y}`
+  }).join(' ')
+}
+function area(line,c,id,end,width){
+  return `<defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="${c}" stop-opacity=".2"/><stop offset="1" stop-color="${c}" stop-opacity=".01"/>
+    </linearGradient></defs><path d="${line}${end}" fill="url(#${id})"/>
+    <path d="${line}" fill="none" stroke="${c}" stroke-width="${width}" stroke-linecap="round"/>`
+}
+function spark(vals,c,id){
+  const min=Math.min(...vals),max=Math.max(...vals)
+  const line=curve(vals.map((v,i)=>[i*76/(vals.length-1)+2,21-17*(v-min)/(max-min||1)]))
+  return `<svg class="spark" viewBox="0 0 80 26" preserveAspectRatio="none">${area(line,c,'s'+id,'L78 26H2Z',2)}</svg>`
+}
+function cards(items,series){
+  return `<div class="cards">${items.map(([name,v,sub,k,c,ic,dest],i)=>`
+    <button data-tab="${dest}" class="box card">
+      <div class="row cap">${icon(ic,15,c)}${name}</div><div class="big">${v}</div>
+      <div class="bt trend"><span>${sub}</span>${spark(series.map(s=>s[k]),c,i)}</div>
+    </button>`).join('')}</div>`
+}
+function plot(series){
+  const l=series.length,lim=Math.ceil(Math.max(...series.map(s=>s.n))/20)*20
+  const X=i=>28+i*303/(l-1),Y=v=>154-142*v/lim
+  let str='<div class="plot"><svg viewBox="0 0 350 180" preserveAspectRatio="none" role="img" aria-label="每日任务与失败数量">'
+  for(let i=0;i<=4;i++){
+    const v=i*lim/4
+    str+=`<path d="M28 ${Y(v)}H338" stroke="var(--l)" stroke-dasharray="${i?'3 4':'0'}"/>
+          <text x="19" y="${Y(v)+4}" text-anchor="end" font-size="10.5" fill="${M}">${v}</text>`
+  }
+  for(const [k,c] of [['n',B],['fail',O]]){
+    const line=curve(series.map((s,i)=>[X(i),Y(s[k])]))
+    str+=area(line,c,'a'+k,'L331 154H28Z',2.4)
+    if(l<=14)str+=series.map((s,i)=>`<circle cx="${X(i)}" cy="${Y(s[k])}" r="3" fill="var(--bg)" stroke="${c}" stroke-width="1.8"/>`).join('')
+  }
+  const indices=new Set(Array.from({length:7},(_,i)=>Math.round(i*(l-1)/6)))
+  series.forEach((s,i)=>{
+    const dt=date(l-1-i),tip=`${dt} · 任务 ${s.n} / 失败 ${s.fail}`
+    if(indices.has(i))str+=`<text x="${X(i)}" y="175" text-anchor="middle" font-size="10.5" fill="${M}">${dt}</text>`
+    str+=`<rect class="hit" tabindex="0" aria-label="${tip}" data-tip="${tip}" data-x="${X(i)/350}" x="${X(i)-151.5/(l-1)}" y="5" width="${303/(l-1)}" height="152" fill="transparent"/>
+      <path class="line" d="M${X(i)} 5V154" stroke="${M}" stroke-dasharray="2 3" pointer-events="none"/>`
+  })
+  return str+'</svg><div hidden class="tip"></div></div>'
+}
+function ring(s){
+  const items=[['缓存读取',s.read,B],['其余已知输入',s.den-s.read,G],['缓存状态未知',s.inp-s.den,'#b8c4d9'],['输出',s.out,P]]
+  let pos=0
+  const arcs=items.map(([name,n,c])=>{
+    const v=n/s.tokens*100
+    const svg=v?`<circle cx="60" cy="60" r="49" fill="none" stroke="${c}" stroke-width="12" pathLength="100" stroke-dasharray="${Math.max(0,v-.65)} 100" stroke-dashoffset="${-pos}"><title>${name} ${fmt(n)}</title></circle>`:''
+    pos+=v
+    return svg
+  }).join('')
+  return `<div class="box pad"><div class="bt"><h2>Token 构成</h2>${tab===0?go(4,'明细'):''}</div>
+    <div class="ringInner"><div class="ring"><svg viewBox="0 0 120 120" style="transform:rotate(-90deg)">${arcs}</svg>
+    <div class="center"><b>${short(s.tokens)}</b><small>总 Token</small></div></div>
+    <div class="ringRows">${items.map(([name,n,c])=>`<div class="bt"><span class="key muted">${dot(c)}${name}</span><b>${short(n)}</b></div>`).join('')}</div></div></div>`
+}
+function overview(a,s){
+  const series=Array.from({length:days},(_,i)=>stats(a.filter(x=>x.d===days-1-i)))
+  return cards([
+    ['任务总数',s.n,'失败 '+s.fail,'n',B,'tasks',1],
+    ['执行成功率',pct(s.success,s.success+s.fail),'完成 '+s.success,'rate',G,'check',1],
+    ['中位耗时',dur(s.median),'P95 '+s.p95+'s','median',P,'clock',1],
+    ['缓存命中率',pct(s.read,s.den),s.coverage+'/'+s.n+' 请求','hit',O,'cache',4]
+  ],series)+`<div class="charts"><section class="box pad"><div class="bt"><h2>任务趋势</h2>
+    <div class="row legend"><span class="key">${dot(B)}全部任务</span><span class="key">${dot(O)}失败</span></div>
+    </div>${plot(series)}</section>${ring(s)}</div>${tasks(a,true)}
+    <div class="bt foot"><button data-tab="6">${dot(O)}采集健康 · ${s.gaps} 个任务存在事件缺口 ${icon('next',12)}</button>
+    <span>${date(days-1)} – 12/31 · 模拟数据</span></div>`
+}
+function th(l,i){return `<button data-sort="${i}">${l}${sort===i?(dir===1?' ↑':' ↓'):''}</button>`}
+function tasks(arr,mini=false){
+  const filtered=arr.filter(x=>(mini||state==='全部状态'||x.state===state)&&matches(x.t+' '+projs[x.project]+' '+x.model))
+  const value=x=>[-x.id,x.runtime,x.calls,x.input+x.out][sort]
+  filtered.sort((x,y)=>dir*(value(x)-value(y)))
+  const total=filtered.length,rows=mini?filtered.slice(0,4):filtered.slice(8*page,8*page+8)
+  const filters=sel('state',['全部状态','已完成','执行中','失败','取消'].map(v=>[v,v]),state)+input()
+  const pagination=mini||total<=8?'':`<div class="bt page">第 ${page+1} / ${Math.ceil(total/8)} 页<div class="row">
+    <button class="outline" aria-label="上一页" data-page="-1" ${!page?'disabled':''}>${icon('back')}</button>
+    <button class="outline" aria-label="下一页" data-page="1" ${(page+1)*8>=total?'disabled':''}>${icon('next')}</button></div></div>`
+  return `<section class="box">${head(mini?'最近任务':'任务列表 · '+total,mini?go(1,'查看全部'):'<div class="row">'+filters+'</div>')}
+    <table class="tasks"><thead><tr>
+      <th style="width:36%">${mini?'任务名称':th('任务 / 时间',0)}</th><th style="width:16%">状态</th>
+      <th style="width:15%">${mini?'耗时':th('耗时',1)}</th><th class="xs" style="width:12%">${mini?'工具调用':th('工具',2)}</th>
+      <th class="xs" style="width:15%">${mini?'Token':th('Token',3)}</th><th style="width:6%"></th>
+    </tr></thead><tbody>${rows.map(x=>`<tr class="click" data-id="${x.id}">
+      <td><button class="task">${x.t}</button><small>${projs[x.project]} · ${time(x)}</small></td>
+      <td>${status(x)}</td><td>${dur(x.runtime)}</td><td class="xs">${x.calls}</td>
+      <td class="xs">${short(x.input+x.out)}</td><td class="arrow">${icon('next',14)}</td></tr>`).join('')}</tbody>
+    </table>${total?'':empty}${pagination}</section>`
+}
+function taskList(a,s){
+  return `<div class="box pad" style="margin-bottom:14px"><h2>任务执行</h2>
+    ${summary([['已完成',s.success],['失败',s.fail],['包含重试',a.filter(x=>x.retry).length],['已验收',a.filter(x=>x.verified).length]])}
+    <small>执行成功率仅计已完成和失败任务，交付验收单独记录。</small></div>${tasks(a)}`
+}
+function budgets(){
+  const zones=['偏好与边界','避坑与纠偏','流程与习惯']
+  const blocks=projs.slice(1).map((name,i)=>{
+    if(proj&&proj!==i+1)return ''
+    const values=[[1640,830,740],[1250,480,690],[1930,1180,1030]][i],n=sum(values)
+    return `<div class="pad" style="border-top:1px solid var(--l)">
+      <div class="bt"><b>${name}</b><span class="row">${n>4000?badge('超出预算',O):''}<small>${fmt(n)} / 4,000</small></span></div>
+      <div class="segment">${values.map((v,j)=>`<i style="background:${[B,G,P][j]};width:${100*v/Math.max(n,4000)}%"></i>`).join('')}
+      <i style="flex:1;background:var(--soft)"></i></div>
+      <div class="row legend">${values.map((v,j)=>`<span class="key">${dot([B,G,P][j])}${zones[j]} ${fmt(v)}</span>`).join('')}</div>
+    </div>`
+  }).join('')
+  return `<section class="box stack">${head('项目常驻记忆','<small>当前容量 · 字符</small>')}${blocks}
+    ${note('容量反映当前项目配置，不随日期筛选变化。上方分块统计反映所选时段内的实际注入量。')}</section>`
+}
+function rank(a){
+  const skill=tab===3,context=tab===5,events=a.flatMap(x=>x.events)
+  const fields=skill?skills:context?['项目常驻记忆','记忆工具','工作台指令','其他工具说明']:names
+  const rows=fields.map((name,i)=>{
+    if(skill){const n=a.filter(x=>x.refs.includes(name)).length;return [name,n,100*n/a.length]}
+    const vals=context?a.map(x=>x.parts[i]).filter(Boolean):events.filter(e=>e.name===name).map(e=>e.ms)
+    return [name,vals.length,sum(vals),sum(vals)/(vals.length||1),context?Math.max(0,...vals):events.filter(e=>e.name===name&&e.fail).length]
+  }).filter(row=>matches(row[0]))
+  const id=sort+1
+  rows.sort((x,y)=>dir*(x[id]-y[id]))
+  const cols=skill?['使用轮次','轮次占比']:context?['注入轮次','总字符','平均','最大']:['次数','总耗时','平均','失败']
+  const cell=(v,i)=>i===0?fmt(v):skill?v.toFixed(1)+'%':context?fmt(Math.round(v)):i===3?v:(v/1000).toFixed(2)+'s'
+  const info=skill?'同一轮使用同一技能多次只计一次。显式引用和可识别的 SKILL.md 读取均计入。':
+    context?'分块均值仅计该分块非空的轮次。字符数与 Token 分开统计。':'仅统计已结束的工具步骤。平均耗时按有计时数据的调用计算。'
+  const metrics=skill?[['技能种类',skills.length],['使用总次数',sum(a,x=>x.refs.length)],['涉及轮次',a.filter(x=>x.refs.length).length],['全部轮次',a.length]]:
+    context?[['注入轮次',a.length],['总注入字符',short(sum(a,x=>sum(x.parts)))],['平均字符',fmt(Math.round(sum(a,x=>sum(x.parts))/a.length))],['最大字符',fmt(Math.max(...a.map(x=>sum(x.parts))))]]:
+    [['调用次数',fmt(events.length)],['总耗时',dur(Math.round(sum(events,e=>e.ms)/1000))],['平均耗时',Math.round(sum(events,e=>e.ms)/events.length)+' ms'],['失败次数',events.filter(e=>e.fail).length]]
+  const maximum=Math.max(1,...rows.map(v=>v[id]))
+  return `<div class="box pad"><h2>${context?'上下文注入':skill?'技能使用':'工具调用'}</h2>${summary(metrics)}</div>
+    <div class="box stack">${head(context?'注入分块':skill?'技能排行':'工具排行',input())}
+    <table><thead><tr><th style="width:${skill?46:29}%">${context?'分块':'名称'}</th>
+    ${cols.map((v,i)=>'<th>'+th(v,i)+'</th>').join('')}</tr></thead><tbody>
+    ${rows.map(row=>`<tr><td><b>${row[0]}</b>${bar(row[id]*100/maximum,skill?G:context?P:B)}</td>
+      ${row.slice(1).map((v,i)=>'<td>'+cell(v,i)+'</td>').join('')}</tr>`).join('')}
+    </tbody></table>${rows.length?'':empty}${note(info)}</div>${context?budgets():''}`
+}
+
+function token(a,s){
+  const writing=a.filter(x=>x.write!=null)
+  const rows=['Codex','Harness'].map(m=>{
+    const v=stats(a.filter(x=>x.model===m))
+    return `<tr><td>${m}</td><td>${short(v.inp)}</td><td>${short(v.out)}</td>
+      <td>${v.coverage}/${v.n}</td><td>${pct(v.read,v.den)}</td></tr>`
+  }).join('')
+  return `<div class="charts"><div class="box pad"><h2>缓存命中率</h2>
+    <div class="big">${pct(s.read,s.den)}</div><small>有效请求 ${s.coverage} / ${s.n} · 覆盖率 ${pct(s.coverage,s.n)}</small>
+    <div class="segment"><i style="width:${pct(s.read,s.den)};background:${B}"></i><i style="flex:1;background:${G}"></i></div>
+    ${item('有效输入',fmt(s.den))}${item('缓存读取',fmt(s.read))}${item('缓存写入 · '+writing.length+' 笔已上报',fmt(sum(writing,x=>x.write)))}
+    </div>${ring(s)}</div><div class="box">${head('按执行器统计')}
+    <table><thead><tr><th>执行器</th><th>输入</th><th>输出</th><th>有效请求</th><th>命中率</th></tr></thead>
+    <tbody>${rows}</tbody></table>
+    ${note('命中率按有效请求的缓存读取总量 ÷ 完整输入总量计算。缓存写入已含在输入中。另有 '+(s.n-s.coverage)+' 笔请求缺少缓存字段，保留其 Token 总量并排除在命中率计算之外。')}</div>`
+}
+function health(a,s){
+  const gaps=a.filter(x=>x.gap)
+  return `<div class="box pad"><div class="bt"><h2>事件采集</h2>${badge('模拟运行中',G)}</div>
+    ${summary([['当前排队','12 / 256'],['批量上限','64 条'],['刷新间隔','100 ms'],['有缺口任务',s.gaps]])}
+    ${bar(100*12/256,B)}</div><div class="box stack">${head('待核实的事件缺口')}
+    ${gaps.map(x=>`<button data-id="${x.id}" class="bt" style="width:100%;padding:12px 15px;border-top:1px solid var(--l);text-align:left">
+      <span>${x.t}<small style="display:block">${time(x)} · ${projs[x.project]}</small></span>
+      <span class="row">${badge(x.id%2?'队列溢出':'异常退出',O)}${icon('next')}</span></button>`).join('')}
+    ${gaps.length?'':empty}${note('存在缺口的任务只保留已观测小计。异常退出后无法确认的丢失数量标为未知。')}</div>`
+}
+function drill(x){
+  const end=x.state==='失败'?'工具返回错误':x.state==='执行中'?'正在执行':x.state==='取消'?'用户取消':'提交执行结果'
+  const runs=[[0,'提交任务',projs[x.project],B],[2,'注入上下文',fmt(sum(x.parts))+' 字符',P],[4,'模型请求',x.model+' · '+short(x.input+x.out)+' Token',B]]
+  if(x.child)runs.push([7,'派发子任务',x.child+' 个并行执行',P])
+  runs.push([8,'等待后台结果',x.wait+' 秒',O])
+  if(x.retry)runs.push([x.runtime-3,'重试工具调用',x.events.at(-1).name,O])
+  runs.push([x.runtime,end,x.state==='失败'?x.events.at(-1).name+' · 超时':x.state,x.state==='失败'?R:x.state==='已完成'?G:B])
+  const counted=[...new Set(x.events.map(e=>e.name))].map(n=>item(n,x.events.filter(e=>e.name===n).length+' 次')).join('')
+  return `<div class="bt subhead"><button class="link" data-back>${icon('back')}返回${tabs[tab]}</button><small>任务 #${1000+x.id}</small></div>
+    <div class="box"><div class="pad"><div class="bt"><h2>${x.t}</h2>${status(x)}</div>
+    <small>${projs[x.project]} · ${time(x)} · ${x.verified?'验收已通过':x.state==='已完成'?'交付待验证':'暂无验收结果'}</small>
+    ${summary([['总耗时',dur(x.runtime)],['等待后台',x.wait+'秒'],['子任务',x.child],['重试次数',x.retry]])}</div>
+    ${x.gap?note('此任务有采集缺口，以下仅展示已观测信息。'):''}</div>
+    <div class="box pad stack"><h2>执行时间线</h2><ol class="timeline">
+    ${runs.map(([t,l,v,c])=>`<li style="--c:${c}"><span>+${t} 秒</span><b>${l}</b><span>${v}</span></li>`).join('')}</ol></div>
+    <div class="grid stack"><div class="box pad"><h2>工具与技能</h2>${counted}<small>${x.refs.join(' · ')||'未记录技能调用'}</small></div>
+    <div class="box pad"><h2>请求用量</h2>${item('输入',fmt(x.input))}${item('输出',fmt(x.out))}
+    ${item('缓存读取',x.known?fmt(x.read):'未知')}${item('缓存写入',x.write==null?'未上报':fmt(x.write))}
+    ${item('缓存命中率',x.known?pct(x.read,x.input):'未知')}</div></div>`
+}
+const views=[overview,taskList,rank,rank,token,rank,health]
+function render(){
+  const a=list()
+  $('app').innerHTML=`<div class="bt top wrap"><div class="row"><div class="mark">${icon('pulse',22)}</div>
+    <h1>任务监控</h1><span class="sample">设计预览</span></div><div class="row filters">
+    ${sel('proj',projs.map((v,i)=>[i,v]),proj,'folder')}${sel('days',[7,14,30].map(v=>[v,'近 '+v+' 天']),days,'date')}</div></div>
+    <nav aria-label="监控视图">${tabs.map((t,i)=>`<button class="${i===tab?'active':''}" aria-pressed="${i===tab}" data-tab="${i}">${icon(syms[i])}${t}</button>`).join('')}</nav>
+    ${detail!=null?drill(data[detail]):views[tab](a,stats(a))}
+    ${tab||detail!=null?`<div class="foot">模拟数据 · ${date(days-1)} – 12/31 · 每个示例任务包含一轮和一笔模型请求</div>`:''}`
+  if($('search'))$('search').value=search
+}
+$('app').onclick=e=>{
+  const b=e.target.closest('button[data-tab], [data-id], [data-page], [data-back], [data-sort]')
+  if(!b)return
+  const d=b.dataset
+  if('tab'in d){tab=+d.tab;page=0;detail=null;state='全部状态';search='';sort=0;dir=-1}
+  else if('id'in d)detail=+d.id
+  else if('back'in d)detail=null
+  else if('page'in d)page+=+d.page
+  else if('sort'in d){dir=sort===+d.sort?-dir:-1;sort=+d.sort;page=0}
+  render()
+}
+$('app').onchange=e=>{
+  const k=e.target.dataset.sel
+  if(!k)return
+  const v=e.target.value
+  if(k==='proj')proj=+v
+  if(k==='days')days=+v
+  if(k==='state')state=v
+  detail=null
+  page=0
+  render()
+}
+function filter(e){
+  if(e.target.id!=='search'||e.isComposing)return
+  search=e.target.value
+  const pos=e.target.selectionStart
+  page=0
+  render()
+  $('search').focus({preventScroll:true})
+  $('search').setSelectionRange(pos,pos)
+}
+$('app').oninput=filter
+$('app').addEventListener('compositionend',filter)
+function hover(e){
+  if(!e.target.dataset.tip)return
+  const t=document.querySelector('.tip')
+  t.textContent=e.target.dataset.tip
+  t.hidden=false
+  const width=t.parentNode.clientWidth
+  t.style.left=Math.max(0,Math.min(width-t.offsetWidth,width*e.target.dataset.x-t.offsetWidth/2))+'px'
+}
+function leave(e){if(e.target.dataset.tip)document.querySelector('.tip').hidden=true}
+$('app').onpointerover=hover
+$('app').onpointerout=leave
+$('app').onfocusin=hover
+$('app').onfocusout=leave
+document.onkeydown=e=>{if(e.key==='Escape'&&detail!=null){detail=null;render()}}
+render()
+</script>
+</body>
+</html>

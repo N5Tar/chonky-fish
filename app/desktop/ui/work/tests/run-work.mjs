@@ -14,6 +14,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { DESKTOP } from '../../../../../core/contracts/spec.ts'
 import { validateOwnerAvatarDataUrl } from '../../../algorithms/owner-avatar.ts'
 import { homePageHtml } from '../../../home-page.ts'
+import { renderDesktopSidebar } from '../../../pages/ui-shell.ts'
+import { RAIL_ITEMS } from '../../rail.ts'
 import { workWindow } from '../../../work/manifest.ts'
 import { contextMonitorView, formatChars, formatDuration, monitorView } from '../algorithms/monitor.ts'
 import { memoryView, normalizeWorkTopicFilter, workTopicFilterValue, workTopicInfoOf, workTopicKey, zoneOf } from '../algorithms/memory-list.ts'
@@ -2683,13 +2685,94 @@ test('切换模型后 retryTurn 先同步元数据再重试；失败不误拼 un
 
 test('工作台窄栏与陪伴侧一致，反复切换定时任务和陪伴或切换失败时保留会话、草稿和操作能力', () => {
   const body = readFileSync(new URL('../body.html', import.meta.url), 'utf8')
-  assert.match(body, /<div class="activity-rail" aria-label="导航与工具" data-i18n-aria="sidebar\.rail">/)
-  assert.match(body, /<button class="rail-btn is-active" id="sessionsNav" type="button" aria-current="page" title="工作台" data-i18n-title="nav\.work" aria-label="工作台" data-i18n-aria="nav\.work">/)
-  assert.match(body, /<button class="rail-btn" id="companion" type="button" title="宠物陪伴" data-i18n-title="nav\.companion" aria-label="宠物陪伴" data-i18n-aria="nav\.companion">/)
-  assert.ok(body.indexOf('id="sessionsNav"') < body.indexOf('id="companion"'))
+  assert.ok(body.includes('{{ACTIVITY_RAIL}}'), 'body.html 应复用共享活动栏占位符')
+  assert.doesNotMatch(body, /<div class="activity-rail"|<nav class="page-switch"/, 'body.html 不应再保留单独的活动栏 nav')
+  assert.doesNotMatch(body, /data-panel="monitor"/)
+  assert.match(body, /<section id="monitorPage"[^>]*data-i18n-aria="settings\.monitor\.title"[^>]*hidden><\/section>/)
+
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'chonky-work-rail-')))
+  let workHtml = ''
+  try {
+    const out = join(dir, 'work.html')
+    buildWorkPage(out)
+    workHtml = readFileSync(out, 'utf8')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  const workRail = workHtml.match(/<div class="activity-rail"[\s\S]*?<\/nav>[\s\S]*?<div class="rail-bottom"[^>]*>[\s\S]*?<\/div><\/div>/)?.[0] ?? ''
+  assert.ok(workRail, 'buildWorkPage 输出应包含共享活动栏')
+  assert.match(workRail, /<div class="activity-rail" aria-label="导航与工具" data-i18n-aria="sidebar\.rail">/)
+  assert.match(workRail, /<button class="rail-btn is-active" id="sessionsNav" type="button" aria-current="page" title="工作台" data-i18n-title="nav\.work" aria-label="工作台" data-i18n-aria="nav\.work">/)
+  assert.match(workRail, /<button class="rail-btn" id="companion" type="button" title="宠物陪伴" data-i18n-title="nav\.companion" aria-label="宠物陪伴" data-i18n-aria="nav\.companion">/)
+  assert.match(workRail, /<button class="rail-btn" id="scheduledTasks" type="button" title="定时任务" data-i18n-title="nav\.scheduledTasks" aria-label="定时任务" data-i18n-aria="nav\.scheduledTasks">/)
+  assert.match(workRail, /<button class="rail-btn" id="monitorNav" type="button" title="监控" data-i18n-title="nav\.monitor" aria-label="监控" data-i18n-aria="nav\.monitor" aria-controls="monitorPage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-8 4 16 3-8h4"\/><\/svg><\/button>/)
+  const workOrder = RAIL_ITEMS.map(item => workRail.indexOf(`id="${item.workButtonId}"`))
+  assert.ok(workOrder.every((pos, idx) => pos > 0 && (idx === 0 || pos > workOrder[idx - 1])), '工作台四模块顺序应与 RAIL_ITEMS 一致')
+  assert.ok(workOrder.at(-1) < workRail.indexOf('</nav>'))
+  for (const id of ['reminder', 'notice', 'settings']) {
+    assert.ok(workRail.includes(`id="${id}"`), `工作台 rail 应保留 #${id}`)
+  }
+
+  const baseHost = {
+    catalog: {
+      active: [workWindow.id, 'companion.chat', 'desktop.home'],
+      plugins: [
+        { id: workWindow.id, views: [] },
+        { id: 'companion.chat', views: ['chat'] },
+        { id: 'desktop.home', views: ['home'] },
+      ],
+    },
+  }
+  const homeSidebar = renderDesktopSidebar({ activeId: 'home', hostContext: baseHost })
+  const homeNav = homeSidebar.match(/<nav class="page-switch"[\s\S]*?<\/nav>/)?.[0] ?? ''
+  const wPos = homeNav.indexOf('data-open-work="home" title="工作台"')
+  const cPos = homeNav.indexOf('title="宠物陪伴"')
+  const tPos = homeNav.indexOf('data-rail-nav="scheduled-tasks"')
+  const mPos = homeNav.indexOf('data-open-work="home" data-work-target="monitor"')
+  assert.ok(wPos > 0 && cPos > wPos && tPos > cPos && mPos > tPos, 'shell 四模块顺序应与工作台一致')
+  assert.doesNotMatch(homeNav, /data-open-work="monitor"/)
+  for (const item of RAIL_ITEMS) {
+    if (!item.iconSvg) continue
+    assert.ok(workRail.includes(item.iconSvg), `work rail 图标缺失: ${item.id}`)
+    assert.ok(homeNav.includes(item.iconSvg), `shell rail 图标缺失: ${item.id}`)
+  }
+  const winSidebar = renderDesktopSidebar({
+    activeId: 'diary',
+    hostContext: { ...baseHost, shell: { webview2: true }, localeState: () => ({ resolvedLocale: 'en' }) },
+  })
+  assert.match(winSidebar, /data-open-work="diary" data-webview2 title="Workbench" aria-label="Workbench" hidden>/)
+  assert.match(winSidebar, /data-open-work="diary" data-webview2 data-work-target="monitor" title="Monitor" aria-label="Monitor" hidden>/)
+  const tasksSidebar = renderDesktopSidebar({ activeId: DESKTOP.scheduledTasks.view, hostContext: baseHost, railOnly: true })
+  assert.match(tasksSidebar, /data-open-work="scheduled-tasks" data-work-target="monitor" title="监控" aria-label="监控" hidden>/)
+  assert.match(tasksSidebar, /data-cf-settings-meta="[^"]+"/)
+  const noWorkSidebar = renderDesktopSidebar({
+    activeId: 'home',
+    hostContext: { catalog: { active: ['companion.chat'], plugins: [{ id: 'companion.chat', views: ['chat'] }] } },
+  })
+  assert.doesNotMatch(noWorkSidebar, /data-open-work|data-work-target|aria-label="监控"/)
+
+  for (const localeFile of ['zh-CN.json', 'en.json']) {
+    const messages = JSON.parse(readFileSync(new URL(`../../../../shared/i18n/messages/${localeFile}`, import.meta.url), 'utf8'))
+    assert.ok(typeof messages['nav.monitor'] === 'string' && messages['nav.monitor'].length > 0, localeFile + ' nav.monitor')
+    assert.equal(Object.hasOwn(messages, 'settings.section.monitor'), false, localeFile + ' removed settings.section.monitor')
+    assert.ok(typeof messages['settings.monitor.title'] === 'string', localeFile + ' kept settings.monitor.title')
+    assert.ok(typeof messages['settings.monitor.tasksTab'] === 'string', localeFile + ' kept settings.monitor.tasksTab')
+  }
+  const monitorCss = readFileSync(new URL('../monitor.css', import.meta.url), 'utf8')
+  assert.doesNotMatch(monitorCss, /--prefs-|--pane-bg/)
+  const monitorSource = readFileSync(new URL('../monitor.tsx', import.meta.url), 'utf8')
+  assert.match(monitorSource, /import \{ parseTaskAnalysisData \} from '\.\/monitor-data\.ts'/)
+  assert.doesNotMatch(monitorSource, /function parseTaskAnalysisData/)
 
   const workCss = readFileSync(new URL('../work.css', import.meta.url), 'utf8')
+  assert.match(workCss, /:root \{ --work-toolbar-height: \{\{TOOLBAR_HEIGHT\}\}px; --work-sidebar-width: 286px; \}/)
+  assert.match(workCss, /#sidebar\s*\{[^}]*width:\s*var\(--work-sidebar-width\);/)
+  assert.match(workCss, /body\.monitor-mode #sidebar \{ width: var\(--cf-rail-w\); overflow: hidden; \}/)
+  assert.match(workCss, /body\.monitor-mode #sidebar > \.sidebar-pane,[\s\S]*?body\.monitor-mode\.show-nav #sidebar > \.sidebar-pane,[\s\S]*?body\.monitor-mode #scrim,[\s\S]*?body\.monitor-mode\.show-nav #scrim,[\s\S]*?body\.monitor-mode #menu,[\s\S]*?body\.monitor-mode #quotaBar \{ display: none; \}/)
+  assert.match(workCss, /\.monitor-mode > \.thread-area\s*\{[\s\S]*?inset:\s*0 0 0 calc\(var\(--work-sidebar-width\) - var\(--cf-rail-w\)\);[\s\S]*?visibility:\s*hidden;[\s\S]*?pointer-events:\s*none;/)
+  assert.match(workCss, /@media \(max-width: 980px\)\s*\{\s*:root\s*\{\s*--work-sidebar-width:\s*262px;\s*\}\s*\}/)
   const narrow = workCss.match(/@media \(max-width: 720px\) \{([\s\S]*?)#quickNew/)?.[1] || ''
+  assert.match(narrow, /:root\s*\{\s*--work-sidebar-width:\s*var\(--cf-rail-w\);\s*\}/)
   assert.match(narrow, /#sidebar \{ width: var\(--cf-rail-w\); overflow: visible; \}/)
   assert.match(narrow, /#sidebar > \.sidebar-pane \{ display: none; \}/)
   assert.doesNotMatch(narrow, /#sidebar \{ display: none; \}/)
@@ -5050,4 +5133,682 @@ test('调用监控按可见周期隔离请求，任意重开、重复刷新和�
   await h.flush()
   assert.equal(h.metrics.commits, before)
   assert.equal(h.metrics.writesAfterUnmount, 0)
+})
+
+test('调用监控任务页签保留默认页并兼容旧数据、覆盖本机 JEV 状态提示、未运行不假装已分析与恶意字段隔离', async () => {
+  const h = loadMonitorHarness()
+  const base = {
+    tools: [{ name: 'Read', count: 3, timed: 0, total: null, average: null }],
+    skills: [{ name: 'alpha', count: 1 }],
+  }
+  let current = base
+  let viewCalls = 0
+  const workspace = {
+    callMonitor: () => Promise.resolve(current),
+    view() {
+      viewCalls++
+      return { state: { projects: [{ id: 'proj-a', name: 'Alpha' }, { id: 'proj-b', name: 'Beta' }] } }
+    },
+  }
+  const btn = text => h.findAll(h.pane.tree, n => n.type === 'button' && h.textOf(n).includes(text))[0]
+  const tabs = () => h.findAll(h.findAll(h.pane.tree, n => n.props.className === 'monitor-tabs')[0], n => n.type === 'button')
+  const totals = () => h.kids(h.findAll(h.pane.tree, n => n.props.className === 'monitor-totals')[0]).map(d => h.textOf(h.kids(d)[1]))
+  const ths = () => h.findAll(h.pane.tree, n => n.type === 'th')
+  const rows = () => h.findAll(h.pane.tree, n => n.type === 'tr' && h.kids(n).some(c => c.type === 'td'))
+    .map(tr => h.kids(tr).filter(c => c.type === 'td').map(h.textOf))
+  const search = () => h.findAll(h.pane.tree, n => n.type === 'input' && n.props.type === 'search')[0]
+  const statusText = () => h.textOf(h.findAll(h.pane.tree, n => n.props.role === 'status')[0])
+  const reopen = async payload => {
+    current = payload
+    monitor.show(false)
+    monitor.show(true)
+    await h.flush()
+  }
+
+  // Legacy data without taskAnalysis keeps Tools as default and never reads project snapshot on Tools.
+  const monitor = h.mountMonitor(h.pane, workspace)
+  monitor.show(true)
+  await h.flush()
+  assert.deepEqual(tabs().map(h.textOf), ['工具', 'Skills', '上下文注入', '任务'])
+  assert.equal(tabs()[0].props['aria-pressed'], true)
+  assert.equal(viewCalls, 0)
+
+  // Typing in Tools, then switching to Tasks hides search and resets it on return.
+  h.input(search(), 'read')
+  h.click(btn('任务'))
+  assert.deepEqual(totals(), ['未提供', '—'])
+  assert.equal(search(), undefined)
+  assert.equal(rows().length, 0)
+  assert.match(statusText(), /暂未收到任务分析数据/)
+  assert.equal(h.findAll(h.pane.tree, n => n.type === 'table').length, 0)
+
+  // Non-ready states must NOT pretend analysis ran even if payload carries task rows.
+  const sneakyTasks = [{ taskId: 'sneaky-1', projectId: 'proj-a', turns: 9, updatedAt: '2026-12-31T08:00:00Z', relation: 'continue' }]
+  for (const [state, statusLabel, pending, match] of [
+    ['not-installed', '未安装', 0, /快速决策.*安装/],
+    ['stopped', '未运行', 3, /启动.*不会自动唤醒/],
+    ['unavailable', '不可用', 1, /检查.*依赖/],
+  ]) {
+    await reopen({ ...base, taskAnalysis: { status: state, pending, tasks: sneakyTasks } })
+    h.click(btn('任务'))
+    assert.deepEqual(totals(), [statusLabel, String(pending)])
+    assert.equal(search(), undefined)
+    assert.equal(h.findAll(h.pane.tree, n => n.type === 'table').length, 0)
+    assert.ok(!h.textOf(h.pane.tree).includes('sneaky-1'))
+    assert.match(statusText(), match)
+  }
+
+  // Ready with zero tasks shows honest empty state with no search input or mixed totals.
+  await reopen({ ...base, taskAnalysis: { status: 'ready', pending: 0, tasks: [] } })
+  h.click(btn('任务'))
+  assert.deepEqual(totals(), ['已就绪', '0'])
+  assert.equal(search(), undefined)
+  assert.equal(rows().length, 0)
+  assert.equal(statusText(), '暂无最近分类结果')
+  assert.ok(!h.textOf(h.pane.tree).includes('候选'))
+
+  // Ready with mixed valid, unmapped, blank, duplicate, invalid-date, raw-text, and malformed items.
+  await reopen({
+    ...base,
+    taskAnalysis: {
+      status: 'ready',
+      pending: 2,
+      tasks: [
+        { taskId: 'task-short', projectId: 'proj-a', turns: 5, updatedAt: '2026-12-31T09:00:00Z', relation: 'rework', rawText: 'HIDDEN_PROMPT' },
+        { taskId: 'task-very-long-identifier-12345', projectId: 'proj-unmapped-long-id', turns: 2, updatedAt: '2026-12-31T10:00:00Z', relation: 'refine', prompt: 'SECRET_TEXT' },
+        { taskId: 'task-dup', projectId: 'constructor', turns: 1, updatedAt: 'not-a-date', relation: 'evil' },
+        { taskId: 'task-dup', projectId: '', turns: 3, updatedAt: '', relation: 'new' },
+        { taskId: 'task-cont', projectId: 'proj-b', turns: 4, updatedAt: '2026-12-31T07:00:00Z', relation: 'continue' },
+        { taskId: 'task-rev', projectId: 'proj-b', turns: 6, updatedAt: '2026-12-31T08:00:00Z', relation: 'review' },
+        { taskId: '   ', projectId: 'proj-a', turns: 1, updatedAt: '', relation: 'new' },
+        { taskId: 'task-bad-turns', projectId: 'proj-a', turns: -2, updatedAt: '', relation: 'new' },
+        null,
+      ],
+    },
+  })
+  h.click(btn('任务'))
+  const treeText = h.textOf(h.pane.tree)
+  assert.ok(!treeText.includes('HIDDEN_PROMPT'))
+  assert.ok(!treeText.includes('SECRET_TEXT'))
+  assert.ok(!treeText.includes('候选'))
+  // Never displays truncated list length (6) as total task count.
+  assert.deepEqual(totals(), ['已就绪', '2'])
+  assert.equal(search(), undefined)
+  assert.deepEqual(ths().map(h.textOf), ['项目', '任务 ID', '最新关系', '轮次', '更新时间'])
+  assert.ok(ths().every(th => th.props['aria-sort'] == null && h.findAll(th, n => n.type === 'button').length === 0))
+  // Preserves server order directly with no client-side sorting.
+  assert.deepEqual(rows().map(r => [r[0], r[1], r[2], r[3]]), [
+    ['Alpha', 'task-short', '返工', '5'],
+    ['proj-unm…', 'task-ver…', '补充', '2'],
+    ['constructor', 'task-dup', '未知（待确认）', '1'],
+    ['—', 'task-dup', '新目标', '3'],
+    ['Beta', 'task-cont', '继续', '4'],
+    ['Beta', 'task-rev', '审查', '6'],
+  ])
+  assert.deepEqual(rows().slice(2, 4).map(r => [r[1], r[4]]), [['task-dup', '—'], ['task-dup', '—']])
+  // Explicit unknown badge attribute.
+  const badges = h.findAll(h.pane.tree, n => n.props.className === 'task-relation-badge')
+  assert.ok(badges.some(b => b.props['data-relation'] === 'unknown' && h.textOf(b) === '未知（待确认）'))
+  // Switching back to Tools restores search (reset to empty) and keeps Tools view unaffected.
+  h.click(btn('工具'))
+  assert.equal(search().props.value, '')
+  assert.deepEqual(rows().map(r => r[0]), ['Read'])
+
+  // Malicious direct taskAnalysis passed to mountMonitor does not crash or affect Tools tab.
+  await reopen({ ...base, taskAnalysis: { status: '__proto__', pending: -5, tasks: 'bad' } })
+  assert.deepEqual(rows().map(r => r[0]), ['Read'])
+  h.click(btn('任务'))
+  assert.deepEqual(totals(), ['未提供', '—'])
+  assert.equal(search(), undefined)
+  assert.equal(h.findAll(h.pane.tree, n => n.type === 'table').length, 0)
+  monitor.show(false)
+})
+
+test('独立监控页控制器管理导航激活、真实数据解析、互斥、草稿保留、Esc 与焦点恢复', async () => {
+  const bundle = buildSync({
+    stdin: { contents: "export { createMonitorPage } from './monitor-page.ts'\n",
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)), sourcefile: 'monitor-page-test.ts' },
+    platform: 'node', packages: 'external', format: 'cjs', bundle: true, write: false,
+  }).outputFiles[0].text
+
+  class FakeClassList {
+    constructor(initial = []) { this.set = new Set(initial) }
+    add(...names) { for (const n of names) this.set.add(n) }
+    remove(...names) { for (const n of names) this.set.delete(n) }
+    toggle(name, force) {
+      const next = force === undefined ? !this.set.has(name) : Boolean(force)
+      if (next) this.set.add(name); else this.set.delete(name)
+      return next
+    }
+    contains(name) { return this.set.has(name) }
+  }
+  class FakeElement {
+    constructor(id = '') {
+      this.id = id
+      this.hidden = false
+      this.inert = false
+      this.offsetWidth = 32
+      this.attrs = new Map()
+      this.classList = new FakeClassList()
+      this.parentElement = null
+      this.children = new Map()
+      this.focused = 0
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    getAttribute(k) { return this.attrs.get(k) ?? null }
+    removeAttribute(k) { this.attrs.delete(k) }
+    querySelector(sel) { return this.children.get(sel) ?? null }
+    focus() { this.focused++; focusedNode = this }
+  }
+  class FakeButton extends FakeElement {
+    constructor(id = '') { super(id); this.disabled = false }
+  }
+
+  let focusedNode = null
+  const main = new FakeElement('main')
+  const sidebarEl = new FakeElement('sidebar')
+  const sidebarPane = new FakeElement('sidebarPane')
+  const threadArea = new FakeElement('threadArea')
+  const draft = new FakeElement('draft')
+  draft.value = '保留未发送草稿'
+  const monitorPageEl = new FakeElement('monitorPage')
+  monitorPageEl.hidden = true
+  monitorPageEl.parentElement = main
+  const issuePageEl = new FakeElement('issuePage')
+  issuePageEl.hidden = true
+  const monitorNav = new FakeButton('monitorNav')
+  monitorNav.offsetWidth = 32
+  const sessionsNav = new FakeButton('sessionsNav')
+  sessionsNav.classList.add('is-active')
+  sessionsNav.setAttribute('aria-current', 'page')
+  const navBtn = new FakeButton('monitorMenu')
+  navBtn.offsetWidth = 32
+  monitorPageEl.children.set('.monitor-nav-btn', navBtn)
+  sidebarEl.children.set('.sidebar-pane', sidebarPane)
+  main.children.set('.thread-area', threadArea)
+
+  const popups = Object.fromEntries(['modelMenu', 'branchMenu', 'workspaceMenu', 'projectScope', 'citationComment'].map(id => {
+    const el = new FakeElement(id); el.hidden = true; return [id, el]
+  }))
+  const byId = new Map([
+    ['sidebar', sidebarEl], ['monitorPage', monitorPageEl], ['monitorNav', monitorNav], ['sessionsNav', sessionsNav],
+    ['issuePage', issuePageEl], ...Object.entries(popups),
+  ])
+  let modalOpen = false
+  const body = { classList: new FakeClassList() }
+  const document = {
+    body,
+    getElementById: id => byId.get(id) ?? null,
+    querySelector: sel => sel === 'dialog:modal' ? (modalOpen ? {} : null) : null,
+  }
+  const mod = { exports: {} }
+  const reactStub = { Fragment: jsxRuntime.Fragment, useState: () => [null, () => {}], useSyncExternalStore: (_, get) => get() }
+  const domStub = { createRoot: () => ({ render() {} }) }
+  vm.runInNewContext(bundle, {
+    module: mod, exports: mod.exports, document, HTMLElement: FakeElement, HTMLButtonElement: FakeButton,
+    require: id => {
+      const hit = { react: reactStub, 'react/jsx-runtime': jsxRuntime, 'react-dom/client': domStub }[id]
+      if (!hit) throw new Error('Unexpected import: ' + id)
+      return hit
+    },
+  })
+
+  const events = []
+  let mountedWorkspace = null
+  let mountedOptions = null
+  let callResult = { tools: [{ name: 'Read', count: 2, timed: 0, total: null, average: null }], skills: [] }
+  const ctrl = mod.exports.createMonitorPage({
+    callMonitor: async () => callResult,
+    view: () => ({ state: { projects: [{ id: 'p1' }, { id: 'p2', name: 'Beta' }] } }),
+  }, {
+    beforeOpen: () => events.push('beforeOpen'),
+    drawer: open => { body.classList.toggle('show-nav', open); events.push('drawer:' + open) },
+    onAfterOpen: () => events.push('afterOpen'),
+    onAfterClose: () => events.push('afterClose'),
+    mount: (_pane, ws, opts) => {
+      mountedWorkspace = ws
+      mountedOptions = opts
+      return {
+        show: visible => events.push('show:' + visible),
+        sync: () => events.push('sync'),
+      }
+    },
+  })
+
+  // Initial sync keeps workbench active and monitor hidden, without mounting a drawer trigger.
+  assert.equal(mountedOptions.onDrawer, undefined)
+  ctrl.sync()
+  assert.equal(monitorPageEl.hidden, true)
+  assert.equal(main.classList.contains('monitor-mode'), false)
+  assert.equal(body.classList.contains('monitor-mode'), false)
+  assert.equal(sidebarPane.inert, false)
+  assert.equal(threadArea.inert, false)
+  assert.equal(sessionsNav.classList.contains('is-active'), true)
+  assert.equal(sessionsNav.getAttribute('aria-current'), 'page')
+  assert.equal(monitorNav.classList.contains('is-active'), false)
+  assert.equal(monitorNav.getAttribute('aria-current'), null)
+
+  // Normalized project list preserves missing names as empty string; real payload passes parser.
+  assert.deepEqual(structuredClone(mountedWorkspace.view().state.projects), [{ id: 'p1', name: '' }, { id: 'p2', name: 'Beta' }])
+  assert.deepEqual(structuredClone(await mountedWorkspace.callMonitor()), callResult)
+  callResult = { tools: 'bad', skills: [] }
+  await assert.rejects(() => mountedWorkspace.callMonitor(), /Monitor unavailable/)
+
+  // Open switches active state, collapses sidebar via body.monitor-mode, inerts panes, focuses monitorPage, and ignores duplicate open.
+  assert.equal(ctrl.open(), true)
+  assert.equal(ctrl.isOpen(), true)
+  assert.equal(monitorPageEl.hidden, false)
+  assert.equal(main.classList.contains('monitor-mode'), true)
+  assert.equal(body.classList.contains('monitor-mode'), true)
+  assert.equal(sidebarPane.inert, true)
+  assert.equal(threadArea.inert, true)
+  assert.equal(monitorNav.classList.contains('is-active'), true)
+  assert.equal(monitorNav.getAttribute('aria-current'), 'page')
+  assert.equal(sessionsNav.classList.contains('is-active'), false)
+  assert.equal(sessionsNav.getAttribute('aria-current'), null)
+  assert.equal(focusedNode, monitorPageEl)
+  assert.deepEqual(events, ['beforeOpen', 'sync', 'show:true', 'afterOpen'])
+  assert.equal(draft.value, '保留未发送草稿')
+
+  // Repeated open while already visible does not re-query; closes drawer if open.
+  body.classList.add('show-nav')
+  assert.equal(ctrl.open(), false)
+  assert.equal(body.classList.contains('show-nav'), false)
+  assert.deepEqual(events, ['beforeOpen', 'sync', 'show:true', 'afterOpen', 'drawer:false'])
+
+  // In monitor mode there is no drawer trigger; focusDrawerTrigger falls back to monitorNav and syncDrawer is a no-op.
+  ctrl.syncDrawer(true)
+  assert.equal(navBtn.getAttribute('aria-expanded'), null)
+  assert.equal(ctrl.focusDrawerTrigger(), true)
+  assert.equal(focusedNode, monitorNav)
+  ctrl.sync()
+  assert.equal(events.at(-1), 'sync')
+
+  // Escape is ignored for IME, defaultPrevented, modal, drawer, popups, and editable inputs.
+  const esc = (overrides = {}) => ({
+    key: 'Escape', defaultPrevented: false, isComposing: false, keyCode: 27, target: monitorPageEl,
+    preventDefault() { this.defaultPrevented = true }, ...overrides,
+  })
+  assert.equal(ctrl.handleEscape(esc({ isComposing: true })), false)
+  assert.equal(ctrl.handleEscape(esc({ keyCode: 229 })), false)
+  assert.equal(ctrl.handleEscape(esc({ defaultPrevented: true })), false)
+  modalOpen = true; assert.equal(ctrl.handleEscape(esc()), false); modalOpen = false
+  body.classList.add('show-nav'); assert.equal(ctrl.handleEscape(esc()), false); body.classList.remove('show-nav')
+  popups.modelMenu.hidden = false; assert.equal(ctrl.handleEscape(esc()), false); popups.modelMenu.hidden = true
+  assert.equal(ctrl.handleEscape(esc({ target: { closest: sel => sel.includes('input') ? {} : null } })), false)
+  assert.equal(ctrl.isOpen(), true)
+
+  // Plain Escape closes monitor, restores nav & focus, preserves draft.
+  const realEsc = esc()
+  assert.equal(ctrl.handleEscape(realEsc), true)
+  assert.equal(realEsc.defaultPrevented, true)
+  assert.equal(ctrl.isOpen(), false)
+  assert.equal(monitorPageEl.hidden, true)
+  assert.equal(main.classList.contains('monitor-mode'), false)
+  assert.equal(body.classList.contains('monitor-mode'), false)
+  assert.equal(sidebarPane.inert, false)
+  assert.equal(threadArea.inert, false)
+  assert.equal(sessionsNav.classList.contains('is-active'), true)
+  assert.equal(sessionsNav.getAttribute('aria-current'), 'page')
+  assert.equal(monitorNav.classList.contains('is-active'), false)
+  assert.equal(monitorNav.getAttribute('aria-current'), null)
+  assert.equal(focusedNode, monitorNav)
+  assert.equal(draft.value, '保留未发送草稿')
+  assert.deepEqual(events.slice(-2), ['show:false', 'afterClose'])
+
+  // Back button closes with focus restored; restoreFocus:false keeps focus; open issue keeps threadArea inert.
+  ctrl.open()
+  focusedNode = null
+  mountedOptions.onBack()
+  assert.equal(ctrl.isOpen(), false)
+  assert.equal(focusedNode, monitorNav)
+
+  ctrl.open()
+  focusedNode = null
+  issuePageEl.hidden = false
+  assert.equal(ctrl.close({ restoreFocus: false, rerender: false }), true)
+  assert.equal(focusedNode, null)
+  assert.equal(threadArea.inert, true)
+  assert.equal(draft.value, '保留未发送草稿')
+})
+
+test('调用监控独立页头渲染返回按钮与窄屏导航按钮且不影响默认挂载', async () => {
+  const h = loadMonitorHarness()
+  const clicks = []
+  const monitor = h.mountMonitor(h.pane, {
+    callMonitor: () => Promise.resolve({ tools: [], skills: [] }),
+  }, {
+    onBack: () => clicks.push('back'),
+    onDrawer: open => clicks.push('drawer:' + open),
+  })
+  monitor.show(true)
+  await h.flush()
+  const backBtn = h.findAll(h.pane.tree, n => n.type === 'button' && String(n.props.className).includes('monitor-back'))[0]
+  const navBtn = h.findAll(h.pane.tree, n => n.type === 'button' && String(n.props.className).includes('monitor-nav-btn'))[0]
+  assert.ok(backBtn && navBtn)
+  assert.equal(backBtn.props['aria-label'], '返回工作台')
+  assert.equal(navBtn.props['aria-controls'], 'sidebar')
+  h.click(backBtn)
+  h.click(navBtn)
+  assert.deepEqual(clicks, ['back', 'drawer:true'])
+  monitor.show(false)
+})
+
+test('监控 sync 在工作台项目快照晚到时刷新筛选列表且不重复请求监控数据', async () => {
+  const h = loadMonitorHarness()
+  const projects = []
+  let calls = 0
+  const monitor = h.mountMonitor(h.pane, {
+    callMonitor: () => {
+      calls += 1
+      return Promise.resolve({
+        tools: [], skills: [],
+        dashboard: {
+          summary: { tasks: 0, turns: 0, completed: 0, failed: 0, waiting: 0, cancelled: 0, running: 0, toolCalls: 0, toolErrors: 0, skillUses: 0, skillTurns: 0, durationMs: null, tokens: 0, costUsd: null },
+          daily: [], tasks: [], totalTasks: 0, page: 0, pageSize: 20, health: { gaps: [], slowTools: [], failingTools: [], waitingTasks: [], failedTasks: [] },
+        },
+      })
+    },
+    view: () => ({ state: { projects } }),
+  })
+  monitor.show(true)
+  await h.flush()
+  assert.equal(calls, 1)
+  projects.push({ id: 'p-late', name: 'Late Project' })
+  monitor.sync()
+  await h.flush()
+  assert.equal(calls, 1, '项目列表更新不应重新请求 callMonitor')
+  const projectFilter = h.findAll(h.pane.tree, n => typeof n.type === 'function' && n.type.name === 'SelectFilter' && n.props.ariaLabel === '项目')[0]
+  assert.ok(projectFilter, '应渲染项目筛选控件')
+  assert.ok(projectFilter.props.options.some(opt => opt.value === 'p-late' && opt.label === 'Late Project'))
+  monitor.sync()
+  assert.equal(calls, 1)
+  monitor.show(false)
+})
+
+test('工作台 client openWorkModule 严格隔离监控模式、禁止请求或重渲染会话列表并保留草稿与未读', async () => {
+  const timelineSrc = readFileSync(new URL('../timeline.ts', import.meta.url), 'utf8')
+  const branchSrc = readFileSync(new URL('../branch-toolbar.ts', import.meta.url), 'utf8')
+  assert.match(timelineSrc, /const inMonitor = \(\): boolean => get\('monitorPage'\)\?\.hidden === false/)
+  assert.match(timelineSrc, /function trackScroll\(\): void \{\s*if \(inMonitor\(\)\) return/)
+  assert.match(timelineSrc, /function followLayout\(\): void \{\s*if \(inMonitor\(\)\) return/)
+  assert.match(timelineSrc, /if \(inMonitor\(\) \|\| !scroll\.restored/)
+  assert.match(timelineSrc, /if \(document\.querySelector\('dialog\[open\]'\) \|\| !get\('issuePage'\)\?\.hidden \|\| inMonitor\(\)\) return/)
+  assert.match(branchSrc, /get\('monitorPage'\)\?\.hidden === false/)
+
+  const counts = {
+    sidebarSync: 0,
+    timelineShow: 0,
+    timelineCapture: 0,
+    newThreadShow: 0,
+    detailsReady: [],
+  }
+  const mockCode = new Map([
+    ['../components.ts', 'export {}'],
+    ['./background.ts', 'export const createBackgroundView = () => ({ sync() {} })'],
+    ['./questions.ts', 'export const pruneQuestions = () => {}; export const questionCard = () => ({})'],
+    ['./details/panel.tsx', 'export const createThreadDetails = () => ({ sync(v) { globalThis.__TEST_COUNTS__.detailsReady.push(Boolean(v.ready)) } })'],
+    ['./issues.tsx', 'export const createIssues = () => ({ sync() {}, close() {}, publish() {}, pageId: null })'],
+    ['../conversation/composer.ts', 'export const bindComposerInteractions = (_el, opts) => { globalThis.__TEST_COMPOSER_OPTS__ = opts }; export const fitTextarea = () => {}; export const observeTextareaWidth = () => {}'],
+    ['./composer.ts', 'export const createComposer = ws => ({ reply() {}, cite() {}, selection() { return null }, text(v) { return v }, invalid: false, render() {}, focus() {}, input(e) { ws.editDraft(e.target.value) }, submit() {} })'],
+    ['./composer-menu.ts', 'export const isSpellDraft = () => false'],
+    ['./new-thread.ts', 'export const createNewThreadPicker = () => ({ sync() {}, show() { globalThis.__TEST_COUNTS__.newThreadShow++ } })'],
+    ['./sidebar.ts', 'export const createSidebar = () => ({ sync() { globalThis.__TEST_COUNTS__.sidebarSync++ }, close() {}, target() {}, resetSearch() {}, reveal() {}, singleScope: false })'],
+    ['./thread-item.ts', 'export const projectDisplayName = p => p?.name || ""'],
+    ['./model-picker.ts', 'export const createModelPicker = () => ({ sync() {}, close() {} })'],
+    ['./branch-toolbar.ts', 'export const createBranchToolbar = () => ({ sync() {}, close() {} })'],
+    ['./usage.tsx', 'export const createUsage = () => ({ sync() {}, dispose() {} })'],
+    ['./settings.ts', 'export const createWorkSettings = () => ({ sync() {} })'],
+    ['./follow-ups.ts', 'export const createFollowUpControls = () => ({ submit() {}, render() {} })'],
+    ['./spell-forge-inline.ts', 'export const createInlineSpellForge = () => ({ start() {}, sync() {}, dispose() {} })'],
+    ['./bloodlust.ts', 'export const createBloodlustEffect = () => ({ trigger() {}, clear() {}, dispose() {} })'],
+    ['./inspector.tsx', 'export const createInspector = () => ({ sync() {}, close() {}, dispose() {} })'],
+    ['./link-tooltip.ts', 'export const installLinkTooltip = () => {}'],
+    ['./timeline.ts', 'export const get = id => document.getElementById(id); export const element = (tag, text = "", cls = "") => { const e = document.createElement(tag); e.textContent = text; e.className = cls; return e }; export const patch = () => element("div"); export const providerLabel = {}; export const statusLabel = {}; export const createTimeline = () => ({ capture() { globalThis.__TEST_COUNTS__.timelineCapture++ }, show() { globalThis.__TEST_COUNTS__.timelineShow++ }, reveal() {}, revealTurn() {}, dismissSelection() {} })'],
+    ['./monitor.tsx', 'export const mountMonitor = (_pane, ws, opts) => { globalThis.__TEST_MONITOR_OPTS__ = opts; return { show(v) { if (v) void ws.callMonitor({ days: 7 }) }, sync() {} } }'],
+  ])
+  const workDir = fileURLToPath(new URL('../', import.meta.url))
+  const result = await build({
+    entryPoints: [join(workDir, 'client.ts')],
+    bundle: true, write: false, format: 'cjs', platform: 'node',
+    define: {
+      __WORK_TITLE_CHARS__: String(DESKTOP.work.maxTitleChars),
+      'globalThis.__SETTLED_RETENTION__': JSON.stringify(DESKTOP.work.settledRetention),
+      'globalThis.__WORK_MAX_REQUEST_BYTES__': String(DESKTOP.work.maxRequestBytes),
+      'globalThis.__WORK_MAX_REQUEST_ID_CHARS__': String(DESKTOP.work.maxRequestIdChars),
+    },
+    plugins: [{
+      name: 'mock-client-deps',
+      setup(b) {
+        b.onResolve({ filter: /^\./ }, args => {
+          if (args.importer.endsWith('/client.ts') && mockCode.has(args.path)) {
+            return { path: args.path, namespace: 'mock' }
+          }
+          if (args.importer.endsWith('/monitor-page.ts') && args.path === './monitor.tsx') {
+            return { path: args.path, namespace: 'mock' }
+          }
+          return undefined
+        })
+        b.onLoad({ filter: /.*/, namespace: 'mock' }, args => ({ contents: mockCode.get(args.path), loader: 'js' }))
+      },
+    }],
+  })
+
+  class FakeClassList {
+    constructor() { this.set = new Set() }
+    add(k) { this.set.add(k) }
+    remove(k) { this.set.delete(k) }
+    contains(k) { return this.set.has(k) }
+    toggle(k, force) {
+      const next = force === undefined ? !this.set.has(k) : Boolean(force)
+      if (next) this.set.add(k); else this.set.delete(k)
+      return next
+    }
+  }
+  const elements = new Map()
+  let focused = null
+  class FakeEl {
+    constructor(tag = 'div', id = '') {
+      this.tagName = tag.toUpperCase()
+      this.id = id
+      this.hidden = false
+      this.disabled = false
+      this.inert = false
+      this.offsetWidth = 32
+      this.value = ''
+      this.textContent = ''
+      this.title = ''
+      this.className = ''
+      this.dataset = {}
+      this.style = {}
+      this.attrs = new Map()
+      this.classList = new FakeClassList()
+      this.listeners = new Map()
+      this.parentElement = null
+      this.childrenMap = new Map()
+      this.options = [{ textContent: '关闭' }]
+      this.selectedOptions = [{ textContent: '关闭' }]
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    getAttribute(k) { return this.attrs.get(k) ?? null }
+    removeAttribute(k) { this.attrs.delete(k) }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, [])
+      this.listeners.get(type).push(fn)
+    }
+    dispatch(type, ev = {}) {
+      for (const fn of this.listeners.get(type) ?? []) fn(ev)
+    }
+    querySelector(sel) { return this.childrenMap.get(sel) ?? null }
+    querySelectorAll() { return [] }
+    replaceChildren() {}
+    append() {}
+    focus() { focused = this }
+  }
+  class FakeButton extends FakeEl { constructor(id) { super('button', id) } }
+  class FakeSelect extends FakeEl { constructor(id) { super('select', id) } }
+  class FakeTextArea extends FakeEl { constructor(id) { super('textarea', id); this.maxLength = DESKTOP.work.maxDraftChars } }
+
+  const make = (id, Ctor = FakeEl) => {
+    const el = new Ctor(id === 'notice' || id === 'draftProject' ? 'select' : id === 'draft' ? 'textarea' : 'div', id)
+    elements.set(id, el)
+    return el
+  }
+  for (const id of [
+    'menu', 'scrim', 'start', 'draftScratch', 'startScratch', 'new', 'quickNew', 'remove',
+    'sessionsNav', 'companion', 'scheduledTasks', 'monitorNav', 'earlier', 'reconnect', 'retry',
+    'send', 'cancel', 'retryTurn', 'work-surf', 'sidebar', 'issuePage', 'monitorPage', 'conversation',
+    'draftBox', 'draftHeading', 'scratchHeading', 'projectName', 'directory', 'handoff', 'privacy',
+    'permission', 'readiness', 'reason', 'reminder', 'attention', 'turnFailure', 'turnError',
+    'approvals', 'saveStatus', 'feedback', 'error', 'title', 'location', 'status', 'heading', 'hint',
+    'composer', 'toggleDetails', 'modelMenu', 'branchMenu', 'workspaceMenu', 'projectScope', 'citationComment',
+  ]) {
+    make(id, ['new', 'quickNew', 'draftScratch', 'start', 'startScratch', 'remove', 'earlier', 'reconnect', 'retry', 'send', 'cancel', 'retryTurn', 'sessionsNav', 'companion', 'scheduledTasks', 'monitorNav', 'menu'].includes(id) ? FakeButton : FakeEl)
+  }
+  make('notice', FakeSelect)
+  make('draftProject', FakeSelect)
+  const draftEl = make('draft', FakeTextArea)
+  const monitorPageEl = elements.get('monitorPage')
+  monitorPageEl.hidden = true
+  const issuePageEl = elements.get('issuePage')
+  issuePageEl.hidden = true
+  const sidebarEl = elements.get('sidebar')
+  const sidebarPane = new FakeEl('div', 'sidebarPane')
+  sidebarEl.childrenMap.set('.sidebar-pane', sidebarPane)
+  const mainEl = new FakeEl('main', 'main')
+  const threadArea = new FakeEl('div', 'threadArea')
+  mainEl.childrenMap.set('.thread-area', threadArea)
+  monitorPageEl.parentElement = mainEl
+
+  const docListeners = new Map()
+  const mqListeners = []
+  const body = new FakeEl('body', 'body')
+  const docEl = new FakeEl('html', 'html')
+  const document = {
+    hidden: false,
+    body,
+    documentElement: docEl,
+    hasFocus: () => true,
+    getElementById: id => elements.get(id) ?? null,
+    createElement: tag => new FakeEl(tag),
+    querySelector: sel => sel === 'main' ? mainEl : null,
+    querySelectorAll: () => [],
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, [])
+      docListeners.get(type).push(fn)
+    },
+    dispatchEvent() {},
+  }
+  const posted = []
+  const win = {
+    document,
+    crypto: globalThis.crypto,
+    webkit: {
+      messageHandlers: {
+        work: { postMessage: msg => posted.push(msg) },
+      },
+    },
+    addEventListener() {},
+    matchMedia: () => ({ addEventListener: (_t, fn) => mqListeners.push(fn) }),
+    ChonkyFishUI: undefined,
+    __TEST_COUNTS__: counts,
+  }
+  win.window = win
+  const mod = { exports: {} }
+  const context = {
+    module: mod, exports: mod.exports, window: win, globalThis: win, document,
+    process: { env: { NODE_ENV: 'test' } }, CustomEvent: typeof CustomEvent === 'function' ? CustomEvent : Event,
+    HTMLElement: FakeEl, HTMLButtonElement: FakeButton, HTMLSelectElement: FakeSelect, HTMLTextAreaElement: FakeTextArea,
+    Option: function FakeOption(text, value) { return { textContent: text, value, disabled: false, title: '' } },
+    crypto: globalThis.crypto, queueMicrotask, setTimeout, clearTimeout, TextEncoder, TextDecoder, URL,
+    EventTarget, Event, Promise, Map, Set, Object, Array, JSON, Date, Number, String, Boolean, Math, RegExp, Error, Reflect, Uint32Array,
+  }
+  vm.runInNewContext(result.outputFiles[0].text, context)
+
+  // Resolve initial snapshot with an unread completed thread.
+  const initSnap = posted.shift()
+  assert.equal(initSnap.type, 'snapshot')
+  const state = {
+    revision: 1,
+    projects: [{ id: 'p1', name: 'Fish', path: '/fish' }],
+    threads: [{ id: 't1', projectId: 'p1', provider: 'codex', status: 'completed', turnId: 'turn-1', unread: true, title: 'T1', draft: '', messages: [] }],
+    providers: { codex: { available: true } },
+  }
+  win.receiveWork({ requestId: initSnap.requestId, ok: true, state: structuredClone(state) })
+  const readCmd = posted.find(c => c.type === 'markRead')
+  assert.ok(readCmd, '会话页聚焦且可见时应标记已读')
+  posted.length = 0
+  state.threads[0].unread = false
+
+  // Reset counters after initial render and type a draft in the conversation.
+  counts.sidebarSync = 0
+  counts.timelineShow = 0
+  counts.timelineCapture = 0
+  draftEl.value = '返回后仍在的草稿'
+  win.__TEST_COMPOSER_OPTS__.onInput({ target: draftEl })
+
+  // Invalid target is rejected without side effects.
+  assert.equal(win.openWorkModule('invalid'), false)
+  assert.equal(monitorPageEl.hidden, true)
+
+  // Open monitor via native narrow interface: no snapshot request, no sidebar re-render, body.monitor-mode active, sidebarPane inert.
+  assert.equal(win.openWorkModule('monitor'), true)
+  assert.equal(monitorPageEl.hidden, false)
+  assert.equal(body.classList.contains('monitor-mode'), true)
+  assert.equal(sidebarPane.inert, true)
+  assert.equal(threadArea.inert, true)
+  assert.equal(posted.filter(c => c.type === 'snapshot').length, 0)
+  assert.equal(posted.filter(c => c.type === 'callMonitor').length, 1)
+  assert.equal(counts.sidebarSync, 0)
+  assert.equal(counts.timelineCapture, 1, '进入监控前应捕获当前滚动锚点')
+  assert.equal(counts.timelineShow, 0)
+  assert.equal(counts.detailsReady.at(-1), false)
+  assert.equal(focused, monitorPageEl)
+
+  // While in monitor, workspace updates with unread thread must not re-render session list or mark read.
+  posted.length = 0
+  state.revision = 2
+  state.threads[0].turnId = 'turn-2'
+  state.threads[0].unread = true
+  state.threads[0].title = 'T1 updated'
+  win.receiveWork({ type: 'update', state: structuredClone(state) })
+  assert.equal(counts.sidebarSync, 0, '监控模式收到更新不得重渲染会话列表')
+  assert.equal(counts.timelineShow, 0, '监控模式收到更新不得重渲染时间线')
+  assert.equal(posted.filter(c => c.type === 'markRead').length, 0, '监控模式不得自动标记已读')
+  assert.equal(posted.filter(c => c.type === 'snapshot').length, 0, '监控模式不得请求会话列表')
+
+  // Meta+N shortcut is ignored in monitor mode, and narrow-screen resize does not steal focus.
+  for (const fn of docListeners.get('keydown') ?? []) {
+    fn({ metaKey: true, ctrlKey: false, code: 'KeyN', key: 'n', defaultPrevented: false, repeat: false, isComposing: false, preventDefault() {} })
+  }
+  assert.equal(counts.newThreadShow, 0)
+  focused = monitorPageEl
+  for (const fn of mqListeners) fn()
+  assert.equal(focused, monitorPageEl)
+
+  // Session drawer button click is ignored while in monitor mode.
+  elements.get('menu').dispatch('click')
+  assert.equal(body.classList.contains('show-nav'), false)
+
+  // Return to sessions via narrow interface: restores panes, syncs sidebar once, preserves draft, and marks unread read.
+  assert.equal(win.openWorkModule('sessions'), true)
+  await new Promise(resolve => queueMicrotask(resolve))
+  assert.equal(monitorPageEl.hidden, true)
+  assert.equal(body.classList.contains('monitor-mode'), false)
+  assert.equal(sidebarPane.inert, false)
+  assert.equal(threadArea.inert, false)
+  assert.equal(draftEl.value, '返回后仍在的草稿')
+  assert.equal(counts.sidebarSync, 1)
+  assert.equal(counts.timelineCapture, 1, '返回会话恢复滚动前不得覆盖监控前捕获的锚点')
+  assert.equal(counts.timelineShow, 1, '返回会话应执行一次时间线恢复')
+  assert.equal(posted.filter(c => c.type === 'markRead').length, 1)
+
+  // Rail button clicks share the exact same openWorkModule path.
+  posted.length = 0
+  elements.get('monitorNav').dispatch('click')
+  assert.equal(monitorPageEl.hidden, false)
+  assert.equal(posted.filter(c => c.type === 'callMonitor').length, 1)
+  elements.get('sessionsNav').dispatch('click')
+  assert.equal(monitorPageEl.hidden, true)
+  assert.equal(draftEl.value, '返回后仍在的草稿')
 })

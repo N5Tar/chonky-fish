@@ -1,5 +1,6 @@
 // Adapted from T3 Code bc0f04d (MIT), see app/desktop/ui/work/T3-LICENSE.txt.
 import type { UsageRecord, UsageTokenTotals } from './pricing.ts'
+import { monitorEvidenceDigest } from './monitor-evidence.ts'
 
 type ProtoValue = number | bigint | Uint8Array
 type ProtoFields = Map<number, ProtoValue[]>
@@ -8,7 +9,11 @@ interface ParsedMetadata { model: string; modelId: number; timestampMs: number |
 interface IndexedMetadata { idx: number; entry: ParsedMetadata }
 export interface AntigravityCandidate { record: UsageRecord; modelId: number; modelQuality: number; keys: string[]; timestampQuality: number }
 export interface AntigravityMetadata { models: Map<number, string | null>; candidates: AntigravityCandidate[] }
-interface CandidateGroup extends AntigravityCandidate { parent: number; size: number; owner: number }
+type MonitorValue = number | null | undefined // undefined = missing, null = conflicting/invalid
+interface CandidateGroup extends AntigravityCandidate {
+  parent: number; size: number; owner: number; identityKeys: Set<string>
+  monitorValues: { input: MonitorValue; read: MonitorValue; write: MonitorValue; output: MonitorValue }
+}
 
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER)
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
@@ -60,6 +65,13 @@ function fields(bytes: Uint8Array): ProtoFields {
 const numberAt = (value: ProtoFields, key: number): number => {
   const entry = value.get(key)?.[0]
   return typeof entry === 'number' ? entry : 0
+}
+const reportedNumber = (value: ProtoFields, key: number): number | undefined => {
+  const entries = value.get(key)
+  if (!entries?.length || entries.some(item => typeof item !== 'number' || !Number.isSafeInteger(item) || item < 0)) return undefined
+  const first = entries[0]
+  if (typeof first !== 'number' || entries.some(item => item !== first)) return undefined
+  return first
 }
 const bytesAt = (value: ProtoFields, key: number): Uint8Array | undefined => {
   const entry = value.get(key)?.[0]
@@ -176,19 +188,30 @@ function usageCandidates(
         const generation = source === 'step' ? generationModels.get(idx) : undefined
         const matches = (item: ParsedMetadata): boolean => modelId === 0 || item.modelId === modelId
         const model = matches(entry) && entry.model ? entry.model : generation && matches(generation) ? generation.model : ''
+        const field3 = reportedNumber(usage, 3), field9 = reportedNumber(usage, 9), field10 = reportedNumber(usage, 10)
         const outputTokens = Math.max(numberAt(usage, 3), numberAt(usage, 9) + numberAt(usage, 10))
         const totals: UsageTokenTotals = {
           uncachedInputTokens: numberAt(usage, 2), cachedInputTokens: numberAt(usage, 5),
           cacheCreationTokens: numberAt(usage, 4), outputTokens, reasoningTokens: Math.min(outputTokens, numberAt(usage, 9)),
         }
+        const inputReported = [2, 5, 4].every(key => reportedNumber(usage, key) !== undefined)
+        const readReported = reportedNumber(usage, 5) !== undefined
+        const writeReported = reportedNumber(usage, 4) !== undefined
+        const outputReported = field3 !== undefined || (field9 !== undefined && field10 !== undefined)
         if (totals.uncachedInputTokens + totals.cachedInputTokens + totals.cacheCreationTokens + outputTokens === 0) continue
         const keys: string[] = []
         for (const key of [11, 12, 7]) { const id = textAt(usage, key); if (id) keys.push(`antigravity:${key}:${id}`) }
+        const identity = [...keys].sort()
         records.push({
           record: {
             provider: 'antigravity', sessionId, timestampMs: entry.timestampMs ?? trajectoryTimestamp ?? fallbackTimestamp,
             model, totals, reportedCostUsd: null, speed: 'standard',
             dedupeKey: keys[0] ?? `antigravity:${sessionId}:${source}:${index}:${usageIndex}`,
+            monitor: {
+              requestDigest: monitorEvidenceDigest('antigravity-request', sessionId,
+                ...(identity.length ? identity : [source, String(index), String(usageIndex)])),
+              inputReported, readReported, writeReported, outputReported,
+            },
           },
           modelId, modelQuality: isConcreteModel(model) ? 4 : model ? 1 : 0, keys,
           timestampQuality: entry.timestampMs !== null ? 2 : trajectoryTimestamp !== null ? 1 : 0,
@@ -225,6 +248,12 @@ export function combineDatabases(databases: readonly AntigravityMetadata[]): Usa
   const models = new Map<number, string | null>()
   for (const data of databases) for (const [id, model] of data.models) rememberModel(models, id, model)
   const identities = new Map<string, number>(), groups: CandidateGroup[] = []
+  const mergeValue = (left: MonitorValue, right: MonitorValue): MonitorValue => {
+    if (left === null || right === null) return null
+    if (left === undefined) return right
+    if (right === undefined) return left
+    return left === right ? left : null
+  }
   const find = (index: number): number => {
     let root = index
     while (groups[root].parent !== root) root = groups[root].parent
@@ -241,6 +270,10 @@ export function combineDatabases(databases: readonly AntigravityMetadata[]): Usa
     const bestTime = source.timestampQuality > target.timestampQuality ||
       (source.timestampQuality === target.timestampQuality && source.record.timestampMs < target.record.timestampMs) ? source : target
     const x = target.record.totals, y = source.record.totals
+    for (const key of ['input', 'read', 'write', 'output'] as const) {
+      target.monitorValues[key] = mergeValue(target.monitorValues[key], source.monitorValues[key])
+    }
+    for (const key of source.identityKeys) target.identityKeys.add(key)
     target.record = {
       ...first.record, model: bestModel.record.model, timestampMs: bestTime.record.timestampMs,
       totals: {
@@ -265,6 +298,13 @@ export function combineDatabases(databases: readonly AntigravityMetadata[]): Usa
         ...candidate, record: { ...candidate.record, model },
         modelQuality: candidate.modelQuality === 4 ? 4 : learned ? 3 : fallback ? 2 : candidate.modelQuality,
         parent: index, size: 1, owner: index,
+        identityKeys: new Set(candidate.keys.length ? candidate.keys : [candidate.record.dedupeKey ?? `${index}`]),
+        monitorValues: {
+          input: candidate.record.monitor?.inputReported ? candidate.record.totals.uncachedInputTokens + candidate.record.totals.cachedInputTokens + candidate.record.totals.cacheCreationTokens : undefined,
+          read: candidate.record.monitor?.readReported ? candidate.record.totals.cachedInputTokens : undefined,
+          write: candidate.record.monitor?.writeReported ? candidate.record.totals.cacheCreationTokens : undefined,
+          output: candidate.record.monitor?.outputReported ? candidate.record.totals.outputTokens : undefined,
+        },
       })
       for (const key of candidate.keys) {
         const existing = identities.get(key)
@@ -274,6 +314,18 @@ export function combineDatabases(databases: readonly AntigravityMetadata[]): Usa
     }
   }
   const out: UsageRecord[] = []
-  for (let i = 0; i < groups.length; i++) if (groups[i].parent === i) out.push(withRateModel(groups[i].record))
+  for (let i = 0; i < groups.length; i++) if (groups[i].parent === i) {
+    const group = groups[i], values = group.monitorValues
+    const totals = group.record.totals
+    const finalInput = totals.uncachedInputTokens + totals.cachedInputTokens + totals.cacheCreationTokens
+    const requestDigest = monitorEvidenceDigest('antigravity-request', group.record.sessionId, ...[...group.identityKeys].sort())
+    out.push(withRateModel({ ...group.record, monitor: {
+      requestDigest,
+      inputReported: typeof values.input === 'number' && values.input === finalInput,
+      readReported: typeof values.read === 'number' && values.read === totals.cachedInputTokens,
+      writeReported: typeof values.write === 'number' && values.write === totals.cacheCreationTokens,
+      outputReported: typeof values.output === 'number' && values.output === totals.outputTokens,
+    } }))
+  }
   return out
 }

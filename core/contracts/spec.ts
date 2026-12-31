@@ -347,7 +347,11 @@ export const DESKTOP = Object.freeze({
     fallback: 'zh-CN',
   }),
   work: Object.freeze({
-    schema: 56,
+    schema: 64,
+    taskAnalysis: Object.freeze({ batchSize: 40, maxTasks: 40, minimumConfidence: 0.65 }),
+    monitor: Object.freeze({ pageSize: 8, recent: 4, maxEvents: 500, maxGaps: 100, maxSearch: 160, maxTrendDays: 366,
+      aggregateBatchTurns: 128, aggregateRefreshMs: 30000, maxAggregateBytes: 32768, maxAggregateNameChars: 96 }),
+    observability: Object.freeze({ maxQueue: 256, maxGapScopes: 128, batchSize: 64, flushIntervalMs: 100, retryDelaysMs: Object.freeze([20, 80]), closeTimeoutMs: 1000 }),
     maintenance: Object.freeze({
       minFreelistBytes: 1024 * 1024, minFreelistRatio: 0.2,
       diskHeadroomMultiplier: 2, diskReserveBytes: 64 * 1024 * 1024,
@@ -377,7 +381,13 @@ export const DESKTOP = Object.freeze({
     issues: Object.freeze({ toolPageChars: 4000, maxNotes: 256, maxIssues: 512 }),
     scratch: Object.freeze({ words: 5, nameChars: 48, shortIdChars: 8 }),
     usage: Object.freeze({
-      periods: Object.freeze([1, 7, 30, 90]), refreshMs: 60000, limitsRefreshMs: 5 * 60000, timeoutMs: 20000,
+      periods: Object.freeze([1, 7, 30, 90]), refreshMs: 60000, monitorPendingMs: 150, monitorPrecomputeDelayMs: 250,
+      monitorMaintenanceMs: 60 * 60 * 1000, monitorChangeDebounceMs: 250, monitorBucketWindowDays: 30,
+      monitorSummaryVersion: 2,
+      monitorCacheBatchEntries: 64, monitorCacheBatchBytes: 8 * 1024 * 1024,
+      monitorCacheTtlMs: 30000, monitorHistoryCacheEntries: 4, monitorDerivedCacheEntries: 16,
+      monitorMaxInFlight: 8, monitorPersistentSummaryEntries: 16, monitorAgySummaryVersion: 3,
+      limitsRefreshMs: 5 * 60000, timeoutMs: 20000,
       ratesRefreshMs: 86400000, cursorPageSize: 1000, cursorMaxPages: 1000,
       cursorExchange: 'https://api2.cursor.sh/auth/exchange_user_api_key',
       cursorDashboard: 'https://api2.cursor.sh/aiserver.v1.DashboardService/',
