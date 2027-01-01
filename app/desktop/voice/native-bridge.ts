@@ -10,7 +10,7 @@ const START_TIMEOUT_MS = 15000
 const STOP_TIMEOUT_MS = 3000
 const MAX_PENDING_EVENTS = 64
 const BROADCAST_EVENTS: ReadonlySet<string> = new Set([
-  'speech-start', 'partial', 'utterance', 'speech-end', 'level', 'error', 'stopped',
+  'speech-start', 'partial', 'utterance', 'speech-end', 'level', 'error', 'stopped', 'speaker-profile-changed',
 ])
 const ALLOWED_SILENCE_MS: ReadonlySet<number> = new Set([800, 1200, 1800])
 
@@ -19,6 +19,9 @@ export interface NativeVoiceEvent {
   readonly event?: string
   readonly requestId?: string
   readonly callId?: string
+  readonly utteranceSeq?: number
+  readonly speakerVerified?: boolean
+  readonly speakerProtected?: boolean
   readonly ok?: boolean
   readonly available?: boolean
   readonly reason?: string | null
@@ -47,13 +50,14 @@ export interface NativeVoiceStartResult {
   readonly ok: true
   readonly language: string | null
   readonly backend: string
+  readonly speakerProtected?: boolean
 }
 
 export interface NativeVoiceBridge {
   readonly available: boolean
   readonly kind: string
   inspect(): Promise<NativeVoiceInspectResult>
-  start(options?: { readonly callId?: string; readonly endSilenceMs?: number }): Promise<NativeVoiceStartResult>
+  start(options?: { readonly callId?: string; readonly endSilenceMs?: number; readonly requireSpeaker?: boolean }): Promise<NativeVoiceStartResult>
   stop(options?: { readonly callId?: string }): Promise<{ readonly ok: true }>
   subscribe(listener: (event: NativeVoiceEvent) => void): () => void
   dispose(): void
@@ -93,6 +97,7 @@ interface NativeTransport {
 }
 
 interface PendingRequest {
+  readonly action: string
   readonly resolve: (value: NativeVoiceEvent) => void
   readonly reject: (reason: Error) => void
   readonly timer: TimerHandle
@@ -243,7 +248,7 @@ export function createNativeVoiceBridge({
         if (msg.event === 'error' || msg.ok === false) entry.reject(normalizeError(msg, entry.fallbackCode))
         else entry.resolve(msg)
         // request-scoped status/started/stopped acks don't need duplicate broadcast unless error/stopped during call
-        if (msg.event === 'status' || msg.event === 'started') return
+        if (msg.event === 'status' || msg.event === 'started' || (entry.action === 'stop' && msg.event === 'stopped' && msg.ok !== false)) return
       }
     }
     if (typeof msg.event === 'string' && BROADCAST_EVENTS.has(msg.event)) {
@@ -270,7 +275,7 @@ export function createNativeVoiceBridge({
         if (!pending.delete(requestId)) return
         reject(normalizeError({ code: 'VOICE_BRIDGE_TIMEOUT', message: '原生语音识别响应超时' }))
       }, timeoutMs)
-      pending.set(requestId, { resolve, reject, timer, fallbackCode })
+      pending.set(requestId, { action: payload.action, resolve, reject, timer, fallbackCode })
       try {
         activeTransport.post({ type: 'companion.voice', ...payload, requestId })
       } catch (error: unknown) {
@@ -309,14 +314,19 @@ export function createNativeVoiceBridge({
         }
       }
     },
-    async start({ callId, endSilenceMs = 1200 } = {}) {
+    async start({ callId, endSilenceMs = 1200, requireSpeaker } = {}) {
       if (typeof callId !== 'string' || !callId) throw normalizeError({ code: 'INVALID_ARGUMENT', message: '缺少 callId' })
       const clampedSilence = ALLOWED_SILENCE_MS.has(endSilenceMs) ? endSilenceMs : 1200
       const res = await request(
-        { action: 'start', callId, endSilenceMs: clampedSilence },
+        { action: 'start', callId, endSilenceMs: clampedSilence, ...(requireSpeaker === true ? { requireSpeaker: true } : {}) },
         { timeoutMs: START_TIMEOUT_MS, fallbackCode: 'VOICE_CAPTURE_START_FAILED' },
       )
-      return { ok: true, language: res.language || null, backend: res.backend || activeTransport.kind }
+      return {
+        ok: true,
+        language: res.language || null,
+        backend: res.backend || activeTransport.kind,
+        ...(typeof res.speakerProtected === 'boolean' ? { speakerProtected: res.speakerProtected } : {}),
+      }
     },
     async stop({ callId } = {}) {
       try {

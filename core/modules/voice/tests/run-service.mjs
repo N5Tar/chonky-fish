@@ -55,10 +55,11 @@ function fixture({ captureStart, synthesis, config } = {}) {
   const service = createVoiceService({ capture, recognition, conversation, synthesis: speaker, playback, ownership, audio, clock, ids: { createId: (kind) => `${kind}-${++id}` }, config });
   services.add(service);
   const begin = async (ref = REF) => { const unlockResult = await playback.unlock(); return service.start(ref, { unlockResult }); };
-  const speak = async () => {
+  const speak = async (sealDelayMs) => {
     const start = sequence + 10000, end = start + 1200;
     captureEvents({ type: 'speech-start', sampleIndex: start });
     captureEvents({ type: 'speech-end', sampleIndex: end });
+    if (sealDelayMs !== undefined) { await settle(); await advanceTimer(sealDelayMs); }
     captureEvents({ type: 'samples', sampleIndex: end + 19200 });
     sequence += 30000;
     await settle();
@@ -417,6 +418,44 @@ await test('utterance recognition deadline includes the final silence before sea
   assert.equal(late.submitted.length, 0, 'an already expired attempt cannot race an immediate transcription');
   assert.equal(late.service.getSnapshot().inputs[0].error.code, 'VOICE_ASR_UTTERANCE_TIMEOUT');
   await late.service.hangup({ abandonPending: true });
+});
+
+// 69d96bc: vary silence, stalled stage, receipt order and the next utterance.
+await test('generated deadline and late completion histories preserve input identity', async () => {
+  let seed = 0x69d96bc;
+  const next = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+  for (let i = 0; i < 24; i++) {
+    const stage = ['asr', 'prepareSubmission', 'submit'][i % 3];
+    const silence = [0, 1, 1199, 1200, 29999, 30000, 30001, next() % 30000][Math.floor(i / 3)];
+    const lateFirst = next() > 0x7fffffff;
+    const f = fixture(), pending = deferred();
+    const target = stage === 'asr' ? f.recognition : f.conversation;
+    const key = stage === 'asr' ? 'transcribe' : stage;
+    const original = target[key];
+    let stalled = false;
+    target[key] = (payload, ...args) => {
+      if (stalled) return original.call(target, payload, ...args);
+      stalled = true;
+      if (stage === 'submit') f.submitted.push(payload);
+      return pending.promise;
+    };
+    await f.begin();
+    await f.speak(silence);
+    target[key] = original;
+    assert.equal(stalled, silence < 30000, `${stage}, silence=${silence}`);
+    if (stalled) await f.advanceTimer(30000);
+    const first = f.service.getSnapshot().inputs[0].inputId;
+    const complete = async () => {
+      pending.resolve({ text: '过期输入', submissionId: 'late', accepted: true, evidence: 'late' });
+      await settle();
+    };
+    if (lateFirst) await complete();
+    await f.speak();
+    if (!lateFirst) await complete();
+    assert.equal(f.submitted.filter(x => x.inputId === first).length, Number(stalled && stage === 'submit'), `old ${stage}, silence=${silence}`);
+    assert.equal(f.submitted.filter(x => x.inputId !== first).length, 1, `new ${stage}, silence=${silence}`);
+    await f.service.hangup({ abandonPending: true });
+  }
 });
 
 await test('short ownership leases renew before their validity deadline', async () => {

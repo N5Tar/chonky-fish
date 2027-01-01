@@ -11,6 +11,8 @@ export const companionSettingsRoutes = Object.freeze({
   localeWrite: ['PUT', DESKTOP.routes.locale],
   voiceSettingsRead: ['GET', ROUTES.voiceSettings],
   voiceSettingsWrite: ['PUT', ROUTES.voiceSettings],
+  voiceCredentialsRead: ['GET', ROUTES.voiceCredentials],
+  voiceCredentialsWrite: ['PUT', ROUTES.voiceCredentials],
   voiceCapabilities: ['GET', ROUTES.voiceCapabilities],
   voicePreview: ['POST', ROUTES.voicePreview],
   storageRead: ['GET', DESKTOP.routes.storage],

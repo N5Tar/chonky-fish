@@ -11,6 +11,7 @@ import {
 import { createOwnerAvatarIcon } from '../conversation/row.ts'
 import { onLocaleChange, t } from '../i18n.ts'
 import { mountStorageSettings, type StorageRequest } from '../work/storage-settings.tsx'
+import { mountSpeakerProfileCard, type SpeakerProfileFn } from './speaker-profile.ts'
 
 // Shared companion settings panels mounted both inside Workbench's unified #workSettings
 // (via the allowlisted workCompanionSettings native bridge) and inside Companion's
@@ -31,6 +32,7 @@ export interface CompanionSettingsApi {
   migrationDownload?(exportId: string): Promise<unknown>
   migrationInspectPick?(): Promise<unknown>
   voiceSynthesize?(input: unknown, signal?: AbortSignal): Promise<unknown>
+  speakerProfile?: SpeakerProfileFn
 }
 
 export interface CompanionPanelHandle {
@@ -92,6 +94,27 @@ interface VoiceSettingsPayload {
   readonly tts: Partial<VoiceTtsDraft>
   readonly capabilities?: { readonly audioOutput?: string }
   readonly credentialConfigured?: boolean
+}
+
+interface VoiceCredentialsPayload {
+  readonly regions: Partial<Record<VoiceRegion, VoiceRegionCredentialStatus>>
+}
+
+type VoiceRegion = (typeof VOICE_REGIONS)[number]
+type VoiceCredentialSource = 'local' | 'environment' | null
+
+interface VoiceRegionCredentialStatus {
+  readonly configured: boolean
+  readonly source: VoiceCredentialSource
+  readonly error?: string
+}
+
+interface VoiceNoticeState {
+  readonly key: string
+  readonly params?: Readonly<Record<string, string>>
+  readonly isErr?: boolean
+  readonly code?: string
+  readonly requestId?: string
 }
 
 interface VoiceCapabilitiesPayload {
@@ -956,6 +979,186 @@ function readVoiceCapabilities(raw: unknown): VoiceCapabilitiesPayload | null {
   return { synthesis }
 }
 
+const VOICE_REGIONS = ['cn-beijing', 'ap-southeast-1'] as const
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{1,63}$/
+const SAFE_REQUEST_ID_RE = /^[\w-]{1,128}$/
+const BASE64_AUDIO_RE = /^[A-Za-z0-9+/]+={0,2}$/
+const NETWORK_ERROR_RE = /failed to fetch|networkerror|load failed|network request failed|err_network|econnrefused|econnreset|etimedout/i
+const VOICE_ERROR_KEYS = new Map<string, string>([
+  ['INVALID_CREDENTIAL', 'companion.settings.voice.errorInvalidCredential'],
+  ['VOICE_CREDENTIAL_INVALID', 'companion.settings.voice.errorInvalidCredential'],
+  ['UNAUTHORIZED', 'companion.settings.voice.errorInvalidCredential'],
+  ['MISSING_CREDENTIAL', 'companion.settings.voice.errorMissingCredential'],
+  ['VOICE_NOT_CONFIGURED', 'companion.settings.voice.errorMissingCredential'],
+  ['VOICE_CREDENTIAL_STORE_UNAVAILABLE', 'companion.settings.voice.errorStoreUnavailable'],
+  ['VOICE_PROVIDER_NOT_CONFIGURED', 'companion.settings.voice.errorProviderNotConfigured'],
+  ['VOICE_PROVIDER_UNAVAILABLE', 'companion.settings.voice.errorUnavailable'],
+  ['UNAVAILABLE', 'companion.settings.voice.errorUnavailable'],
+  ['VOICE_BUSY', 'companion.settings.voice.errorUnavailable'],
+  ['VOICE_BINDING_STALE', 'companion.settings.voice.errorUnavailable'],
+  ['MIGRATION_BUSY', 'companion.settings.voice.errorUnavailable'],
+  ['TTS_ACCESS_DENIED', 'companion.settings.voice.errorAccessDenied'],
+  ['FORBIDDEN', 'companion.settings.voice.errorAccessDenied'],
+  ['TTS_QUOTA_EXCEEDED', 'companion.settings.voice.errorQuota'],
+  ['TTS_RATE_LIMITED', 'companion.settings.voice.errorRateLimited'],
+  ['TTS_NETWORK_ERROR', 'companion.settings.voice.errorNetwork'],
+  ['TTS_TIMEOUT', 'companion.settings.voice.errorTimeout'],
+  ['TTS_INVALID_REQUEST', 'companion.settings.voice.errorInvalidRequest'],
+  ['TTS_INVALID_TEXT', 'companion.settings.voice.errorInvalidRequest'],
+  ['TTS_INVALID_RATE', 'companion.settings.voice.errorInvalidRequest'],
+  ['TTS_INVALID_EXPRESSION', 'companion.settings.voice.errorInvalidRequest'],
+  ['VOICE_MODEL_UNSUPPORTED', 'companion.settings.voice.errorInvalidRequest'],
+  ['INVALID_ARGUMENT', 'companion.settings.voice.errorInvalidRequest'],
+  ['UNSUPPORTED_MEDIA_TYPE', 'companion.settings.voice.errorInvalidRequest'],
+  ['METHOD_NOT_ALLOWED', 'companion.settings.voice.errorInvalidRequest'],
+  ['UNSUPPORTED', 'companion.settings.voice.errorUnsupported'],
+  ['VOICE_PROVIDER_UNSUPPORTED', 'companion.settings.voice.errorUnsupported'],
+  ['TTS_FORMAT_UNSUPPORTED', 'companion.settings.voice.errorFormat'],
+  ['TTS_INVALID_RESPONSE', 'companion.settings.voice.errorFormat'],
+  ['TTS_INVALID_AUDIO', 'companion.settings.voice.errorFormat'],
+  ['TTS_INVALID_WAV', 'companion.settings.voice.errorFormat'],
+  ['TTS_INCOMPLETE', 'companion.settings.voice.errorFormat'],
+  ['TTS_EMPTY_AUDIO', 'companion.settings.voice.errorFormat'],
+  ['TTS_LIMIT_EXCEEDED', 'companion.settings.voice.errorTooLarge'],
+  ['LIMIT_EXCEEDED', 'companion.settings.voice.errorTooLarge'],
+  ['TTS_CANCELLED', 'companion.settings.voice.errorCancelled'],
+  ['TTS_PROVIDER_FAILED', 'companion.settings.voice.errorProviderFailed'],
+  ['TTS_FAILED', 'companion.settings.voice.errorProviderFailed'],
+  ['VOICE_FAILED', 'companion.settings.voice.errorProviderFailed'],
+])
+const VOICE_PREVIEW_STATUS_KEYS = new Map<number, string>([
+  [0, 'companion.settings.voice.errorNetwork'],
+  [200, 'companion.settings.voice.errorFormat'],
+  [400, 'companion.settings.voice.errorInvalidRequest'],
+  [401, 'companion.settings.voice.errorInvalidCredential'],
+  [402, 'companion.settings.voice.errorQuota'],
+  [403, 'companion.settings.voice.errorAccessDenied'],
+  [405, 'companion.settings.voice.errorInvalidRequest'],
+  [409, 'companion.settings.voice.errorUnavailable'],
+  [413, 'companion.settings.voice.errorTooLarge'],
+  [415, 'companion.settings.voice.errorInvalidRequest'],
+  [429, 'companion.settings.voice.errorRateLimited'],
+  [501, 'companion.settings.voice.errorUnsupported'],
+  [502, 'companion.settings.voice.errorProviderFailed'],
+  [503, 'companion.settings.voice.errorUnavailable'],
+  [504, 'companion.settings.voice.errorTimeout'],
+])
+
+function isValidAudioBase64(value: string): boolean {
+  if (value.length === 0 || value.length % 4 !== 0) return false
+  const pad = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
+  return (value.length / 4) * 3 - pad > 0 && BASE64_AUDIO_RE.test(value)
+}
+
+function isAbortError(error: unknown): boolean {
+  return (error instanceof Error && error.name === 'AbortError')
+    || (isRecord(error) && error.name === 'AbortError')
+}
+
+function isNetworkFailure(error: unknown): boolean {
+  return error instanceof TypeError
+    || (error instanceof Error && NETWORK_ERROR_RE.test(error.message))
+}
+
+function normalizeVoiceRegion(value: unknown): VoiceRegion | null {
+  return value === 'cn-beijing' || value === 'ap-southeast-1' ? value : null
+}
+
+function readVoiceCredentials(raw: unknown): VoiceCredentialsPayload | null {
+  if (!isRecord(raw) || !isRecord(raw.regions)) return null
+  const regions: Partial<Record<VoiceRegion, VoiceRegionCredentialStatus>> = {}
+  for (const region of VOICE_REGIONS) {
+    if (!Object.hasOwn(raw.regions, region)) continue
+    const entry = raw.regions[region]
+    if (!isRecord(entry)) continue
+    const source: VoiceCredentialSource = entry.source === 'local' || entry.source === 'environment'
+      ? entry.source
+      : null
+    const error = typeof entry.error === 'string' && SAFE_ERROR_CODE_RE.test(entry.error)
+      ? entry.error
+      : undefined
+    regions[region] = {
+      configured: Boolean(entry.configured),
+      source,
+      ...(error ? { error } : {}),
+    }
+  }
+  return { regions }
+}
+
+function extractVoiceError(result: CompanionApiResult | null, secret = ''): { code: string; requestId: string } {
+  const data = result?.data
+  const err = data?.error
+  let code = ''
+  let requestId = ''
+  if (isRecord(err)) {
+    if (typeof err.code === 'string' && SAFE_ERROR_CODE_RE.test(err.code)) code = err.code
+    if (typeof err.requestId === 'string' && SAFE_REQUEST_ID_RE.test(err.requestId)) requestId = err.requestId
+  } else if (typeof err === 'string' && SAFE_ERROR_CODE_RE.test(err)) {
+    code = err
+  }
+  if (!code && typeof data?.code === 'string' && SAFE_ERROR_CODE_RE.test(data.code)) {
+    code = data.code
+  }
+  if (!requestId && typeof data?.requestId === 'string' && SAFE_REQUEST_ID_RE.test(data.requestId)) {
+    requestId = data.requestId
+  }
+  if (!code && typeof result?.error === 'string' && SAFE_ERROR_CODE_RE.test(result.error)) {
+    code = result.error
+  }
+  if (secret) {
+    if (code && (code.includes(secret) || secret.includes(code))) code = ''
+    if (requestId && (requestId.includes(secret) || secret.includes(requestId))) requestId = ''
+  }
+  return { code, requestId }
+}
+
+function makeVoiceErrorNotice(
+  result: CompanionApiResult | null,
+  fallbackKey: string,
+  options: {
+    readonly secret?: string
+    readonly statusKeys?: ReadonlyMap<number, string>
+    readonly includeHttpStatus?: boolean
+  } = {},
+): VoiceNoticeState {
+  const { code, requestId } = extractVoiceError(result, options.secret)
+  const status = typeof result?.status === 'number' && Number.isInteger(result.status) ? result.status : undefined
+  const mappedKey = (code ? VOICE_ERROR_KEYS.get(code) : undefined)
+    ?? (status !== undefined ? options.statusKeys?.get(status) : undefined)
+  const safeCode = code
+    || (options.includeHttpStatus && status !== undefined && status >= 100 && status <= 599 ? `HTTP_${status}` : '')
+  return {
+    key: mappedKey ?? fallbackKey,
+    isErr: true,
+    ...(safeCode ? { code: safeCode } : {}),
+    ...(requestId ? { requestId } : {}),
+  }
+}
+
+function formatVoiceNotice(notice: VoiceNoticeState | null): string {
+  if (!notice) return ''
+  let text = t(notice.key, notice.params)
+  if (notice.code) {
+    text = t('companion.settings.voice.errorWithCode', { message: text, code: notice.code })
+  }
+  if (notice.requestId) {
+    text = t('companion.settings.voice.errorWithRequestId', { message: text, requestId: notice.requestId })
+  }
+  return text
+}
+
+function voiceVerificationKey(tts: Partial<VoiceTtsDraft> | null | undefined): string {
+  if (!tts || tts.providerId !== 'aliyun-qwen-tts') return ''
+  return JSON.stringify([
+    tts.providerId,
+    tts.modelId || 'qwen-audio-3.1-tts-flash',
+    tts.region || 'cn-beijing',
+    tts.workspaceId || '',
+    tts.voiceId || '',
+  ])
+}
+
 const DEFAULT_VOICE_TTS: VoiceTtsDraft = {
   providerId: 'windows-system-speech',
   voiceId: null,
@@ -976,26 +1179,146 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
   const noteBox = makeNotice('cp-note', 'status')
   const setMsg = (text = '', isErr = false): void => setFeedback(errBox, noteBox, text, isErr)
   const content = el('div')
-  group.append(head, errBox, noteBox, content)
+  const speakerHost = api.speakerProfile ? el('div', 'cp-speaker-host') : null
+  group.append(head, errBox, noteBox, content, ...(speakerHost ? [speakerHost] : []))
   pane.replaceChildren(group)
 
   let settings: VoiceSettingsPayload | null = null
   let capabilities: VoiceCapabilitiesPayload | null = null
+  let credentials: VoiceCredentialsPayload | null = null
   let draft: VoiceTtsDraft | null = null
   let voiceRows: { id: string; searchText: string; row: HTMLElement; pickBtn: HTMLButtonElement; chosen: boolean; disabled: boolean }[] = []
   let busy = false
+  let keyBusy = false
+  let apiKeyDraft = ''
+  let keyNotice: VoiceNoticeState | null = null
+  let verifiedSignature = ''
   let voiceSearch = ''
+  let loadToken = 0
+  let credentialToken = 0
   let catalogToken = 0
   let catalogBox: HTMLElement | null = null
   let dirtyNote: HTMLElement | null = null
+  let bannerPill: HTMLElement | null = null
+  let credPill: HTMLElement | null = null
+  let credDetail: HTMLElement | null = null
   let previewText = ''
-  let previewStatus = ''
+  let previewNotice: VoiceNoticeState | null = null
   let previewBusy = false
   let previewAbort: AbortController | null = null
   let previewAudio: HTMLAudioElement | null = null
   let previewToken = 0
+  const speaker = speakerHost && api.speakerProfile
+    ? mountSpeakerProfileCard(speakerHost, api.speakerProfile, {
+        beforeRecord: () => { if (previewBusy) stopPreview(null, { rerender: false }) },
+        active: () => !pane.hidden && (!pane.closest('dialog') || (pane.closest('dialog') as HTMLDialogElement).open),
+      })
+    : null
+  if (speaker) {
+    const dialog = pane.closest('dialog')
+    dialog?.addEventListener('settings-selected', event => {
+      if (event.target !== pane) speaker.deactivate()
+    }, true)
+    dialog?.addEventListener('close', () => speaker.deactivate())
+  }
 
-  function stopPreview(status = '试听已停止。', options: { rerender?: boolean } = {}): void {
+  function isLocked(): boolean {
+    return busy || keyBusy
+  }
+
+  function isVerifiedFor(tts: Partial<VoiceTtsDraft> | null | undefined): boolean {
+    if (!verifiedSignature) return false
+    return voiceVerificationKey(tts) === verifiedSignature
+  }
+
+  function regionCredentialStatus(regionValue: string | undefined): VoiceRegionCredentialStatus | undefined {
+    const region = normalizeVoiceRegion(regionValue)
+    return region ? credentials?.regions[region] : undefined
+  }
+
+  function syncStatusBadges(): void {
+    const savedTts = settings?.tts
+    const savedAliyun = savedTts?.providerId === 'aliyun-qwen-tts'
+    if (bannerPill) {
+      if (!savedAliyun) {
+        bannerPill.className = 'cf-pill is-warn'
+        bannerPill.textContent = t('companion.settings.voice.bannerLocal')
+      } else {
+        const savedStatus = regionCredentialStatus(savedTts.region)
+        const savedConfigured = savedStatus
+          ? !savedStatus.error && savedStatus.configured
+          : credentials === null && Boolean(settings?.credentialConfigured || capabilities?.synthesis?.credentialConfigured)
+        if (isVerifiedFor(savedTts)) {
+          bannerPill.className = 'cf-pill is-ok'
+          bannerPill.textContent = t('companion.settings.voice.bannerVerified')
+        } else if (savedConfigured) {
+          bannerPill.className = 'cf-pill is-accent'
+          bannerPill.textContent = t('companion.settings.voice.bannerConfigured')
+        } else if (savedStatus?.error || (!savedStatus && credentials === null)) {
+          bannerPill.className = 'cf-pill is-warn'
+          bannerPill.textContent = t('companion.settings.voice.bannerUnchecked')
+        } else {
+          bannerPill.className = 'cf-pill is-warn'
+          bannerPill.textContent = t('companion.settings.voice.bannerMissing')
+        }
+      }
+    }
+    const activeDraft = draft
+    if (credPill && credDetail && activeDraft?.providerId === 'aliyun-qwen-tts') {
+      const status = regionCredentialStatus(activeDraft.region)
+      if (status?.error) {
+        credPill.className = 'cf-pill is-warn'
+        credPill.textContent = t('companion.settings.voice.statusUnavailableBadge')
+        credDetail.textContent = t(VOICE_ERROR_KEYS.get(status.error) ?? 'companion.settings.voice.errorStoreUnavailable')
+      } else if (status?.configured) {
+        const sourceKey = status.source === 'local'
+          ? 'companion.settings.voice.statusConfiguredLocal'
+          : status.source === 'environment'
+            ? 'companion.settings.voice.statusConfiguredEnv'
+            : 'companion.settings.voice.statusConfiguredUnknown'
+        const verified = isVerifiedFor(activeDraft)
+        credPill.className = verified ? 'cf-pill is-ok' : 'cf-pill is-accent'
+        credPill.textContent = t(verified
+          ? 'companion.settings.voice.statusVerified'
+          : 'companion.settings.voice.statusPendingVerify')
+        credDetail.textContent = `${t(sourceKey)} · ${t(verified
+          ? 'companion.settings.voice.statusVerifiedDetail'
+          : 'companion.settings.voice.statusVerifyHint')}`
+      } else if (status) {
+        credPill.className = 'cf-pill is-warn'
+        credPill.textContent = t('companion.settings.voice.statusMissingBadge')
+        credDetail.textContent = t('companion.settings.voice.statusMissing')
+      } else {
+        credPill.className = 'cf-pill is-warn'
+        credPill.textContent = t(credentials === null
+          ? 'companion.settings.voice.statusUnavailableBadge'
+          : 'companion.settings.voice.statusUncheckedBadge')
+        credDetail.textContent = t(credentials === null
+          ? 'companion.settings.voice.statusUnavailable'
+          : 'companion.settings.voice.statusUnchecked')
+      }
+    }
+  }
+
+  function clearKeyDraft(): void {
+    apiKeyDraft = ''
+    keyNotice = null
+  }
+
+  function clearVerifiedForRegion(region: VoiceRegion): void {
+    if (!verifiedSignature) return
+    try {
+      const parsed: unknown = JSON.parse(verifiedSignature)
+      if (Array.isArray(parsed) && parsed[2] === region) verifiedSignature = ''
+    } catch {
+      verifiedSignature = ''
+    }
+  }
+
+  function stopPreview(
+    notice: VoiceNoticeState | null = { key: 'companion.settings.voice.previewStopped' },
+    options: { rerender?: boolean } = {},
+  ): void {
     const rerender = options.rerender ?? true
     previewToken += 1
     if (previewAbort) {
@@ -1007,7 +1330,7 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
       previewAudio = null
     }
     previewBusy = false
-    if (status) previewStatus = status
+    if (notice !== null) previewNotice = notice
     if (rerender && draft) render()
   }
 
@@ -1063,7 +1386,7 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
         titleLine.append(document.createTextNode(' '), el('span', 'cf-pill', v.language))
       }
       const pickBtn = makeButton('选用', () => {
-        if (!draft || (id && id === draft.voiceId)) return
+        if (!draft || isLocked() || (id && id === draft.voiceId)) return
         draft.voiceId = id
         render()
       })
@@ -1077,11 +1400,12 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
     const activeDraft = draft
     if (!activeCatalog || !activeDraft) return
     const query = voiceSearch.trim().toLowerCase()
+    const locked = isLocked()
     const matched: HTMLElement[] = []
     for (const item of voiceRows) {
       if (query && !item.searchText.includes(query)) continue
       const chosen = Boolean(item.id && item.id === activeDraft.voiceId)
-      const disabled = chosen || busy
+      const disabled = chosen || locked
       if (chosen !== item.chosen) {
         item.chosen = chosen
         item.row.className = chosen ? 'cp-voice-row is-chosen' : 'cp-voice-row'
@@ -1123,12 +1447,66 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
     renderCatalog()
   }
 
+  async function saveCredential(): Promise<void> {
+    const activeDraft = draft
+    if (isLocked() || !activeDraft || activeDraft.providerId !== 'aliyun-qwen-tts') return
+    const targetRegion = normalizeVoiceRegion(activeDraft.region)
+    if (!targetRegion) {
+      keyNotice = { key: 'companion.settings.voice.errorInvalidCredential', isErr: true }
+      render()
+      return
+    }
+    const trimmedKey = apiKeyDraft.trim()
+    if (!trimmedKey) return
+    if (previewBusy) stopPreview({ key: 'companion.settings.voice.previewStopped' }, { rerender: false })
+    loadToken += 1
+    const credToken = ++credentialToken
+    keyBusy = true
+    keyNotice = null
+    render()
+    try {
+      const res = parseApiResult(await api.http('voiceCredentialsWrite', { region: targetRegion, apiKey: trimmedKey }))
+      const payload = isRecord(res?.data?.data) ? res.data.data : null
+      if (!res?.ok || res.data?.ok !== true || payload?.configured !== true) {
+        if (credToken === credentialToken) {
+          keyNotice = makeVoiceErrorNotice(res, 'companion.settings.voice.keySaveFailed', { secret: trimmedKey })
+        }
+        return
+      }
+      if (apiKeyDraft.trim() === trimmedKey) apiKeyDraft = ''
+      clearVerifiedForRegion(targetRegion)
+      if (credToken === credentialToken) {
+        previewNotice = null
+        const source: VoiceCredentialSource = payload.source === 'environment' ? 'environment' : 'local'
+        credentials = {
+          regions: {
+            ...(credentials?.regions ?? {}),
+            [targetRegion]: { configured: true, source },
+          },
+        }
+        keyNotice = { key: 'companion.settings.voice.keySaved', isErr: false }
+      }
+    } catch {
+      if (credToken === credentialToken) {
+        keyNotice = { key: 'companion.settings.voice.keySaveFailed', isErr: true }
+      }
+    } finally {
+      keyBusy = false
+      if (draft) render()
+    }
+  }
+
   function render(): void {
     const activeDraft = draft
     if (!activeDraft) {
+      bannerPill = null
+      credPill = null
+      credDetail = null
       content.replaceChildren(el('div', 'cp-empty', '正在读取语音设置…'))
       return
     }
+    const locked = isLocked()
+    refresh.disabled = locked
     const aliyun = activeDraft.providerId === 'aliyun-qwen-tts'
     const savedAliyun = settings?.tts?.providerId === 'aliyun-qwen-tts'
     const audioOutput = settings?.capabilities?.audioOutput
@@ -1143,13 +1521,8 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
       (savedAliyun ? `${settings?.tts.modelId || ''} · ${settings?.tts.region || ''}` : '本机系统合成') + ' · ' + modeText,
       { cls: '', descTag: 'small' },
     )
-    const credReady = Boolean(settings?.credentialConfigured || capabilities?.synthesis?.credentialConfigured)
-    const pill = el(
-      'span',
-      'cf-pill ' + (credReady ? 'is-ok' : 'is-warn'),
-      savedAliyun ? (credReady ? '语音服务已连接' : '凭证未配置') : '本地备选',
-    )
-    banner.append(bCopy, pill)
+    bannerPill = el('span', 'cf-pill is-warn')
+    banner.append(bCopy, bannerPill)
 
     const cols = el('div', 'cp-voice-cols')
     const left = el('div', 'cp-stack')
@@ -1161,7 +1534,9 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
     ]
     for (const [id, name, desc] of providers) {
       const btn = makeButton('', () => {
-        if (!draft || draft.providerId === id) return
+        if (!draft || isLocked() || draft.providerId === id) return
+        if (previewBusy) stopPreview(null, { rerender: false })
+        previewNotice = null
         draft.providerId = id
         draft.voiceId = null
         if (id === 'aliyun-qwen-tts') {
@@ -1170,24 +1545,29 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
           draft.region = draft.region || 'cn-beijing'
         } else {
           draft.credentialRef = null
+          clearKeyDraft()
         }
         render()
         void loadCatalog()
-      }, { cls: 'cp-provider-btn' + (activeDraft.providerId === id ? ' is-selected' : ''), disabled: busy })
+      }, { cls: 'cp-provider-btn' + (activeDraft.providerId === id ? ' is-selected' : ''), disabled: locked })
       btn.append(el('strong', '', name), el('span', '', desc))
       pGrid.append(btn)
     }
     left.append(pGrid)
 
+    credPill = null
+    credDetail = null
     if (aliyun) {
       const modelSel = makeSelect([
         ['qwen-audio-3.1-tts-flash', '轻快自然（qwen-audio-3.1-tts-flash）'],
         ['qwen-audio-3.1-tts-plus', '细腻表现（qwen-audio-3.1-tts-plus）'],
       ], activeDraft.modelId || 'qwen-audio-3.1-tts-flash', {
         cls: 'cf-select',
-        disabled: busy,
+        disabled: locked,
         onChange: value => {
-          if (!draft) return
+          if (!draft || isLocked() || draft.modelId === value) return
+          if (previewBusy) stopPreview(null, { rerender: false })
+          previewNotice = null
           draft.modelId = value
           draft.voiceId = null
           render()
@@ -1199,9 +1579,12 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
         ['ap-southeast-1', '新加坡'],
       ], activeDraft.region || 'cn-beijing', {
         cls: 'cf-select',
-        disabled: busy,
+        disabled: locked,
         onChange: value => {
-          if (!draft) return
+          if (!draft || isLocked() || draft.region === value) return
+          if (previewBusy) stopPreview(null, { rerender: false })
+          previewNotice = null
+          clearKeyDraft()
           draft.region = value
           draft.voiceId = null
           render()
@@ -1213,17 +1596,61 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
         maxLength: 128,
         value: activeDraft.workspaceId || '',
         placeholder: '例如：llm-xxxxxx',
-        disabled: busy,
+        disabled: locked,
       }, value => {
         if (!draft) return
         draft.workspaceId = value.trim()
         syncDirtyNote()
+        syncStatusBadges()
       })
       left.append(
         makeField('云端音色模型', modelSel),
         makeField('服务区域', regionSel),
-        makeField('阿里云业务空间 ID', wsInput, '凭证由 Host 环境提供（DASHSCOPE_API_KEY），请勿在此输入密钥。'),
+        makeField('阿里云业务空间 ID', wsInput, t('companion.settings.voice.workspaceHint')),
       )
+
+      const credBox = el('div', 'cp-credential-box')
+      credBox.dataset.companionVoiceCredential = 'box'
+      const credHead = el('div', 'cp-credential-head')
+      credHead.append(el('span', '', t('companion.settings.voice.apiKeyLabel')))
+      credPill = el('span', 'cf-pill is-warn')
+      credPill.dataset.companionVoiceCredential = 'pill'
+      credHead.append(credPill)
+      credDetail = el('small', '')
+      credDetail.dataset.companionVoiceCredential = 'status'
+      credDetail.setAttribute('role', 'status')
+      const saveKeyBtn = makeButton(
+        t(keyBusy ? 'companion.settings.voice.savingKey' : 'companion.settings.voice.saveKey'),
+        saveCredential,
+        { disabled: locked || !apiKeyDraft.trim() },
+      )
+      saveKeyBtn.dataset.companionVoiceCredential = 'save'
+      const keyInput = makeControl('input', {
+        type: 'password',
+        className: 'cf-input',
+        autocomplete: 'new-password',
+        spellcheck: false,
+        maxLength: 1024,
+        value: apiKeyDraft,
+        placeholder: t('companion.settings.voice.apiKeyPlaceholder'),
+        disabled: locked,
+      }, value => {
+        apiKeyDraft = value
+        saveKeyBtn.disabled = isLocked() || !apiKeyDraft.trim()
+      })
+      keyInput.setAttribute('autocomplete', 'new-password')
+      keyInput.setAttribute('spellcheck', 'false')
+      keyInput.setAttribute('aria-label', t('companion.settings.voice.apiKeyLabel'))
+      keyInput.dataset.companionVoiceCredential = 'input'
+      const keyRow = el('div', 'cp-credential-row')
+      keyRow.append(keyInput, saveKeyBtn)
+      const keyErrBox = makeNotice()
+      const keyNoteBox = makeNotice('cp-note', 'status')
+      keyErrBox.dataset.companionVoiceCredential = 'error'
+      keyNoteBox.dataset.companionVoiceCredential = 'notice'
+      setFeedback(keyErrBox, keyNoteBox, formatVoiceNotice(keyNotice), Boolean(keyNotice?.isErr))
+      credBox.append(credHead, credDetail, keyRow, el('small', '', t('companion.settings.voice.apiKeyHint')), keyErrBox, keyNoteBox)
+      left.append(credBox)
     }
 
     const rateVal = Number.isInteger(activeDraft.rate) ? activeDraft.rate : 0
@@ -1235,7 +1662,7 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
       max: '10',
       step: '1',
       value: String(rateVal),
-      disabled: busy,
+      disabled: locked,
     }, value => {
       if (!draft) return
       draft.rate = Number(value)
@@ -1248,7 +1675,7 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
     const catalogHead = el('div', 'cp-head')
     catalogHead.append(
       el('h3', '', t('companion.settings.voice.catalogTitle')),
-      makeButton(t('companion.settings.voice.catalogRefresh'), loadCatalog, { disabled: busy }),
+      makeButton(t('companion.settings.voice.catalogRefresh'), loadCatalog, { disabled: locked }),
     )
     right.append(catalogHead)
 
@@ -1256,19 +1683,20 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
       className: 'cf-input',
       maxLength: 200,
       value: activeDraft.voiceId || '',
-      disabled: busy,
+      disabled: locked,
     }, value => {
       if (!draft) return
       draft.voiceId = value.trim() || null
       renderCatalog()
       syncDirtyNote()
+      syncStatusBadges()
     })
     const searchInput = makeControl('input', {
       type: 'search',
       className: 'cf-input',
       placeholder: t('companion.settings.voice.searchPlaceholder'),
       value: voiceSearch,
-      disabled: busy,
+      disabled: locked,
     }, value => {
       voiceSearch = value
       renderCatalog()
@@ -1286,9 +1714,9 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
       className: 'cf-textarea cp-textarea',
       maxLength: 120,
       rows: 2,
-      placeholder: '输入一小段文字试听当前音色',
+      placeholder: aliyun ? t('companion.settings.voice.previewDefaultText') : '输入一小段文字试听当前音色',
       value: previewText,
-      disabled: busy || !api.voiceSynthesize,
+      disabled: locked || !api.voiceSynthesize,
     }, value => { previewText = value })
     previewInput.setAttribute('aria-label', '试听内容')
     previewInput.dataset.companionVoicePreview = 'text'
@@ -1296,38 +1724,81 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
     previewBox.dataset.companionVoicePreview = 'box'
     const previewRow = el('div', 'cp-actions')
     previewRow.style.marginTop = '4px'
-    const previewBtn = makeButton(previewBusy ? '停止试听' : '生成试听', null, {
-      disabled: !previewBusy && (busy || !api.voiceSynthesize),
+    const previewLabelKey = previewBusy
+      ? 'companion.settings.voice.previewStop'
+      : aliyun
+        ? 'companion.settings.voice.testAndPreview'
+        : 'companion.settings.voice.previewGenerate'
+    const previewBtn = makeButton(t(previewLabelKey), null, {
+      disabled: !previewBusy && (locked || !api.voiceSynthesize),
     })
     previewBtn.dataset.companionVoicePreview = 'button'
-    const statusText = previewStatus || (api.voiceSynthesize ? '仅在点击后生成试听。' : '当前环境暂不支持语音试听。')
+    const statusText = previewNotice
+      ? formatVoiceNotice(previewNotice)
+      : t(api.voiceSynthesize ? 'companion.settings.voice.previewHint' : 'companion.settings.voice.previewUnsupported')
     const previewHint = el('small', '', statusText)
     previewHint.dataset.companionVoicePreview = 'status'
     previewHint.setAttribute('role', 'status')
     previewBtn.addEventListener('click', async () => {
       if (previewBusy) {
-        stopPreview('试听已停止。')
+        stopPreview({ key: 'companion.settings.voice.previewStopped' })
         return
       }
       const currentDraft = draft
       const synthesize = api.voiceSynthesize
-      if (busy || !currentDraft || !synthesize) return
-      const text = previewText.trim()
+      if (speaker?.isBusy()) return
+      if (isLocked() || !currentDraft || !synthesize) return
+      const isAliyun = currentDraft.providerId === 'aliyun-qwen-tts'
+      if (isAliyun) {
+        if (apiKeyDraft.trim()) {
+          previewNotice = { key: 'companion.settings.voice.saveKeyFirst', isErr: true }
+          render()
+          return
+        }
+        const status = regionCredentialStatus(currentDraft.region)
+        if (status?.error) {
+          previewNotice = { key: VOICE_ERROR_KEYS.get(status.error) ?? 'companion.settings.voice.errorStoreUnavailable', isErr: true }
+          render()
+          return
+        }
+        if (status && !status.configured) {
+          previewNotice = { key: 'companion.settings.voice.errorMissingCredential', isErr: true }
+          render()
+          return
+        }
+        if (!validWorkspace(currentDraft.workspaceId)) {
+          previewNotice = { key: 'companion.settings.voice.invalidWorkspace', isErr: true }
+          render()
+          return
+        }
+        if (!currentDraft.voiceId) {
+          previewNotice = { key: 'companion.settings.voice.previewNeedVoice', isErr: true }
+          render()
+          return
+        }
+      }
+      const text = previewText.trim() || (isAliyun ? t('companion.settings.voice.previewDefaultText') : '')
       if (!text) {
-        previewStatus = '请先输入试听文字。'
+        previewNotice = { key: 'companion.settings.voice.previewNeedText', isErr: true }
         render()
         return
       }
-      if (!currentDraft.voiceId && currentDraft.providerId === 'aliyun-qwen-tts') {
-        previewStatus = '请先选择或输入音色 ID。'
-        render()
-        return
+      const testedSig = isAliyun ? voiceVerificationKey(currentDraft) : ''
+      const clearTestedVerification = (): void => {
+        if (isAliyun && verifiedSignature === testedSig) verifiedSignature = ''
       }
+      const previewErrorNotice = (res: CompanionApiResult | null): VoiceNoticeState => res === null
+        ? { key: 'companion.settings.voice.errorBridge', isErr: true }
+        : makeVoiceErrorNotice(res, 'companion.settings.voice.previewFailed', {
+            statusKeys: VOICE_PREVIEW_STATUS_KEYS,
+            includeHttpStatus: true,
+          })
+      if (isAliyun) keyNotice = null
       const token = ++previewToken
       const controller = typeof AbortController === 'function' ? new AbortController() : null
       previewAbort = controller
       previewBusy = true
-      previewStatus = '正在请求试听…'
+      previewNotice = { key: 'companion.settings.voice.previewRequesting' }
       render()
       try {
         const res = parseApiResult(await synthesize({
@@ -1337,38 +1808,69 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
           text,
           voiceId: currentDraft.voiceId || '',
           rate: Number.isInteger(currentDraft.rate) ? currentDraft.rate : 0,
+          ...(isAliyun ? { fresh: true, outputFormat: 'wav' } : {}),
         }, controller?.signal))
         if (token !== previewToken) return
-        if (!res?.ok) {
-          previewStatus = errorText(res, res?.error ? `试听失败：${res.error}` : '试听暂不可用。')
+        const stillSameDraft = !isAliyun || (draft !== null && voiceVerificationKey(draft) === testedSig)
+        if (!res?.ok || res.error) {
+          clearTestedVerification()
+          previewNotice = previewErrorNotice(res)
           previewBusy = false
           previewAbort = null
           render()
           return
         }
-        if (res.wavBase64) {
-          const audio = new Audio('data:audio/wav;base64,' + res.wavBase64)
+        const rawAudio = res.wavBase64?.trim() ?? ''
+        if (isValidAudioBase64(rawAudio)) {
+          if (isAliyun && stillSameDraft) verifiedSignature = testedSig
+          const audio = new Audio('data:audio/wav;base64,' + rawAudio)
           previewAudio = audio
-          const finishPreview = (status: string): void => {
+          const finishPreview = (notice: VoiceNoticeState, invalidateVerified = false): void => {
             if (token !== previewToken) return
+            if (invalidateVerified) clearTestedVerification()
             previewAudio = null
             previewBusy = false
-            previewStatus = status
+            previewNotice = notice
             render()
           }
-          audio.onended = () => finishPreview('试听播放完成。')
-          audio.onerror = () => finishPreview('试听音频播放失败。')
-          previewStatus = '正在播放试听…'
+          audio.onended = () => finishPreview({
+            key: isAliyun && stillSameDraft
+              ? 'companion.settings.voice.previewVerifiedDone'
+              : 'companion.settings.voice.previewDone',
+          })
+          audio.onerror = () => finishPreview({ key: 'companion.settings.voice.previewPlayFailed', isErr: true }, true)
+          previewNotice = { key: 'companion.settings.voice.previewPlaying' }
           render()
-          await audio.play().catch(() => finishPreview('已生成试听音频，但浏览器阻止自动播放。'))
+          await audio.play().catch(() => finishPreview({
+            key: isAliyun && stillSameDraft
+              ? 'companion.settings.voice.previewVerifiedAutoplayBlocked'
+              : 'companion.settings.voice.previewAutoplayBlocked',
+          }))
           return
         }
         previewBusy = false
-        previewStatus = res.error ? `试听失败：${res.error}` : '试听请求已完成。'
+        if (isAliyun || rawAudio) {
+          clearTestedVerification()
+          previewNotice = {
+            key: 'companion.settings.voice.errorFormat',
+            isErr: true,
+            code: rawAudio ? 'TTS_INVALID_AUDIO' : 'TTS_EMPTY_AUDIO',
+          }
+        } else {
+          previewNotice = { key: 'companion.settings.voice.previewFinished' }
+        }
       } catch (error) {
         if (token !== previewToken) return
         previewBusy = false
-        if (!(error instanceof Error) || error.name !== 'AbortError') previewStatus = '试听暂不可用。'
+        if (!isAbortError(error)) {
+          clearTestedVerification()
+          previewNotice = {
+            key: isNetworkFailure(error)
+              ? 'companion.settings.voice.errorNetwork'
+              : 'companion.settings.voice.errorBridge',
+            isErr: true,
+          }
+        }
       } finally {
         if (token === previewToken) previewAbort = null
         if (token === previewToken && !previewAudio) render()
@@ -1382,11 +1884,11 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
     dirtyNote = el('small', 'cp-save-note')
     syncDirtyNote()
     const checkBtn = makeButton(t('companion.settings.voice.checkLocal'), () => {
-      if (!draft || busy || !checkWorkspace()) return
+      if (!draft || isLocked() || !checkWorkspace()) return
       setMsg(t('companion.settings.voice.checkOk'))
-    }, { disabled: busy })
+    }, { disabled: locked })
     const saveBtn = makeButton('保存语音设置', async () => {
-      if (busy || !draft || !checkWorkspace()) return
+      if (isLocked() || !draft || !checkWorkspace()) return
       busy = true
       render()
       try {
@@ -1399,8 +1901,10 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
         if (!res?.ok || res.data?.ok !== true || !saved) {
           setMsg(errorText(res, '保存语音设置失败'), true)
         } else {
+          const prevRegion = draft.region
           settings = saved
           draft = { ...DEFAULT_VOICE_TTS, ...saved.tts }
+          if (draft.providerId !== 'aliyun-qwen-tts' || draft.region !== prevRegion) clearKeyDraft()
           setMsg('语音设置已保存。')
         }
       } catch {
@@ -1409,36 +1913,64 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
         busy = false
         render()
       }
-    }, { cls: 'cf-btn is-primary is-sm', disabled: busy })
+    }, { cls: 'cf-btn is-primary is-sm', disabled: locked })
     actions.append(dirtyNote, checkBtn, saveBtn)
     cols.append(left, right)
     content.replaceChildren(banner, cols, actions)
+    syncStatusBadges()
   }
 
   async function load(): Promise<void> {
+    void speaker?.load()
+    const token = ++loadToken
+    const credToken = ++credentialToken
     setMsg()
-    content.replaceChildren(el('div', 'cp-empty', '正在读取语音设置…'))
+    if (!draft) content.replaceChildren(el('div', 'cp-empty', '正在读取语音设置…'))
     try {
-      const [sRaw, cRaw] = await Promise.all([
+      const [sRaw, cRaw, credRaw] = await Promise.all([
         api.http('voiceSettingsRead'),
         api.http('voiceCapabilities').catch(() => null),
+        api.http('voiceCredentialsRead').catch(() => null),
       ])
+      if (token !== loadToken) return
       const sRes = parseApiResult(sRaw)
       const cRes = parseApiResult(cRaw)
       const nextSettings = readVoiceSettings(sRes?.data?.data)
       if (!sRes?.ok || sRes.data?.ok !== true || !nextSettings) {
         setMsg(errorText(sRes, '语音设置暂不可用'), true)
-        content.replaceChildren()
+        if (!draft) content.replaceChildren()
         return
       }
+      if (credToken === credentialToken) {
+        const credRes = parseApiResult(credRaw)
+        credentials = credRes?.ok && credRes.data?.ok === true
+          ? readVoiceCredentials(credRes.data.data)
+          : null
+        if (!credentials) {
+          verifiedSignature = ''
+        } else {
+          for (const region of VOICE_REGIONS) {
+            const status = credentials.regions[region]
+            if (!status || status.error || !status.configured) clearVerifiedForRegion(region)
+          }
+        }
+      }
+      const prevRegion = draft?.region
+      const prevProvider = draft?.providerId
       settings = nextSettings
       capabilities = cRes?.ok && cRes.data?.ok ? readVoiceCapabilities(cRes.data) : null
       draft = { ...DEFAULT_VOICE_TTS, ...nextSettings.tts }
+      if (prevProvider !== undefined && (draft.providerId !== 'aliyun-qwen-tts' || prevRegion !== draft.region)) {
+        clearKeyDraft()
+        if (previewBusy) stopPreview(null, { rerender: false })
+        previewNotice = null
+      }
       render()
       await loadCatalog()
     } catch {
+      if (token !== loadToken) return
       setMsg('无法读取语音设置接口。', true)
-      content.replaceChildren()
+      if (!draft) content.replaceChildren()
     }
   }
 
@@ -1447,7 +1979,13 @@ export function mountCompanionVoice(pane: HTMLElement, api: CompanionSettingsApi
     refresh.textContent = t('companion.settings.refresh')
     if (draft) render()
   })
-  return { load, stopPreview: () => stopPreview('', { rerender: false }) }
+  return {
+    load,
+    stopPreview: () => stopPreview(
+      previewBusy ? { key: 'companion.settings.voice.previewStopped' } : null,
+      { rerender: false },
+    ),
+  }
 }
 
 const WARNING_TEXT: Readonly<Record<string, string>> = {

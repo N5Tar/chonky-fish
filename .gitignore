@@ -1,4 +1,5 @@
 node_modules/
+app/shared/audio/speaker/ecapa-any-length.onnx
 app/macos/.build/
 app/macos/.build-cache/
 app/windows/.build/

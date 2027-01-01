@@ -31,7 +31,6 @@ const PROVIDER_CODE_RE = /^[\w.:-]{1,100}$/
 const SHA256_RE = /^[0-9a-f]{64}$/i
 const DIGITS_RE = /^\d+$/
 const JS_EXT_RE = /\.(?:m?js)$/
-const MAX_PREVIEW_CACHE_BYTES = 12 * 1024 * 1024
 const LEASE_MS = 15_000
 const RENEW_MS = 5_000
 
@@ -41,7 +40,7 @@ const SETTINGS_KEYS = new Set(['tts'])
 const CREDENTIALS_KEYS = new Set(['region', 'apiKey'])
 const PREVIEW_BINDING_KEYS = new Set(['providerId', 'modelId', 'region', 'workspaceId', 'credentialRef'])
 const PREVIEW_CATALOG_KEYS = new Set(['action', 'binding'])
-const PREVIEW_SYNTH_KEYS = new Set(['action', 'binding', 'operationId', 'text', 'voiceId', 'rate', 'emotionTag', 'fresh'])
+const PREVIEW_SYNTH_KEYS = new Set(['action', 'binding', 'operationId', 'text', 'voiceId', 'rate', 'emotionTag', 'fresh', 'outputFormat'])
 const SOURCE_KEYS = new Set(['action', 'callId', 'ownerId', 'serviceGeneration', 'leaseGeneration', 'conversationRef', 'inputId', 'submissionId', 'text'])
 const CALL_ACQUIRE_KEYS = new Set(['action', 'callId', 'ownerId', 'conversationRef'])
 const CALL_LEASE_KEYS = new Set(['action', 'callId', 'ownerId', 'conversationRef', 'serviceGeneration', 'leaseGeneration'])
@@ -270,6 +269,7 @@ export interface VoiceRoutesResources {
     readonly voiceSynthesisBodyBytes: number
     readonly voiceTextChars: number
     readonly voicePreviewTextChars: number
+    readonly voiceWavBytes: number
     readonly voiceMaxSavedBytes: number
     readonly voiceMaxSavedFiles: number
     readonly voiceRetentionMs: number
@@ -943,6 +943,8 @@ export function registerVoiceRoutes(
       return
     }
     if (data.fresh !== undefined && typeof data.fresh !== 'boolean') throw codedError('INVALID_ARGUMENT')
+    if (data.outputFormat !== undefined && data.outputFormat !== 'wav') throw codedError('INVALID_ARGUMENT')
+    const outputWav = data.outputFormat === 'wav'
     const rate = data.rate === undefined || data.rate === null ? 0 : data.rate
     if (
       data.action !== 'synthesize'
@@ -1044,17 +1046,41 @@ export function registerVoiceRoutes(
         if (event.type === 'audio' && event.data) {
           format ||= event.format ?? null
           total += event.data.byteLength
-          if (total <= MAX_PREVIEW_CACHE_BYTES) chunks.push(Buffer.from(event.data))
-          yield event
+          if (outputWav && total > resources.limits.voiceWavBytes) throw codedError('TTS_LIMIT_EXCEEDED')
+          if (outputWav && format && event.format && (
+            format.codec !== event.format.codec || format.sampleRate !== event.format.sampleRate || format.channels !== event.format.channels
+          )) throw codedError('TTS_INVALID_AUDIO')
+          if (total <= resources.limits.voiceWavBytes) chunks.push(Buffer.from(event.data))
+          if (!outputWav) yield event
         } else if (event.type === 'complete') {
-          if (archive && total > 0 && total <= MAX_PREVIEW_CACHE_BYTES && format) {
+          let wav: Buffer | undefined
+          if (outputWav) {
+            if (!total || !format || !chunks.length) throw codedError('TTS_INVALID_AUDIO')
+            if (format.codec === 'pcm_s16le' && Number.isSafeInteger(format.sampleRate) && Number.isSafeInteger(format.channels)
+              && (format.sampleRate as number) > 0 && (format.sampleRate as number) <= 384000 && [1, 2].includes(format.channels as number)) {
+              const pcm = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total)
+              const frameBytes = (format.channels as number) * 2
+              if (pcm.length % frameBytes !== 0) throw codedError('TTS_INVALID_AUDIO')
+              const header = createVoiceWavHeader(pcm.length, { sampleRate: format.sampleRate as number, channels: format.channels as number })
+              if (header.length + pcm.length > resources.limits.voiceWavBytes) throw codedError('TTS_LIMIT_EXCEEDED')
+              wav = Buffer.concat([header, pcm])
+            } else if (format.codec === 'wav' && chunks.length === 1) {
+              wav = chunks[0]
+              if (wav.length > resources.limits.voiceWavBytes) throw codedError('TTS_LIMIT_EXCEEDED')
+              if (wav.length < 44 || wav.toString('ascii', 0, 4) !== 'RIFF' || wav.toString('ascii', 8, 12) !== 'WAVE') {
+                throw codedError('TTS_INVALID_AUDIO')
+              }
+            } else {
+              throw codedError('TTS_INVALID_AUDIO')
+            }
+          }
+          if (archive && total > 0 && total <= resources.limits.voiceWavBytes && format) {
             try {
-              let wav: Buffer | undefined
-              if (format.codec === 'pcm_s16le' && typeof format.sampleRate === 'number' && typeof format.channels === 'number') {
+              if (!wav && format.codec === 'pcm_s16le' && typeof format.sampleRate === 'number' && typeof format.channels === 'number') {
                 const pcm = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total)
                 const header = createVoiceWavHeader(pcm.length, { sampleRate: format.sampleRate, channels: format.channels })
                 wav = Buffer.concat([header, pcm])
-              } else if (format.codec === 'wav' && chunks.length === 1) {
+              } else if (!wav && format.codec === 'wav' && chunks.length === 1) {
                 wav = chunks[0]
               }
               if (wav && typeof format.sampleRate === 'number' && typeof format.channels === 'number') {
@@ -1067,6 +1093,9 @@ export function registerVoiceRoutes(
                 /* ignore */
               }
             }
+          }
+          if (outputWav && wav) {
+            yield { type: 'audio', data: new Uint8Array(wav), format: { codec: 'wav', sampleRate: format?.sampleRate, channels: format?.channels } }
           }
           yield event
         }

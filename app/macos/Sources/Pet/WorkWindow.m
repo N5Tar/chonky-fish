@@ -15,6 +15,7 @@
 #import "PanelAppearance.h"
 #import "PanelWelcome.h"
 #import "PetMenu.h"
+#import "SpeakerProfile.h"
 #import <WebKit/WebKit.h>
 #import <Intents/Intents.h>
 
@@ -637,6 +638,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     (void)sender;
     if (_window.contentView == _web) [PanelWelcome clearPreStageForWindow:_window];
     [_dictation cancel];
+    [SpeakerProfile.shared cancelActiveEnrollment];
     // The controller and its pipe outlive the hidden window, including any in-flight save.
     FlushWorkDrafts(^(BOOL saved) { });
     return YES;
@@ -725,6 +727,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 }
 
 - (void)closeSettingsOverlay {
+    [SpeakerProfile.shared cancelActiveEnrollment];
     BOOL hadOverlay = _settingsOverlay || (_web.superview != nil && _window.contentView != _web);
     _settingsOverlay = NO;
     _pendingOverlaySection = nil;
@@ -746,6 +749,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 }
 
 - (void)invalidate {
+    [SpeakerProfile.shared cancelActiveEnrollment];
     [NSNotificationCenter.defaultCenter removeObserver:self name:ChonkyFishLocaleChangedNotification object:PetHostProcess.shared];
     [_dictation cancel];
     [_files reset];
@@ -782,6 +786,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     if (self != CurrentWork || _quitting || !WorkEnabled() || webView != _web) return;
+    [SpeakerProfile.shared cancelActiveEnrollment];
     // Only the workbench process terminated. The separate website processes
     // and the live CLI may still be running.
     for (void (^pendingReply)(id, NSString *) in _quickReplies.allValues) pendingReply(nil, @"工作台已重新加载。");
@@ -798,6 +803,11 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     [_terminals reset]; // Terminal canvases belonged to the terminated document.
     [_browser beginReload];
     [self loadDocument];
+}
+
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    (void)navigation;
+    if (webView == _web) [SpeakerProfile.shared cancelActiveEnrollment];
 }
 
 - (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
@@ -1228,6 +1238,21 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         [self companionSettingsMeta:reply];
         return;
     }
+    if ([action isEqual:@"speakerProfile"]) {
+        NSString *op = [body[@"op"] isKindOfClass:NSString.class] ? body[@"op"] : nil;
+        BOOL mutating = op && [@[@"record", @"cancel", @"delete"] containsObject:op];
+        BOOL trustedSurface = self.isForeground || self.isOverlayVisible;
+        if (!trustedSurface || (mutating && (!self.isOverlayVisible || !_window.isKeyWindow))) {
+            reply(@{@"status": @"error", @"enrolled": @NO, @"available": @NO, @"code": @"invalid"}, nil);
+            return;
+        }
+        if (![PetHostProcess.shared isPluginActive:@"companion.voice"]) {
+            reply(@{@"status": @"error", @"enrolled": @NO, @"available": @NO, @"code": @"invalid"}, nil);
+            return;
+        }
+        [[SpeakerProfile shared] handleSettingsRequest:body reply:^(NSDictionary *result) { reply(result, nil); }];
+        return;
+    }
     if ([action isEqual:@"http"]) {
         NSString *op = body[@"op"];
         NSDictionary *routes = CHONKYFISH_COMPANION_SETTINGS_ROUTES;
@@ -1291,7 +1316,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
         [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
         [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
             NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
-            NSString *contentType = [resp isKindOfClass:NSHTTPURLResponse.class] ? ([(NSHTTPURLResponse *)resp allHeaderFields][@"Content-Type"] ?: @"") : @"";
+            NSString *contentType = [resp isKindOfClass:NSHTTPURLResponse.class] ? ([(NSHTTPURLResponse *)resp valueForHTTPHeaderField:@"Content-Type"] ?: @"") : @"";
             if (err || status < 200 || status >= 300 || ![contentType.lowercaseString containsString:@"text/event-stream"]) {
                 id json = !err && data.length ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
                 dispatch_async(dispatch_get_main_queue(), ^{
@@ -1346,7 +1371,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
                     return;
                 }
                 reply(@{
-                    @"ok": @(errorCode == nil),
+                    @"ok": errorCode == nil ? @YES : @NO,
                     @"status": @(status),
                     @"wavBase64": wav.length ? [wav base64EncodedStringWithOptions:0] : NSNull.null,
                     @"error": errorCode ?: NSNull.null,

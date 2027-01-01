@@ -1,5 +1,5 @@
 /** Windows-only packaging. */
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { dirname, join, relative, resolve } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
@@ -31,6 +31,7 @@ import { buildWorkWait } from '../desktop/work/tools/build-work-wait.mjs'
 import { buildWorkAgent } from '../desktop/work/tools/build-work-agent.mjs'
 import { buildWindowsWorkPage } from './build-work.mjs'
 import { copyJevRuntime } from './build-jev.mjs'
+import { SPEAKER_MODEL, SPEAKER_MODEL_NOTICE } from '../shared/audio/speaker/model.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = resolve(here, '../..')
@@ -153,6 +154,18 @@ export function buildAppIcon(path) {
 
 // Stage the Node host and its browser assets independently of Windows native tools.
 export function stageHostResources(res) {
+  const speakerModel = join(root, 'app/shared/audio/speaker', SPEAKER_MODEL.fileName)
+  let speakerModelInfo = null
+  try { speakerModelInfo = lstatSync(speakerModel) }
+  catch (error) {
+    if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error
+  }
+  if (speakerModelInfo) {
+    if (speakerModelInfo.isSymbolicLink() || !speakerModelInfo.isFile()) throw new Error('Speaker model must be a regular, non-symlink file')
+    const modelBytes = readFileSync(speakerModel)
+    if (modelBytes.byteLength !== SPEAKER_MODEL.bytes || createHash('sha256').update(modelBytes).digest('hex') !== SPEAKER_MODEL.sha256)
+      throw new Error('Speaker model length or SHA-256 mismatch')
+  }
   const copy = (path, dest = path) => cpSync(join(root, path), join(res, dest), {
     recursive: true, filter(src) {
       const item = relative(root, src).replaceAll('\\', '/')
@@ -179,6 +192,31 @@ export function stageHostResources(res) {
     const info = read(join(root, path, 'package.json'))
     if (info.version !== packages[path].version) throw new Error('请安装锁文件指定的版本 ' + name)
     copy(path)
+  }
+  if (speakerModelInfo) {
+    const packagePath = 'node_modules/onnxruntime-web'
+    const packageInfo = read(join(root, packagePath, 'package.json'))
+    if (packageInfo.version !== packages[packagePath]?.version || packageInfo.version !== '1.31.1')
+      throw new Error('请安装锁文件指定的 ONNX Runtime Web 1.31.1')
+    const runtimeFiles = [
+      'package.json',
+      'dist/ort.wasm.bundle.min.mjs',
+      'dist/ort-wasm-simd-threaded.mjs',
+      'dist/ort-wasm-simd-threaded.wasm',
+    ]
+    const runtimeRoot = join(root, packagePath)
+    const stagedRuntimeRoot = join(res, packagePath)
+    for (const file of runtimeFiles) {
+      const source = join(runtimeRoot, file)
+      const info = lstatSync(source)
+      if (info.isSymbolicLink() || !info.isFile()) throw new Error('Missing or unsafe ONNX Runtime file: ' + file)
+      const destination = join(stagedRuntimeRoot, file)
+      mkdirSync(dirname(destination), { recursive: true })
+      cpSync(source, destination)
+    }
+    copy('app/shared/audio/speaker/ECAPA-LICENSE.txt', 'notices/ECAPA-MODEL-LICENSE.txt')
+    writeFileSync(join(res, 'notices/ECAPA-MODEL-NOTICE.txt'), SPEAKER_MODEL_NOTICE)
+    copy('app/shared/audio/web/assets/THIRD_PARTY_NOTICES.md', 'notices/Audio-Model-Runtime-NOTICE.md')
   }
   writeFileSync(join(res, 'package.json'), JSON.stringify({ type: 'module', private: true, version: pkg.version }))
   writeFileSync(join(res, 'app/windows/voice.js'), buildVoiceBundle())

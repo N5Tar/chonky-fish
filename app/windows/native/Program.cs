@@ -118,7 +118,7 @@ internal sealed partial class Program : Application
                     L("大肥鱼", "ChonkyFish"));
                 await Quit(true);
             });
-            panel = new Panel(host, OpenWorkspace, null, null, smoke, coldSwitch != null, section =>
+            panel = new Panel(home, host, OpenWorkspace, null, null, smoke, coldSwitch != null, section =>
             {
                 if (!host.Has("work")) return;
                 workspace ??= CreateWorkspace();

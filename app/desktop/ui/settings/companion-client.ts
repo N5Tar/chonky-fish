@@ -149,14 +149,28 @@ function createHttpApi(): CompanionSettingsApi {
       setTimeout(() => URL.revokeObjectURL(url), 1000)
     },
     async voiceSynthesize(input: unknown, signal?: AbortSignal): Promise<unknown> {
-      const response = await fetch(ROUTES.voicePreview, {
-        method: 'POST',
-        cache: 'no-store',
-        signal,
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify(input ?? {}),
-      })
-      if (!response.ok || !response.body) {
+      const safeCodeRe = /^[A-Z][A-Z0-9_]{1,63}$/
+      const safeRequestIdRe = /^[\w-]{1,128}$/
+      const base64AudioRe = /^[A-Za-z0-9+/]+={0,2}$/
+      const isAbort = (err: unknown): boolean =>
+        (err instanceof Error && err.name === 'AbortError')
+        || (typeof err === 'object' && err !== null && 'name' in err && err.name === 'AbortError')
+      let response: Response
+      try {
+        response = await fetch(ROUTES.voicePreview, {
+          method: 'POST',
+          cache: 'no-store',
+          signal,
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(input ?? {}),
+        })
+      } catch (err) {
+        if (signal?.aborted || isAbort(err)) throw err
+        return { ok: false, status: 0, error: 'TTS_NETWORK_ERROR' }
+      }
+      const contentType = response.headers?.get?.('content-type') ?? ''
+      const notSse = contentType !== '' && !contentType.toLowerCase().includes('text/event-stream')
+      if (!response.ok || !response.body || notSse) {
         let data: unknown = null
         try { data = await response.json() } catch { data = null }
         return { ok: false, status: response.status, data }
@@ -166,40 +180,112 @@ function createHttpApi(): CompanionSettingsApi {
       let buf = ''
       let total = 0
       let errorCode: string | null = null
+      let errorRequestId = ''
+      let sawUnsupportedAudio = false
+      let sawBadAudio = false
+      let overflow = false
       const parts: Uint8Array[] = []
-      while (true) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        buf += dec.decode(chunk.value, { stream: true })
-        let sep: number
-        while ((sep = buf.indexOf('\n\n')) >= 0) {
-          const block = buf.slice(0, sep)
-          buf = buf.slice(sep + 2)
-          for (const line of block.split('\n')) {
-            if (!line.startsWith('data:')) continue
-            try {
-              const evt: unknown = JSON.parse(line.slice(5).trim())
-              if (typeof evt !== 'object' || evt === null || Array.isArray(evt)) continue
-              const type: unknown = 'type' in evt ? evt.type : undefined
-              if (type === 'audio' && 'data' in evt && typeof evt.data === 'string' && 'format' in evt) {
-                const format: unknown = evt.format
-                if (typeof format === 'object' && format !== null && 'codec' in format && format.codec === 'wav') {
-                  const bin = atob(evt.data)
-                  total += bin.length
-                  if (total > LIMITS.voiceWavBytes) return { ok: false, status: 413, error: '试听音频超过大小限制。' }
-                  const bytes = new Uint8Array(bin.length)
-                  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
-                  parts.push(bytes)
-                }
-              } else if (type === 'error') {
-                const code: unknown = 'code' in evt ? evt.code : undefined
-                errorCode = typeof code === 'string' && code ? code : 'TTS_FAILED'
+      const processBlock = (block: string): void => {
+        for (const line of block.split('\n')) {
+          if (!line.startsWith('data:')) continue
+          try {
+            const evt: unknown = JSON.parse(line.slice(5).trim())
+            if (typeof evt !== 'object' || evt === null || Array.isArray(evt)) continue
+            const type: unknown = 'type' in evt ? evt.type : undefined
+            if (type === 'audio' && 'format' in evt) {
+              const format: unknown = evt.format
+              const codec: unknown = typeof format === 'object' && format !== null && 'codec' in format ? format.codec : undefined
+              if (codec !== 'wav') {
+                sawUnsupportedAudio = true
+                continue
               }
-            } catch { /* ignore malformed SSE frame */ }
-          }
+              const trimmed = ('data' in evt && typeof evt.data === 'string') ? evt.data.trim() : ''
+              if (!trimmed || trimmed.length % 4 !== 0) {
+                sawBadAudio = true
+                continue
+              }
+              const pad = trimmed.endsWith('==') ? 2 : trimmed.endsWith('=') ? 1 : 0
+              const decodedBytes = (trimmed.length / 4) * 3 - pad
+              if (decodedBytes <= 0) {
+                sawBadAudio = true
+                continue
+              }
+              if (total + decodedBytes > LIMITS.voiceWavBytes) {
+                overflow = true
+                return
+              }
+              if (!base64AudioRe.test(trimmed)) {
+                sawBadAudio = true
+                continue
+              }
+              let bin: string
+              try {
+                bin = atob(trimmed)
+              } catch {
+                sawBadAudio = true
+                continue
+              }
+              if (!bin.length) {
+                sawBadAudio = true
+                continue
+              }
+              total += bin.length
+              if (total > LIMITS.voiceWavBytes) {
+                overflow = true
+                return
+              }
+              const bytes = new Uint8Array(bin.length)
+              for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i)
+              parts.push(bytes)
+            } else if (type === 'error') {
+              const rawCode: unknown = 'code' in evt ? evt.code : undefined
+              const rawReqId: unknown = 'requestId' in evt ? evt.requestId : undefined
+              errorCode = typeof rawCode === 'string' && safeCodeRe.test(rawCode) ? rawCode : 'TTS_FAILED'
+              errorRequestId = typeof rawReqId === 'string' && safeRequestIdRe.test(rawReqId) ? rawReqId : ''
+            }
+          } catch { /* ignore malformed SSE frame */ }
         }
       }
-      if (!parts.length) return { ok: !errorCode, status: response.status, error: errorCode || undefined }
+      try {
+        while (true) {
+          const chunk = await reader.read()
+          if (chunk.done) break
+          buf = (buf + dec.decode(chunk.value, { stream: true })).replace(/\r\n/g, '\n')
+          let sep: number
+          while ((sep = buf.indexOf('\n\n')) >= 0) {
+            const block = buf.slice(0, sep)
+            buf = buf.slice(sep + 2)
+            processBlock(block)
+            if (overflow) {
+              await reader.cancel?.().catch(() => {})
+              return { ok: false, status: 413, error: 'TTS_LIMIT_EXCEEDED' }
+            }
+          }
+        }
+        buf = (buf + dec.decode()).replace(/\r\n/g, '\n')
+        if (buf.trim()) {
+          processBlock(buf)
+          if (overflow) return { ok: false, status: 413, error: 'TTS_LIMIT_EXCEEDED' }
+        }
+      } catch (err) {
+        if (signal?.aborted || isAbort(err)) throw err
+        return { ok: false, status: 0, error: 'TTS_NETWORK_ERROR' }
+      }
+      if (errorCode) {
+        return {
+          ok: false,
+          status: response.status,
+          error: errorCode,
+          ...(errorRequestId ? { data: { error: { code: errorCode, requestId: errorRequestId } } } : {}),
+        }
+      }
+      if (!parts.length) {
+        return {
+          ok: false,
+          status: response.status,
+          error: sawUnsupportedAudio ? 'TTS_FORMAT_UNSUPPORTED' : sawBadAudio ? 'TTS_INVALID_AUDIO' : 'TTS_EMPTY_AUDIO',
+        }
+      }
       const merged = new Uint8Array(total)
       let offset = 0
       for (const p of parts) {
@@ -210,7 +296,7 @@ function createHttpApi(): CompanionSettingsApi {
       for (let i = 0; i < merged.length; i += 0x8000) {
         bin += String.fromCharCode(...merged.subarray(i, i + 0x8000))
       }
-      return { ok: !errorCode, status: response.status, wavBase64: btoa(bin), error: errorCode || undefined }
+      return { ok: true, status: response.status, wavBase64: btoa(bin) }
     },
     migrationInspectPick(): Promise<unknown> {
       return new Promise(resolve => {

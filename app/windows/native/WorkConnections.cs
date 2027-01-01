@@ -118,6 +118,15 @@ internal sealed partial class Workspace
                 Reply(new { requestId, ok = true, data = metaJson });
                 return;
             }
+            if (action == "speakerProfile")
+            {
+                var meta = ReadCompanionMeta();
+                bool voiceEnabled = meta?["active"]?["voice"]?.GetValue<bool>() == true;
+                bool allowed = CanPromptSettings && (IsActive || overlayMode) && Window.GetWindow(this)?.IsActive == true && voiceEnabled;
+                object result = await SpeakerProfile.ForHome(home).HandleSettingsAsync(request, allowed).ConfigureAwait(true);
+                Reply(new { requestId, ok = true, data = result });
+                return;
+            }
             if (action is "mcp" or "cua")
             {
                 var metaJson = ReadCompanionMeta();

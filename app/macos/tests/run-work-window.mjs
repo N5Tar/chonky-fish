@@ -44,10 +44,10 @@ function compile(config) {
   writeFileSync(join(temp, 'PetBuildConfig.h'), config)
   execFileSync('clang', [
     '-fobjc-arc', '-Wall', '-Werror', '-mmacosx-version-min=14.0', '-I', src, '-I', temp,
-    ...['Cocoa', 'WebKit', 'IOKit', 'Intents', 'QuartzCore', 'CoreGraphics', 'ImageIO', 'UniformTypeIdentifiers', 'QuickLookUI', 'AVFoundation', 'Speech', 'Accelerate'].flatMap(name => ['-framework', name]),
+    ...['Cocoa', 'WebKit', 'IOKit', 'Intents', 'QuartzCore', 'CoreGraphics', 'ImageIO', 'UniformTypeIdentifiers', 'QuickLookUI', 'AVFoundation', 'Speech', 'Accelerate', 'Security', 'LocalAuthentication'].flatMap(name => ['-framework', name]),
     '-larchive', join(src, 'WorkPreviewOffice.m'), fileURLToPath(new URL('./appearance-picker.m', import.meta.url)),
     '-o', join(temp, 'work-test'), fileURLToPath(new URL('./work-window.m', import.meta.url)),
-    ...['PetPowerGuard', 'PetHostProcess', 'PanelWelcome', 'WorkHostProcess', 'WorkApplicationIcon', 'WorkTerminal', 'WorkTabMenu', 'WorkVisualStore', 'WorkBrowser', 'WorkMiniPlayer', 'WorkComposer', 'WorkDictation', 'CompanionVoice', 'WorkFilePanel', 'WorkPreviewFiles', 'PetChatClient', 'PetOverlayLayout',
+    ...['PetPowerGuard', 'PetHostProcess', 'PanelWelcome', 'WorkHostProcess', 'WorkApplicationIcon', 'WorkTerminal', 'WorkTabMenu', 'WorkVisualStore', 'WorkBrowser', 'WorkMiniPlayer', 'WorkComposer', 'WorkDictation', 'CompanionVoice', 'SpeakerProfile', 'SpeakerWorkerSession', 'SpeakerAudioCapture', 'WorkFilePanel', 'WorkPreviewFiles', 'PetChatClient', 'PetOverlayLayout',
       'PetQuickInputView', 'PetSpeechBubbleView'].map(name => join(src, name + '.m')),
   ], { stdio: 'inherit' })
 }

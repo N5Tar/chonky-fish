@@ -51,7 +51,7 @@ internal sealed class Panel : Window
         if (source == "work" && view.CoreWebView2 != null && !string.IsNullOrEmpty(Browser.Source)) Browser.Reload();
     }
 
-    public Panel(Companion host, Action<string?> work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false, Action<string?>? openSettings = null, Func<string, string, string, Task<(bool Ok, string? Reason)>>? openWorkRun = null)
+    public Panel(string home, Companion host, Action<string?> work, Appearance? appearance, Welcome? welcome = null, bool smoke = false, bool forcePreStage = false, Action<string?>? openSettings = null, Func<string, string, string, Task<(bool Ok, string? Reason)>>? openWorkRun = null)
     {
         this.host = host;
         this.work = work;
@@ -63,7 +63,8 @@ internal sealed class Panel : Window
         companionVoice = new CompanionVoice(
             Dispatcher,
             () => view.CoreWebView2,
-            () => !exiting && view.IsVisible && trusted && host.Running && host.Activated.Contains("companion.voice") && Is("chat", Browser.Source));
+            () => !exiting && view.IsVisible && trusted && host.Running && host.Activated.Contains("companion.voice") && Is("chat", Browser.Source),
+            SpeakerProfile.ForHome(home));
         Title = L("大肥鱼", "ChonkyFish");
         Width = Math.Min(1160, SystemParameters.WorkArea.Width * .88);
         Height = Math.Min(810, SystemParameters.WorkArea.Height * .88);
@@ -722,6 +723,7 @@ internal sealed class Panel : Window
         if (result == MessageBoxResult.OK && Current())
         {
             if (!host.Send(new { type = "plugins.set", id = plugin.Id, enabled, revision })) PluginResult(false);
+            else if (!enabled && plugin.Id == "companion.voice") companionVoice.Stop();
         }
         else pending = false;
     }

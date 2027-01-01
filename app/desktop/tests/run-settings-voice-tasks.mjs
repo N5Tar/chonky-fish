@@ -8,6 +8,7 @@ import { rmSync } from 'node:fs'
 import { test } from 'node:test'
 import { DESKTOP, ROUTES } from '../../../core/contracts/spec.ts'
 import { runToolLoop } from '../../shared/models/agent-loop.ts'
+import { companionSettingsRoutes } from '../modules/companion-settings-routes.ts'
 import { startPageServer } from '../page-server.ts'
 import { makeTempDir, sendSse, sendToolCall, startFakeOpenAi, waitFor } from './test-helpers.mjs'
 
@@ -113,6 +114,49 @@ test('hello GET 返回首次设置引导状态并支持保存草稿与提交', (
 }))
 
 test('voice capabilities / settings / preview catalog / assets / bundle 路由可用', () => withPageServer('cf-desktop-voice-', { sendTurn: async () => ({ text: '好' }) }, async ({ api }) => {
+  const [readMethod, readPath] = companionSettingsRoutes.voiceCredentialsRead
+  const [writeMethod, writePath] = companionSettingsRoutes.voiceCredentialsWrite
+  assert.deepEqual([readMethod, readPath], ['GET', ROUTES.voiceCredentials])
+  assert.deepEqual([writeMethod, writePath], ['PUT', ROUTES.voiceCredentials])
+
+  const beijingKey = 'sk-test-beijing-voice-key'
+  const singaporeKey = 'sk-test-singapore-voice-key'
+  const saveCredential = (region, apiKey) => api(writePath, { method: writeMethod, body: { region, apiKey } })
+  assert.deepEqual(await saveCredential('cn-beijing', beijingKey), {
+    ok: true,
+    data: { configured: true, source: 'local' },
+  })
+  assert.deepEqual(await saveCredential('ap-southeast-1', singaporeKey), {
+    ok: true,
+    data: { configured: true, source: 'local' },
+  })
+
+  const credentialStatus = await api(readPath, { method: readMethod })
+  assert.equal(credentialStatus.ok, true)
+  assert.deepEqual(credentialStatus.data.regions, {
+    'cn-beijing': { configured: true, source: 'local' },
+    'ap-southeast-1': { configured: true, source: 'local' },
+  })
+  const serializedStatus = JSON.stringify(credentialStatus)
+  assert.equal(serializedStatus.includes(beijingKey), false)
+  assert.equal(serializedStatus.includes(singaporeKey), false)
+
+  const invalidRegion = await api(writePath, {
+    method: writeMethod,
+    body: { region: 'us-east-1', apiKey: 'sk-test-invalid-region-key' },
+    status: 400,
+  })
+  assert.equal(invalidRegion.ok, false)
+  assert.equal(invalidRegion.error.code, 'VOICE_CREDENTIAL_INVALID')
+
+  const invalidKey = await api(writePath, {
+    method: writeMethod,
+    body: { region: 'cn-beijing', apiKey: 'bad' },
+    status: 400,
+  })
+  assert.equal(invalidKey.ok, false)
+  assert.equal(invalidKey.error.code, 'VOICE_CREDENTIAL_INVALID')
+
   const caps = await api(ROUTES.voiceCapabilities)
   assert.equal(caps.ok, true)
   assert.equal(caps.contractVersion, 1)

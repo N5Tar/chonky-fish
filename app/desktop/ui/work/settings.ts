@@ -2,6 +2,7 @@ import { mountMcpPanel } from '../mcp-panel.ts'
 import { mountCuaPanel } from '../cua-panel.ts'
 import { createSettingsShell, type SettingsShellHandle } from '../settings/shell.ts'
 import { mountKeepAwakeCard, mountOwnerAvatarCard, type CompanionPanelHandle } from '../settings/companion-panels.ts'
+import type { SpeakerProfileRequest } from '../settings/speaker-profile.ts'
 import { createCompanionSections, type CompanionSectionsHandle } from '../settings/companion-sections.ts'
 import { onLocaleChange, t } from '../i18n.ts'
 import { providerPanel, type ProviderPanelHostState, type ProviderProject } from './provider-panel.tsx'
@@ -348,6 +349,8 @@ export function createWorkSettings(
     migrationDownload: (exportId: string) => companionBridge.postMessage({ action: 'migrationDownload', id: exportId }),
     migrationInspectPick: () => companionBridge.postMessage({ action: 'migrationInspectPick' }),
     voiceSynthesize: (input: unknown) => companionBridge.postMessage({ action: 'voiceSynthesize', input }),
+    speakerProfile: (input: SpeakerProfileRequest) =>
+      companionBridge.postMessage({ action: 'speakerProfile', ...input }),
   } : null
   const companionSections: CompanionSectionsHandle | null = companionApi && companionBridge ? createCompanionSections(dialog, companionApi, {
     mcpRequest: (action: string, input: unknown) => companionBridge.postMessage({ action: 'mcp', op: action, input }),

@@ -281,11 +281,11 @@ try {
 
   execFileSync('clang', [
     '-fobjc-arc', '-Wall', '-Werror', '-mmacosx-version-min=14.0', '-I', src, '-I', temp,
-    ...['Cocoa', 'WebKit', 'QuartzCore', 'JavaScriptCore', 'IOKit', 'Intents', 'CoreGraphics', 'ImageIO', 'UniformTypeIdentifiers', 'QuickLookUI', 'AVFoundation', 'Speech', 'Accelerate'].flatMap(name => ['-framework', name]),
+    ...['Cocoa', 'WebKit', 'QuartzCore', 'JavaScriptCore', 'IOKit', 'Intents', 'CoreGraphics', 'ImageIO', 'UniformTypeIdentifiers', 'QuickLookUI', 'AVFoundation', 'Speech', 'Accelerate', 'Security', 'LocalAuthentication'].flatMap(name => ['-framework', name]),
     '-larchive', join(src, 'WorkPreviewOffice.m'),
     '-o', join(temp, 'st-window'),
     join(root, 'app/macos/tests/scheduled-tasks-window.m'),
-    ...['WorkApplicationIcon', 'WorkTerminal', 'WorkTabMenu', 'WorkBrowser', 'WorkMiniPlayer', 'WorkComposer', 'WorkDetails', 'PanelAppearance', 'PanelWelcome', 'WorkDictation', 'CompanionVoice', 'WorkFilePanel', 'WorkPreviewFiles', 'WorkVisualStore', 'WorkHostProcess', 'PetWindow', 'PetBubbleController', 'PetView', 'PetQuickInputView', 'PetSpeechBubbleView',
+    ...['WorkApplicationIcon', 'WorkTerminal', 'WorkTabMenu', 'WorkBrowser', 'WorkMiniPlayer', 'WorkComposer', 'WorkDetails', 'PanelAppearance', 'PanelWelcome', 'WorkDictation', 'CompanionVoice', 'SpeakerProfile', 'SpeakerWorkerSession', 'SpeakerAudioCapture', 'WorkFilePanel', 'WorkPreviewFiles', 'WorkVisualStore', 'WorkHostProcess', 'PetWindow', 'PetBubbleController', 'PetView', 'PetQuickInputView', 'PetSpeechBubbleView',
       'PetPowerGuard', 'PetHostProcess', 'PetOverlayLayout', 'PetChatClient'].map(name => join(src, name + '.m')),
   ], { stdio: 'inherit' })
 

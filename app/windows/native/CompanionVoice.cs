@@ -1,6 +1,9 @@
 using System;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Speech.AudioFormat;
 using System.Speech.Recognition;
 using System.Text.Json;
 using System.Windows.Threading;
@@ -18,17 +21,22 @@ internal sealed class CompanionVoice : IDisposable
     private readonly Dispatcher dispatcher;
     private readonly Func<CoreWebView2?> getBrowser;
     private readonly Func<bool> isChatAllowed;
+    private readonly SpeakerProfile speakerProfile;
     private SpeechRecognitionEngine? recognizer;
     private string? activeCallId;
     private bool stopping;
     private bool disposed;
     private long lastLevelAt;
+    private long utteranceSeq;
 
-    public CompanionVoice(Dispatcher dispatcher, Func<CoreWebView2?> getBrowser, Func<bool> isChatAllowed)
+    public CompanionVoice(Dispatcher dispatcher, Func<CoreWebView2?> getBrowser, Func<bool> isChatAllowed, SpeakerProfile speakerProfile)
     {
         this.dispatcher = dispatcher;
         this.getBrowser = getBrowser;
         this.isChatAllowed = isChatAllowed;
+        this.speakerProfile = speakerProfile;
+        speakerProfile.ProfileChanged += OnSpeakerProfileChanged;
+        speakerProfile.ActiveCallInvalidated += OnSpeakerCallInvalidated;
     }
 
     public void Handle(JsonElement input)
@@ -121,10 +129,46 @@ internal sealed class CompanionVoice : IDisposable
             PostError(requestId, null, "INVALID_ARGUMENT", "语音通话标识无效。");
             return;
         }
+        if (input.TryGetProperty("requireSpeaker", out var requireSpeakerInput) &&
+            requireSpeakerInput.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+        {
+            PostError(requestId, callId, "INVALID_ARGUMENT", "语音通话参数无效。");
+            return;
+        }
         int endSilenceMs = 1200;
         if (input.TryGetProperty("endSilenceMs", out var silEl) && silEl.ValueKind == JsonValueKind.Number && silEl.TryGetInt32(out var parsed))
         {
-            endSilenceMs = Math.Clamp(parsed, 800, 1800);
+            if (parsed is not (800 or 1200 or 1800))
+            {
+                PostError(requestId, callId, "INVALID_ARGUMENT", "语音通话参数无效。");
+                return;
+            }
+            endSilenceMs = parsed;
+        }
+
+        bool requireSpeaker = input.TryGetProperty("requireSpeaker", out var required) && required.ValueKind == JsonValueKind.True;
+        bool enrolled = speakerProfile.HasTemplate(out bool storageError);
+        if (storageError || (requireSpeaker && !enrolled))
+        {
+            PostError(requestId, callId, storageError ? "VOICE_SPEAKER_STORAGE" : "VOICE_SPEAKER_REQUIRED", "无法启动受保护语音通话：主人声纹不可用或尚未登记。");
+            return;
+        }
+        if (enrolled)
+        {
+            ReleaseEngine(notifyStopped: false);
+            stopping = false;
+            lastLevelAt = 0;
+            activeCallId = callId;
+            utteranceSeq = 0;
+            if (!speakerProfile.TryStartCall(requireSpeaker, callId, HandleVerifiedAudio, endSilenceMs))
+            {
+                activeCallId = null;
+                PostError(requestId, callId, "VOICE_SPEAKER_BUSY", "主人声纹验证当前不可用，请稍后重试。");
+                return;
+            }
+            Post(new { type = "companion.voice", @event = "started", requestId, callId, ok = true,
+                backend = "windows-system-speech", speakerProtected = true });
+            return;
         }
 
         ReleaseEngine(notifyStopped: false);
@@ -140,6 +184,11 @@ internal sealed class CompanionVoice : IDisposable
                 return;
             }
             var selected = SelectRecognizer(installed);
+            if (!speakerProfile.TryStartUnprotectedCall())
+            {
+                PostError(requestId, callId, "VOICE_SPEAKER_BUSY", "语音通话或声纹登记正在进行，请稍后重试。");
+                return;
+            }
             var engine = new SpeechRecognitionEngine(selected);
             recognizer = engine;
             engine.LoadGrammar(new DictationGrammar());
@@ -149,6 +198,7 @@ internal sealed class CompanionVoice : IDisposable
             engine.SetInputToDefaultAudioDevice();
 
             activeCallId = callId;
+            utteranceSeq = 0;
 
             engine.SpeechDetected += (_, _) => dispatcher.InvokeAsync(() =>
             {
@@ -179,7 +229,10 @@ internal sealed class CompanionVoice : IDisposable
                 if (disposed || stopping || activeCallId != callId) return;
                 var text = e.Result?.Text?.Trim();
                 if (!string.IsNullOrEmpty(text))
-                    Post(new { type = "companion.voice", @event = "utterance", callId, text });
+                {
+                    var sequence = ++utteranceSeq;
+                    Post(new { type = "companion.voice", @event = "utterance", callId, utteranceSeq = sequence, text });
+                }
                 else
                     Post(new { type = "companion.voice", @event = "speech-end", callId });
             });
@@ -214,6 +267,7 @@ internal sealed class CompanionVoice : IDisposable
                 ok = true,
                 language = selected.Culture.Name,
                 backend = "windows-system-speech",
+                speakerProtected = false,
             });
         }
         catch (Exception ex)
@@ -249,6 +303,8 @@ internal sealed class CompanionVoice : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        speakerProfile.ProfileChanged -= OnSpeakerProfileChanged;
+        speakerProfile.ActiveCallInvalidated -= OnSpeakerCallInvalidated;
         ReleaseEngine(notifyStopped: false);
     }
 
@@ -258,6 +314,7 @@ internal sealed class CompanionVoice : IDisposable
         var old = recognizer;
         stopping = true;
         activeCallId = null;
+        speakerProfile.StopCall();
         recognizer = null;
         if (old != null)
         {
@@ -273,6 +330,62 @@ internal sealed class CompanionVoice : IDisposable
         {
             Post(new { type = "companion.voice", @event = "stopped", callId = oldCallId });
         }
+    }
+
+    private void OnSpeakerProfileChanged() => dispatcher.InvokeAsync(() =>
+    {
+        if (activeCallId != null) ReleaseEngine(notifyStopped: true);
+        Post(new { type = "companion.voice", @event = "speaker-profile-changed" });
+    });
+
+    private void OnSpeakerCallInvalidated() => dispatcher.InvokeAsync(() =>
+    {
+        if (activeCallId != null) ReleaseEngine(notifyStopped: true);
+    });
+
+    private void HandleVerifiedAudio(string callId, string pcmBase64)
+    {
+        if (pcmBase64.Length == 0)
+        {
+            dispatcher.InvokeAsync(() =>
+            {
+                if (disposed || stopping || activeCallId != callId) return;
+                ReleaseEngine(notifyStopped: false);
+                PostError(null, callId, "VOICE_SPEAKER_VERIFY_FAILED", "主人声纹验证失败，通话已停止。");
+            });
+            return;
+        }
+        byte[]? pcm = null;
+        string? recognized = null;
+        try
+        {
+            pcm = Convert.FromBase64String(pcmBase64);
+            if (pcm.Length == 0 || pcm.Length > 16_000 * 15 * 2 || pcm.Length % 2 != 0) throw new InvalidDataException();
+            using var stream = new MemoryStream(pcm, writable: false);
+            var installed = SpeechRecognitionEngine.InstalledRecognizers();
+            if (installed.Count == 0) throw new PlatformNotSupportedException();
+            using var engine = new SpeechRecognitionEngine(SelectRecognizer(installed));
+            engine.LoadGrammar(new DictationGrammar());
+            engine.SetInputToAudioStream(stream, new SpeechAudioFormatInfo(16_000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+            recognized = engine.Recognize()?.Text?.Trim();
+        }
+        catch (Exception)
+        {
+            dispatcher.InvokeAsync(() =>
+            {
+                if (disposed || stopping || activeCallId != callId) return;
+                ReleaseEngine(notifyStopped: false);
+                PostError(null, callId, "VOICE_RECOGNITION_UNAVAILABLE", "无法识别已验证语音，通话已停止。");
+            });
+            return;
+        }
+        finally { if (pcm != null) CryptographicOperations.ZeroMemory(pcm); }
+        dispatcher.InvokeAsync(() =>
+        {
+            if (disposed || stopping || activeCallId != callId || string.IsNullOrWhiteSpace(recognized)) return;
+            var sequence = ++utteranceSeq;
+            Post(new { type = "companion.voice", @event = "utterance", callId, utteranceSeq = sequence, text = recognized, speakerVerified = true });
+        });
     }
 
     private static RecognizerInfo SelectRecognizer(System.Collections.ObjectModel.ReadOnlyCollection<RecognizerInfo> installed)

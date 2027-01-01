@@ -65,7 +65,18 @@ const windowsTts = {
 const providers = createVoiceProviders({
   getConfig: () => resources.getConfig(), windowsTts, credentials,
   fetcher: async (_url, options) => {
-    aliyunRequests.push(JSON.parse(options.body))
+    const request = JSON.parse(options.body)
+    aliyunRequests.push(request)
+    if (request.input.text === 'fresh-wav-multi' || request.input.text === 'fresh-wav-over-limit') {
+      const chunks = request.input.text === 'fresh-wav-multi' ? [[1, 0, 2, 0], [3, 0, 4, 0]] : [[1, 0, 2, 0]]
+      const frames = chunks.map((bytes, index) => ({
+        request_id: 'mock-request', output: { audio: { data: Buffer.from(bytes).toString('base64') }, finish_reason: index === chunks.length - 1 ? 'stop' : 'null' },
+      }))
+      return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
+    if (request.input.text === 'fresh-wav-empty') {
+      return new Response(`data: ${JSON.stringify({ request_id: 'mock-request', output: { finish_reason: 'stop' } })}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+    }
     const data = Buffer.from([1, 0, 2, 0]).toString('base64')
     return new Response(`data: ${JSON.stringify({ request_id: 'mock-request', output: { audio: { data }, finish_reason: 'stop' } })}\n\n`, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   },
@@ -75,7 +86,7 @@ const voice = registerVoiceRoutes(ctx, {
   foreground, isVisibleOwnedSession: sessionId => sessionId === 'session-1', logger: { warn() {} },
 })
 
-async function call(path, { method = 'GET', body, authorized = true, disconnectOnClose = false } = {}) {
+async function call(path, { method = 'GET', body, authorized = true, disconnectOnClose = false } = {}, targetHandlers = handlers) {
   let output = Buffer.alloc(0), status = null, headers = null
   const req = {
     method, url: path, headers: { authorization: authorized ? 'voice-test' : 'wrong', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
@@ -83,7 +94,7 @@ async function call(path, { method = 'GET', body, authorized = true, disconnectO
   }
   const listeners = new Map()
   const res = { destroyed: false, writableEnded: false, writeHead(code, value) { status = code; headers = value }, write(value) { output = Buffer.concat([output, Buffer.from(String(value))]); return true }, end(value) { if (value !== undefined) output = Buffer.concat([output, Buffer.isBuffer(value) ? value : Buffer.from(String(value))]); this.writableEnded = true }, once(event, fn) { listeners.set(event, fn); if (disconnectOnClose && event === 'close') queueMicrotask(fn); return this }, off(event, fn) { if (listeners.get(event) === fn) listeners.delete(event); return this } }
-  await handlers.get(path.split('?')[0])(req, res)
+  await targetHandlers.get(path.split('?')[0])(req, res)
   let parsed = null
   if (output.length) { try { parsed = JSON.parse(output.toString('utf8')) } catch {} }
   return { status, headers, bytes: output, json: parsed }
@@ -203,7 +214,72 @@ assert.equal(previewFrames[0].format.codec, 'wav')
 const freshPreview = await call(ROUTES.voicePreview, { method: 'POST', body: { ...previewBody, operationId: 'preview-fresh', fresh: true } })
 assert.equal(freshPreview.status, 200)
 assert.equal(ttsCalls, callsAfterPreview + 1, 'connection tests bypass cached audio and always call the provider')
+assert.equal((await call(ROUTES.voicePreview, { method: 'POST', body: { ...previewBody, operationId: 'preview-default-still-cached' } })).status, 200)
+assert.equal(ttsCalls, callsAfterPreview + 1, 'the default response still uses the existing preview cache')
 
+const multiWavBody = { action: 'synthesize', binding: completeDraftBinding, operationId: 'preview-wav-multi', text: 'fresh-wav-multi', voiceId: 'longanhuan_v3.1', rate: 0, fresh: true, outputFormat: 'wav' }
+const multiWav = await call(ROUTES.voicePreview, { method: 'POST', body: multiWavBody })
+assert.equal(multiWav.status, 200)
+const multiWavFrames = multiWav.bytes.toString('utf8').trim().split('\n\n').map(frame => JSON.parse(frame.replace(/^data: /, '')))
+assert.deepEqual(multiWavFrames.map(frame => frame.type), ['audio', 'complete'], 'opt-in WAV preview emits one completed audio event')
+assert.equal(multiWavFrames[0].format.codec, 'wav')
+const packedWav = Buffer.from(multiWavFrames[0].data, 'base64')
+assert.equal(packedWav.toString('ascii', 0, 4), 'RIFF')
+assert.equal(packedWav.readUInt32LE(4), packedWav.length - 8)
+assert.equal(packedWav.toString('ascii', 8, 12), 'WAVE')
+assert.equal(packedWav.toString('ascii', 36, 40), 'data')
+assert.equal(packedWav.readUInt32LE(40), 8)
+assert.deepEqual(packedWav.subarray(44), Buffer.from([1, 0, 2, 0, 3, 0, 4, 0]), 'fresh Aliyun PCM frames are concatenated in order')
+assert.equal(packedWav.readUInt32LE(24), 24000)
+assert.equal(packedWav.readUInt16LE(22), 1)
+const multiWavCached = await call(ROUTES.voicePreview, { method: 'POST', body: { ...multiWavBody, operationId: 'preview-wav-cache', fresh: false } })
+assert.equal(multiWavCached.status, 200)
+assert.equal(aliyunRequests.filter(request => request.input.text === 'fresh-wav-multi').length, 1, 'the WAV was stored in and served from the shared preview cache')
+
+const invalidOutputFormat = await call(ROUTES.voicePreview, { method: 'POST', body: { ...multiWavBody, operationId: 'preview-wav-invalid', outputFormat: 'mp3' } })
+assert.equal(invalidOutputFormat.status, 400)
+assert.equal(invalidOutputFormat.json.error.code, 'INVALID_ARGUMENT')
+
+const wavLimitHandlers = new Map()
+const wavLimitResources = { ...resources, limits: { ...LIMITS, voiceWavBytes: 47 } }
+const wavLimitVoice = registerVoiceRoutes({
+  connection: ctx.connection,
+  webServer: { register({ path, handler }) { wavLimitHandlers.set(path, handler); return () => wavLimitHandlers.delete(path) } },
+}, { resources: wavLimitResources, ready: Promise.resolve(), assetRoot, sourcePolicy, sessionQuery, providers, credentials })
+const limitedWav = await call(ROUTES.voicePreview, { method: 'POST', body: { ...multiWavBody, operationId: 'preview-wav-over-limit', text: 'fresh-wav-over-limit' } }, wavLimitHandlers)
+assert.equal(limitedWav.status, 200, 'stream errors are reported through the already-open SSE response')
+const limitedWavFrames = limitedWav.bytes.toString('utf8').trim().split('\n\n').map(frame => JSON.parse(frame.replace(/^data: /, '')))
+assert.equal(limitedWavFrames.at(-1).type, 'error')
+assert.equal(limitedWavFrames.at(-1).code, 'TTS_LIMIT_EXCEEDED')
+assert.equal(limitedWavFrames.some(frame => frame.type === 'complete'), false, 'an over-limit preview never reports success')
+
+const noArchiveHandlers = new Map()
+const noArchiveVoice = registerVoiceRoutes({
+  connection: ctx.connection,
+  webServer: { register({ path, handler }) { noArchiveHandlers.set(path, handler); return () => noArchiveHandlers.delete(path) } },
+}, { resources, ready: Promise.resolve(), assetRoot, sourcePolicy, sessionQuery, providers, credentials })
+const noArchiveWav = await call(ROUTES.voicePreview, { method: 'POST', body: { ...multiWavBody, operationId: 'preview-wav-no-archive' } }, noArchiveHandlers)
+assert.equal(noArchiveWav.status, 200)
+assert.equal(JSON.parse(noArchiveWav.bytes.toString('utf8').trim().split('\n\n')[0].replace(/^data: /, '')).format.codec, 'wav', 'missing optional archive does not block audition')
+
+const failedArchiveHandlers = new Map()
+const failedArchiveVoice = registerVoiceRoutes({
+  connection: ctx.connection,
+  webServer: { register({ path, handler }) { failedArchiveHandlers.set(path, handler); return () => failedArchiveHandlers.delete(path) } },
+}, {
+  resources, ready: Promise.resolve(), assetRoot, sourcePolicy, sessionQuery, providers, credentials,
+  repository: { async storePreview() { throw new Error('simulated archive write failure') } },
+})
+const writeFailedWav = await call(ROUTES.voicePreview, { method: 'POST', body: { ...multiWavBody, operationId: 'preview-wav-write-failed' } }, failedArchiveHandlers)
+assert.equal(writeFailedWav.status, 200)
+assert.deepEqual(writeFailedWav.bytes.toString('utf8').trim().split('\n\n').map(frame => JSON.parse(frame.replace(/^data: /, '')).type), ['audio', 'complete'], 'archive write failure does not fail audition')
+
+const emptyWav = await call(ROUTES.voicePreview, { method: 'POST', body: { ...multiWavBody, operationId: 'preview-wav-empty', text: 'fresh-wav-empty' } })
+assert.equal(emptyWav.status, 200)
+const emptyWavFrames = emptyWav.bytes.toString('utf8').trim().split('\n\n').map(frame => JSON.parse(frame.replace(/^data: /, '')))
+assert.equal(emptyWavFrames.at(-1).type, 'error')
+assert.equal(emptyWavFrames.at(-1).code, 'TTS_EMPTY_AUDIO')
+assert.equal(emptyWavFrames.some(frame => frame.type === 'complete'), false, 'empty synthesis cannot report success')
 let startedResolve
 synthStarted = () => startedResolve?.()
 const started = new Promise(resolve => { startedResolve = resolve })
@@ -310,5 +386,8 @@ assert.equal(voice.isConversationActive('session-1'), false)
 const fenced = await call(ROUTES.voiceCalls, { method: 'POST', body: renewBody })
 assert.equal(fenced.status, 409)
 voice.close()
+wavLimitVoice.close()
+noArchiveVoice.close()
+failedArchiveVoice.close()
 await rm(storageRoot, { recursive: true, force: true })
 console.log('voice Host HTTP adapter: lease, settings, source registration, SSE and asset routes passed')

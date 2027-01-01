@@ -4,6 +4,7 @@
 #import "PanelWelcome.h"
 #import "PetBuildConfig.h"
 #import "CompanionVoice.h"
+#import "SpeakerProfile.h"
 #import "WorkWindow.h"
 #import <WebKit/WebKit.h>
 
@@ -13,6 +14,8 @@ static WKWebView *CompanionWeb;
 static CompanionVoice *PetCompanionVoice;
 static BOOL HomeShowsWork;
 static id LocaleObserver;
+static id SpeakerProfileObserver;
+static void NotifySpeakerProfileChanged(void);
 static NSString *const LastCompanionPage = @"PanelCompanionPage";
 static NSString *const LastPageIsWork = @"PanelShowsWork";
 static NSString *const LastPanelOpen = @"PanelOpenOnLaunch";
@@ -90,6 +93,15 @@ void PetShowPanelPage(NSView *page, BOOL work) {
                 if ([note.userInfo[@"source"] isEqual:@"work"] && CompanionWeb && !CompanionWeb.loading) {
                     [CompanionWeb reload];
                 }
+            }];
+    }
+    if (!SpeakerProfileObserver) {
+        SpeakerProfileObserver = [NSNotificationCenter.defaultCenter
+            addObserverForName:ChonkyFishSpeakerProfileChangedNotification object:nil
+            queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+                (void)note;
+                [PetCompanionVoice stop];
+                NotifySpeakerProfileChanged();
             }];
     }
     if (window.contentView != page) {
@@ -217,6 +229,19 @@ static NSString *ConfirmationDetails(NSDictionary *plugin, NSArray<NSDictionary 
 @property(nonatomic, strong) NSMutableSet<void (^)(NSDictionary *)> *pendingScheduledTasks;
 - (void)cancelPendingScheduledTasks;
 @end
+
+static void NotifySpeakerProfileChanged(void) {
+    PetPluginBridge *bridge = [CompanionWeb.navigationDelegate isKindOfClass:PetPluginBridge.class]
+        ? (PetPluginBridge *)CompanionWeb.navigationDelegate : nil;
+    NSInteger port = PetHostProcess.shared.currentPort;
+    NSURL *document = CompanionWeb.URL;
+    if (!bridge || HomeWindow.contentView != CompanionWeb || port <= 0 ||
+        ![bridge.committedDocument isEqual:document] || ![PageIdentifier(document, port) isEqual:@"chat"] ||
+        ![PetHostProcess.shared isPluginActive:@"companion.voice"]) return;
+    NSDictionary *event = @{@"type": @"companion.voice", @"event": @"speaker-profile-changed"};
+    [CompanionWeb callAsyncJavaScript:@"window.__chonkyfishNativeVoiceEvent?.(event)"
+        arguments:@{@"event": event} inFrame:nil inContentWorld:WKContentWorld.pageWorld completionHandler:nil];
+}
 
 @implementation PetPluginBridge
 
@@ -490,6 +515,10 @@ void PetClosePages(void) {
     if (LocaleObserver) {
         [NSNotificationCenter.defaultCenter removeObserver:LocaleObserver];
         LocaleObserver = nil;
+    }
+    if (SpeakerProfileObserver) {
+        [NSNotificationCenter.defaultCenter removeObserver:SpeakerProfileObserver];
+        SpeakerProfileObserver = nil;
     }
     [PetCompanionVoice stop];
     PetCompanionVoice = nil;

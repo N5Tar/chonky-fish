@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url'
+import { SPEAKER_MODEL } from '../shared/audio/speaker/model.ts'
 import { DESKTOP, EPISODES, LIMITS, ROUTES } from '../../core/contracts/spec.ts'
 import { browserPage } from '../desktop/work/algorithms/browser-page.ts'
 import { visualHead } from '../desktop/ui/work/visual-head.mjs'
@@ -112,6 +113,8 @@ export function petBuildConfig() {
     WELCOME_SCHEMA: DESKTOP.welcome.schema,
     WELCOME_STATE_BYTES: DESKTOP.welcome.maxStateBytes,
     PAGE_SERVER: fileURLToPath(new URL('../desktop/page-server.ts', import.meta.url)),
+    SPEAKER_WORKER: fileURLToPath(new URL('../desktop/speaker/speaker-worker.ts', import.meta.url)),
+    SPEAKER_MODEL: fileURLToPath(new URL(`../shared/audio/speaker/${SPEAKER_MODEL.fileName}`, import.meta.url)),
     MCP_REQUEST_BYTES: DESKTOP.mcp.requestBytes,
     MCP_SETTINGS_TIMEOUT: DESKTOP.mcp.settingsTimeoutSeconds,
     CUA_REQUEST_BYTES: DESKTOP.cua.requestBytes,

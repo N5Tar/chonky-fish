@@ -1045,6 +1045,9 @@ test('companion-panels 与 companion-sections：CAS、竞态令牌、语音检�
         return { ok: true, data: { ok: true, data: { tts: { providerId: 'aliyun-qwen-tts', modelId: 'qwen-audio-3.1-tts-flash', region: 'cn-beijing', workspaceId: 'llm-1234', voiceId: 'v1', rate: 0 }, credentialConfigured: true } } }
       }
       if (op === 'voiceCapabilities') return { ok: true, data: { ok: true, synthesis: { voices: [] } } }
+      if (op === 'voiceCredentialsRead') {
+        return { ok: true, data: { ok: true, data: { regions: { 'cn-beijing': { configured: true, source: 'local' }, 'ap-southeast-1': { configured: false, source: null } } } } }
+      }
       if (op === 'voicePreview') {
         return new Promise(resolve => catalogResolvers.push(resolve))
       }
@@ -1147,6 +1150,16 @@ test('companion-client createHttpApi 拒绝原型属性越权、校验 UUIDv4 �
   const slice = src.slice(src.indexOf('function createHttpApi()'), src.indexOf('function readMeta('))
   let fetchMode = 'ok'
   const seen = []
+  let cancelCalls = 0
+  const makeReader = (chunks) => {
+    let idx = 0
+    return {
+      getReader: () => ({
+        read: async () => idx < chunks.length ? { done: false, value: chunks[idx++] } : { done: true },
+        cancel: async () => { cancelCalls += 1 },
+      }),
+    }
+  }
   const api = vm.runInNewContext(
     `${stripTypeScriptTypes(slice)}\ncreateHttpApi()`,
     {
@@ -1161,25 +1174,96 @@ test('companion-client createHttpApi 拒绝原型属性越权、校验 UUIDv4 �
         seen.push([init.method, url, init.headers])
         if (fetchMode === 'sse-ok') {
           const payload = Buffer.from('RIFF').toString('base64')
-          const chunks = [
-            Buffer.from(`data: {"type":"audio","format":{"codec":"wav"},"data":"${payload}"}\n\n`),
-            Buffer.from('data: {bad-json\n\n'),
-          ]
-          let idx = 0
           return {
             ok: true,
             status: 200,
-            body: { getReader: () => ({ read: async () => idx < chunks.length ? { done: false, value: chunks[idx++] } : { done: true } }) },
+            headers: { get: k => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+            body: makeReader([
+              Buffer.from(`data: {"type":"audio","format":{"codec":"wav"},"data":"${payload}"}\r\n\r\n`),
+              Buffer.from('data: {bad-json\n\n'),
+            ]),
+          }
+        }
+        if (fetchMode === 'sse-tail-no-blank') {
+          const payload = Buffer.from('RIFF').toString('base64')
+          return {
+            ok: true,
+            status: 200,
+            body: makeReader([
+              Buffer.from(`data: {"type":"audio","format":{"codec":"wav"},"data":"${payload}"}`),
+            ]),
+          }
+        }
+        if (fetchMode === 'sse-non-sse-200') {
+          return {
+            ok: true,
+            status: 200,
+            headers: { get: k => k.toLowerCase() === 'content-type' ? 'application/json; charset=utf-8' : null },
+            body: makeReader([]),
+            json: async () => ({ ok: false, error: { code: 'TTS_INVALID_RESPONSE', requestId: 'req-non-sse' } }),
+          }
+        }
+        if (fetchMode === 'sse-pcm-only') {
+          const payload = Buffer.from('1234').toString('base64')
+          return {
+            ok: true,
+            status: 200,
+            body: makeReader([
+              Buffer.from(`data: {"type":"audio","format":{"codec":"pcm_s16le"},"data":"${payload}"}\n\n`),
+            ]),
+          }
+        }
+        if (fetchMode === 'sse-empty') {
+          return {
+            ok: true,
+            status: 200,
+            body: makeReader([Buffer.from('data: {"type":"complete","receipt":{}}\n\n')]),
+          }
+        }
+        if (fetchMode === 'sse-bad-audio') {
+          return {
+            ok: true,
+            status: 200,
+            body: makeReader([
+              Buffer.from('data: {"type":"audio","format":{"codec":"wav"},"data":"not-base64!!!"}\n\n'),
+            ]),
+          }
+        }
+        if (fetchMode === 'sse-error-safe') {
+          return {
+            ok: true,
+            status: 200,
+            body: makeReader([
+              Buffer.from('data: {"type":"error","code":"TTS_INVALID_RESPONSE","requestId":"req-sse-1"}\n\n'),
+            ]),
+          }
+        }
+        if (fetchMode === 'sse-error-unsafe') {
+          return {
+            ok: true,
+            status: 200,
+            body: makeReader([
+              Buffer.from('data: {"type":"error","code":"sk-secret-raw error","requestId":"bad id!"}\n\n'),
+            ]),
           }
         }
         if (fetchMode === 'sse-huge') {
           const huge = Buffer.alloc(LIMITS.voiceWavBytes + 1).toString('base64')
-          let sent = false
           return {
             ok: true,
             status: 200,
-            body: { getReader: () => ({ read: async () => sent ? { done: true } : (sent = true, { done: false, value: Buffer.from(`data: {"type":"audio","format":{"codec":"wav"},"data":"${huge}"}\n\n`) }) }) },
+            body: makeReader([
+              Buffer.from(`data: {"type":"audio","format":{"codec":"wav"},"data":"${huge}"}\n\n`),
+            ]),
           }
+        }
+        if (fetchMode === 'fetch-network') {
+          throw new TypeError('Failed to fetch secret-endpoint')
+        }
+        if (fetchMode === 'fetch-abort') {
+          const abortErr = new Error('aborted')
+          abortErr.name = 'AbortError'
+          throw abortErr
         }
         return { ok: true, status: 200, json: async () => ({ ok: true }) }
       },
@@ -1205,10 +1289,61 @@ test('companion-client createHttpApi 拒绝原型属性越权、校验 UUIDv4 �
   assert.equal(okAudio.ok, true)
   assert.equal(okAudio.wavBase64, Buffer.from('RIFF').toString('base64'))
 
+  fetchMode = 'sse-tail-no-blank'
+  const tailAudio = await api.voiceSynthesize({ text: 'hi' })
+  assert.equal(tailAudio.ok, true)
+  assert.equal(tailAudio.wavBase64, Buffer.from('RIFF').toString('base64'))
+
+  fetchMode = 'sse-non-sse-200'
+  const nonSse = await api.voiceSynthesize({ text: 'hi' })
+  assert.equal(nonSse.ok, false)
+  assert.equal(nonSse.status, 200)
+  assert.equal(nonSse.data?.error?.code, 'TTS_INVALID_RESPONSE')
+
+  fetchMode = 'sse-pcm-only'
+  const pcmOnly = await api.voiceSynthesize({ text: 'hi' })
+  assert.equal(pcmOnly.ok, false)
+  assert.equal(pcmOnly.error, 'TTS_FORMAT_UNSUPPORTED')
+
+  fetchMode = 'sse-empty'
+  const emptySse = await api.voiceSynthesize({ text: 'hi' })
+  assert.equal(emptySse.ok, false)
+  assert.equal(emptySse.error, 'TTS_EMPTY_AUDIO')
+
+  fetchMode = 'sse-bad-audio'
+  const badAudio = await api.voiceSynthesize({ text: 'hi' })
+  assert.equal(badAudio.ok, false)
+  assert.equal(badAudio.error, 'TTS_INVALID_AUDIO')
+
+  fetchMode = 'sse-error-safe'
+  const safeErr = await api.voiceSynthesize({ text: 'hi' })
+  assert.equal(safeErr.ok, false)
+  assert.equal(safeErr.error, 'TTS_INVALID_RESPONSE')
+  assert.equal(safeErr.data?.error?.requestId, 'req-sse-1')
+
+  fetchMode = 'sse-error-unsafe'
+  const unsafeErr = await api.voiceSynthesize({ text: 'hi' })
+  assert.equal(unsafeErr.ok, false)
+  assert.equal(unsafeErr.error, 'TTS_FAILED')
+  assert.equal(JSON.stringify(unsafeErr).includes('sk-secret-raw'), false)
+  assert.equal(unsafeErr.data, undefined)
+
   fetchMode = 'sse-huge'
   const tooBig = await api.voiceSynthesize({ text: 'hi' })
   assert.equal(tooBig.ok, false)
   assert.equal(tooBig.status, 413)
+  assert.equal(tooBig.error, 'TTS_LIMIT_EXCEEDED')
+  assert.equal(cancelCalls, 1)
+
+  fetchMode = 'fetch-network'
+  const netErr = await api.voiceSynthesize({ text: 'hi' })
+  assert.equal(netErr.ok, false)
+  assert.equal(netErr.status, 0)
+  assert.equal(netErr.error, 'TTS_NETWORK_ERROR')
+  assert.equal(JSON.stringify(netErr).includes('secret-endpoint'), false)
+
+  fetchMode = 'fetch-abort'
+  await assert.rejects(() => api.voiceSynthesize({ text: 'hi' }), err => err?.name === 'AbortError')
 })
 
 test('mountOwnerAvatarCard 与 encodeOwnerAvatarFile：无障碍、预设模型属性测试与竞态', async () => {
@@ -1422,4 +1557,443 @@ test('readDefaultOwnerAvatarPresets 按目录隔离缓存、感知文件更新�
   const host = env.doc.createElement('div')
   mountOwnerAvatarCard(host, { http: async () => ({ ok: true, data: { ok: true, preferences: {} } }) })
   assert.ok(host.querySelector('#ownerAvatarPresets') === null && host.querySelector('#ownerAvatarChoose').tagName === 'BUTTON')
+})
+
+test('mountCompanionVoice 百炼 API Key：地域隔离、不泄密、重绘保留、竞态保护、测试连接验证与系统语音分支', async () => {
+  const panelsCode = await bundleCjs('./settings/companion-panels.ts', ['../i18n.ts'])
+  const env = createFakeDom()
+  const audioInstances = []
+  let nextPlayReject = false
+  class ControlledAudio {
+    constructor(src) {
+      this.src = src
+      this.paused = false
+      this.onended = null
+      this.onerror = null
+      audioInstances.push(this)
+    }
+    play() {
+      if (nextPlayReject) {
+        nextPlayReject = false
+        return Promise.reject(new Error('autoplay-blocked'))
+      }
+      return Promise.resolve()
+    }
+    pause() { this.paused = true }
+  }
+  const { mountCompanionVoice } = loadBundled(panelsCode, {
+    ...env.globals,
+    document: env.doc,
+    Audio: ControlledAudio,
+  })
+  const qCred = (root, name) => root.querySelector(`[data-companion-voice-credential="${name}"]`)
+  const qPrev = (root, name) => root.querySelector(`[data-companion-voice-preview="${name}"]`)
+  const findSelectByOptions = (root, optValue) =>
+    root.querySelectorAll('select').find(sel => sel.options.some(o => o.value === optValue))
+  const findWorkspaceInput = root =>
+    root.querySelectorAll('input').find(i => i.placeholder === '例如：llm-xxxxxx')
+  const findVoiceIdInput = root =>
+    root.querySelectorAll('input').find(i => i.maxLength === 200)
+  const setInput = (el, val) => {
+    el.value = val
+    el.dispatchEvent(new Event('input'))
+  }
+  const setSelect = (el, val) => {
+    el.value = val
+    el.dispatchEvent(new Event('change'))
+  }
+
+  // 1) Configured (local/env) vs verified, draft preservation, save clears, failures keep & never leak, region switch clears, no redundant reads.
+  const pane = env.doc.createElement('div')
+  const httpCalls = []
+  const synthCalls = []
+  const credentialReads = []
+  let savedTts = {
+    providerId: 'aliyun-qwen-tts',
+    modelId: 'qwen-audio-3.1-tts-flash',
+    region: 'cn-beijing',
+    workspaceId: 'llm-beijing',
+    voiceId: 'longanhuan_v3.1',
+    rate: 0,
+    credentialRef: 'DASHSCOPE_API_KEY',
+  }
+  let regionState = {
+    'cn-beijing': { configured: true, source: 'environment' },
+    'ap-southeast-1': { configured: false, source: null },
+  }
+  let nextWrite = null
+  let nextSynth = async () => ({ ok: true, wavBase64: 'UklGRg==' })
+  let pendingCredRead = null
+  const ctrl = mountCompanionVoice(pane, {
+    http: async (op, input) => {
+      httpCalls.push([op, input])
+      if (op === 'voiceSettingsRead') {
+        return { ok: true, data: { ok: true, data: { tts: { ...savedTts }, credentialConfigured: true, capabilities: { audioOutput: 'stream' } } } }
+      }
+      if (op === 'voiceCapabilities') return { ok: true, data: { ok: true, synthesis: { voices: [] } } }
+      if (op === 'voiceCredentialsRead') {
+        credentialReads.push(op)
+        if (pendingCredRead) return pendingCredRead()
+        return { ok: true, data: { ok: true, data: { regions: structuredClone(regionState) } } }
+      }
+      if (op === 'voiceCredentialsWrite') {
+        if (nextWrite) {
+          const fn = nextWrite
+          nextWrite = null
+          return fn(input)
+        }
+        regionState[input.region] = { configured: true, source: 'local' }
+        return { ok: true, data: { ok: true, data: { configured: true, source: 'local' } } }
+      }
+      if (op === 'voicePreview') {
+        return {
+          ok: true,
+          data: {
+            ok: true,
+            data: {
+              voices: [
+                { voiceId: 'longanhuan_v3.1', name: '龙安欢', language: 'zh-CN', description: '女声' },
+                { voiceId: 'xunanchuan_v3.1', name: '许南川', language: 'zh-CN', description: '男声' },
+              ],
+            },
+          },
+        }
+      }
+      if (op === 'voiceSettingsWrite') {
+        savedTts = { ...input.tts }
+        return { ok: true, data: { ok: true, data: { tts: { ...savedTts }, credentialConfigured: true, capabilities: { audioOutput: 'stream' } } } }
+      }
+      throw new Error('Unexpected op: ' + op)
+    },
+    voiceSynthesize: async (input, signal) => {
+      synthCalls.push({ input, signal })
+      return nextSynth(input, signal)
+    },
+  })
+
+  await ctrl.load()
+  await flush(8)
+  assert.equal(credentialReads.length, 1, 'load reads voiceCredentialsRead once')
+  const keyInput0 = qCred(pane, 'input')
+  assert.ok(keyInput0 && keyInput0.type === 'password')
+  assert.equal(keyInput0.getAttribute('autocomplete'), 'new-password')
+  assert.equal(keyInput0.getAttribute('spellcheck'), 'false')
+  assert.equal(keyInput0.value, '', 'saved credentials are never echoed')
+  assert.equal(qCred(pane, 'save').disabled, true)
+  assert.equal(qCred(pane, 'pill').textContent, '待验证')
+  assert.match(qCred(pane, 'status').textContent, /DASHSCOPE_API_KEY/)
+  assert.equal(pane.querySelector('.cp-voice-banner .cf-pill').textContent, '已配置 · 待验证')
+  assert.equal(synthCalls.length, 0, 'loading never triggers billable synthesis')
+
+  // Local check must NOT mark connection verified or invoke voiceSynthesize.
+  findButtonsByText(pane, '检查本地配置')[0].click()
+  await flush(4)
+  assert.equal(synthCalls.length, 0)
+  assert.equal(qCred(pane, 'pill').textContent, '待验证')
+  assert.equal(pane.querySelector('.cp-voice-banner .cf-pill').textContent, '已配置 · 待验证')
+
+  // Env-configured key can be verified via explicit click on 测试连接并试听 (with fresh: true, outputFormat: 'wav', and no apiKey).
+  assert.equal(qPrev(pane, 'button').textContent, '测试连接并试听')
+  qPrev(pane, 'button').click()
+  await flush(8)
+  assert.equal(synthCalls.length, 1)
+  assert.equal(synthCalls[0].input.fresh, true)
+  assert.equal(synthCalls[0].input.outputFormat, 'wav')
+  assert.equal(synthCalls[0].input.binding.region, 'cn-beijing')
+  assert.equal(synthCalls[0].input.binding.workspaceId, 'llm-beijing')
+  assert.equal(Object.hasOwn(synthCalls[0].input, 'apiKey'), false)
+  assert.equal(Object.hasOwn(synthCalls[0].input.binding, 'apiKey'), false)
+  assert.equal(qCred(pane, 'pill').textContent, '已验证')
+  assert.equal(pane.querySelector('.cp-voice-banner .cf-pill').textContent, '已验证连接')
+  audioInstances.at(-1).onended()
+  await flush(4)
+  assert.match(qPrev(pane, 'status').textContent, /连接已验证/)
+
+  // audio.onerror clears verified status.
+  qPrev(pane, 'button').click()
+  await flush(8)
+  assert.equal(qCred(pane, 'pill').textContent, '已验证')
+  audioInstances.at(-1).onerror()
+  await flush(4)
+  assert.equal(qCred(pane, 'pill').textContent, '待验证')
+
+  // Autoplay block still keeps verified status.
+  nextPlayReject = true
+  qPrev(pane, 'button').click()
+  await flush(8)
+  assert.equal(qCred(pane, 'pill').textContent, '已验证')
+  assert.match(qPrev(pane, 'status').textContent, /连接已验证/)
+
+  // Empty, invalid base64, or error-accompanied wavBase64 does NOT mark verified and reports safe codes.
+  for (const [resp, expectedCode] of [
+    [{ ok: true, status: 200 }, 'TTS_EMPTY_AUDIO'],
+    [{ ok: true, status: 200, wavBase64: '   ' }, 'TTS_EMPTY_AUDIO'],
+    [{ ok: true, status: 200, wavBase64: 'not-base64!!!' }, 'TTS_INVALID_AUDIO'],
+    [{ ok: true, status: 200, wavBase64: 'UklGRg==', error: 'TTS_INCOMPLETE' }, 'TTS_INCOMPLETE'],
+  ]) {
+    nextSynth = async () => resp
+    qPrev(pane, 'button').click()
+    await flush(8)
+    assert.equal(qCred(pane, 'pill').textContent, '待验证')
+    assert.equal(pane.querySelector('.cp-voice-banner .cf-pill').textContent, '已配置 · 待验证')
+    assert.ok(qPrev(pane, 'status').textContent.includes(expectedCode), `missing ${expectedCode} in ${qPrev(pane, 'status').textContent}`)
+  }
+
+  // Locatable non-ok / status / bridge / exception branches in zh-CN and en (never leaking raw text or falling back to generic unavailable).
+  const secretLeak = 'sk-native-secret-leak-42'
+  const previewFailureCases = [
+    [async () => null, /本地语音桥接/, /local voice bridge/, ''],
+    [async () => ({ ok: false, status: 200, data: null }), /未返回完整的有效音频/, /complete, valid audio/, 'HTTP_200'],
+    [async () => ({ ok: false, status: 0, error: `陪伴服务已变化 ${secretLeak}` }), /无法连接百炼/, /Cannot connect to Model Studio/, ''],
+    [async () => ({ ok: false, status: 400, data: { error: { code: 'INVALID_ARGUMENT', message: secretLeak, requestId: 'req-arg-1' } } }), /合成参数/, /synthesis parameters/, 'INVALID_ARGUMENT'],
+    [async () => ({ ok: false, status: 400, data: null }), /合成参数/, /synthesis parameters/, 'HTTP_400'],
+    [async () => ({ ok: false, status: 401, error: `bad ${secretLeak}` }), /API Key 无效/, /Invalid API key/, 'HTTP_401'],
+    [async () => ({ ok: false, status: 402, data: null }), /额度不足/, /quota/, 'HTTP_402'],
+    [async () => ({ ok: false, status: 403, error: `语音插件未启用 ${secretLeak}` }), /没有访问权限/, /Access denied/, 'HTTP_403'],
+    [async () => ({ ok: false, status: 409, data: null }), /暂不可用或正忙/, /unavailable or busy/, 'HTTP_409'],
+    [async () => ({ ok: false, status: 413, error: `音频过大 ${secretLeak}` }), /大小限制/, /size limit/, 'HTTP_413'],
+    [async () => ({ ok: false, status: 429, data: null }), /过于频繁/, /rate limit/, 'HTTP_429'],
+    [async () => ({ ok: false, status: 501, data: null }), /暂不支持/, /not supported/, 'HTTP_501'],
+    [async () => ({ ok: false, status: 502, error: 'TTS_PROVIDER_FAILED' }), /合成失败/, /failed to synthesize/, 'TTS_PROVIDER_FAILED'],
+    [async () => ({ ok: false, status: 502, error: 'TTS_FORMAT_UNSUPPORTED' }), /未返回完整的有效音频/, /complete, valid audio/, 'TTS_FORMAT_UNSUPPORTED'],
+    [async () => ({ ok: false, status: 502, error: 'TTS_INVALID_WAV' }), /未返回完整的有效音频/, /complete, valid audio/, 'TTS_INVALID_WAV'],
+    [async () => ({ ok: false, status: 413, error: 'TTS_LIMIT_EXCEEDED' }), /大小限制/, /size limit/, 'TTS_LIMIT_EXCEEDED'],
+    [async () => ({ ok: false, status: 409, error: 'TTS_CANCELLED' }), /已取消/, /cancelled/, 'TTS_CANCELLED'],
+    [async () => ({ ok: false, status: 503, error: 'UNAVAILABLE' }), /暂不可用或正忙/, /unavailable or busy/, 'UNAVAILABLE'],
+    [async () => ({ ok: false, status: 504, data: null }), /超时/, /timed out/, 'HTTP_504'],
+    [async () => { throw new TypeError(`Failed to fetch ${secretLeak}`) }, /无法连接百炼/, /Cannot connect to Model Studio/, ''],
+    [async () => { throw new Error(`工作台已断开 ${secretLeak}`) }, /本地语音桥接/, /local voice bridge/, ''],
+    [async () => Promise.reject(`bridge-raw ${secretLeak}`), /本地语音桥接/, /local voice bridge/, ''],
+  ]
+  for (const [fn, zhRe, enRe, expectedCode] of previewFailureCases) {
+    nextSynth = fn
+    qPrev(pane, 'button').click()
+    await flush(8)
+    const zhStatus = qPrev(pane, 'status').textContent
+    assert.match(zhStatus, zhRe, `zh status mismatch: ${zhStatus}`)
+    assert.equal(zhStatus.includes(secretLeak), false, `secret leaked in zh: ${zhStatus}`)
+    assert.equal(zhStatus.includes('陪伴服务已变化'), false)
+    assert.equal(zhStatus.includes('语音插件未启用'), false)
+    assert.equal(zhStatus.includes('工作台已断开'), false)
+    if (expectedCode) assert.ok(zhStatus.includes(expectedCode), `missing ${expectedCode} in ${zhStatus}`)
+    syncLocale({ resolvedLocale: 'en' })
+    try {
+      const enStatus = qPrev(pane, 'status').textContent
+      assert.match(enStatus, enRe, `en status mismatch: ${enStatus}`)
+      assert.equal(enStatus.includes('Preview is temporarily unavailable.'), false, `unexpected generic fallback: ${enStatus}`)
+      assert.equal(enStatus.includes(secretLeak), false, `secret leaked in en: ${enStatus}`)
+      if (expectedCode) assert.ok(enStatus.includes(expectedCode), `missing ${expectedCode} in ${enStatus}`)
+    } finally {
+      syncLocale({ resolvedLocale: 'zh-CN' })
+    }
+    assert.equal(qCred(pane, 'pill').textContent, '待验证')
+  }
+  // Safe requestId is preserved while unsafe requestId is dropped.
+  nextSynth = async () => ({ ok: false, status: 400, data: { error: { code: 'INVALID_ARGUMENT', requestId: 'req-arg-1' } } })
+  qPrev(pane, 'button').click()
+  await flush(8)
+  assert.ok(qPrev(pane, 'status').textContent.includes('req-arg-1'))
+  nextSynth = async () => ({ ok: false, status: 400, data: { error: { code: 'INVALID_ARGUMENT', requestId: `bad ${secretLeak}` } } })
+  qPrev(pane, 'button').click()
+  await flush(8)
+  assert.equal(qPrev(pane, 'status').textContent.includes(secretLeak), false)
+  // AbortError (plain object or Error) stays non-error and does not overwrite with failure message.
+  nextSynth = async () => Promise.reject({ name: 'AbortError', message: secretLeak })
+  qPrev(pane, 'button').click()
+  await flush(8)
+  assert.equal(qPrev(pane, 'status').textContent.includes(secretLeak), false)
+  assert.equal(qPrev(pane, 'status').textContent.includes('本地语音桥接'), false)
+  nextSynth = async () => ({ ok: true, wavBase64: 'UklGRg==' })
+
+  // Switching region clears unsaved key input, switches status without redundant read, and prevents wrong-region save.
+  const secretBj = 'sk-beijing-secret-999999'
+  setInput(qCred(pane, 'input'), secretBj)
+  assert.equal(qCred(pane, 'save').disabled, false)
+  setSelect(findSelectByOptions(pane, 'ap-southeast-1'), 'ap-southeast-1')
+  await flush(6)
+  assert.equal(credentialReads.length, 1, 'region switch reuses cached voiceCredentialsRead')
+  assert.equal(qCred(pane, 'input').value, '', 'region switch clears unsaved key to prevent wrong-region save')
+  assert.equal(qCred(pane, 'save').disabled, true)
+  assert.equal(qCred(pane, 'pill').textContent, '未配置')
+  // Trying to test unconfigured region refuses locally without calling voiceSynthesize.
+  const synthCountBeforeMissing = synthCalls.length
+  qPrev(pane, 'button').click()
+  await flush(4)
+  assert.equal(synthCalls.length, synthCountBeforeMissing)
+  assert.match(qPrev(pane, 'status').textContent, /缺少 API Key/)
+
+  // Unsaved key survives redraws (locale switch, voice pick, blocked test click, voiceSettingsWrite).
+  const secretSg = 'sk-singapore-draft-123456'
+  setInput(findWorkspaceInput(pane), 'llm-singapore-draft')
+  setInput(findVoiceIdInput(pane), 'longanhuan_v3.1')
+  setInput(qCred(pane, 'input'), secretSg)
+  syncLocale({ resolvedLocale: 'en' })
+  try {
+    assert.equal(qCred(pane, 'input').value, secretSg, 'locale redraw preserves unsaved key')
+    assert.equal(qPrev(pane, 'button').textContent, 'Test connection & preview')
+  } finally {
+    syncLocale({ resolvedLocale: 'zh-CN' })
+  }
+  assert.equal(qCred(pane, 'input').value, secretSg)
+  findButtonsByText(pane, '选用')[0].click()
+  await flush(4)
+  assert.equal(qCred(pane, 'input').value, secretSg, 'voice selection redraw preserves unsaved key')
+  // Clicking test while a new key is unsaved prompts saving first and keeps input.
+  qPrev(pane, 'button').click()
+  await flush(4)
+  assert.equal(synthCalls.length, synthCountBeforeMissing)
+  assert.equal(qCred(pane, 'input').value, secretSg)
+  assert.match(qPrev(pane, 'status').textContent, /保存 API Key/)
+
+  // Save failures keep input, do not mark configured/verified, and never leak secret or raw error body.
+  const failureCases = [
+    async () => ({ ok: false, status: 400, data: { ok: false, error: { code: 'VOICE_CREDENTIAL_INVALID', message: `bad ${secretSg}` } } }),
+    async () => ({ ok: false, status: 503, data: { ok: false, error: { code: 'VOICE_CREDENTIAL_STORE_UNAVAILABLE' } } }),
+    async () => ({ ok: false, status: 500, data: { ok: false, error: `echoed ${secretSg}` } }),
+    async () => Promise.reject(new Error(`network ${secretSg}`)),
+  ]
+  for (const fn of failureCases) {
+    nextWrite = fn
+    qCred(pane, 'save').click()
+    await flush(8)
+    assert.equal(qCred(pane, 'input').value, secretSg, 'save failure keeps draft for retry')
+    assert.equal(qCred(pane, 'pill').textContent, '未配置')
+    assert.equal(qCred(pane, 'error').hidden, false)
+    assert.equal(pane.textContent.includes(secretSg), false, 'secret must never appear in DOM or error')
+  }
+
+  // Successful save calls only voiceCredentialsWrite({region, apiKey}), clears input, preserves draft, does NOT switch saved settings or synthesize.
+  const writesBefore = httpCalls.filter(c => c[0] === 'voiceSettingsWrite').length
+  const synthBeforeSave = synthCalls.length
+  qCred(pane, 'save').click()
+  await flush(8)
+  const credWrites = httpCalls.filter(c => c[0] === 'voiceCredentialsWrite')
+  const lastWrite = credWrites.at(-1)[1]
+  assert.equal(lastWrite.region, 'ap-southeast-1')
+  assert.equal(lastWrite.apiKey, secretSg)
+  assert.equal(qCred(pane, 'input').value, '', 'successful save clears password input')
+  assert.equal(qCred(pane, 'save').disabled, true)
+  assert.equal(qCred(pane, 'pill').textContent, '待验证', 'saved key is configured, not yet verified')
+  assert.doesNotMatch(qPrev(pane, 'status').textContent, /保存 API Key/, 'saving clears the previous preview warning')
+  assert.match(qCred(pane, 'status').textContent, /本机保存/)
+  assert.equal(qCred(pane, 'notice').hidden, false)
+  assert.equal(findWorkspaceInput(pane).value, 'llm-singapore-draft', 'saving key preserves draft')
+  assert.equal(httpCalls.filter(c => c[0] === 'voiceSettingsWrite').length, writesBefore)
+  assert.equal(synthCalls.length, synthBeforeSave)
+  assert.equal(credentialReads.length, 1, 'saving key does not trigger redundant voiceCredentialsRead')
+  assert.equal(pane.textContent.includes(secretSg), false, 'saved key never echoed')
+  // Saving voiceSettingsWrite never includes apiKey.
+  findButtonsByText(pane, '保存语音设置')[0].click()
+  await flush(8)
+  const settingsWritePayload = httpCalls.filter(c => c[0] === 'voiceSettingsWrite').at(-1)[1]
+  assert.equal(JSON.stringify(settingsWritePayload).includes(secretSg), false)
+  assert.equal(settingsWritePayload.tts.region, 'ap-southeast-1')
+
+  // Stale voiceSynthesize finishing after region switch must not mark the new region verified.
+  let resolveOldSynth
+  nextSynth = () => new Promise(r => { resolveOldSynth = r })
+  qPrev(pane, 'button').click()
+  await flush(4)
+  assert.equal(qCred(pane, 'notice').hidden, true, 'starting verification clears the pending verification prompt')
+  setSelect(findSelectByOptions(pane, 'cn-beijing'), 'cn-beijing')
+  await flush(4)
+  resolveOldSynth({ ok: true, wavBase64: 'UklGRg==' })
+  await flush(8)
+  assert.equal(qCred(pane, 'pill').textContent, '待验证', 'stale synth from previous region ignored')
+  assert.equal(qPrev(pane, 'button').textContent, '测试连接并试听', 'region switch stops active preview cleanly')
+
+  // Verify cn-beijing, then save a new key -> verified state resets to configured/pending verify.
+  nextSynth = async () => ({ ok: true, wavBase64: 'UklGRg==' })
+  setInput(findWorkspaceInput(pane), 'llm-beijing')
+  setInput(findVoiceIdInput(pane), 'longanhuan_v3.1')
+  qPrev(pane, 'button').click()
+  await flush(8)
+  assert.equal(qCred(pane, 'pill').textContent, '已验证')
+  setInput(qCred(pane, 'input'), 'sk-rotated-beijing-key-1234')
+  qCred(pane, 'save').click()
+  await flush(8)
+  assert.equal(qCred(pane, 'input').value, '')
+  assert.equal(qCred(pane, 'pill').textContent, '待验证', 'saving a rotated key clears prior verification')
+
+  // Stale voiceCredentialsRead resolving after a newer key save must not overwrite newer credential status.
+  const staleGate = Promise.withResolvers()
+  pendingCredRead = () => staleGate.promise
+  const staleLoad = ctrl.load()
+  await flush(4)
+  setInput(qCred(pane, 'input'), 'sk-newer-beijing-key-1234')
+  qCred(pane, 'save').click()
+  await flush(8)
+  staleGate.resolve({ ok: true, data: { ok: true, data: { regions: { 'cn-beijing': { configured: false, source: null }, 'ap-southeast-1': { configured: false, source: null } } } } })
+  await staleLoad
+  await flush(6)
+  assert.match(qCred(pane, 'status').textContent, /本机保存/)
+  assert.equal(qCred(pane, 'input').value, '')
+  pendingCredRead = null
+
+  // Failed/missing voiceCredentialsRead renders unavailable safely without claiming verified or configured.
+  const unavailablePane = env.doc.createElement('div')
+  const unavailableCtrl = mountCompanionVoice(unavailablePane, {
+    http: async op => {
+      if (op === 'voiceSettingsRead') {
+        return { ok: true, data: { ok: true, data: { tts: { providerId: 'aliyun-qwen-tts', modelId: 'qwen-audio-3.1-tts-flash', region: 'cn-beijing', workspaceId: 'llm-beijing', voiceId: 'longanhuan_v3.1', rate: 0 }, credentialConfigured: true, capabilities: { audioOutput: 'stream' } } } }
+      }
+      if (op === 'voiceCredentialsRead') return Promise.reject(new Error('route-not-wired'))
+      return { ok: true, data: { ok: true, data: { voices: [] } } }
+    },
+    voiceSynthesize: async () => ({ ok: true, wavBase64: 'UklGRg==' }),
+  })
+  await unavailableCtrl.load()
+  await flush(6)
+  assert.equal(qCred(unavailablePane, 'pill').textContent, '不可用')
+  assert.equal(unavailablePane.querySelector('.cp-voice-banner .cf-pill').textContent, '已配置 · 待验证')
+  assert.equal(unavailablePane.textContent.includes('route-not-wired'), false)
+
+  // Store error in voiceCredentialsRead renders unavailable safely.
+  regionState = {
+    'cn-beijing': { configured: false, source: null, error: 'VOICE_CREDENTIAL_STORE_UNAVAILABLE' },
+    'ap-southeast-1': { configured: false, source: null, error: 'VOICE_CREDENTIAL_STORE_UNAVAILABLE' },
+  }
+  await ctrl.load()
+  await flush(6)
+  assert.equal(qCred(pane, 'pill').textContent, '不可用')
+  assert.match(qCred(pane, 'status').textContent, /数据目录权限/)
+
+  // System speech branch hides Bailian API key controls, preserves system preview (no fresh, no voiceId required) & saves credentialRef: null.
+  pane.querySelectorAll('.cp-provider-btn').find(b => b.textContent.includes('本机系统语音')).click()
+  await flush(6)
+  assert.equal(qCred(pane, 'box'), null, 'system branch hides Bailian credential box')
+  assert.equal(pane.querySelectorAll('input').some(i => i.type === 'password'), false)
+  assert.equal(qPrev(pane, 'button').textContent, '生成试听')
+  const sysSynthBefore = synthCalls.length
+  qPrev(pane, 'button').click()
+  await flush(4)
+  assert.equal(synthCalls.length, sysSynthBefore, 'system preview still requires preview text')
+  setInput(qPrev(pane, 'text'), '系统语音测试')
+  qPrev(pane, 'button').click()
+  await flush(8)
+  assert.equal(synthCalls.length, sysSynthBefore + 1)
+  assert.equal(Object.hasOwn(synthCalls.at(-1).input, 'fresh'), false, 'system preview keeps default caching')
+  assert.equal(Object.hasOwn(synthCalls.at(-1).input, 'outputFormat'), false, 'system preview keeps default output format')
+  assert.equal(synthCalls.at(-1).input.binding.providerId, 'windows-system-speech')
+  findButtonsByText(pane, '保存语音设置')[0].click()
+  await flush(8)
+  assert.equal(httpCalls.filter(c => c[0] === 'voiceSettingsWrite').at(-1)[1].tts.credentialRef, null)
+  assert.equal(pane.querySelector('.cp-voice-banner .cf-pill').textContent, '本地备选')
+
+  // i18n symmetry check for voice error keys added for preview diagnostics.
+  const zhMessages = JSON.parse(readFileSync(new URL('../../shared/i18n/messages/zh-CN.json', uiDir), 'utf8'))
+  const enMessages = JSON.parse(readFileSync(new URL('../../shared/i18n/messages/en.json', uiDir), 'utf8'))
+  for (const key of [
+    'companion.settings.voice.errorInvalidRequest',
+    'companion.settings.voice.errorUnsupported',
+    'companion.settings.voice.errorTooLarge',
+    'companion.settings.voice.errorUnavailable',
+    'companion.settings.voice.errorProviderFailed',
+    'companion.settings.voice.errorCancelled',
+    'companion.settings.voice.errorBridge',
+  ]) {
+    assert.equal(typeof zhMessages[key], 'string', `missing zh-CN key ${key}`)
+    assert.equal(typeof enMessages[key], 'string', `missing en key ${key}`)
+    assert.ok(zhMessages[key].length > 0 && enMessages[key].length > 0, `empty translation for ${key}`)
+  }
 })

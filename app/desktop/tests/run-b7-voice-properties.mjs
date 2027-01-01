@@ -725,6 +725,17 @@ test('P14-P15 native-bridge: LIFO/out-of-order WebKit chain, backpressure 64, ti
   await startBadSilence
   assert.equal(broadcasted.length, 0, 'request-scoped started ack must not duplicate-broadcast')
 
+  // Request-scoped stop ack must not duplicate-broadcast; unsolicited stopped must broadcast
+  const stopReq = wvBridge.stop({ callId: 'c-s' })
+  const stopMsg = posted.at(-1)
+  assert.equal(stopMsg.action, 'stop')
+  for (const fn of wvListeners) fn({ data: { type: 'companion.voice', event: 'stopped', requestId: stopMsg.requestId, callId: 'c-s', ok: true } })
+  await stopReq
+  assert.equal(broadcasted.length, 0, 'request-scoped stopped ack must not duplicate-broadcast')
+  for (const fn of wvListeners) fn({ data: { type: 'companion.voice', event: 'stopped', callId: 'c-s' } })
+  assert.equal(broadcasted.length, 1, 'unsolicited stopped event must broadcast')
+  broadcasted.length = 0
+
   // Fill pending to 64
   const pendingStarts = []
   for (let i = 0; i < 64; i += 1) pendingStarts.push(wvBridge.start({ callId: `c-${i}`, endSilenceMs: 800 }))
@@ -751,6 +762,7 @@ test('P14-P15 native-bridge: LIFO/out-of-order WebKit chain, backpressure 64, ti
 test('P16 native-speech: single stop on cancel, cross-call isolation, gating & one-shot transcribe', async () => {
   const rng = mulberry32(0xb70004)
   const stopCounts = new Map()
+  const startedIds = []
   const listeners = new Set()
   const pendingStarts = new Map()
   const mockBridge = {
@@ -758,6 +770,7 @@ test('P16 native-speech: single stop on cancel, cross-call isolation, gating & o
     kind: 'mock',
     inspect: async () => ({ available: true, language: 'zh-CN', backend: 'mock' }),
     start({ callId }) {
+      startedIds.push(callId)
       const d = deferred()
       pendingStarts.set(callId, d)
       return d.promise
@@ -772,32 +785,50 @@ test('P16 native-speech: single stop on cancel, cross-call isolation, gating & o
   const audio = createMemoryAudioStore()
   const adapter = createNativeSpeechAdapter({ bridge: mockBridge, audio, endSilenceMs: 1200 })
 
-  // Cancelled start(A) must call bridge.stop('call-A') ONCE, not twice
+  // Cancelled start(A) must call bridge.stop(nativeA) ONCE, not twice
   const acA = new AbortController()
   const startA = adapter.capture.start({ callRef: { callId: 'call-A' }, operation: { signal: acA.signal } })
   await flushMicrotasks()
+  const nativeA = startedIds[0]
+  assert.ok(nativeA && nativeA !== 'call-A' && nativeA.startsWith('call-A:'))
   acA.abort()
-  pendingStarts.get('call-A').resolve({ ok: true, language: 'zh-CN' })
+  pendingStarts.get(nativeA).resolve({ ok: true, language: 'zh-CN' })
   await assert.rejects(() => startA, err => err.code === 'VOICE_START_CANCELLED')
-  assert.equal(stopCounts.get('call-A'), 1, 'cancelled start must stop call-A exactly once')
+  assert.equal(stopCounts.get(nativeA), 1, 'cancelled start must stop nativeA exactly once')
 
-  // Cross-call: B starts; stale A events ignored; gate suppresses; stopped during stop ignored
+  // Cross-call: B starts; stale A/bare/missing-callId events ignored; gate isolates native segments
   const eventsB = []
   const startB = adapter.capture.start({ callRef: { callId: 'call-B' }, onEvent: e => eventsB.push(e) })
   await flushMicrotasks()
-  pendingStarts.get('call-B').resolve({ ok: true, language: 'zh-CN' })
+  const nativeB1 = startedIds[1]
+  assert.ok(nativeB1 && nativeB1 !== 'call-B' && nativeB1 !== nativeA)
+  pendingStarts.get(nativeB1).resolve({ ok: true, language: 'zh-CN' })
   await startB
   for (let i = 0; i < 30; i += 1) {
-    mockBridge.emit({ event: pick(rng, ['speech-start', 'partial', 'utterance', 'speech-end', 'error', 'stopped']), callId: 'call-A', text: 'stale' })
+    const ev = pick(rng, ['speech-start', 'partial', 'utterance', 'speech-end', 'error', 'stopped'])
+    mockBridge.emit({ event: ev, callId: pick(rng, ['call-A', nativeA, 'call-B', undefined]), text: 'stale' })
   }
-  assert.equal(eventsB.length, 0, 'stale call-A events must not affect call-B')
+  assert.equal(eventsB.length, 0, 'stale/bare/missing-callId events must not affect call-B')
 
-  adapter.capture.gate(true)
-  mockBridge.emit({ event: 'utterance', callId: 'call-B', text: 'gated-out' })
-  assert.equal(eventsB.length, 0, 'gated capture must suppress events')
-  adapter.capture.gate(false)
+  await adapter.capture.gate(true)
+  assert.equal(stopCounts.get(nativeB1), 1, 'gate(true) must stop active native segment')
+  for (const ev of ['speech-start', 'partial', 'utterance', 'speech-end', 'error', 'stopped']) {
+    mockBridge.emit({ event: ev, callId: nativeB1, text: 'gated-out' })
+  }
+  assert.equal(eventsB.length, 0, 'gated capture must suppress all events including error/stopped')
 
-  mockBridge.emit({ event: 'utterance', callId: 'call-B', text: 'hello world' })
+  const resumeB = adapter.capture.gate(false)
+  await flushMicrotasks()
+  const nativeB2 = startedIds[2]
+  assert.ok(nativeB2 && nativeB2 !== nativeB1 && nativeB2 !== 'call-B')
+  pendingStarts.get(nativeB2).resolve({ ok: true, language: 'zh-CN' })
+  await resumeB
+  for (const ev of ['speech-start', 'partial', 'utterance', 'speech-end', 'error', 'stopped']) {
+    mockBridge.emit({ event: ev, callId: nativeB1, text: 'late-from-b1' })
+  }
+  assert.equal(eventsB.length, 0, 'late nativeB1 events must be ignored after nativeB2 resumes')
+
+  mockBridge.emit({ event: 'utterance', callId: nativeB2, text: 'hello world' })
   const endEvent = eventsB.find(e => e.type === 'speech-end')
   assert.ok(endEvent)
   const clip = adapter.capture.cut({ startSample: 16000, endSample: endEvent.sampleIndex })
@@ -807,6 +838,159 @@ test('P16 native-speech: single stop on cancel, cross-call isolation, gating & o
 
   await assert.rejects(async () => adapter.capture.cut({ startSample: 200, endSample: 100 }), err => err.code === 'VOICE_CAPTURE_RANGE')
   await adapter.capture.stop('call-B')
+  assert.equal(stopCounts.get(nativeB2), 1, 'logical stop(call-B) must stop nativeB2 once')
+})
+
+test('P16b native-speech: gate stop/start ordering, race cancellation, long ID cap, stopped guard & failure paths', async () => {
+  const rng = mulberry32(0xb70008)
+  const events = []
+  const opLog = []
+  const listeners = new Set()
+  const pendingStarts = new Map()
+  const pendingStops = new Map()
+  let rejectStop = false
+  let rejectStart = false
+  const bridge = {
+    available: true,
+    kind: 'mock',
+    inspect: async () => ({ available: true, language: 'zh-CN', backend: 'mock' }),
+    start({ callId }) {
+      opLog.push({ op: 'start', callId })
+      assert.ok(callId.length <= 128, `native callId must stay <= 128 chars: ${callId.length}`)
+      const d = deferred()
+      pendingStarts.set(callId, d)
+      if (rejectStart) {
+        rejectStart = false
+        d.reject(Object.assign(new Error('start boom'), { code: 'VOICE_MIC_UNAVAILABLE' }))
+      }
+      return d.promise
+    },
+    stop({ callId }) {
+      opLog.push({ op: 'stop', callId })
+      const d = deferred()
+      pendingStops.set(callId, d)
+      if (rejectStop) {
+        rejectStop = false
+        d.reject(new Error('stop boom'))
+      }
+      return d.promise
+    },
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn) },
+    emit: ev => { for (const fn of [...listeners]) fn(ev) },
+  }
+  const adapter = createNativeSpeechAdapter({ bridge, audio: createMemoryAudioStore(), endSilenceMs: 1200 })
+
+  // gate(true)->gate(false) when never started (e.g. inputEnabled=false) must never start bridge
+  await adapter.capture.gate(true)
+  await adapter.capture.gate(false)
+  assert.equal(opLog.length, 0)
+
+  // Long logical callId (>128 chars) still produces unique native IDs <= 128 chars
+  const longCallId = 'c'.repeat(200)
+  const s1 = adapter.capture.start({ callRef: { callId: longCallId }, onEvent: e => events.push(e) })
+  await flushMicrotasks()
+  const id1 = opLog.at(-1).callId
+  pendingStarts.get(id1).resolve({ ok: true, language: 'zh-CN' })
+  await s1
+
+  // Rapid gate(true)->gate(false)->gate(true) while stop(id1) is pending must NOT start id2
+  const gTrue1 = adapter.capture.gate(true)
+  bridge.emit({ event: 'utterance', callId: id1, text: 'dropped-during-stop' })
+  assert.equal(events.length, 0)
+  const gFalse1 = adapter.capture.gate(false)
+  await flushMicrotasks()
+  assert.equal(opLog.filter(x => x.op === 'start').length, 1, 'gate(false) must wait for pending stop before start')
+  const gTrue2 = adapter.capture.gate(true)
+  pendingStops.get(id1).resolve({ ok: true })
+  await Promise.all([gTrue1, gFalse1, gTrue2])
+  assert.equal(opLog.filter(x => x.op === 'start').length, 1, 'superseded gate(false) must not start bridge')
+
+  // Normal resume after stop creates a distinct id2; randomized stale events never leak
+  const gFalse2 = adapter.capture.gate(false)
+  await flushMicrotasks()
+  const id2 = opLog.at(-1).callId
+  assert.notEqual(id2, id1)
+  pendingStarts.get(id2).resolve({ ok: true, language: 'zh-CN' })
+  await gFalse2
+
+  const seenIds = new Set([id1, id2])
+  let activeId = id2
+  const staleIds = [id1, longCallId, undefined]
+  for (let i = 0; i < 40; i += 1) {
+    if (rng() < 0.35) {
+      const prevId = activeId
+      staleIds.push(prevId)
+      const gt = adapter.capture.gate(true)
+      pendingStops.get(prevId).resolve({ ok: true })
+      await gt
+      const gf = adapter.capture.gate(false)
+      await flushMicrotasks()
+      activeId = opLog.at(-1).callId
+      assert.equal(seenIds.has(activeId), false, 'every native segment ID must be unique')
+      seenIds.add(activeId)
+      pendingStarts.get(activeId).resolve({ ok: true, language: 'zh-CN' })
+      await gf
+    }
+    bridge.emit({
+      event: pick(rng, ['speech-start', 'partial', 'utterance', 'speech-end', 'error', 'stopped']),
+      callId: pick(rng, staleIds),
+      text: `stale-${i}`,
+    })
+  }
+  assert.equal(events.length, 0, 'no stale event may leak across randomized gate rotations')
+
+  // bridge.stop rejection on gate(true) still isolates old segment and permits next segment
+  rejectStop = true
+  const prevBeforeReject = activeId
+  await adapter.capture.gate(true)
+  bridge.emit({ event: 'utterance', callId: prevBeforeReject, text: 'after-stop-reject' })
+  assert.equal(events.length, 0)
+  const resumeAfterStopReject = adapter.capture.gate(false)
+  await flushMicrotasks()
+  const afterRejectId = opLog.at(-1).callId
+  pendingStarts.get(afterRejectId).resolve({ ok: true, language: 'zh-CN' })
+  await resumeAfterStopReject
+
+  // stop() during pending gate(false) start stops the late-started segment once and never revives
+  const gtStop = adapter.capture.gate(true)
+  pendingStops.get(afterRejectId).resolve({ ok: true })
+  await gtStop
+  const gfRace = adapter.capture.gate(false)
+  await flushMicrotasks()
+  const raceId = opLog.at(-1).callId
+  const stopCall = adapter.capture.stop(longCallId)
+  pendingStops.get(raceId).resolve({ ok: true })
+  await stopCall
+  pendingStarts.get(raceId).resolve({ ok: true, language: 'zh-CN' })
+  await gfRace
+  assert.equal(opLog.filter(x => x.op === 'stop' && x.callId === raceId).length, 1)
+  bridge.emit({ event: 'utterance', callId: raceId, text: 'after-stop' })
+  assert.equal(events.length, 0)
+
+  // gate(false) after stop must not restart bridge
+  const startsBeforeStoppedGate = opLog.filter(x => x.op === 'start').length
+  await adapter.capture.gate(true)
+  await adapter.capture.gate(false)
+  assert.equal(opLog.filter(x => x.op === 'start').length, startsBeforeStoppedGate)
+
+  // gate(false) start rejection emits error event and resolves cleanly (does not leave capture stuck)
+  const sErr = adapter.capture.start({ callRef: { callId: 'call-err' }, onEvent: e => events.push(e) })
+  await flushMicrotasks()
+  const errId1 = opLog.at(-1).callId
+  pendingStarts.get(errId1).resolve({ ok: true, language: 'zh-CN' })
+  await sErr
+  const gtErr = adapter.capture.gate(true)
+  pendingStops.get(errId1).resolve({ ok: true })
+  await gtErr
+  rejectStart = true
+  const gfErr = adapter.capture.gate(false)
+  await flushMicrotasks()
+  const errId2 = opLog.at(-1).callId
+  pendingStops.get(errId2).resolve({ ok: true })
+  await gfErr
+  assert.equal(events.length, 1)
+  assert.equal(events[0].type, 'error')
+  assert.equal(events[0].error.code, 'VOICE_MIC_UNAVAILABLE')
 })
 
 test('P17-P18 conversation: baseline, surfaceRevision=seq+1, echo/typed, cancellation & re-retain cleanup', async () => {

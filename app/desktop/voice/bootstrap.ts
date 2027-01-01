@@ -12,7 +12,7 @@ import { createDesktopHostVoice } from './host.ts'
 import type { VoiceCapabilitiesInfo, VoiceHostRoutes, VoiceSettingsPayload } from './host.ts'
 import { createNativeVoiceBridge } from './native-bridge.ts'
 import type { NativeVoiceBridge } from './native-bridge.ts'
-import { createNativeSpeechAdapter } from './native-speech.ts'
+import { createNativeSpeechAdapter, NATIVE_ECHO_CANCELLATION_ENABLED } from './native-speech.ts'
 import type { SpeechAudioStore } from './native-speech.ts'
 import { createDesktopConversation } from './conversation.ts'
 import type { DesktopConversationRef, DesktopVoiceChatPort } from './conversation.ts'
@@ -144,6 +144,14 @@ function requestJson(fetcher: typeof globalThis.fetch, endpoint: string): Promis
   })
 }
 
+function resolveNativeServiceConfig(nextConfig: VoiceConfigValue): VoiceConfigValue {
+  // 原生采集无 AEC 时，仅在运行时将 speaker-duplex 按 speaker-turn-taking 处理，保留持久设置与显式 headphones。
+  if (!NATIVE_ECHO_CANCELLATION_ENABLED && nextConfig.duplexPreference === 'speaker-duplex') {
+    return { ...nextConfig, duplexPreference: 'speaker-turn-taking' }
+  }
+  return nextConfig
+}
+
 function isCompleteChat(chat: unknown): chat is DesktopVoiceChatPort {
   return chat !== null && typeof chat === 'object'
     && 'getSessionId' in chat && typeof chat.getSessionId === 'function'
@@ -232,11 +240,7 @@ export function createDesktopVoiceController({
     }
   }
 
-  // 监听会话重置 / 切换：立即挂断旧通话、释放麦克风与播报，丢弃迟到事件。
-  const offChatChange = activeChat.onChange(() => {
-    const nextKey = `${activeChat.getSessionId()}\0${String(activeChat.getEpoch())}`
-    if (nextKey === lastSessionKey) return
-    lastSessionKey = nextKey
+  function invalidateCurrentCall(): void {
     ++startGeneration
     startupPending = false
     startPromise = null
@@ -253,6 +257,17 @@ export function createDesktopVoiceController({
       void playback.release?.().catch(() => {})
     }
     publish()
+  }
+
+  // 会话与主人声纹变化都立即失效旧通话，并丢弃未完成输入。
+  const offChatChange = activeChat.onChange(() => {
+    const nextKey = `${activeChat.getSessionId()}\0${String(activeChat.getEpoch())}`
+    if (nextKey === lastSessionKey) return
+    lastSessionKey = nextKey
+    invalidateCurrentCall()
+  })
+  const offSpeakerProfileChange = bridge.subscribe(event => {
+    if (event.event === 'speaker-profile-changed') invalidateCurrentCall()
   })
 
   function ensureSetup(): Promise<{ hostStatus: VoiceCapabilitiesInfo; voiceSettings: VoiceSettingsPayload; config: VoiceConfigValue }> {
@@ -303,7 +318,7 @@ export function createDesktopVoiceController({
         audio,
         clock,
         ids,
-        config: nextConfig,
+        config: resolveNativeServiceConfig(nextConfig),
       })
       if (disposed || setupToken !== mine) {
         await nextService.dispose().catch(() => {})
@@ -473,6 +488,7 @@ export function createDesktopVoiceController({
       startupPending = false
       startPromise = null
       try { if (typeof offChatChange === 'function') offChatChange() } catch {}
+      try { offSpeakerProfileChange() } catch {}
       try { await service?.dispose() } finally {
         try { await playback.release?.() } catch {}
         bridge.dispose?.()

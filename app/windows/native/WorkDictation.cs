@@ -93,6 +93,7 @@ internal sealed partial class Workspace
 
     private void OnSpeechVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
+        if (!IsVisible) SpeakerProfile.ForHome(home).CancelEnrollment();
         if (!IsVisible && recording is string id)
         {
             SpeechEvent(id, "cancelled");

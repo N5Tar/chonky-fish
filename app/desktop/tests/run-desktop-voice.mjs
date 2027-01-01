@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { DESKTOP, ROUTES } from '../../../core/contracts/spec.ts'
+import { DEFAULT_VOICE_CONFIG, VOICE_LIMITS } from '../../../core/modules/voice/index.ts'
 import { buildVoiceBundle } from '../voice-bundle.ts'
 import { createNativeVoiceBridge } from '../voice/native-bridge.ts'
 import { createNativeSpeechAdapter } from '../voice/native-speech.ts'
@@ -41,6 +42,44 @@ async function waitFor(predicate, timeoutMs = 4000, intervalMs = 15) {
 }
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms))
+
+function makeFakeClock() {
+  let now = 0
+  let nextId = 1
+  const timers = new Map()
+  const flush = async (rounds = 8) => {
+    for (let i = 0; i < rounds; i += 1) await Promise.resolve()
+  }
+  return {
+    get now() { return now },
+    pendingCount: () => timers.size,
+    monoNow: () => now,
+    schedule(fn, delay = 0) {
+      const id = nextId++
+      timers.set(id, { id, at: now + Math.max(0, Number(delay) || 0), fn })
+      return id
+    },
+    cancel(id) { timers.delete(id) },
+    async advance(ms) {
+      const target = now + ms
+      while (true) {
+        let next = null
+        for (const entry of timers.values()) {
+          if (entry.at <= target && (!next || entry.at < next.at || (entry.at === next.at && entry.id < next.id))) {
+            next = entry
+          }
+        }
+        if (!next) break
+        timers.delete(next.id)
+        now = next.at
+        next.fn()
+        await flush()
+      }
+      now = target
+      await flush()
+    },
+  }
+}
 
 function loadVoiceBundle(refresh) {
   const code = buildVoiceBundle({ refresh })
@@ -127,7 +166,7 @@ function makeMockPlayback() {
   }
 }
 
-function makeMockBridge({ available = true, language = 'zh-CN', backend = 'mock-native' } = {}) {
+function makeMockBridge({ available = true, language = 'zh-CN', backend = 'mock-native', speakerProtected, onStart, onStop } = {}) {
   const listeners = new Set()
   const calls = []
   let activeCallId = null
@@ -142,14 +181,20 @@ function makeMockBridge({ available = true, language = 'zh-CN', backend = 'mock-
         ? { available: true, language, backend }
         : { available: false, reason: 'VOICE_RECOGNITION_UNAVAILABLE', backend, message: '未安装语音语言包' }
     },
-    async start({ callId, endSilenceMs }) {
-      calls.push({ op: 'start', callId, endSilenceMs })
+    async start({ callId, endSilenceMs, requireSpeaker }) {
+      calls.push({ op: 'start', callId, endSilenceMs, ...(requireSpeaker === true ? { requireSpeaker } : {}) })
+      if (onStart) {
+        const res = await onStart({ callId, endSilenceMs, requireSpeaker })
+        activeCallId = callId
+        return { ok: true, language, backend, ...(speakerProtected === undefined ? {} : { speakerProtected }), ...res }
+      }
       if (!available) throw Object.assign(new Error('未安装语音语言包'), { code: 'VOICE_RECOGNITION_UNAVAILABLE' })
       activeCallId = callId
-      return { ok: true, language, backend }
+      return { ok: true, language, backend, ...(speakerProtected === undefined ? {} : { speakerProtected }) }
     },
     async stop({ callId }) {
       calls.push({ op: 'stop', callId })
+      if (onStop) await onStop({ callId })
       if (!callId || callId === activeCallId) activeCallId = null
       return { ok: true }
     },
@@ -201,7 +246,7 @@ function makeMockChat({ sessionId = DESKTOP.sessionId, epoch = 'epoch-1', initia
   }
 }
 
-function makeMockHostFetcher({ serviceGeneration = 'svc-gen-1', fgAvailable = false, onSynth, onInterrupt } = {}) {
+function makeMockHostFetcher({ serviceGeneration = 'svc-gen-1', duplexPreference = 'speaker-duplex', fgAvailable = false, onSynth, onInterrupt } = {}) {
   const requests = [], synthCalls = [], sources = new Map()
   let leaseGeneration = null
   const wavBytes = makeFakeWav()
@@ -245,7 +290,7 @@ function makeMockHostFetcher({ serviceGeneration = 'svc-gen-1', fgAvailable = fa
     }),
     [ROUTES.config]: () => jsonRes(200, {
       ok: true, configRevision: 'a'.repeat(64),
-      config: { voice: { version: 1, endSilenceMs: 1200, replyAudioEnabled: true, duplexPreference: 'speaker-duplex', tts } },
+      config: { voice: { version: 1, endSilenceMs: 1200, replyAudioEnabled: true, duplexPreference, tts } },
     }),
     [ROUTES.voiceCalls]: body => {
       if (body.action === 'release') { leaseGeneration = null; return jsonRes(200, { ok: true, data: { released: true, serviceGeneration } }) }
@@ -289,13 +334,13 @@ function makeMockHostFetcher({ serviceGeneration = 'svc-gen-1', fgAvailable = fa
   return { fetcher, requests, synthCalls, sources, get leaseActive() { return Boolean(leaseGeneration) } }
 }
 
-async function withVoiceCtrl({ chatOpts, bridgeOpts, hostOpts, wrapFetcher, createCtrl = createDesktopVoiceController } = {}, fn) {
+async function withVoiceCtrl({ chatOpts, bridgeOpts, hostOpts, clock, wrapFetcher, createCtrl = createDesktopVoiceController } = {}, fn) {
   const chat = makeMockChat(chatOpts)
   const bridge = makeMockBridge(bridgeOpts)
   const playback = makeMockPlayback()
   const host = makeMockHostFetcher(hostOpts)
   const fetcher = wrapFetcher ? wrapFetcher(host.fetcher) : host.fetcher
-  const ctrl = createCtrl({ chat, routes: ROUTES, bridge, fetcher, playback })
+  const ctrl = createCtrl({ chat, routes: ROUTES, bridge, fetcher, playback, ...(clock ? { clock } : {}) })
   try { return await fn({ chat, bridge, playback, host, ctrl }) } finally { await ctrl.dispose() }
 }
 
@@ -385,6 +430,9 @@ await test('native-bridge 支持 WebView2、WebKit、无桥回退与销毁', asy
   assert.equal(received.length, 1)
   assert.equal(received[0].text, '测试')
   await wvBridge.stop({ callId: 'wv-call-1' })
+  assert.equal(received.length, 1, 'stop 请求的 stopped ack 不得重复广播')
+  for (const fn of wvListeners) fn({ data: { type: 'companion.voice', event: 'stopped', callId: 'wv-call-1' } })
+  assert.equal(received.length, 2, '无 requestId 的异步 stopped 事件仍应广播')
   wvBridge.dispose()
   assert.equal(wvListeners.size, 0)
 
@@ -423,16 +471,20 @@ await test('普通文字聊天不开麦也不自动播报，历史消息不回�
   assert.equal(host.synthCalls.length, 0, '通话开始后不得回放历史回复')
 }))
 
-await test('持续两轮通话、流式过滤、重复与缺 sourceRef 过滤、近端打断与挂断释放', () => withVoiceCtrl({}, async ({ chat, bridge, playback, host, ctrl }) => {
+await test('显式 headphones 保留近端打断、流式与 sourceRef 过滤及挂断释放', () => withVoiceCtrl({
+  hostOpts: { duplexPreference: 'headphones' },
+}, async ({ chat, bridge, playback, host, ctrl }) => {
   const started = await ctrl.start()
   const callId = started.call.id
+  const nativeCallId = bridge.activeCallId
   assert.equal(started.call.status, 'connected')
   assert.equal(host.leaseActive, true)
-  assert.equal(bridge.activeCallId, callId)
+  assert.ok(nativeCallId && nativeCallId !== callId && nativeCallId.startsWith(`${callId}:`))
+  assert.equal((await ctrl.readVoiceConfig()).config.duplexPreference, 'headphones')
 
   // 第 1 轮：用户开口 -> 定稿 -> 鱼鱼流式草稿（不播）-> 缺/错 sourceRef（不播）-> 正式回复（播报）
-  bridge.emit({ event: 'speech-start', callId })
-  bridge.emit({ event: 'utterance', callId, text: '你好鱼鱼' })
+  bridge.emit({ event: 'speech-start', callId: nativeCallId })
+  bridge.emit({ event: 'utterance', callId: nativeCallId, text: '你好鱼鱼' })
   await waitFor(() => chat.sent.length === 1)
   assert.equal(chat.sent[0], '你好鱼鱼')
 
@@ -456,12 +508,12 @@ await test('持续两轮通话、流式过滤、重复与缺 sourceRef 过滤、
   await pause(25)
   assert.equal(host.synthCalls.length, 1)
 
-  // 近端打断：鱼鱼播报时用户再次开口，应立即停止当前播报并继续听取第 2 轮
+  // 近端打断：显式 headphones 下鱼鱼播报时用户再次开口，应立即停止当前播报并继续听取第 2 轮
   const stopsBefore = playback.stopCalls
-  bridge.emit({ event: 'speech-start', callId })
+  bridge.emit({ event: 'speech-start', callId: nativeCallId })
   await waitFor(() => playback.stopCalls > stopsBefore && !playback.playing)
 
-  bridge.emit({ event: 'utterance', callId, text: '换个话题吧' })
+  bridge.emit({ event: 'utterance', callId: nativeCallId, text: '换个话题吧' })
   await waitFor(() => chat.sent.length === 2)
   assert.equal(chat.sent[1], '换个话题吧')
 
@@ -471,8 +523,8 @@ await test('持续两轮通话、流式过滤、重复与缺 sourceRef 过滤、
   playback.finishActive()
 
   // 空/被拒识别不发送
-  bridge.emit({ event: 'speech-start', callId })
-  bridge.emit({ event: 'speech-end', callId })
+  bridge.emit({ event: 'speech-start', callId: nativeCallId })
+  bridge.emit({ event: 'speech-end', callId: nativeCallId })
   await pause(30)
   assert.equal(chat.sent.length, 2)
 
@@ -489,12 +541,144 @@ await test('持续两轮通话、流式过滤、重复与缺 sourceRef 过滤、
   assert.equal(host.leaseActive, false)
 }))
 
+await test('默认外放（speaker-duplex 无 AEC）隔离识别段、拦截播放与尾音迟到、400ms 后换新段恢复真人', async () => {
+  const clock = makeFakeClock()
+  assert.equal(DEFAULT_VOICE_CONFIG.duplexPreference, 'speaker-duplex')
+  await withVoiceCtrl({ clock }, async ({ chat, bridge, playback, host, ctrl }) => {
+    const started = await ctrl.start()
+    const callId = started.call.id
+    const seg1 = bridge.activeCallId
+    assert.equal(started.call.status, 'connected')
+    assert.ok(seg1 && seg1 !== callId && seg1.startsWith(`${callId}:`))
+    assert.equal((await ctrl.readVoiceConfig()).config.duplexPreference, 'speaker-duplex', '持久配置必须保持 speaker-duplex')
+
+    // 真人第 1 轮发言
+    bridge.emit({ event: 'speech-start', callId: seg1 })
+    bridge.emit({ event: 'utterance', callId: seg1, text: '你好大肥鱼' })
+    await waitFor(() => chat.sent.length === 1)
+
+    // 鱼鱼回复触发 TTS：应先 gate 并停止 seg1
+    chat.finishFish('f-echo-1', '我在这里呀，今天天气真不错')
+    await waitFor(() => playback.playing && ctrl.getSnapshot().capture.status === 'gated' && bridge.activeCallId === null)
+    assert.equal(bridge.calls.filter(c => c.op === 'stop' && c.callId === seg1).length, 1)
+
+    // 播放期间复录（无论文本是否与 TTS 相似）以及旧段 stopped/error 均不得入消息或中断通话
+    const stopsBefore = playback.stopCalls
+    bridge.emit({ event: 'speech-start', callId: seg1 })
+    bridge.emit({ event: 'partial', callId: seg1, text: '我在这里呀' })
+    bridge.emit({ event: 'utterance', callId: seg1, text: '完全不同的复录内容' })
+    bridge.emit({ event: 'speech-end', callId: seg1 })
+    bridge.emit({ event: 'stopped', callId: seg1 })
+    bridge.emit({ event: 'error', callId: seg1, code: 'VOICE_MIC_DISCONNECTED' })
+    await pause(25)
+    assert.equal(chat.sent.length, 1)
+    assert.equal(playback.stopCalls, stopsBefore)
+    assert.equal(ctrl.getSnapshot().call.status, 'connected')
+
+    // 播放结束进入 400ms 尾音：仍保持 gated，旧段迟到 final 仍被拦截
+    playback.finishActive()
+    await waitFor(() => !playback.playing)
+    assert.equal(ctrl.getSnapshot().capture.status, 'gated')
+    assert.equal(bridge.activeCallId, null)
+    bridge.emit({ event: 'utterance', callId: seg1, text: '尾音期间的迟到结果' })
+    await clock.advance(VOICE_LIMITS.speakerGateTailMs - 1)
+    assert.equal(ctrl.getSnapshot().capture.status, 'gated')
+    assert.equal(bridge.activeCallId, null)
+    assert.equal(chat.sent.length, 1)
+
+    // 满 400ms 后以全新原生识别段 ID 恢复收音，逻辑通话 ID 保持不变
+    await clock.advance(1)
+    await waitFor(() => ctrl.getSnapshot().capture.status === 'listening' && bridge.activeCallId !== null)
+    const seg2 = bridge.activeCallId
+    assert.equal(ctrl.getSnapshot().call.id, callId)
+    assert.notEqual(seg2, seg1)
+    assert.notEqual(seg2, callId)
+    assert.ok(seg2.length <= 128)
+    assert.equal(bridge.calls.filter(c => c.op === 'start').length, 2)
+
+    // 恢复后旧段 seg1、裸逻辑 callId、缺 callId 的迟到事件仍全部丢弃
+    bridge.emit({ event: 'partial', callId: seg1, text: '迟到 partial' })
+    bridge.emit({ event: 'utterance', callId: seg1, text: '迟到 final' })
+    bridge.emit({ event: 'stopped', callId: seg1 })
+    bridge.emit({ event: 'error', callId: seg1, code: 'VOICE_MIC_DISCONNECTED' })
+    bridge.emit({ event: 'utterance', callId, text: '裸逻辑 ID 迟到' })
+    bridge.emit({ event: 'utterance', text: '缺 ID 迟到' })
+    await pause(25)
+    assert.equal(chat.sent.length, 1)
+    assert.equal(ctrl.getSnapshot().call.status, 'connected')
+
+    // 新段 seg2 正常接收真人第 2 轮输入
+    bridge.emit({ event: 'speech-start', callId: seg2 })
+    bridge.emit({ event: 'utterance', callId: seg2, text: '现在是真人说话' })
+    await waitFor(() => chat.sent.length === 2)
+    assert.equal(chat.sent[1], '现在是真人说话')
+    assert.equal(host.synthCalls.length, 1)
+  })
+})
+
+await test('外放 gate 期间挂断、静音、切会话均不重启收音，恢复失败显式结束通话', async () => {
+  for (const action of ['hangup', 'mute', 'reset']) {
+    const clock = makeFakeClock()
+    await withVoiceCtrl({ clock }, async ({ chat, bridge, playback, ctrl }) => {
+      const started = await ctrl.start()
+      const seg1 = bridge.activeCallId
+      bridge.emit({ event: 'speech-start', callId: seg1 })
+      bridge.emit({ event: 'utterance', callId: seg1, text: '触发回复' })
+      await waitFor(() => chat.sent.length === 1)
+      chat.finishFish(`f-${action}`, '回复内容')
+      await waitFor(() => playback.playing && ctrl.getSnapshot().capture.status === 'gated')
+      playback.finishActive()
+      await waitFor(() => !playback.playing)
+
+      if (action === 'hangup') await ctrl.hangup()
+      else if (action === 'mute') await ctrl.mute()
+      else chat.reset('epoch-switched')
+
+      await waitFor(() => action === 'mute' ? ctrl.getSnapshot().capture.muted : ctrl.getSnapshot().call.status === 'ended')
+      await clock.advance(VOICE_LIMITS.speakerGateTailMs + 500)
+      await pause(20)
+      assert.equal(bridge.calls.filter(c => c.op === 'start').length, 1, `${action}: 尾音到期后不得重启原生识别`)
+      assert.equal(bridge.activeCallId, null, `${action}: 原生识别应保持关闭`)
+      assert.equal(ctrl.getSnapshot().call.id, started.call.id)
+    })
+  }
+
+  // 恢复收音时 bridge.start 失败：显式结束通话并上报错误，不得卡死在 gated
+  const clock = makeFakeClock()
+  let startCount = 0
+  await withVoiceCtrl({
+    clock,
+    bridgeOpts: {
+      async onStart() {
+        startCount += 1
+        if (startCount === 2) throw Object.assign(new Error('麦克风不可用'), { code: 'VOICE_MIC_UNAVAILABLE' })
+      },
+    },
+  }, async ({ chat, bridge, playback, host, ctrl }) => {
+    await ctrl.start()
+    const seg1 = bridge.activeCallId
+    bridge.emit({ event: 'speech-start', callId: seg1 })
+    bridge.emit({ event: 'utterance', callId: seg1, text: '触发回复后恢复失败' })
+    await waitFor(() => chat.sent.length === 1)
+    chat.finishFish('f-fail', '说完尝试恢复')
+    await waitFor(() => playback.playing && ctrl.getSnapshot().capture.status === 'gated')
+    playback.finishActive()
+    await waitFor(() => !playback.playing)
+    await clock.advance(VOICE_LIMITS.speakerGateTailMs)
+    await waitFor(() => ctrl.getSnapshot().call.status === 'ended' && !host.leaseActive)
+    assert.equal(startCount, 2)
+    assert.equal(ctrl.getSnapshot().error?.code, 'VOICE_MIC_UNAVAILABLE')
+    assert.equal(bridge.activeCallId, null)
+  })
+})
+
 await test('会话重置（epoch 变化）立即挂断释放，旧通话迟到识别不进入新会话', () => withVoiceCtrl({ chatOpts: { epoch: 'epoch-a' } }, async ({ chat, bridge, host, ctrl }) => {
   const oldCallId = (await ctrl.start()).call.id
-  assert.equal(bridge.activeCallId, oldCallId)
+  const oldNativeId = bridge.activeCallId
+  assert.ok(oldNativeId && oldNativeId !== oldCallId)
   chat.reset('epoch-b')
   await waitFor(() => ctrl.getSnapshot().call.status === 'ended' && bridge.activeCallId === null && !host.leaseActive)
-  bridge.emit({ event: 'utterance', callId: oldCallId, text: '旧通话迟到的话' })
+  bridge.emit({ event: 'utterance', callId: oldNativeId, text: '旧通话迟到的话' })
   await pause(30)
   assert.equal(chat.sent.length, 0, '旧通话迟到识别不得进入新会话')
 }))
@@ -544,10 +728,11 @@ await test('createVoiceComposerControl 与 createDesktopVoiceController 状态�
 await test('生成中插话触发 foreground.interrupt 仅停止当前轮次', async () => {
   const interrupted = []
   await withVoiceCtrl({ hostOpts: { fgAvailable: true, onInterrupt: body => interrupted.push(body) } }, async ({ chat, bridge, ctrl }) => {
-    const started = await ctrl.start()
+    await ctrl.start()
+    const nativeCallId = bridge.activeCallId
     chat.setRunning(true)
-    bridge.emit({ event: 'speech-start', callId: started.call.id })
-    bridge.emit({ event: 'utterance', callId: started.call.id, text: '先停一下，听我说' })
+    bridge.emit({ event: 'speech-start', callId: nativeCallId })
+    bridge.emit({ event: 'utterance', callId: nativeCallId, text: '先停一下，听我说' })
     await waitFor(() => chat.sent.length === 1)
     assert.equal(interrupted.length, 1)
     assert.equal(interrupted[0].expected.conversationTurnId, 't1')
@@ -619,7 +804,7 @@ await test('跨通话启动与停止回执不得关闭新通话或释放新通�
     inspect: async () => ({ available: true, language: 'zh-CN', backend: 'mock' }),
     start({ callId }) {
       bridgeCalls.push({ op: 'start', callId })
-      return callId === 'call-A'
+      return callId.startsWith('call-A:')
         ? new Promise(resolve => { resolveStartA = resolve })
         : Promise.resolve({ ok: true, language: 'zh-CN', backend: 'mock' })
     },
@@ -630,12 +815,16 @@ await test('跨通话启动与停止回执不得关闭新通话或释放新通�
   const eventsB = []
   const startA = adapter.capture.start({ callRef: { callId: 'call-A' }, onEvent: () => {} })
   await pause(10)
+  const nativeA = bridgeCalls.find(c => c.op === 'start' && c.callId.startsWith('call-A:'))?.callId
+  assert.ok(nativeA && nativeA !== 'call-A')
   await adapter.capture.stop('call-A')
   await adapter.capture.start({ callRef: { callId: 'call-B' }, onEvent: e => eventsB.push(e) })
+  const nativeB = bridgeCalls.find(c => c.op === 'start' && c.callId.startsWith('call-B:'))?.callId
+  assert.ok(nativeB && nativeB !== 'call-B' && nativeB !== nativeA)
   resolveStartA({ ok: true, language: 'zh-CN', backend: 'mock' })
   await assert.rejects(() => startA, err => err.code === 'VOICE_START_CANCELLED')
-  assert.equal(bridgeCalls.some(c => c.op === 'stop' && c.callId === 'call-A'), true)
-  for (const fn of listeners) fn({ event: 'speech-start', callId: 'call-B' })
+  assert.equal(bridgeCalls.some(c => c.op === 'stop' && c.callId === nativeA), true)
+  for (const fn of listeners) fn({ event: 'speech-start', callId: nativeB })
   assert.equal(eventsB.some(e => e.type === 'speech-start'), true)
   await adapter.capture.stop()
 
@@ -726,16 +915,16 @@ await test('真实桌面语音 HTTP 路由隔离集成（capabilities/lease/sour
   const ctrl = createDesktopVoiceController({ chat, routes: httpRoutes, bridge, playback })
   try {
     const started = await ctrl.start()
-    const callId = started.call.id
+    const nativeCallId = bridge.activeCallId
     assert.equal(started.call.status, 'connected')
     assert.equal(fixture.mod.isConversationActive(DESKTOP.sessionId), true)
 
-    bridge.emit({ event: 'speech-start', callId })
-    bridge.emit({ event: 'utterance', callId, text: '第一句测试' })
+    bridge.emit({ event: 'speech-start', callId: nativeCallId })
+    bridge.emit({ event: 'utterance', callId: nativeCallId, text: '第一句测试' })
     await waitFor(() => chat.sent.length === 1 && fixture.isRunning())
 
-    bridge.emit({ event: 'speech-start', callId })
-    bridge.emit({ event: 'utterance', callId, text: '打断并说第二句' })
+    bridge.emit({ event: 'speech-start', callId: nativeCallId })
+    bridge.emit({ event: 'utterance', callId: nativeCallId, text: '打断并说第二句' })
     await waitFor(() => chat.sent.length === 2)
     assert.equal(fixture.getStopCalls(), 1, '真实 foreground.interrupt 应触发 runtime.stop()')
 
@@ -782,6 +971,50 @@ await test('真实桌面语音 HTTP 路由隔离集成（capabilities/lease/sour
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+await test('主人声纹删除在外放门控期间使受保护通话失效并丢弃迟到结果', () => withVoiceCtrl({
+  bridgeOpts: { speakerProtected: true },
+}, async ({ chat, bridge, playback, host, ctrl }) => {
+  const started = await ctrl.start()
+  assert.equal(started.call.duplex.speakerProtected, true, '真实受保护状态必须从 capture.start 进入通话快照')
+  const nativeId = bridge.activeCallId
+  bridge.emit({ event: 'utterance', callId: nativeId, utteranceSeq: 1, speakerVerified: true, text: 'synthetic verified input' })
+  await waitFor(() => chat.sent.length === 1)
+  chat.finishFish('speaker-profile-reply', 'synthetic reply')
+  await waitFor(() => playback.playing && ctrl.getSnapshot().capture.status === 'gated' && bridge.activeCallId === null)
+
+  bridge.emit({ event: 'speaker-profile-changed' })
+  await waitFor(() => ctrl.getSnapshot().call.status === 'ended' && !host.leaseActive && !playback.playing)
+  bridge.emit({ event: 'utterance', callId: nativeId, utteranceSeq: 2, speakerVerified: true, text: 'late verified input' })
+  await pause(25)
+  assert.equal(chat.sent.length, 1, 'profile deletion must abandon the old pending call and ignore late utterances')
+  assert.equal(bridge.calls.filter(call => call.op === 'start').length, 1, 'profile deletion during gate must prevent segment restoration')
+}))
+
+await test('主人声纹删除在原生启动回执迟到时仍取消并二次停止原生段', async () => {
+  let resolveStarted
+  await withVoiceCtrl({ bridgeOpts: { onStart: () => new Promise(resolve => { resolveStarted = resolve }) } }, async ({ bridge, host, ctrl }) => {
+    const starting = ctrl.start()
+    await waitFor(() => bridge.calls.some(call => call.op === 'start'))
+    bridge.emit({ event: 'speaker-profile-changed' })
+    await waitFor(() => bridge.calls.filter(call => call.op === 'stop').length >= 1)
+    resolveStarted({ speakerProtected: true })
+    await assert.rejects(starting, error => error.code === 'VOICE_START_CANCELLED' || error.code === 'VOICE_CANCELLED')
+    await waitFor(() => ctrl.getSnapshot().call.status === 'ended' && bridge.activeCallId === null && !host.leaseActive)
+    assert.equal(bridge.calls.filter(call => call.op === 'stop').length, 2, 'late successful start must be stopped after its pre-ack cancellation')
+  })
+})
+
+await test('主人声纹删除在静音期间也会挂断旧逻辑通话', () => withVoiceCtrl({
+  bridgeOpts: { speakerProtected: true },
+}, async ({ bridge, host, ctrl }) => {
+  await ctrl.start()
+  await ctrl.mute()
+  assert.equal(ctrl.getSnapshot().capture.muted, true)
+  bridge.emit({ event: 'speaker-profile-changed' })
+  await waitFor(() => ctrl.getSnapshot().call.status === 'ended' && !host.leaseActive)
+  assert.equal(bridge.calls.filter(call => call.op === 'start').length, 1, 'profile deletion while muted must not restart capture')
+}))
 
 const failed = results.filter(r => !r.ok)
 if (failed.length) {

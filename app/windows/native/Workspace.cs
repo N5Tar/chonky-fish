@@ -184,6 +184,7 @@ internal sealed partial class Workspace : Grid, IDisposable
     public void Dispose()
     {
         stopped = true;
+        SpeakerProfile.ForHome(home).CancelEnrollment();
         CancelScheduledJumps();
         CancelBrowserRequests();
         FailAllHandoffs("工作台已关闭，未能完成请求。");
