@@ -2,7 +2,6 @@ using System;
 using System.Globalization;
 using System.Linq;
 using System.Speech.Recognition;
-using System.Text;
 using System.Text.Json;
 using System.Windows;
 
@@ -12,7 +11,6 @@ internal sealed partial class Workspace
 {
     private SpeechRecognitionEngine? recognizer;
     private string? recording;
-    private readonly StringBuilder transcript = new();
     private bool finishing;
 
     private void SpeechEvent(string id, string phase, string? text = null, double level = 0)
@@ -24,7 +22,6 @@ internal sealed partial class Workspace
     {
         recording = null;
         finishing = false;
-        transcript.Clear();
         var old = recognizer;
         recognizer = null;
         if (old == null) return;
@@ -53,19 +50,25 @@ internal sealed partial class Workspace
                     engine.AudioLevelUpdated += (_, e) => Dispatcher.InvokeAsync(() =>
                         SpeechEvent(id, "level", level: e.AudioLevel / 100.0));
                     engine.SpeechHypothesized += (_, e) => Dispatcher.InvokeAsync(() =>
-                        SpeechEvent(id, "partial", transcript.ToString() + e.Result.Text));
+                    {
+                        if (recording != id || recognizer != engine) return;
+                        string? text = e.Result?.Text;
+                        if (string.IsNullOrWhiteSpace(text)) return;
+                        SpeechEvent(id, "partial", text);
+                    });
                     engine.SpeechRecognized += (_, e) => Dispatcher.InvokeAsync(() =>
                     {
-                        if (recording != id) return;
-                        if (transcript.Length != 0 && selected.Culture.TwoLetterISOLanguageName != "zh") transcript.Append(' ');
-                        transcript.Append(e.Result.Text);
-                        SpeechEvent(id, "partial", transcript.ToString());
+                        if (recording != id || recognizer != engine) return;
+                        string? text = e.Result?.Text;
+                        if (string.IsNullOrWhiteSpace(text)) return;
+                        SpeechEvent(id, "segment", text);
                     });
                     engine.RecognizeCompleted += (_, e) => Dispatcher.InvokeAsync(() =>
                     {
-                        if (recording != id) return;
+                        if (recording != id || recognizer != engine) return;
                         if (e.Error != null) SpeechEvent(id, "error", "语音识别失败，请检查麦克风和语音语言包。");
-                        else SpeechEvent(id, e.Cancelled ? "cancelled" : "final", transcript.ToString());
+                        else if (e.Cancelled) SpeechEvent(id, "cancelled");
+                        else SpeechEvent(id, "final", "");
                         EndSpeech();
                     });
                     engine.RecognizeAsync(RecognizeMode.Multiple);

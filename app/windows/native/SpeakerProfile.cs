@@ -296,7 +296,7 @@ internal sealed class SpeakerProfile : IDisposable
         enrollmentWorker?.Dispose(); enrollmentWorker = null;
     }
 
-    public bool TryStartCall(bool requireSpeaker, string callId, Action<string, string> post, int endSilenceMs)
+    public bool TryStartCall(bool requireSpeaker, string callId, Func<string, CancellationToken, Task<string>> transcribe, Action<string, string> post, int endSilenceMs)
     {
         string? template;
         lock (sync)
@@ -308,7 +308,7 @@ internal sealed class SpeakerProfile : IDisposable
             if (enrollmentId != null || callCancellation != null) return false;
             callCancellation = new CancellationTokenSource();
             var token = callCancellation.Token;
-            _ = Task.Run(() => VerifyLoopAsync(template!, callId, post, endSilenceMs, token));
+            _ = Task.Run(() => VerifyLoopAsync(template!, callId, transcribe, post, endSilenceMs, token));
             return true;
         }
     }
@@ -343,7 +343,7 @@ internal sealed class SpeakerProfile : IDisposable
         lock (sync) StopEnrollmentLocked();
     }
 
-    private async Task VerifyLoopAsync(string template, string callId, Action<string, string> post, int endSilenceMs, CancellationToken token)
+    private async Task VerifyLoopAsync(string template, string callId, Func<string, CancellationToken, Task<string>> transcribe, Action<string, string> post, int endSilenceMs, CancellationToken token)
     {
         SpeakerWorker? worker = null;
         try
@@ -356,6 +356,8 @@ internal sealed class SpeakerProfile : IDisposable
             token.ThrowIfCancellationRequested();
             if (!IsCallCurrent(callId, token)) return;
             capture.Start();
+            var prefix = new StringBuilder();
+            bool incomplete = false;
             while (!token.IsCancellationRequested)
             {
                 var pcm = capture.ReadChunk(token);
@@ -366,11 +368,20 @@ internal sealed class SpeakerProfile : IDisposable
                     if (!root.TryGetProperty("status", out var status) || status.ValueKind != JsonValueKind.String)
                         throw new InvalidDataException("Worker response missing status.");
                     string state = status.GetString()!;
-                    if (state is "listening" or "reject" or "uncertain") continue;
-                    if (state != "match" || !root.TryGetProperty("pcm", out var matched) || matched.ValueKind != JsonValueKind.String)
+                    if (state == "listening") continue;
+                    if (state is "reject" or "uncertain") { prefix.Clear(); incomplete = false; continue; }
+                    if (state is not ("part" or "match") || !root.TryGetProperty("pcm", out var matched) || matched.ValueKind != JsonValueKind.String)
                         throw new InvalidDataException("Worker returned an invalid protected result.");
                     if (!IsCallCurrent(callId, token)) return;
-                    post(callId, matched.GetString()!);
+                    string part = await transcribe(matched.GetString()!, token).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(part)) incomplete = true;
+                    if (prefix.Length != 0 && CultureInfo.CurrentUICulture.TwoLetterISOLanguageName != "zh") prefix.Append(' ');
+                    prefix.Append(part);
+                    if (state == "part") continue;
+                    if (!IsCallCurrent(callId, token)) return;
+                    if (!incomplete) post(callId, prefix.ToString());
+                    prefix.Clear();
+                    incomplete = false;
                 }
                 finally { CryptographicOperations.ZeroMemory(pcm); }
             }

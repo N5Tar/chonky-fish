@@ -208,17 +208,54 @@ test('close during phrase analysis prevents late match and wipes returned vector
   assert.equal(embedding.every(value => value === 0), true)
 })
 
-test('over 15 seconds is discarded until silence, then rejected', async () => {
-  const inference = fakeInference()
+test('long speech keeps every PCM sample in order, with only one final match after silence', async () => {
   const { template } = await enroll(fakeInference())
-  const session = new SpeakerSession(inference)
-  session.initialize({ mode: 'verify', template, endSilenceMs: 800 })
-  for (let elapsed = 0; elapsed < 15_200; elapsed += 100) await session.chunk(pcm(100))
-  let result
-  for (let elapsed = 0; elapsed < 800; elapsed += 100) result = await session.chunk(silence(100))
-  assert.deepEqual(result, { status: 'reject' })
-  assert.equal(inference.seen.length, 0)
-  await session.close()
+  for (const endSilenceMs of [800, 1200, 1800]) {
+    for (const duration of [13_800, 13_900, 14_990, 15_000, 15_010, 15_100, 31_000, 61_000]) {
+      const session = new SpeakerSession(fakeInference())
+      session.initialize({ mode: 'verify', template, endSilenceMs })
+      const speech = Float32Array.from({ length: duration * 16 }, (_, i) => 0.12 + (i % 3277) / 32768)
+      const input = new Float32Array(speech.length + endSilenceMs * 16)
+      input.set(speech)
+      const pieces = []
+      let finals = 0
+      for (let i = 0; i < input.length;) {
+        const count = Math.min(input.length - i, 157 + (i * 17 + duration) % 5100)
+        const result = await session.chunk(input.slice(i, i + count))
+        i += count
+        if (result.status === 'listening') continue
+        assert.equal(result.status, i < input.length ? 'part' : 'match')
+        if (result.status === 'match') finals++
+        pieces.push(Buffer.from(result.pcm, 'base64'))
+      }
+      assert.equal(finals, 1)
+      assert.ok(Buffer.concat(pieces).equals(Buffer.from(float32ToPcm16le(speech))), String(duration))
+      await session.close()
+    }
+  }
+})
+
+test('failed long speech never authorizes a prefix or contaminates the following turn', async () => {
+  const { template } = await enroll(fakeInference())
+  for (const foreignAt of [0, 12_000, 28_000]) {
+    const session = new SpeakerSession(fakeInference({ analyze: async samples => {
+      const embedding = zeroEmbedding()
+      if (samples.some(x => x > 0.3)) { embedding[0] = 0; embedding[1] = 1 }
+      return { embedding, voicedMs: 2000, clippedRatio: 0 }
+    } }))
+    session.initialize({ mode: 'verify', template, endSilenceMs: 800 })
+    let rejected = false
+    for (let start = 0; start < 31_800; start += 100) {
+      const result = await session.chunk(start >= 31_000 ? silence(100) : pcm(100, start === foreignAt ? 0.4 : 0.1))
+      if (result.status === 'reject') rejected = true
+      assert.notEqual(result.status, 'match')
+    }
+    assert.ok(rejected)
+    const next = await stream(session, 0.1, 2000)
+    assert.equal(next.status, 'match')
+    assert.equal(Buffer.from(next.pcm, 'base64').length, 64000)
+    await session.close()
+  }
 })
 
 test('close releases inference and later requests fail closed', async () => {

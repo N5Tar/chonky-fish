@@ -7,6 +7,18 @@
 #dictate[aria-busy="true"] span { width: 15px; height: 15px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: transcribing 1s linear infinite; }
 @keyframes transcribing { to { transform: rotate(1turn); } }
 @media (prefers-reduced-motion: reduce) { #dictate[aria-busy="true"] span { animation: none; } }
+.dictation-overflow {
+  width: min(560px, 90vw); padding: 18px; border: 1px solid var(--cf-ring-strong); border-radius: var(--cf-radius-md);
+  color: var(--cf-ink); background: var(--cf-surface-solid); box-shadow: var(--cf-shadow-floating);
+}
+.dictation-overflow::backdrop { background: #101c3038; }
+.dictation-overflow p { margin: 0 0 10px; line-height: 1.6; }
+.dictation-overflow textarea {
+  display: block; width: 100%; height: min(340px, 45vh); margin-bottom: 12px; padding: 10px; resize: vertical;
+  color: inherit; font: inherit; line-height: 1.6; background: var(--cf-surface-subtle); border: 1px solid var(--cf-ring-strong);
+}
+.dictation-overflow button { padding: 6px 10px; color: var(--cf-accent); border-radius: var(--cf-radius-xs); background: var(--cf-accent-soft); }
+.dictation-overflow button + button { float: right; color: var(--cf-ink-secondary); background: transparent; }
 #modelIcon img { width: 16px; height: 16px; }
 @container (min-width: 460px) {
   #effortGlyph[data-label] i { display: none; }

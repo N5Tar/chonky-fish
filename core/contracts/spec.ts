@@ -631,7 +631,7 @@ export const DESKTOP = Object.freeze({
       citationTextChars: 8000, citationCommentChars: 8000, citationContextChars: 32,
       maxFiles: 100, maxImportBytes: 50 * 1024 * 1024, maxInlineImageBytes: 5 * 1024 * 1024,
       pasteThresholdBytes: 32 * 1024, pastedTextFile: 'pasted-text.txt', holdThresholdMs: 300,
-      maxSuggestions: 20, searchEntries: 20000, maxRecordingSeconds: 60, finalTimeoutSeconds: 10,
+      maxSuggestions: 20, searchEntries: 20000, recognitionWindowSeconds: 45, segmentPauseMs: 1200, finalTimeoutSeconds: 10,
       spells: Object.freeze({
         maxChars: 120, maxHintChars: 32, maxNameChars: 20,
         maxFocusChars: 256, maxEntries: 100, contextChars: 12000, contextRows: 200, minContextChars: 12,
@@ -741,6 +741,8 @@ export const LIMITS = Object.freeze({
   migrationArchiveBytes: 128 * 1024 * 1024,
   migrationExpandedBytes: 256 * 1024 * 1024,
   voiceControlBodyBytes: 4096,
+  voiceSourceBodyBytes: DESKTOP.work.maxRequestBytes,
+  voiceSourceTextChars: DESKTOP.work.maxDraftChars,
   voiceSynthesisBodyBytes: 65536,
   voiceTextChars: 12000,
   voicePreviewTextChars: 120,

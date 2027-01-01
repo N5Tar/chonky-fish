@@ -73,6 +73,7 @@ export interface NativeSpeechAdapter {
     }>
     cut(options?: { readonly startSample?: number; readonly endSample?: number }): AudioClipRef
     setTurnActive(): void
+    pause(): Promise<void>
     gate(value: unknown): Promise<void>
     stop(expectedCallId?: string): Promise<void>
     release(expectedCallId?: string): Promise<void>
@@ -124,6 +125,12 @@ interface NativeSegment {
   speakerProtected: boolean
 }
 
+interface PausedNativeSegment {
+  readonly callId: string
+  readonly nativeCallId: string
+  stopPromise: Promise<void> | null
+}
+
 export function createNativeSpeechAdapter({
   bridge,
   audio,
@@ -151,6 +158,9 @@ export function createNativeSpeechAdapter({
   let lastLanguage: string | null = null
   // 保护状态跨 segment stop 保留，但只绑定一个逻辑通话 ID。
   let protectedCallId: string | null = null
+  let pausedSegment: PausedNativeSegment | null = null
+  let failedProtectedCallId: string | null = null
+  let mutePaused = false
 
   function nextSegment(callId: string, mySessionToken: number, mySegmentToken: number): NativeSegment {
     nativeSegmentSeq += 1
@@ -168,26 +178,29 @@ export function createNativeSpeechAdapter({
     }
   }
 
-  function trackStop(promise: Promise<void>): Promise<void> {
+  function trackStop(promise: Promise<void>, propagateFailure = false): Promise<void> {
     const base = pendingStopPromise
-    const tracked: Promise<void> = (base ? Promise.all([base, promise]) : promise)
+    const completion: Promise<unknown> = base ? Promise.all([base, promise]) : promise
+    const tracked: Promise<void> = completion
       .then(() => undefined, () => undefined)
       .finally(() => {
         if (pendingStopPromise === tracked) pendingStopPromise = null
       })
     pendingStopPromise = tracked
-    return tracked
+    return propagateFailure ? completion.then(() => undefined) : tracked
   }
 
-  function stopSegment(seg: NativeSegment): Promise<void> {
+  function stopSegment(seg: NativeSegment, pauseSpeaker = false): Promise<void> {
     seg.active = false
     if (seg.stopPromise) return seg.stopPromise
     if (seg.stopSent) return Promise.resolve()
     seg.stopSent = true
     const task = (async () => {
       try {
-        await bridge!.stop({ callId: seg.nativeCallId })
-      } catch {}
+        await bridge!.stop({ callId: seg.nativeCallId, ...(pauseSpeaker ? { pauseSpeaker: true } : {}) })
+      } catch (error) {
+        if (pauseSpeaker) throw error
+      }
     })()
     seg.stopPromise = task
     return task
@@ -210,11 +223,23 @@ export function createNativeSpeechAdapter({
     running = false
     speaking = false
     gated = false
+    mutePaused = false
     pendingTexts.length = 0
     clipTexts.clear()
     const off = unsubscribe
     unsubscribe = null
     try { off?.() } catch {}
+  }
+
+  async function stopPausedSegment(seg: PausedNativeSegment | null): Promise<void> {
+    if (!seg) return
+    if (pausedSegment === seg) pausedSegment = null
+    if (!seg.stopPromise) {
+      seg.stopPromise = (async () => {
+        try { await bridge!.stop({ callId: seg.nativeCallId }) } catch {}
+      })()
+    }
+    await seg.stopPromise
   }
 
   function failCapture(err: Error, seg: NativeSegment): void {
@@ -290,7 +315,7 @@ export function createNativeSpeechAdapter({
     }
   }
 
-  async function stopActive({ advanceSession = true }: { readonly advanceSession?: boolean } = {}): Promise<void> {
+  async function stopActive({ advanceSession = true, preservePausedCallId }: { readonly advanceSession?: boolean; readonly preservePausedCallId?: string } = {}): Promise<void> {
     if (advanceSession) sessionToken += 1
     segmentToken += 1
     const seg = currentSegment
@@ -300,16 +325,31 @@ export function createNativeSpeechAdapter({
     } else if (pendingStopPromise) {
       await pendingStopPromise
     }
+    if (pausedSegment && pausedSegment.callId !== preservePausedCallId) {
+      await stopPausedSegment(pausedSegment)
+    }
   }
 
   async function stop(expectedCallId?: string): Promise<void> {
     if (expectedCallId && expectedCallId !== activeCallId && expectedCallId !== currentSegment?.nativeCallId) {
+      if (expectedCallId === pausedSegment?.nativeCallId || expectedCallId === pausedSegment?.callId) {
+        sessionToken += 1
+        segmentToken += 1
+        await stopPausedSegment(pausedSegment)
+        return
+      }
       try { await bridge!.stop({ callId: expectedCallId }) } catch {}
       return
     }
     if (!activeCallId && !currentSegment && !unsubscribe && !running) {
+      const paused = pausedSegment
+      const matchesPaused = Boolean(paused && (!expectedCallId || expectedCallId === paused.callId || expectedCallId === paused.nativeCallId))
+      sessionToken += 1
+      segmentToken += 1
       if (pendingStopPromise) await pendingStopPromise
-      if (expectedCallId) {
+      if (matchesPaused) {
+        await stopPausedSegment(paused)
+      } else if (expectedCallId) {
         try { await bridge!.stop({ callId: expectedCallId }) } catch {}
       }
       return
@@ -332,13 +372,21 @@ export function createNativeSpeechAdapter({
       }
     },
     async start({ callRef, requireSpeaker: explicitlyRequireSpeaker, onEvent, operation } = {}) {
+      const callId = callRef?.callId || `call-${Date.now()}`
       const myToken = ++sessionToken
-      await stopActive({ advanceSession: false })
+      const resume = pausedSegment?.callId === callId ? pausedSegment : null
+      await stopActive({ advanceSession: false, preservePausedCallId: resume ? callId : undefined })
+      if (resume && pausedSegment === resume) pausedSegment = null
+      if (failedProtectedCallId && failedProtectedCallId !== callId) failedProtectedCallId = null
       if (operation?.signal?.aborted || sessionToken !== myToken) {
+        await stopPausedSegment(resume)
         throw voiceError('语音启动已取消', 'VOICE_START_CANCELLED', 'not_applied')
       }
-      const callId = callRef?.callId || `call-${Date.now()}`
-      const requireSpeaker = explicitlyRequireSpeaker === true || protectedCallId === callId
+      if (failedProtectedCallId === callId) {
+        await stopPausedSegment(resume)
+        throw voiceError('受保护语音暂停未能确认，通话需要重新建立。', 'VOICE_SPEAKER_RESUME_FAILED', 'not_applied')
+      }
+      const requireSpeaker = explicitlyRequireSpeaker === true || Boolean(resume) || protectedCallId === callId
       if (protectedCallId && protectedCallId !== callId) protectedCallId = null
       if (requireSpeaker) protectedCallId = callId
       const mySegmentToken = ++segmentToken
@@ -355,13 +403,14 @@ export function createNativeSpeechAdapter({
       unsubscribe = bridge.subscribe(handleNativeEvent)
       let started
       try {
-        started = await bridge.start({ callId: seg.nativeCallId, endSilenceMs, ...(requireSpeaker ? { requireSpeaker: true } : {}) })
+        started = await bridge.start({ callId: seg.nativeCallId, endSilenceMs, ...(requireSpeaker ? { requireSpeaker: true } : {}), ...(resume ? { resumeFrom: resume.nativeCallId } : {}) })
       } catch (error: unknown) {
         if (sessionToken === myToken && currentSegment === seg) {
           await stopActive({ advanceSession: true })
         } else {
           await trackStop(stopStartedSegment(seg))
         }
+        await stopPausedSegment(resume)
         throw error
       }
       if (operation?.signal?.aborted || sessionToken !== myToken) {
@@ -370,17 +419,21 @@ export function createNativeSpeechAdapter({
         } else {
           await trackStop(stopStartedSegment(seg))
         }
+        await stopPausedSegment(resume)
         throw voiceError('语音启动已取消', 'VOICE_START_CANCELLED', 'not_applied')
       }
       lastLanguage = started?.language || lastLanguage || null
       if (requireSpeaker && started?.speakerProtected !== true) {
         await stopActive({ advanceSession: true })
+        await stopPausedSegment(resume)
         throw voiceError('主人声纹验证不可用，已停止受保护通话。', 'VOICE_SPEAKER_PROTECTION_REQUIRED', 'not_applied')
       }
       seg.speakerProtected = started?.speakerProtected === true
       if (seg.speakerProtected) protectedCallId = callId
       if (segmentToken !== mySegmentToken || currentSegment !== seg || gated) {
         await trackStop(stopStartedSegment(seg))
+        await stopPausedSegment(resume)
+        throw voiceError('语音启动已取消', 'VOICE_START_CANCELLED', 'not_applied')
       } else {
         seg.active = true
       }
@@ -414,6 +467,19 @@ export function createNativeSpeechAdapter({
       return clip
     },
     setTurnActive() {},
+    async pause() {
+      if (mutePaused) return
+      const mySessionToken = sessionToken
+      mutePaused = true
+      await capture.gate(true)
+      if (sessionToken !== mySessionToken || !mutePaused) return
+      pendingTexts.length = 0
+      clipTexts.clear()
+      callback = () => {}
+      const off = unsubscribe
+      unsubscribe = null
+      try { off?.() } catch {}
+    },
     async gate(value) {
       const next = Boolean(value)
       if (next) {
@@ -427,27 +493,54 @@ export function createNativeSpeechAdapter({
         segmentToken += 1
         const prev = currentSegment
         currentSegment = null
-        if (prev) await trackStop(stopSegment(prev))
+        if (prev) {
+          const pauseSessionToken = sessionToken
+          const mayResume = prev.active && prev.speakerProtected
+          const paused = mayResume
+            ? { callId: prev.callId, nativeCallId: prev.nativeCallId, stopPromise: null }
+            : null
+          if (paused) pausedSegment = paused
+          try {
+            const stopPromise = stopSegment(prev, mayResume)
+            const pauseStop = mayResume
+              ? stopPromise.catch(error => { failedProtectedCallId = prev.callId; throw error })
+              : stopPromise
+            await trackStop(pauseStop, mayResume)
+          } catch {
+            if (paused) {
+              await stopPausedSegment(paused)
+              if (sessionToken === pauseSessionToken && activeCallId === prev.callId) {
+                failCapture(voiceError('受保护语音暂停未能确认，通话需要重新建立。', 'VOICE_SPEAKER_RESUME_FAILED', 'not_applied'), prev)
+              }
+            }
+          }
+        }
         return
       }
+      if (mutePaused) return
       if (!gated) return
       gated = false
       const mySegmentToken = ++segmentToken
       if (!running || !activeCallId || !unsubscribe) return
       const mySessionToken = sessionToken
       const myCallId = activeCallId
+      const resume = pausedSegment?.callId === myCallId ? pausedSegment : null
+      if (resume && pausedSegment === resume) pausedSegment = null
+      if (!resume && pausedSegment) await stopPausedSegment(pausedSegment)
       if (pendingStopPromise) await pendingStopPromise
       if (!running || gated || sessionToken !== mySessionToken || segmentToken !== mySegmentToken || activeCallId !== myCallId || !unsubscribe) {
+        await stopPausedSegment(resume)
         return
       }
       const seg = nextSegment(myCallId, mySessionToken, mySegmentToken)
       currentSegment = seg
       let started
-      const requireSpeaker = protectedCallId === myCallId
+      const requireSpeaker = Boolean(resume) || protectedCallId === myCallId
       try {
-        started = await bridge.start({ callId: seg.nativeCallId, endSilenceMs, ...(requireSpeaker ? { requireSpeaker: true } : {}) })
+        started = await bridge.start({ callId: seg.nativeCallId, endSilenceMs, ...(requireSpeaker ? { requireSpeaker: true } : {}), ...(resume ? { resumeFrom: resume.nativeCallId } : {}) })
       } catch (error: unknown) {
         await trackStop(stopSegment(seg))
+        await stopPausedSegment(resume)
         if (sessionToken !== mySessionToken || segmentToken !== mySegmentToken || currentSegment !== seg || !running || gated || activeCallId !== myCallId) {
           return
         }
@@ -459,10 +552,12 @@ export function createNativeSpeechAdapter({
         if (currentSegment === seg) currentSegment = null
         // 旧桥的恢复请求只停止一次。受保护采集的迟到成功回执必须再次停采。
         await trackStop(requireSpeaker || started?.speakerProtected === true ? stopStartedSegment(seg) : stopSegment(seg))
+        await stopPausedSegment(resume)
         return
       }
       if (requireSpeaker && started?.speakerProtected !== true) {
         await trackStop(stopSegment(seg))
+        await stopPausedSegment(resume)
         failCapture(voiceError('主人声纹验证不可用，已停止受保护通话。', 'VOICE_SPEAKER_PROTECTION_REQUIRED', 'not_applied'), seg)
         return
       }

@@ -6,6 +6,9 @@ using System.Security.Cryptography;
 using System.Speech.AudioFormat;
 using System.Speech.Recognition;
 using System.Text.Json;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Core;
 
@@ -160,7 +163,7 @@ internal sealed class CompanionVoice : IDisposable
             lastLevelAt = 0;
             activeCallId = callId;
             utteranceSeq = 0;
-            if (!speakerProfile.TryStartCall(requireSpeaker, callId, HandleVerifiedAudio, endSilenceMs))
+            if (!speakerProfile.TryStartCall(requireSpeaker, callId, TranscribeVerifiedAsync, HandleVerifiedText, endSilenceMs))
             {
                 activeCallId = null;
                 PostError(requestId, callId, "VOICE_SPEAKER_BUSY", "主人声纹验证当前不可用，请稍后重试。");
@@ -343,46 +346,51 @@ internal sealed class CompanionVoice : IDisposable
         if (activeCallId != null) ReleaseEngine(notifyStopped: true);
     });
 
-    private void HandleVerifiedAudio(string callId, string pcmBase64)
+    private static async Task<string> TranscribeVerifiedAsync(string pcmBase64, CancellationToken token)
     {
-        if (pcmBase64.Length == 0)
-        {
-            dispatcher.InvokeAsync(() =>
-            {
-                if (disposed || stopping || activeCallId != callId) return;
-                ReleaseEngine(notifyStopped: false);
-                PostError(null, callId, "VOICE_SPEAKER_VERIFY_FAILED", "主人声纹验证失败，通话已停止。");
-            });
-            return;
-        }
-        byte[]? pcm = null;
-        string? recognized = null;
+        var pcm = Convert.FromBase64String(pcmBase64);
         try
         {
-            pcm = Convert.FromBase64String(pcmBase64);
             if (pcm.Length == 0 || pcm.Length > 16_000 * 15 * 2 || pcm.Length % 2 != 0) throw new InvalidDataException();
             using var stream = new MemoryStream(pcm, writable: false);
             var installed = SpeechRecognitionEngine.InstalledRecognizers();
             if (installed.Count == 0) throw new PlatformNotSupportedException();
-            using var engine = new SpeechRecognitionEngine(SelectRecognizer(installed));
+            var selected = SelectRecognizer(installed);
+            using var engine = new SpeechRecognitionEngine(selected);
             engine.LoadGrammar(new DictationGrammar());
             engine.SetInputToAudioStream(stream, new SpeechAudioFormatInfo(16_000, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
-            recognized = engine.Recognize()?.Text?.Trim();
-        }
-        catch (Exception)
-        {
-            dispatcher.InvokeAsync(() =>
+            // A verified block can still contain several system recognition results.
+            var done = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var text = new StringBuilder();
+            engine.SpeechRecognized += (_, e) =>
             {
-                if (disposed || stopping || activeCallId != callId) return;
-                ReleaseEngine(notifyStopped: false);
-                PostError(null, callId, "VOICE_RECOGNITION_UNAVAILABLE", "无法识别已验证语音，通话已停止。");
-            });
-            return;
+                if (text.Length != 0 && selected.Culture.TwoLetterISOLanguageName != "zh") text.Append(' ');
+                text.Append(e.Result.Text);
+            };
+            engine.RecognizeCompleted += (_, e) =>
+            {
+                if (e.Error != null) done.TrySetException(e.Error);
+                else if (e.Cancelled) done.TrySetCanceled();
+                else done.TrySetResult(text.ToString().Trim());
+            };
+            token.ThrowIfCancellationRequested();
+            engine.RecognizeAsync(RecognizeMode.Multiple);
+            return await done.Task.WaitAsync(TimeSpan.FromSeconds(30), token).ConfigureAwait(false);
         }
-        finally { if (pcm != null) CryptographicOperations.ZeroMemory(pcm); }
+        finally { CryptographicOperations.ZeroMemory(pcm); }
+    }
+
+    private void HandleVerifiedText(string callId, string recognized)
+    {
         dispatcher.InvokeAsync(() =>
         {
-            if (disposed || stopping || activeCallId != callId || string.IsNullOrWhiteSpace(recognized)) return;
+            if (disposed || stopping || activeCallId != callId) return;
+            if (string.IsNullOrWhiteSpace(recognized))
+            {
+                ReleaseEngine(notifyStopped: false);
+                PostError(null, callId, "VOICE_SPEAKER_VERIFY_FAILED", "声纹验证或语音转写失败，通话已停止。");
+                return;
+            }
             var sequence = ++utteranceSeq;
             Post(new { type = "companion.voice", @event = "utterance", callId, utteranceSeq = sequence, text = recognized, speakerVerified = true });
         });

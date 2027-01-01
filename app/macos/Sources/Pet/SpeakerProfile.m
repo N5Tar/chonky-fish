@@ -10,6 +10,7 @@
 
 @interface SpeakerProfile ()
 - (NSString *)templateWithStatus:(OSStatus *)outStatus;
+- (NSMutableDictionary *)nonInteractiveQuery;
 @end
 
 NSNotificationName const ChonkyFishSpeakerProfileChangedNotification = @"ChonkyFishSpeakerProfileChangedNotification";
@@ -27,11 +28,6 @@ static BOOL ValidSpeakerTemplate(id value) {
             !isfinite([component doubleValue])) return NO;
     }
     return YES;
-}
-
-static BOOL ValidSpeakerPosition(id value) {
-    return [value isKindOfClass:NSNumber.class] && CFGetTypeID((__bridge CFTypeRef)value) == CFNumberGetTypeID() &&
-        !CFNumberIsFloatType((__bridge CFNumberRef)value) && [@[@1, @2, @3] containsObject:value];
 }
 
 @implementation SpeakerProfile
@@ -70,13 +66,20 @@ static BOOL ValidSpeakerPosition(id value) {
     } mutableCopy];
 }
 
+- (NSMutableDictionary *)nonInteractiveQuery {
+    NSMutableDictionary *query = [self keychainQuery];
+    query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
+    LAContext *context = [LAContext new];
+    context.interactionNotAllowed = YES;
+    query[(__bridge id)kSecUseAuthenticationContext] = context;
+    return query;
+}
+
 - (NSDictionary *)inspect {
-    OSStatus status = errSecSuccess;
-    (void)[self templateForVerification:&status];
+    OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)[self nonInteractiveQuery], NULL);
     BOOL enrolled = status == errSecSuccess;
     BOOL storageOK = enrolled || status == errSecItemNotFound;
-    NSDictionary *modelAttributes = [NSFileManager.defaultManager attributesOfItemAtPath:@CHONKYFISH_SPEAKER_MODEL error:nil];
-    BOOL available = [modelAttributes[NSFileType] isEqual:NSFileTypeRegular] && [modelAttributes[NSFileSize] unsignedLongLongValue] > 0;
+    BOOL available = [self isModelAvailable];
     NSMutableDictionary *result = [@{
         @"status": storageOK ? @"ready" : @"error",
         @"enrolled": @(enrolled),
@@ -86,13 +89,14 @@ static BOOL ValidSpeakerPosition(id value) {
     return result;
 }
 
+- (BOOL)isModelAvailable {
+    NSDictionary *modelAttributes = [NSFileManager.defaultManager attributesOfItemAtPath:@CHONKYFISH_SPEAKER_MODEL error:nil];
+    return [modelAttributes[NSFileType] isEqual:NSFileTypeRegular] && [modelAttributes[NSFileSize] unsignedLongLongValue] > 0;
+}
+
 - (NSString *)templateWithStatus:(OSStatus *)outStatus {
-    NSMutableDictionary *query = [self keychainQuery];
+    NSMutableDictionary *query = [self nonInteractiveQuery];
     query[(__bridge id)kSecReturnData] = @YES;
-    query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
-    LAContext *context = [LAContext new];
-    context.interactionNotAllowed = YES;
-    query[(__bridge id)kSecUseAuthenticationContext] = context;
     CFTypeRef value = NULL;
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &value);
     NSString *template = nil;

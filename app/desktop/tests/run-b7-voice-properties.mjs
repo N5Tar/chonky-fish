@@ -526,7 +526,7 @@ test('P9-P12 modules/voice: sourcePolicy oracle, foreground FIFO/idempotency, se
     home: dir,
     routes: ROUTES,
     paths: {},
-    limits: { voiceControlBodyBytes: 65536, voiceSynthesisBodyBytes: 65536, voiceTextChars: 4000, voicePreviewTextChars: 400 },
+    limits: { voiceSourceBodyBytes: 65536, voiceSourceTextChars: 4000, voiceControlBodyBytes: 65536, voiceSynthesisBodyBytes: 65536, voiceTextChars: 4000, voicePreviewTextChars: 400 },
     getConfig: () => ({ voice: null }),
     updateConfig: async patch => patch,
     configRevision: () => 'c'.repeat(64),

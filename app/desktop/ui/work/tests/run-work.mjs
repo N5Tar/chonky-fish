@@ -3995,7 +3995,11 @@ test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长
     getElementById: id => nodes[id] || null,
     querySelector: () => null,
   })
+  const speechRequests = []
+  nodes.voiceLevel = { getContext: () => null }
+  nodes.dictate.querySelector = () => null
   const win = new EventTarget()
+  win.webkit = { messageHandlers: { workDictation: { async postMessage(msg) { speechRequests.push(msg) } } } }
   globalThis.document = doc
   globalThis.window = win
   t.after(() => {
@@ -4023,6 +4027,11 @@ test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长
             return {
               invalid: false,
               focus() {},
+              replace(text, start, end) {
+                editor.setRangeText(text, start, end)
+                editor.dispatchEvent(new Event('input'))
+                return true
+              },
               selection: () => ({ start: editor.selectionStart, end: editor.selectionEnd }),
               flush: () => true,
               sync() {},
@@ -4040,7 +4049,8 @@ test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长
     module: mod, exports: mod.exports, require: req,
     document: doc, window: win, process: { env: { NODE_ENV: 'test' } },
     globalThis: { ...globalThis, __WORK_COMPOSER__: DESKTOP.work.composer },
-    Event, EventTarget, TextEncoder, TextDecoder, URL, setTimeout, clearTimeout, queueMicrotask, crypto,
+    matchMedia: () => ({ matches: false }), Event, EventTarget, TextEncoder, TextDecoder, URL,
+    setTimeout: (...args) => globalThis.setTimeout(...args), clearTimeout: (...args) => globalThis.clearTimeout(...args), queueMicrotask, crypto,
   })
   const { createComposer, createFollowUpControls } = mod.exports
 
@@ -4071,11 +4081,149 @@ test('提交 /spell 精确拦截并打开铸咒台，保护附件引用、超长
   const syncView = (text = draftValue) => {
     draftValue = text
     nodes.draft.value = text.split('\x1efish-files:')[0]
+    const len = nodes.draft.value.length
+    nodes.draft.setSelectionRange(Math.min(nodes.draft.selectionStart ?? len, len), Math.min(nodes.draft.selectionEnd ?? len, len))
     const v = workspace.view()
     const ctrl = v.editorDraft === v.draft ? v : { ...v, draft: v.editorDraft }
     followUps.render(ctrl)
     composer.render(ctrl)
   }
+
+  await t.test('听写停止后手动发送只提交一次，并清除本次听写提示', async () => {
+    nodes.draft.addEventListener('input', event => composer.input(event))
+    for (const [phase, preview, result, expected] of [
+      ['cancelled', '保留原文', '', '保留原文'],
+      ['error', '保留原文', '识别中断', '保留原文'],
+      ['final', '保留原文', '', '保留原文'],
+      ['final', '在工作台的对话也是重复的', '在工作台对话也是重复的', '在工作台对话也是重复的'],
+      ['final', '点了停止然后发送', '点了停止，然后再点发送。', '点了停止，然后再点发送。'],
+    ]) {
+      syncView('')
+      nodes.dictate.onclick()
+      const { id } = speechRequests.at(-1)
+      await win.workSpeechEvent({ id, phase: 'recording' })
+      await win.workSpeechEvent({ id, phase: 'partial', text: preview })
+      assert.equal(nodes.draft.value, preview)
+      assert.equal(draftValue, '')
+      nodes.dictate.onclick()
+      assert.equal(speechRequests.at(-1).action, 'stop')
+      await win.workSpeechEvent({ id, phase, text: result })
+      await win.workSpeechEvent({ id, phase: 'final', text: preview })
+      assert.equal(nodes.draft.value, expected)
+      assert.equal(nodes.composerNotice.hidden, phase !== 'error')
+      assert.equal(actions.length, 0)
+      composer.submit(false)
+      assert.equal(nodes.composerNotice.hidden, true)
+      assert.deepEqual(JSON.parse(JSON.stringify(actions.pop())), { type: 'startTurn', draft: expected })
+      await win.workSpeechEvent({ id, phase: 'error', text: '迟到的回包' })
+      assert.equal(nodes.composerNotice.textContent, '')
+      assert.equal(actions.length, 0)
+    }
+  })
+
+  await t.test('多段听写停止后空末段仅保留并提交一次，异常或未确认预览不自动发', async () => {
+    syncView('')
+    nodes.dictate.onclick()
+    const { id } = speechRequests.at(-1)
+    await win.workSpeechEvent({ id, phase: 'recording' })
+    await win.workSpeechEvent({ id, phase: 'segment', text: '第一段。' })
+    assert.equal(nodes.draft.value, '第一段。')
+    assert.equal(draftValue, '第一段。')
+    await win.workSpeechEvent({ id, phase: 'partial', text: '第二段预览' })
+    assert.equal(nodes.draft.value, '第一段。第二段预览')
+    assert.equal(draftValue, '第一段。')
+    await win.workSpeechEvent({ id, phase: 'segment', text: '' })
+    assert.equal(nodes.draft.value, '第一段。第二段预览')
+    assert.equal(draftValue, '第一段。第二段预览')
+    assert.equal(actions.length, 0)
+    composer.submit(false)
+    assert.equal(speechRequests.at(-1).action, 'stop')
+    assert.equal(actions.length, 0)
+    await win.workSpeechEvent({ id, phase: 'final', text: '' })
+    await win.workSpeechEvent({ id, phase: 'final', text: '迟到' })
+    assert.deepEqual(JSON.parse(JSON.stringify(actions.pop())), { type: 'startTurn', draft: '第一段。\n第二段预览' })
+    assert.equal(actions.length, 0)
+
+    // 已有 segment 后若仍有未确认 partial 且收到空 final，保留文字但不自动发送
+    syncView('')
+    nodes.dictate.onclick()
+    const id2 = speechRequests.at(-1).id
+    await win.workSpeechEvent({ id: id2, phase: 'recording' })
+    await win.workSpeechEvent({ id: id2, phase: 'segment', text: '前段。' })
+    await win.workSpeechEvent({ id: id2, phase: 'partial', text: '待确认' })
+    composer.submit(false)
+    await win.workSpeechEvent({ id: id2, phase: 'final', text: '' })
+    assert.equal(nodes.draft.value, '前段。\n待确认')
+    assert.equal(draftValue, '前段。\n待确认')
+    assert.equal(actions.length, 0)
+    assert.match(nodes.composerNotice.textContent, /未发送/)
+    composer.submit(false)
+    assert.deepEqual(JSON.parse(JSON.stringify(actions.pop())), { type: 'startTurn', draft: '前段。\n待确认' })
+    assert.equal(actions.length, 0)
+  })
+
+  await t.test('听写停止后仅按中文句号分行，停顿不换行，over 作为普通文本不自动发送', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    assert.equal(DESKTOP.work.composer.segmentPauseMs, 1200)
+    assert.equal('paragraphPauseMs' in DESKTOP.work.composer, false)
+    assert.equal('dictationSendCommand' in DESKTOP.work.composer, false)
+
+    // 停顿不换行、over/OVER 不触发停录或发送，直接发送时一次性按中文句号分行并提交一次
+    syncView('')
+    const stopCount = speechRequests.filter(r => r.action === 'stop').length
+    nodes.dictate.onclick()
+    const id = speechRequests.at(-1).id
+    await win.workSpeechEvent({ id, phase: 'recording' })
+    await win.workSpeechEvent({ id, phase: 'segment', text: '第一段。' })
+    t.mock.timers.tick(60_000)
+    await win.workSpeechEvent({ id, phase: 'partial', text: '第二段over' })
+    assert.equal(nodes.draft.value, '第一段。第二段over')
+    await win.workSpeechEvent({ id, phase: 'segment', text: '第二段over' })
+    await win.workSpeechEvent({ id, phase: 'segment', text: 'OVER！' })
+    assert.equal(nodes.draft.value, '第一段。第二段over OVER！')
+    assert.equal(speechRequests.filter(r => r.action === 'stop').length, stopCount)
+    assert.equal(actions.length, 0)
+    composer.submit(false)
+    assert.equal(speechRequests.at(-1).action, 'stop')
+    await win.workSpeechEvent({ id, phase: 'final', text: '第三段。' })
+    await win.workSpeechEvent({ id, phase: 'final', text: '迟到' })
+    assert.equal(nodes.draft.value, '第一段。\n第二段over OVER！第三段。')
+    assert.equal(draftValue, '第一段。\n第二段over OVER！第三段。')
+    assert.deepEqual(JSON.parse(JSON.stringify(actions.pop())), { type: 'startTurn', draft: '第一段。\n第二段over OVER！第三段。' })
+    assert.equal(actions.length, 0)
+
+    // 点击停止收到空末段时仅整理本次听写范围，保留选区外文字与已有句号
+    syncView('前。后。')
+    nodes.draft.setSelectionRange(2, 2)
+    nodes.dictate.onclick()
+    const id2 = speechRequests.at(-1).id
+    await win.workSpeechEvent({ id: id2, phase: 'recording' })
+    await win.workSpeechEvent({ id: id2, phase: 'segment', text: '第一句。' })
+    await win.workSpeechEvent({ id: id2, phase: 'segment', text: '第二句。' })
+    nodes.dictate.onclick()
+    assert.equal(speechRequests.at(-1).action, 'stop')
+    await win.workSpeechEvent({ id: id2, phase: 'final', text: '' })
+    assert.equal(nodes.draft.value, '前。第一句。\n第二句。后。')
+    assert.equal(draftValue, '前。第一句。\n第二句。后。')
+    assert.equal(actions.length, 0)
+    composer.submit(false)
+    assert.deepEqual(JSON.parse(JSON.stringify(actions.pop())), { type: 'startTurn', draft: '前。第一句。\n第二句。后。' })
+    assert.equal(actions.length, 0)
+
+    // 仅可见临时稿回退在 final 时也按句号分行，但保留未发送提示
+    syncView('')
+    nodes.dictate.onclick()
+    const id3 = speechRequests.at(-1).id
+    await win.workSpeechEvent({ id: id3, phase: 'recording' })
+    await win.workSpeechEvent({ id: id3, phase: 'segment', text: '甲。' })
+    await win.workSpeechEvent({ id: id3, phase: 'partial', text: '乙。丙。' })
+    composer.submit(false)
+    await win.workSpeechEvent({ id: id3, phase: 'final', text: '' })
+    assert.equal(nodes.draft.value, '甲。\n乙。\n丙。')
+    assert.equal(draftValue, '甲。\n乙。\n丙。')
+    assert.equal(actions.length, 0)
+    assert.match(nodes.composerNotice.textContent, /未发送/)
+  })
 
   // 1) 裸 /spell 与带关注点均拦截并清空输入，零 startTurn/followUp
   for (const [input, expectedFocus] of [

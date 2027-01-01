@@ -176,6 +176,11 @@ assert.equal(foregroundCalls.map(row => row[0]).join(','), 'inspect,inspect,inte
 const sourceBody = { callId: 'call-1', ownerId: 'owner-1', conversationRef: ref, serviceGeneration: lease.serviceGeneration, leaseGeneration: lease.leaseGeneration, inputId: 'input-1', submissionId: 'submission-1', text: '主人说的话' }
 const registered = await call(ROUTES.voiceSources, { method: 'POST', body: sourceBody })
 assert.deepEqual(registered.json.data, { registered: true, duplicate: false })
+for (const length of [4001, 12001, 16001, LIMITS.voiceSourceTextChars, LIMITS.voiceSourceTextChars + 1]) {
+  const text = '甲'.repeat(length)
+  const response = await call(ROUTES.voiceSources, { method: 'POST', body: { ...sourceBody, text } })
+  assert.equal(response.json.data?.registered === true, length <= LIMITS.voiceSourceTextChars)
+}
 const synthBody = { callId: 'call-1', ownerId: 'owner-1', conversationRef: ref, serviceGeneration: lease.serviceGeneration, leaseGeneration: lease.leaseGeneration, operationId: 'op-1', source: { sessionId: 'session-1', seq: 10 }, voiceId: 'Microsoft Huihui Desktop', rate: 0 }
 const synthesized = await call(ROUTES.voiceSynthesis, { method: 'POST', body: synthBody })
 assert.equal(synthesized.status, 200)

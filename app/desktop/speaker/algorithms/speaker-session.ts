@@ -9,6 +9,22 @@ export const SPEAKER_RMS_FLOOR = 10 ** (-45 / 20)
 export const SPEAKER_MODEL_ID = 'ecapa-700b63064ee98981'
 export const SPEAKER_EMBEDDING_DIMENSIONS = 192
 
+// Cut near a quiet phoneme, leaving at least three seconds for the next check.
+// Returning a frame index lets the caller transfer ownership without overlap.
+export function speakerSplitFrame(frames: readonly Float32Array[]): number {
+  const perSecond = SPEAKER_SAMPLE_RATE / SPEAKER_FRAME_SAMPLES
+  let split = 10 * perSecond
+  let lowest = Infinity
+  for (let i = split; i < 12 * perSecond; i++) {
+    const energy = rms(frames[i]!)
+    if (energy <= lowest) {
+      split = i + 1
+      lowest = energy
+    }
+  }
+  return split
+}
+
 export function pcm16leToFloat32(bytes: Uint8Array): Float32Array | null {
   if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength % 2 !== 0) return null
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)

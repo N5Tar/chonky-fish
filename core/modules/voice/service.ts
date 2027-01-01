@@ -1,3 +1,4 @@
+import { LIMITS } from '../../contracts/spec.ts'
 import { validateVoiceConfig, DEFAULT_VOICE_CONFIG, type VoiceConfig } from './config.ts'
 import { VOICE_LIMITS } from './limits.ts'
 import { createTurnState } from './turns.ts'
@@ -117,6 +118,7 @@ export interface VoiceCapturePort {
   cut(options: { startSample: number; endSample: number; operation: VoiceOperation }): Promise<unknown> | unknown
   setTurnActive?(active: boolean): Promise<unknown> | unknown
   gate(gated: boolean): Promise<unknown> | unknown
+  pause?(): Promise<unknown> | unknown
   stop(): Promise<unknown> | unknown
   release?(): Promise<unknown> | unknown
 }
@@ -956,13 +958,13 @@ export function createVoiceService<TTimer = unknown>(deps?: VoiceServiceDeps<TTi
       !x.holdUntilExplicit &&
       EARLIER_PENDING_STATUSES.has(x.status))
     if (earlierPending) return
-    const queuedChars = inputs.reduce((n, x) => n + (isUnresolvedInput(x) ? (x.transcript?.length || 0) : 0), 0)
-    const textLength = input.transcript?.length || 0
-    if (textLength > VOICE_LIMITS.inputTextChars || queuedChars > VOICE_LIMITS.queuedTextChars) {
+    // Pending input count is already bounded. An unrelated held transcript
+    // must not prevent delivery of a message that fits the conversation.
+    if ((input.transcript?.length ?? 0) > LIMITS.voiceSourceTextChars) {
       input.status = 'held'
       input.holdUntilExplicit = true
       input.failure = {
-        code: textLength > VOICE_LIMITS.inputTextChars ? 'VOICE_TEXT_LIMIT' : 'VOICE_TEXT_QUEUE_LIMIT',
+        code: 'VOICE_TEXT_LIMIT',
         stage: 'delivery',
         retryable: true,
         outcome: 'not_applied',
@@ -1790,7 +1792,10 @@ export function createVoiceService<TTimer = unknown>(deps?: VoiceServiceDeps<TTi
       }
     }
     currentInput = null
-    try { await ports.capture.stop() } catch {}
+    try {
+      if (ports.capture.pause) await ports.capture.pause()
+      else await ports.capture.stop()
+    } catch {}
     publish()
   }
 
@@ -1957,7 +1962,7 @@ export function createVoiceService<TTimer = unknown>(deps?: VoiceServiceDeps<TTi
     if (input.localDisposition === 'abandoned' || input.localDisposition === 'discarded' || input.admission === 'discarded') {
       throw new Error('Locally ended input cannot be edited')
     }
-    if (typeof text !== 'string' || !text.trim() || text.length > VOICE_LIMITS.inputTextChars) throw new TypeError('Edited voice text is invalid')
+    if (typeof text !== 'string' || !text.trim() || text.length > LIMITS.voiceSourceTextChars) throw new TypeError('Edited voice text is invalid')
     if (input.admission === 'accepted') throw new Error('Accepted input cannot be edited')
     if (input.admission === 'unknown' || input.submissionId) {
       const replacement = createSupersedingInput(input, text.trim())

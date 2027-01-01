@@ -35,6 +35,7 @@ export interface CitationEditorController {
   selection(): { readonly start: number; readonly end: number }
   focus(cursor?: number): void
   replace(text: string, start: number, end: number): boolean
+  preview(text: string | null, start: number, end: number): boolean
   flush(): boolean
   readonly invalid: boolean
 }
@@ -84,6 +85,7 @@ export function citationEditor(
   { update, submit, reveal, menu, speech, fit, refresh }: CitationEditorOptions,
 ): CitationEditorController {
   let view: EditorView | null = null
+  let previewBase: EditorState | null = null
   let value: CitationDraftValue | null = null
   let publishing = false
   const comments = citationComments({ speech, submit, focus, refresh })
@@ -149,7 +151,7 @@ export function citationEditor(
   }
 
   function apply(tr: Transaction): boolean {
-    if (!view) return false
+    if (!view || previewBase) return false
     const next = view.state.apply(tr)
     const draft = tr.docChanged ? read(next.doc) : value
     if (!draft) return false
@@ -245,7 +247,23 @@ export function citationEditor(
     return true
   }
 
+  // Keep inline citation nodes and undo history untouched until the final edit.
+  function preview(text: string | null, start: number, end: number): boolean {
+    if (!view) return false
+    if (text === null) {
+      if (previewBase) view.updateState(previewBase)
+      previewBase = null
+    } else {
+      previewBase ??= view.state
+      const tr = previewBase.tr.insertText(text, start, end)
+      tr.setSelection(TextSelection.create(tr.doc, start + text.length))
+      view.updateState(previewBase.apply(tr.scrollIntoView()))
+    }
+    return true
+  }
+
   function reset(): void {
+    previewBase = null
     comments.reset()
     if (!view) return
     const hadFocus = view.hasFocus()
@@ -300,6 +318,7 @@ export function citationEditor(
     selection,
     focus,
     replace,
+    preview,
     flush: comments.flush,
     get invalid() { return comments.invalid },
   }

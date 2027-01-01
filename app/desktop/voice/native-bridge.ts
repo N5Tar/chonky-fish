@@ -57,8 +57,8 @@ export interface NativeVoiceBridge {
   readonly available: boolean
   readonly kind: string
   inspect(): Promise<NativeVoiceInspectResult>
-  start(options?: { readonly callId?: string; readonly endSilenceMs?: number; readonly requireSpeaker?: boolean }): Promise<NativeVoiceStartResult>
-  stop(options?: { readonly callId?: string }): Promise<{ readonly ok: true }>
+  start(options?: { readonly callId?: string; readonly endSilenceMs?: number; readonly requireSpeaker?: boolean; readonly resumeFrom?: string }): Promise<NativeVoiceStartResult>
+  stop(options?: { readonly callId?: string; readonly pauseSpeaker?: boolean }): Promise<{ readonly ok: true }>
   subscribe(listener: (event: NativeVoiceEvent) => void): () => void
   dispose(): void
 }
@@ -314,11 +314,12 @@ export function createNativeVoiceBridge({
         }
       }
     },
-    async start({ callId, endSilenceMs = 1200, requireSpeaker } = {}) {
+    async start({ callId, endSilenceMs = 1200, requireSpeaker, resumeFrom } = {}) {
       if (typeof callId !== 'string' || !callId) throw normalizeError({ code: 'INVALID_ARGUMENT', message: '缺少 callId' })
       const clampedSilence = ALLOWED_SILENCE_MS.has(endSilenceMs) ? endSilenceMs : 1200
       const res = await request(
-        { action: 'start', callId, endSilenceMs: clampedSilence, ...(requireSpeaker === true ? { requireSpeaker: true } : {}) },
+        { action: 'start', callId, endSilenceMs: clampedSilence, ...(requireSpeaker === true ? { requireSpeaker: true } : {}),
+          ...(activeTransport.kind === 'webkit' && typeof resumeFrom === 'string' && resumeFrom ? { resumeFrom } : {}) },
         { timeoutMs: START_TIMEOUT_MS, fallbackCode: 'VOICE_CAPTURE_START_FAILED' },
       )
       return {
@@ -328,13 +329,15 @@ export function createNativeVoiceBridge({
         ...(typeof res.speakerProtected === 'boolean' ? { speakerProtected: res.speakerProtected } : {}),
       }
     },
-    async stop({ callId } = {}) {
+    async stop({ callId, pauseSpeaker } = {}) {
       try {
         await request(
-          { action: 'stop', ...(callId ? { callId } : {}) },
+          { action: 'stop', ...(callId ? { callId } : {}), ...(activeTransport.kind === 'webkit' && pauseSpeaker === true ? { pauseSpeaker: true } : {}) },
           { timeoutMs: STOP_TIMEOUT_MS, fallbackCode: 'VOICE_CAPTURE_STOP_FAILED' },
         )
-      } catch {}
+      } catch (error) {
+        if (activeTransport.kind === 'webkit' && pauseSpeaker === true) throw error
+      }
       return { ok: true }
     },
     subscribe(fn) {

@@ -266,6 +266,8 @@ export interface VoiceRoutesResources {
   }
   readonly limits: {
     readonly voiceControlBodyBytes: number
+    readonly voiceSourceBodyBytes: number
+    readonly voiceSourceTextChars: number
     readonly voiceSynthesisBodyBytes: number
     readonly voiceTextChars: number
     readonly voicePreviewTextChars: number
@@ -866,7 +868,7 @@ export function registerVoiceRoutes(
       sendJson(res, 405, { ok: false, error: { code: 'METHOD_NOT_ALLOWED' } })
       return
     }
-    const data = await readJson(req, resources.limits.voiceSynthesisBodyBytes)
+    const data = await readJson(req, resources.limits.voiceSourceBodyBytes)
     if (!isPlainObject(data) || !hasOnlyKeys(data, SOURCE_KEYS)) throw codedError('INVALID_ARGUMENT')
     const action = data.action === undefined ? 'register' : data.action
     const conversationRef = parseConversationRef(data.conversationRef)
@@ -883,7 +885,7 @@ export function registerVoiceRoutes(
     }
     if (
       action === 'register'
-      && (!isPlainId(data.inputId) || typeof data.text !== 'string' || !data.text.trim() || data.text.length > resources.limits.voiceTextChars)
+      && (!isPlainId(data.inputId) || typeof data.text !== 'string' || !data.text.trim() || data.text.length > resources.limits.voiceSourceTextChars)
     ) {
       throw codedError('INVALID_ARGUMENT')
     }

@@ -366,7 +366,7 @@ function makeVoiceHostFixture(dir, { tts, limits = {}, logger = console } = {}) 
   }
   const resources = {
     home: dir, routes: ROUTES, paths: {},
-    limits: { voiceControlBodyBytes: 65536, voiceSynthesisBodyBytes: 65536, voiceTextChars: 4000, voicePreviewTextChars: 400, ...limits },
+    limits: { voiceSourceBodyBytes: 65536, voiceSourceTextChars: 4000, voiceControlBodyBytes: 65536, voiceSynthesisBodyBytes: 65536, voiceTextChars: 4000, voicePreviewTextChars: 400, ...limits },
     getConfig: () => ({ voice: null }),
     updateConfig: async patch => patch,
     configRevision: () => 'b'.repeat(64),

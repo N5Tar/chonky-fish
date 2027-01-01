@@ -3,8 +3,6 @@ export const VOICE_LIMITS = Object.freeze({
   rawAudioSeconds: 180,
   rawAudioWarningSeconds: 15,
   encodedBytes: 32 * 1024 * 1024,
-  queuedTextChars: 16000,
-  inputTextChars: 4000,
   clipSeconds: 15,
   utteranceSeconds: 90,
   maxClipBytes: 2 * 16000 * 15,

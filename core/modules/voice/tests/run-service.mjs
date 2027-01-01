@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { LIMITS } from '../../../contracts/spec.ts';
 import { createVoiceService } from '../service.ts';
 import { createMemoryAudioStore } from '../../../../app/shared/audio/clips.ts';
 
@@ -116,6 +117,21 @@ await test('output-only mode speaks new keyboard replies without ASR or micropho
   await f.service.mute(); await f.service.unmute();
   assert.equal(f.captureStarts, 0, 'unmute cannot enable an output-only microphone');
   await f.service.hangup(); await f.service.dispose();
+});
+
+await test('mute uses capture pause when available while hangup still stops and releases capture', async () => {
+  const f = fixture(); let pauses = 0, releases = 0;
+  f.capture.pause = async () => { pauses++; };
+  f.capture.release = async () => { releases++; };
+  await f.begin();
+  await f.service.mute();
+  assert.equal(pauses, 1);
+  assert.equal(f.stoppedCaptures, 0, 'mute must preserve a resumable capture when the port supports pause');
+  await f.service.unmute();
+  assert.equal(f.captureStarts, 2, 'unmute continues through the normal start port');
+  await f.service.hangup();
+  assert.equal(f.stoppedCaptures, 1, 'hangup keeps final stop semantics');
+  assert.equal(releases, 1, 'hangup still releases capture resources');
 });
 
 await test('mode transitions keep unlocked playback while disposal still releases it', async () => {
@@ -249,9 +265,21 @@ await test('mute holds an ASR result that arrives after mute instead of auto-sen
   await f.service.submitHeld(f.service.getSnapshot().inputs[0].inputId); assert.equal(f.submitted.length, 1);
 });
 
+await test('long native transcripts reach the conversation intact across previous text limits', async () => {
+  const f = fixture();
+  await f.begin();
+  for (const length of [4000, 4001, 12001, 16001, LIMITS.voiceSourceTextChars]) {
+    const text = '始' + '语'.repeat(length - 2) + '终';
+    f.recognition.transcribe = async () => ({ text });
+    await f.speak();
+    assert.equal(f.submitted.at(-1)?.text, text);
+  }
+  assert.equal(f.submitted.length, 5);
+});
+
 await test('plain hangup preserves held rows, while explicit abandon clears the budget and recovers after restart', async () => {
   const f = fixture(), nextRef = { runtimeId: 'fixture-runtime', conversationId: 'after-abandon', bindingRevision: 'binding-after' };
-  f.recognition.transcribe = async () => ({ text: '长'.repeat(4001) });
+  f.recognition.transcribe = async () => ({ text: '长'.repeat(LIMITS.voiceSourceTextChars + 1) });
   await f.begin();
   for (let i = 0; i < 8; i++) await f.speak();
   assert.equal(f.service.getSnapshot().queue.unresolved, 8);

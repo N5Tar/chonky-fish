@@ -15,6 +15,7 @@ import {
   SPEAKER_PREROLL_SAMPLES,
   SPEAKER_RMS_FLOOR,
   SPEAKER_SAMPLE_RATE,
+  speakerSplitFrame,
   speakerVerificationSliceRanges,
 } from './algorithms/speaker-session.ts'
 
@@ -36,10 +37,11 @@ export type SpeakerSessionReply =
   | { readonly status: 'retake'; readonly positions: number[] }
   | { readonly status: 'enrolled'; readonly template: string }
   | { readonly status: 'listening' | 'reject' | 'uncertain' }
-  | { readonly status: 'match'; readonly pcm: string }
+  | VerifiedAudio
 
 type Mode = 'enroll' | 'verify'
-type FrameResult = 'listening' | 'reject' | 'uncertain' | { readonly status: 'match'; readonly pcm: string }
+type VerifiedAudio = { readonly status: 'match' | 'part'; readonly pcm: string }
+type FrameResult = 'listening' | 'reject' | 'uncertain' | VerifiedAudio
 
 function isTemplate(value: unknown): value is SpeakerTemplate {
   if (typeof value !== 'object' || value === null || !('modelId' in value) || !('embedding' in value)) return false
@@ -219,11 +221,18 @@ export class SpeakerSession {
     this.#segmentSamples += frame.length
     if (voice) this.#silenceSamples = 0
     else this.#silenceSamples += frame.length
-    if (this.#segmentSamples > SPEAKER_CALL_MAX_SAMPLES) {
-      this.#clearSegment()
+    // Trailing silence is not speech. A long turn may produce several verified
+    // parts, but only its final match authorizes delivery of the joined text.
+    if (voice && this.#segmentSamples > SPEAKER_CALL_MAX_SAMPLES) {
+      const head = this.#segment.splice(0, speakerSplitFrame(this.#segment))
+      const samples = concatSamples(head)
+      for (const frame of head) frame.fill(0)
+      this.#segmentSamples -= samples.length
+      const decision = await this.#verifyUtterance(samples, generation)
+      if (typeof decision !== 'string') return { status: 'part', pcm: decision.pcm }
+      this.#resetSegment()
       this.#discarding = true
-      this.#silenceSamples = voice ? 0 : frame.length
-      return 'listening'
+      return decision
     }
     if (this.#silenceSamples < this.#endSilenceSamples) return 'listening'
     const endingSilence = this.#silenceSamples

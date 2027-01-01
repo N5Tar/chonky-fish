@@ -51,7 +51,7 @@ function rngFor(seed) {
   }
 }
 
-function makeBridge({ speakerProtected, onStart } = {}) {
+function makeBridge({ speakerProtected, onStart, onStop } = {}) {
   const listeners = new Set()
   const calls = []
   return {
@@ -63,9 +63,10 @@ function makeBridge({ speakerProtected, onStart } = {}) {
       const result = onStart ? await onStart(options) : null
       return { ok: true, language: 'en-US', ...(speakerProtected === undefined ? {} : { speakerProtected }), ...result }
     },
-    stop: async ({ callId }) => { calls.push({ op: 'stop', callId }); return { ok: true } },
+    stop: async options => { calls.push({ op: 'stop', ...options }); if (onStop) await onStop(options); return { ok: true } },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
     emit(event) { for (const fn of [...listeners]) fn(event) },
+    get listenerCount() { return listeners.size },
   }
 }
 
@@ -277,6 +278,221 @@ async function realBridgeProtocolProperties() {
   assert.equal(listener, null, 'dispose must remove the native transport listener')
 }
 
+async function realWebkitPauseProtocolProperties() {
+  const posted = []
+  const win = { webkit: { messageHandlers: { companionVoice: { postMessage(payload) {
+    posted.push(payload)
+    queueMicrotask(() => win.__chonkyfishNativeVoiceEvent?.({ type: 'companion.voice', requestId: payload.requestId,
+      event: payload.action === 'start' ? 'started' : 'stopped', ok: true, speakerProtected: true,
+      language: 'en-US', backend: 'synthetic-webkit' }))
+  } } } } }
+  const bridge = createNativeVoiceBridge({ windowRef: win })
+  const off = bridge.subscribe(() => {})
+  await bridge.start({ callId: 'native-seg-2', requireSpeaker: true, resumeFrom: 'native-seg-1' })
+  await bridge.stop({ callId: 'native-seg-1', pauseSpeaker: true })
+  assert.equal(posted[0].callId, 'native-seg-2')
+  assert.equal(posted[0].requireSpeaker, true)
+  assert.equal(posted[0].resumeFrom, 'native-seg-1')
+  assert.equal(posted[1].callId, 'native-seg-1')
+  assert.equal(posted[1].pauseSpeaker, true)
+  off()
+  bridge.dispose()
+
+  const windowsPosted = []
+  let listener
+  const windowsBridge = createNativeVoiceBridge({ windowRef: { chrome: { webview: {
+    postMessage(payload) { windowsPosted.push(payload); queueMicrotask(() => listener?.({ data: { type: 'companion.voice', requestId: payload.requestId, event: payload.action === 'start' ? 'started' : 'stopped', ok: true, speakerProtected: true } })) },
+    addEventListener(_type, fn) { listener = fn }, removeEventListener() {},
+  } } } })
+  const offWindows = windowsBridge.subscribe(() => {})
+  await windowsBridge.start({ callId: 'windows-new', requireSpeaker: true, resumeFrom: 'windows-old' })
+  await windowsBridge.stop({ callId: 'windows-old', pauseSpeaker: true })
+  assert.equal('resumeFrom' in windowsPosted[0], false)
+  assert.equal('pauseSpeaker' in windowsPosted[1], false)
+  offWindows()
+  windowsBridge.dispose()
+}
+
+async function protectedPauseResumeProperties() {
+  const bridge = makeBridge({ speakerProtected: true })
+  const adapter = createNativeSpeechAdapter({ bridge, audio: createMemoryAudioStore() })
+  const callRef = { callId: 'logical-call' }
+  const starts = () => bridge.calls.filter(call => call.op === 'start')
+  const stops = () => bridge.calls.filter(call => call.op === 'stop')
+  await adapter.capture.start({ callRef })
+  const first = starts()[0].callId
+  await adapter.capture.gate(true)
+  assert.deepEqual(stops().at(-1), { op: 'stop', callId: first, pauseSpeaker: true })
+  await adapter.capture.gate(false)
+  const second = starts().at(-1)
+  assert.equal(second.requireSpeaker, true)
+  assert.equal(second.resumeFrom, first)
+  await adapter.capture.gate(true)
+  await adapter.capture.gate(false)
+  const third = starts().at(-1)
+  assert.equal(third.resumeFrom, second.callId, 'consecutive gate cycles resume the immediately paused segment')
+  await adapter.capture.pause()
+  await adapter.capture.start({ callRef })
+  const fourth = starts().at(-1)
+  assert.equal(fourth.requireSpeaker, true)
+  assert.equal(fourth.resumeFrom, third.callId, 'mute then unmute resumes the same protected logical call')
+  await adapter.capture.gate(true)
+  await adapter.capture.pause()
+  assert.equal(stops().filter(call => call.pauseSpeaker === true).length, 4, 'repeated pause while gated must not duplicate a pause stop')
+  await adapter.capture.stop()
+  assert.equal(stops().at(-1).pauseSpeaker, undefined, 'final stop during pause is an ordinary stop')
+  assert.equal(stops().at(-1).callId, fourth.callId)
+
+  for (const mode of ['gate', 'mute']) {
+    const endingBridge = makeBridge({ speakerProtected: true })
+    const endingAdapter = createNativeSpeechAdapter({ bridge: endingBridge, audio: createMemoryAudioStore() })
+    await endingAdapter.capture.start({ callRef: { callId: `ending-${mode}` } })
+    const id = endingBridge.calls.find(call => call.op === 'start').callId
+    if (mode === 'gate') await endingAdapter.capture.gate(true)
+    else await endingAdapter.capture.pause()
+    await endingAdapter.capture.release()
+    assert.equal(endingBridge.calls.filter(call => call.op === 'stop' && call.callId === id && !call.pauseSpeaker).length, 1,
+      `${mode} hangup clears paused native speaker state`)
+  }
+
+  const crossBridge = makeBridge({ speakerProtected: true })
+  const crossAdapter = createNativeSpeechAdapter({ bridge: crossBridge, audio: createMemoryAudioStore() })
+  await crossAdapter.capture.start({ callRef: { callId: 'old-logical' } })
+  const oldId = crossBridge.calls.find(call => call.op === 'start').callId
+  await crossAdapter.capture.gate(true)
+  await crossAdapter.capture.start({ callRef: { callId: 'new-logical' } })
+  const newStart = crossBridge.calls.filter(call => call.op === 'start').at(-1)
+  assert.equal(newStart.resumeFrom, undefined)
+  assert.equal(newStart.requireSpeaker, undefined)
+  assert.equal(crossBridge.calls.filter(call => call.op === 'stop' && call.callId === oldId && !call.pauseSpeaker).length, 1)
+
+  let failResume = false
+  const failBridge = makeBridge({ speakerProtected: true, onStart: async options => {
+    if (failResume && options.resumeFrom) throw Object.assign(new Error('synthetic resume failure'), { code: 'VOICE_CAPTURE_START_FAILED' })
+    return null
+  } })
+  const failAdapter = createNativeSpeechAdapter({ bridge: failBridge, audio: createMemoryAudioStore() })
+  await failAdapter.capture.start({ callRef: { callId: 'failed-resume' } })
+  const failedId = failBridge.calls.find(call => call.op === 'start').callId
+  await failAdapter.capture.gate(true)
+  failResume = true
+  await failAdapter.capture.gate(false)
+  assert.equal(failBridge.calls.filter(call => call.op === 'stop' && call.callId === failedId && !call.pauseSpeaker).length, 1,
+    'failed resume retires its paused source segment')
+
+  let resolveLate
+  const lateBridge = makeBridge({ onStart: () => new Promise(resolve => { resolveLate = () => resolve({ speakerProtected: true }) }) })
+  const lateAdapter = createNativeSpeechAdapter({ bridge: lateBridge, audio: createMemoryAudioStore() })
+  const starting = lateAdapter.capture.start({ callRef: { callId: 'late-start' } })
+  while (!resolveLate) await Promise.resolve()
+  await lateAdapter.capture.gate(true)
+  resolveLate()
+  await assert.rejects(starting, { code: 'VOICE_START_CANCELLED' })
+  assert.equal(lateBridge.calls.some(call => call.op === 'stop' && call.pauseSpeaker === true), false,
+    'late success is not treated as a paused protected segment')
+
+  let resolveResume
+  let resumePending = false
+  const lateResumeBridge = makeBridge({ speakerProtected: true, onStart: options => options.resumeFrom && resumePending
+    ? new Promise(resolve => { resolveResume = () => resolve({ speakerProtected: true }) })
+    : null })
+  const lateResumeAdapter = createNativeSpeechAdapter({ bridge: lateResumeBridge, audio: createMemoryAudioStore() })
+  await lateResumeAdapter.capture.start({ callRef: { callId: 'late-resume' } })
+  const pausedId = lateResumeBridge.calls.find(call => call.op === 'start').callId
+  await lateResumeAdapter.capture.gate(true)
+  resumePending = true
+  const resuming = lateResumeAdapter.capture.gate(false)
+  while (!resolveResume) await Promise.resolve()
+  await lateResumeAdapter.capture.stop()
+  resolveResume()
+  await resuming
+  assert.equal(lateResumeBridge.calls.filter(call => call.op === 'stop' && call.callId === pausedId && !call.pauseSpeaker).length, 1,
+    'hangup during a late resume clears the paused source segment')
+
+  let rejectPause
+  const pauseFailureBridge = makeBridge({ speakerProtected: true, onStop: options => options.pauseSpeaker
+    ? new Promise((_resolve, reject) => { rejectPause = reject })
+    : null })
+  const pauseFailureAdapter = createNativeSpeechAdapter({ bridge: pauseFailureBridge, audio: createMemoryAudioStore() })
+  const failureEvents = []
+  await pauseFailureAdapter.capture.start({ callRef: { callId: 'pause-failure' }, onEvent: event => failureEvents.push(event) })
+  const protectedId = pauseFailureBridge.calls.find(call => call.op === 'start').callId
+  const pausing = pauseFailureAdapter.capture.pause()
+  while (!rejectPause) await Promise.resolve()
+  await pauseFailureAdapter.capture.gate(false) // stale speaker-gate tail after mute must not start a segment
+  rejectPause(Object.assign(new Error('synthetic pause timeout'), { code: 'VOICE_CAPTURE_STOP_FAILED' }))
+  await pausing
+  assert.equal(pauseFailureBridge.calls.filter(call => call.op === 'start').length, 1)
+  assert.equal(pauseFailureBridge.calls.filter(call => call.op === 'stop' && call.callId === protectedId && !call.pauseSpeaker).length, 1,
+    'a rejected or timed-out speaker pause is followed by a best-effort ordinary stop')
+  assert.equal(failureEvents.at(-1)?.error?.code, 'VOICE_SPEAKER_RESUME_FAILED', 'pause uncertainty must become an explicit protected-call failure')
+  await assert.rejects(pauseFailureAdapter.capture.start({ callRef: { callId: 'pause-failure' } }), { code: 'VOICE_SPEAKER_RESUME_FAILED' })
+  assert.equal(pauseFailureBridge.calls.filter(call => call.op === 'start').length, 1, 'failed pause cannot auto-read on a new segment')
+
+  let rejectOldPause
+  const crossingBridge = makeBridge({ speakerProtected: true, onStop: options => options.pauseSpeaker
+    ? new Promise((_resolve, reject) => { rejectOldPause = reject })
+    : null })
+  const crossingAdapter = createNativeSpeechAdapter({ bridge: crossingBridge, audio: createMemoryAudioStore() })
+  const oldErrors = []
+  await crossingAdapter.capture.start({ callRef: { callId: 'old-before-failure' }, onEvent: event => oldErrors.push(event) })
+  const oldPausing = crossingAdapter.capture.pause()
+  while (!rejectOldPause) await Promise.resolve()
+  const nextCall = crossingAdapter.capture.start({ callRef: { callId: 'new-after-failure' } })
+  rejectOldPause(new Error('synthetic pause rejection after call switch'))
+  await oldPausing
+  await nextCall
+  assert.equal(crossingBridge.calls.filter(call => call.op === 'start').length, 2, 'the new call starts after the old pause settles')
+  assert.equal(oldErrors.some(event => event.type === 'error'), false, 'an old pause rejection cannot fail the newer call')
+
+  const muteBridge = makeBridge({ speakerProtected: true })
+  const muteAdapter = createNativeSpeechAdapter({ bridge: muteBridge, audio: createMemoryAudioStore() })
+  const muteEvents = []
+  await muteAdapter.capture.start({ callRef: { callId: 'mute-clears-clips' }, onEvent: event => muteEvents.push(event) })
+  const muteId = muteBridge.calls.find(call => call.op === 'start').callId
+  muteBridge.emit({ event: 'utterance', callId: muteId, speakerVerified: true, utteranceSeq: 1, text: 'synthetic queued phrase' })
+  const clip = muteAdapter.capture.cut({ startSample: 1, endSample: 2 })
+  assert.equal(muteBridge.listenerCount, 1)
+  await muteAdapter.capture.pause()
+  assert.equal(muteBridge.listenerCount, 0, 'mute pause releases the old native callback subscription')
+  assert.deepEqual(await muteAdapter.recognition.transcribe(clip), { text: '' }, 'mute pause clears cached clip text')
+  const beforeLateGate = muteBridge.calls.filter(call => call.op === 'start').length
+  await muteAdapter.capture.gate(false)
+  assert.equal(muteBridge.calls.filter(call => call.op === 'start').length, beforeLateGate, 'late gate(false) after mute is invalidated')
+  await muteAdapter.capture.release()
+  assert.equal(muteBridge.calls.filter(call => call.op === 'stop' && call.callId === muteId && !call.pauseSpeaker).length, 1,
+    'hangup after mute releases the paused native segment')
+
+  let resolveIdlePause
+  const idleBridge = makeBridge({ speakerProtected: true, onStop: options => options.pauseSpeaker
+    ? new Promise(resolve => { resolveIdlePause = resolve })
+    : null })
+  const idleAdapter = createNativeSpeechAdapter({ bridge: idleBridge, audio: createMemoryAudioStore() })
+  await idleAdapter.capture.start({ callRef: { callId: 'idle-pause-cleanup' } })
+  const idleNativeId = idleBridge.calls.find(call => call.op === 'start').callId
+  const idlePausing = idleAdapter.capture.pause()
+  while (!resolveIdlePause) await Promise.resolve()
+  const pendingResume = idleAdapter.capture.start({ callRef: { callId: 'idle-pause-cleanup' } })
+  await Promise.resolve()
+  const idleHangup = idleAdapter.capture.stop()
+  resolveIdlePause({ ok: true })
+  await idlePausing
+  await idleHangup
+  await assert.rejects(pendingResume, { code: 'VOICE_START_CANCELLED' })
+  assert.equal(idleBridge.calls.filter(call => call.op === 'start').length, 1, 'idle hangup cancels a pending resume')
+  assert.equal(idleBridge.calls.filter(call => call.op === 'stop' && call.callId === idleNativeId && !call.pauseSpeaker).length, 1,
+    'idle hangup clears the paused segment')
+
+  const expectedBridge = makeBridge({ speakerProtected: true })
+  const expectedAdapter = createNativeSpeechAdapter({ bridge: expectedBridge, audio: createMemoryAudioStore() })
+  await expectedAdapter.capture.start({ callRef: { callId: 'expected-logical-stop' } })
+  const expectedNativeId = expectedBridge.calls.find(call => call.op === 'start').callId
+  await expectedAdapter.capture.pause()
+  await expectedAdapter.capture.stop('expected-logical-stop')
+  assert.equal(expectedBridge.calls.filter(call => call.op === 'stop' && call.callId === expectedNativeId && !call.pauseSpeaker).length, 1,
+    'stop(expectedCallId) matches and clears a paused logical call')
+}
+
 function applyProtectedModel(model, event, output) {
   if (event.callId !== model.callId || event.event !== 'utterance' || event.speakerVerified !== true) return false
   if (typeof event.utteranceSeq !== 'number' || !Number.isSafeInteger(event.utteranceSeq) || event.utteranceSeq <= model.lastSeq) return false
@@ -366,7 +582,8 @@ async function protectedLifecycleProperties() {
   await downgradeAdapter.capture.gate(false)
   assert.equal(downgradeBridge.calls.findLast(call => call.op === 'start').requireSpeaker, true)
   assert.equal(downgradeEvents.at(-1)?.error?.code, 'VOICE_SPEAKER_PROTECTION_REQUIRED', 'failed restoration must end capture instead of degrading')
-  assert.equal(downgradeBridge.calls.filter(call => call.op === 'stop').length, 2, 'old and downgraded segments must both be stopped')
+  assert.equal(downgradeBridge.calls.filter(call => call.op === 'stop').length, 3, 'pause, failed resumed segment, and original segment cleanup must all be stopped')
+  assert.equal(downgradeBridge.calls.filter(call => call.op === 'stop' && call.pauseSpeaker === true).length, 1)
 
   startIndex = 0
   const protectedBridge = makeBridge({ speakerProtected: true })
@@ -528,6 +745,8 @@ async function main() {
   }
   await fixedLifecycleProperties()
   await realBridgeProtocolProperties()
+  await realWebkitPauseProtocolProperties()
+  await protectedPauseResumeProperties()
   await protectedLifecycleProperties()
   await seededProtectedProperties()
   const seeds = 64

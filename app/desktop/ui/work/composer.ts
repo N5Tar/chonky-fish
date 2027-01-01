@@ -148,8 +148,10 @@ export function createComposer(
   let key = ''
   let textOnly = false
   let incompatible = false
+  let speechNotice = false
 
   function notice(text: string, error = false): void {
+    speechNotice = false
     status.hidden = !text
     status.classList.toggle('problem', error)
     status.textContent = text
@@ -237,7 +239,13 @@ export function createComposer(
 
   const draftEditor = () => rich
   const intake = createIntake(attachments, { box: get<HTMLElement>('draftBox'), pick, refresh, add, notice, current: () => files, draftEditor })
-  const speech = createDictation(voice, { editor, button, refresh, notice, submit, workspace, draftEditor })
+  const speech = createDictation(voice, {
+    editor, button, refresh, submit, workspace, draftEditor, fit,
+    notice(text, error) {
+      notice(text, error)
+      speechNotice = Boolean(text)
+    },
+  })
   const menu = createComposerMenu({ editor, menu: get<HTMLElement>('composerMenu'), attachments, voice, workspace, add, citeIssue, notice, newSession, draftEditor })
   const rich = citationEditor(editor, {
     update({ text, citations: nextCitations }) {
@@ -308,6 +316,7 @@ export function createComposer(
     if (speech.phase) { speech.stop?.(true, alternate); return }
     if (!rich.flush()) return
     menu.close()
+    if (speechNotice) notice('')
     sendDraft(alternate)
   }
 
@@ -414,7 +423,10 @@ export function createComposer(
         setReply(responseReference(root, message, thread.messages))
       }
     },
-    text: draft => decodeDraft(draft).text,
+    text: draft => {
+      const text = decodeDraft(draft).text
+      return speech.displayText?.(text) ?? text
+    },
     input(event) {
       if (!speech.phase && !intake.busy) notice('')
       const text = editor.value.replaceAll('\x1e', '')

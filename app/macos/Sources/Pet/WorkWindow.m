@@ -1240,9 +1240,7 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     }
     if ([action isEqual:@"speakerProfile"]) {
         NSString *op = [body[@"op"] isKindOfClass:NSString.class] ? body[@"op"] : nil;
-        BOOL mutating = op && [@[@"record", @"cancel", @"delete"] containsObject:op];
-        BOOL trustedSurface = self.isForeground || self.isOverlayVisible;
-        if (!trustedSurface || (mutating && (!self.isOverlayVisible || !_window.isKeyWindow))) {
+        if (!SpeakerSettingsAllowed(op, self.isForeground, self.isOverlayVisible, _window.isKeyWindow)) {
             reply(@{@"status": @"error", @"enrolled": @NO, @"available": @NO, @"code": @"invalid"}, nil);
             return;
         }
