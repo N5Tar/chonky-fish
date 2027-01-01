@@ -9,7 +9,9 @@ import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { setTimeout } from 'node:timers/promises'
 import { DESKTOP } from '../../../../core/contracts/spec.ts'
+import { WorkError } from '../database.ts'
 import { openWorkspace } from '../store.ts'
+import { worktreeManager } from '../worktree-manager.ts'
 
 async function fixture(t, protectTrees = false) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'fish-checkouts-')))
@@ -83,7 +85,7 @@ async function fixture(t, protectTrees = false) {
     }
     workspace = open()
   }
-  return { request, root, repo, trees, git, get, create, scope, select, start, wait, launched, finish, remove, restart, projectId, calls, runner }
+  return { request, root, directory, repo, trees, git, get, create, scope, select, start, wait, launched, finish, remove, restart, projectId, calls, runner }
 }
 
 test('首发才检出，主目录与两棵树并行，跨 CLI 和重启沿用各自 cwd 与原生会话', async t => {
@@ -492,4 +494,58 @@ test('目录缺失、损坏或锁定的托管工作树均允许在管理页直�
   assert.equal(resumed.project.path, missingThread.worktreePath)
   assert(existsSync(missingThread.worktreePath))
   await f.finish(resumed)
+})
+
+test('工作树清理返回稳定错误码且不泄漏异常内容，保留 WorkError 消息并支持成功清理', async t => {
+  const f = await fixture(t)
+  const thread = await createLinked(f)
+  const databasePath = join(f.directory, DESKTOP.files.workDirectory, DESKTOP.files.workStore)
+  const makeManager = withProject => {
+    const db = new DatabaseSync(databasePath)
+    return {
+      manager: worktreeManager({
+        db,
+        transaction: action => action(),
+        root: f.trees,
+        available: () => true,
+        bind: path => ({ path, device: 'test-device', inode: 'test-inode' }),
+        withProject,
+      }),
+      close: () => db.close(),
+    }
+  }
+  const cleanOnce = async withProject => {
+    const fixture = makeManager(withProject)
+    try {
+      const [entry] = (await fixture.manager.list()).worktrees
+      assert(entry)
+      return await fixture.manager.clean([entry.id])
+    } finally {
+      await fixture.manager.close()
+      fixture.close()
+    }
+  }
+
+  const privateFailure = await cleanOnce(async () => {
+    throw new Error('private checkout path: ' + thread.worktreePath)
+  })
+  assert.equal(privateFailure.removed, 0)
+  assert.deepEqual(privateFailure.failures, [{
+    id: privateFailure.failures[0].id,
+    error: '未能清理工作树，请检查 Git 状态。',
+    code: 'WORKTREE_CLEANUP_FAILED',
+  }])
+  assert.equal(existsSync(thread.worktreePath), true)
+
+  const workFailure = await cleanOnce(async () => {
+    throw new WorkError('具体工作错误消息')
+  })
+  assert.equal(workFailure.removed, 0)
+  assert.deepEqual(workFailure.failures, [{ id: workFailure.failures[0].id, error: '具体工作错误消息' }])
+  assert.equal(existsSync(thread.worktreePath), true)
+
+  const success = await cleanOnce(async (_projectId, run) => run())
+  assert.equal(success.removed, 1)
+  assert.deepEqual(success.failures, [])
+  assert.equal(existsSync(thread.worktreePath), false)
 })

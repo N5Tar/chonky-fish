@@ -515,7 +515,16 @@ html[data-fish=dark] .mon-mark {
 .mon-proj-budget { border-top: 1px solid var(--mon-l); }
 .mon-subhead { margin: 2px 0 0; flex-wrap: wrap; }
 .call-monitor.is-dashboard .mon-subhead h2 { font-size: 16px; }
-.mon-detail-back { font-size: 13px; }
+.mon-detail-back { font-size: 13px; flex: none; }
+.mon-detail-ref {
+  min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mon-detail-title-row {
+  align-items: flex-start; gap: 10px 12px; flex-wrap: nowrap;
+}
+.call-monitor.is-dashboard .mon-detail-title {
+  flex: 1; min-width: 0; overflow-wrap: anywhere; word-break: break-word;
+}
 .mon-stats {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px; margin: 14px 0 6px; align-items: start;
@@ -760,6 +769,24 @@ html[data-fish=dark] .mon-mark {
 .call-monitor .is-tasks :is(th, td):nth-child(3) { text-align: left; padding-right: 12px; }
 .call-monitor .is-tasks .task-id-cell {
   font-family: var(--cf-mono); color: var(--cf-ink-secondary); overflow-wrap: anywhere;
+}
+.call-monitor .is-tasks.has-titles {
+  table-layout: fixed; min-width: 520px;
+}
+.call-monitor .is-tasks.has-titles :is(th, td):first-child { width: 18%; }
+.call-monitor .is-tasks.has-titles :is(th, td):nth-child(2) { width: 30%; }
+.call-monitor .is-tasks.has-titles :is(th, td):nth-child(3) { width: 22%; }
+.call-monitor .is-tasks.has-titles :is(th, td):nth-child(4) { width: 11%; }
+.call-monitor .is-tasks.has-titles :is(th, td):nth-child(5) { width: 19%; }
+.call-monitor .is-tasks .task-name-cell {
+  font-family: inherit; min-width: 0; overflow: hidden;
+}
+.call-monitor .is-tasks .mon-jev-task-title {
+  display: block; font-weight: 560; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--cf-ink);
+}
+.call-monitor.is-dashboard .is-tasks .mon-jev-task-title {
+  color: var(--mon-fg);
 }
 .task-relation-badge {
   display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 600;

@@ -1,12 +1,18 @@
 #import "WorkMiniPlayer.h"
+#import "PetHostProcess.h"
 #import "algorithms/WorkMiniPlayerLayout.h"
 #import <QuartzCore/QuartzCore.h>
 
 static const CGFloat GripWidth = 5;
 
+static NSString *MiniL(NSString *zh, NSString *en) {
+    return PetHostProcess.shared.isEnglish ? en : zh;
+}
+
 @implementation WorkMiniPlayer {
     NSView *_pill, *_dot;
-    NSButton *_control;
+    NSImageView *_grip;
+    NSButton *_control, *_dock, *_dismiss;
     NSTrackingArea *_tracking;
     NSRect _canvas, _preferred, _start;
     NSSize _source;
@@ -16,21 +22,52 @@ static const CGFloat GripWidth = 5;
 }
 
 - (BOOL)isFlipped { return YES; }
+- (void)applyButton:(NSButton *)button symbol:(NSString *)symbol label:(NSString *)label {
+    button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label];
+    button.toolTip = label;
+    [button setAccessibilityLabel:label];
+}
+
 - (NSButton *)button:(NSString *)symbol label:(NSString *)label command:(NSString *)command x:(CGFloat)x {
     NSButton *button = [NSButton buttonWithImage:[NSImage imageWithSystemSymbolName:symbol accessibilityDescription:label]
                                          target:self action:@selector(activate:)];
     button.identifier = command;
-    button.toolTip = label;
     button.bordered = NO;
     button.frame = NSMakeRect(x, 2, 26, 26);
+    [self applyButton:button symbol:symbol label:label];
     [_pill addSubview:button];
     return button;
+}
+
+- (void)syncControlButton {
+    NSString *label = _human ? MiniL(@"交还控制", @"Hand back control") : MiniL(@"接管", @"Take over");
+    [self applyButton:_control symbol:(_human ? @"hand.raised.fill" : @"hand.raised") label:label];
+    _control.contentTintColor = _human ? NSColor.controlAccentColor : nil;
+}
+
+- (void)applyLocale {
+    self.accessibilityLabel = MiniL(@"浮动浏览器预览", @"Floating browser preview");
+    NSString *gripLabel = MiniL(@"拖动小窗", @"Drag mini player");
+    _grip.image = [NSImage imageWithSystemSymbolName:@"line.3.horizontal" accessibilityDescription:gripLabel];
+    _grip.toolTip = gripLabel;
+    [_grip setAccessibilityLabel:gripLabel];
+    [self syncControlButton];
+    [self applyButton:_dock symbol:@"sidebar.right" label:MiniL(@"在右侧栏打开", @"Open in right sidebar")];
+    [self applyButton:_dismiss symbol:@"xmark" label:MiniL(@"收起小窗，保留标签页", @"Collapse mini player and keep tab")];
+}
+
+- (void)onLocaleChanged:(NSNotification *)notification {
+    (void)notification;
+    [self applyLocale];
+}
+
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
 - (instancetype)initWithFrame:(NSRect)frame {
     if ((self = [super initWithFrame:frame])) {
         self.wantsLayer = YES;
-        self.accessibilityLabel = @"浮动浏览器预览";
         _backdrop = [[NSView alloc] initWithFrame:NSZeroRect];
         _backdrop.wantsLayer = YES;
         _backdrop.clipsToBounds = NO;
@@ -58,14 +95,17 @@ static const CGFloat GripWidth = 5;
         _pill.layer.shadowOffset = CGSizeMake(0, -2);
         _pill.hidden = YES;
         [self addSubview:_pill];
-        NSImageView *grip = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"line.3.horizontal"
-            accessibilityDescription:@"拖动小窗"]];
-        grip.frame = NSMakeRect(5, 7, 14, 16);
-        grip.contentTintColor = NSColor.secondaryLabelColor;
-        [_pill addSubview:grip];
-        _control = [self button:@"hand.raised" label:@"接管" command:@"control" x:21];
-        [self button:@"sidebar.right" label:@"在右侧栏打开" command:@"dock" x:47];
-        [self button:@"xmark" label:@"收起小窗，保留标签页" command:@"dismiss" x:73];
+        _grip = [NSImageView imageViewWithImage:[NSImage imageWithSystemSymbolName:@"line.3.horizontal"
+            accessibilityDescription:MiniL(@"拖动小窗", @"Drag mini player")]];
+        _grip.frame = NSMakeRect(5, 7, 14, 16);
+        _grip.contentTintColor = NSColor.secondaryLabelColor;
+        [_pill addSubview:_grip];
+        _control = [self button:@"hand.raised" label:MiniL(@"接管", @"Take over") command:@"control" x:21];
+        _dock = [self button:@"sidebar.right" label:MiniL(@"在右侧栏打开", @"Open in right sidebar") command:@"dock" x:47];
+        _dismiss = [self button:@"xmark" label:MiniL(@"收起小窗，保留标签页", @"Collapse mini player and keep tab") command:@"dismiss" x:73];
+        [self applyLocale];
+        [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(onLocaleChanged:)
+            name:ChonkyFishLocaleChangedNotification object:PetHostProcess.shared];
     }
     return self;
 }
@@ -82,11 +122,7 @@ static const CGFloat GripWidth = 5;
 - (void)setHuman:(BOOL)human {
     if (_human == human) return;
     _human = human;
-    NSString *label = human ? @"交还控制" : @"接管";
-    _control.toolTip = label;
-    _control.image = [NSImage imageWithSystemSymbolName:human ? @"hand.raised.fill" : @"hand.raised"
-                               accessibilityDescription:label];
-    _control.contentTintColor = human ? NSColor.controlAccentColor : nil;
+    [self syncControlButton];
     [self updateControls];
 }
 

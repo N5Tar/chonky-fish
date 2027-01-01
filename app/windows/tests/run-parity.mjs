@@ -342,6 +342,57 @@ try {
     assert.ok(win.notices.includes(name + '@'), '工作台缺少依赖许可 ' + name)
   }
   console.log('PASS Windows 工作台文档、样式、主脚本、CSP 和依赖许可')
+
+  // Static native i18n & state-safety contract checks (supplement; native macOS/Windows runtime tests verify behavior).
+  const winQuickChat = readFileSync(new URL('../native/QuickChat.cs', import.meta.url), 'utf8')
+  const winTerminal = readFileSync(new URL('../native/WorkTerminal.cs', import.meta.url), 'utf8')
+  const macBubble = readFileSync(new URL('../../macos/Sources/Pet/PetBubbleController.m', import.meta.url), 'utf8')
+  const macMini = readFileSync(new URL('../../macos/Sources/Pet/WorkMiniPlayer.m', import.meta.url), 'utf8')
+  assert.match(winQuickChat, /enum ReplyKind\s*\{[\s\S]*Idle,[\s\S]*TooLong,[\s\S]*Thinking,[\s\S]*NoReplyError,[\s\S]*RawMessage,/)
+  assert.match(winQuickChat, /private string L\(string zh, string en\) => host\.IsEnglish \? en : zh;/)
+  assert.match(winQuickChat, /public void ApplyLocale\(\)/)
+  assert.match(winQuickChat, /ApplyLocale\(\);/)
+  assert.doesNotMatch(winQuickChat, /reply\.Text\s*[!=]=\s*"(鱼鱼正在想…|ChonkyFish is thinking…)"/)
+  for (const snippet of [
+    'ChonkyFish · Quick Chat',
+    'Quick Chat',
+    'Open Full Chat  ↗',
+    'Send',
+    'Enter to send   Shift + Enter for newline',
+    'Say something to ChonkyFish. Synced with whispers in the panel.',
+    'Message is too long. Please split it into shorter messages.',
+    'ChonkyFish is thinking…',
+    'No reply received yet. Check progress in the full chat.',
+  ]) {
+    assert.ok(winQuickChat.includes(snippet), 'QuickChat.cs missing English string: ' + snippet)
+  }
+  const applyLocaleBody = winQuickChat.slice(winQuickChat.indexOf('public void ApplyLocale()'), winQuickChat.indexOf('public QuickChat('))
+  assert.doesNotMatch(applyLocaleBody, /Submit\(/)
+  assert.match(winQuickChat, /replyKind = ReplyKind\.RawMessage;\s*reply\.Text = result\.GetProperty/)
+  assert.match(winQuickChat, /_ => reply\.Text,/)
+  assert.match(winProgram, /quick\?\.ApplyLocale\(\);/)
+  assert.match(winProgram, /WebView2RuntimeNotFoundException[\s\S]{0,240}L\("缺少 Microsoft Edge WebView2 Runtime[\s\S]{0,240}Microsoft Edge WebView2 Runtime is missing\./)
+  assert.match(winProgram, /Unable to start ChonkyFish\./)
+  assert.match(winProgram, /MessageBox\.Show\(message,\s*L\("大肥鱼",\s*"ChonkyFish"\),\s*MessageBoxButton\.OK,\s*MessageBoxImage\.Error\)/)
+  assert.match(winProgram, /FallbackIsEnglish\(\)/)
+  assert.match(winProgram, /host is \{ HasLocale: true \}/)
+  assert.match(winCompanion, /public bool HasLocale => hasLocale;/)
+  assert.match(winTerminal, /Close 1 terminal and end its running process\?/)
+  assert.match(winTerminal, /Close \{count\} terminals and end their running processes\?/)
+  assert.match(winTerminal, /CanPrompt && MessageBox\.Show\([\s\S]*L\("大肥鱼",\s*"ChonkyFish"\)[\s\S]*&& CanPrompt/)
+  assert.match(winTerminal, /Terminal operation failed\. Check the project directory and runtime status\./)
+  assert.match(winTerminal, /Guid\.TryParseExact\(tab, "D", out _\)/)
+  assert.match(winTerminal, /ReparsePoint/)
+  assert.match(macBubble, /PetBubbleContentThinking/)
+  assert.match(macBubble, /PetBubbleContentStreamingReply/)
+  assert.doesNotMatch(macBubble, /isEqualToString:@"思考中…"/)
+  assert.match(macMini, /ChonkyFishLocaleChangedNotification/)
+  assert.match(macMini, /setAccessibilityLabel:/)
+  assert.match(macNative, /panel\.title = WorkL\(@"选择工作项目", @"Choose Work Project"\);/)
+  assert.match(macNative, /panel\.prompt = WorkL\(@"打开项目", @"Open Project"\);/)
+  assert.match(macNative, /Close %@ terminal\?/)
+  assert.match(macNative, /Close %@ terminals\?/)
+  console.log('PASS 双端原生国际化契约与语义状态静态补充断言')
 } finally {
   rmSync(root, { recursive: true, force: true })
 }

@@ -1,6 +1,11 @@
 #import "PetSpeechBubbleView.h"
+#import "PetHostProcess.h"
 #import "PetTheme.h"
 #import <QuartzCore/QuartzCore.h>
+
+static NSString *BubbleViewL(NSString *zh, NSString *en) {
+    return PetHostProcess.shared.isEnglish ? en : zh;
+}
 
 static CGPathRef CreateBubbleCGPath(CGRect bounds, CGFloat tailX, BOOL tailOnTop) {
     CGFloat w = CGRectGetWidth(bounds);
@@ -128,13 +133,13 @@ static NSImage *CreateMaskImageForPath(CGPathRef path, NSSize size) {
     _dotView.layer.backgroundColor = PetSuccessGreen().CGColor;
     [self addSubview:_dotView];
 
-    _titleLabel = [NSTextField labelWithString:@"大肥鱼"];
+    _titleLabel = [NSTextField labelWithString:BubbleViewL(@"大肥鱼", @"ChonkyFish")];
     _titleLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
     _titleLabel.textColor = NSColor.secondaryLabelColor;
     _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     [self addSubview:_titleLabel];
 
-    _replyButton = [NSButton buttonWithTitle:@"回复" target:self action:@selector(handleReply:)];
+    _replyButton = [NSButton buttonWithTitle:BubbleViewL(@"回复", @"Reply") target:self action:@selector(handleReply:)];
     _replyButton.bordered = NO;
     _replyButton.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
     _replyButton.contentTintColor = PetAccentBlue();
@@ -145,6 +150,7 @@ static NSImage *CreateMaskImageForPath(CGPathRef path, NSSize size) {
     _closeButton.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     _closeButton.contentTintColor = NSColor.tertiaryLabelColor;
     [self addSubview:_closeButton];
+    [self applyLocale];
 
     _scrollView = [[NSScrollView alloc] initWithFrame:NSZeroRect];
     _scrollView.drawsBackground = NO;
@@ -183,9 +189,27 @@ static NSImage *CreateMaskImageForPath(CGPathRef path, NSSize size) {
     };
 }
 
+- (void)applyLocale {
+    NSString *actionTitle = _workNotice
+        ? BubbleViewL(@"打开工作台", @"Open Workbench")
+        : BubbleViewL(@"回复", @"Reply");
+    _replyButton.title = actionTitle;
+    _replyButton.toolTip = actionTitle;
+    [_replyButton setAccessibilityLabel:actionTitle];
+    NSString *closeLabel = BubbleViewL(@"关闭", @"Close");
+    _closeButton.toolTip = closeLabel;
+    [_closeButton setAccessibilityLabel:closeLabel];
+    self.needsLayout = YES;
+}
+
 - (void)setWorkNotice:(BOOL)workNotice {
     _workNotice = workNotice;
-    _replyButton.title = workNotice ? @"打开工作台" : @"回复";
+    [self applyLocale];
+}
+
+- (void)applyStatusTitle:(nullable NSString *)statusTitle dotColor:(nullable NSColor *)dotColor {
+    _titleLabel.stringValue = statusTitle ?: BubbleViewL(@"大肥鱼", @"ChonkyFish");
+    if (dotColor) _dotView.layer.backgroundColor = dotColor.CGColor;
     self.needsLayout = YES;
 }
 
@@ -193,7 +217,7 @@ static NSImage *CreateMaskImageForPath(CGPathRef path, NSSize size) {
       statusTitle:(NSString *)statusTitle
          dotColor:(NSColor *)dotColor
    scrollToBottom:(BOOL)scrollToBottom {
-    _titleLabel.stringValue = statusTitle ?: @"大肥鱼";
+    _titleLabel.stringValue = statusTitle ?: BubbleViewL(@"大肥鱼", @"ChonkyFish");
     _dotView.layer.backgroundColor = (dotColor ?: PetSuccessGreen()).CGColor;
     NSAttributedString *attr = [[NSAttributedString alloc] initWithString:(text ?: @"") attributes:[self textAttributes]];
     [_textView.textStorage setAttributedString:attr];
@@ -202,15 +226,22 @@ static NSImage *CreateMaskImageForPath(CGPathRef path, NSSize size) {
     self.needsLayout = YES;
 }
 
+- (CGFloat)preferredActionWidth {
+    return MAX(_workNotice ? 66.0 : 32.0, ceil(_replyButton.intrinsicContentSize.width) + 4.0);
+}
+
 - (NSSize)preferredSizeForText:(NSString *)text {
     NSString *display = text.length > 0 ? text : @" ";
     NSDictionary *attrs = [self textAttributes];
     CGFloat maxInnerW = kPetBubbleMaxWidth - kPetBubblePadX * 2;
+    CGFloat headerMinW = kPetBubblePadX * 2 + 7.0 + 6.0 + ceil(_titleLabel.intrinsicContentSize.width) +
+        6.0 + [self preferredActionWidth] + 2.0 + 18.0;
+    CGFloat minBubbleW = MAX(kPetBubbleMinWidth, headerMinW);
 
     NSRect singleLine = [display boundingRectWithSize:NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX)
                                               options:NSStringDrawingUsesLineFragmentOrigin
                                            attributes:attrs];
-    CGFloat contentW = MIN(maxInnerW, MAX(kPetBubbleMinWidth - kPetBubblePadX * 2, ceil(singleLine.size.width) + 4.0));
+    CGFloat contentW = MIN(maxInnerW, MAX(minBubbleW - kPetBubblePadX * 2, ceil(singleLine.size.width) + 4.0));
     NSRect wrapped = [display boundingRectWithSize:NSMakeSize(contentW, CGFLOAT_MAX)
                                            options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
                                         attributes:attrs];
@@ -231,7 +262,8 @@ static NSImage *CreateMaskImageForPath(CGPathRef path, NSSize size) {
     CGFloat headerY = bodyTop - kPetBubblePadTop - kPetBubbleHeaderHeight;
     _dotView.frame = NSMakeRect(kPetBubblePadX, headerY + (kPetBubbleHeaderHeight - 7.0) * 0.5, 7.0, 7.0);
     _closeButton.frame = NSMakeRect(CGRectGetWidth(b) - kPetBubblePadX - 18.0, headerY + 1.0, 18.0, 20.0);
-    CGFloat actionWidth = _workNotice ? 66.0 : 32.0;
+    CGFloat maxActionWidth = MAX(32.0, NSMinX(_closeButton.frame) - 2.0 - (NSMaxX(_dotView.frame) + 6.0 + 40.0 + 6.0));
+    CGFloat actionWidth = MIN(maxActionWidth, [self preferredActionWidth]);
     _replyButton.frame = NSMakeRect(NSMinX(_closeButton.frame) - actionWidth - 2.0, headerY + 1.0, actionWidth, 20.0);
     CGFloat titleX = NSMaxX(_dotView.frame) + 6.0;
     CGFloat titleW = MAX(40.0, NSMinX(_replyButton.frame) - titleX - 6.0);

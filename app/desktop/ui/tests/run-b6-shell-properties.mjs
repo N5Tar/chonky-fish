@@ -11,7 +11,9 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import vm from 'node:vm'
-import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.ts'
+import { readFileSync } from 'node:fs'
+import { DEFAULT_PANEL_PROMPT, DESKTOP, ROUTES } from '../../../../core/contracts/spec.ts'
+import { createI18n, extractPlaceholders } from '../../../shared/i18n/index.ts'
 import { startPageServer } from '../../page-server.ts'
 import {
   compileBrowserScriptSource,
@@ -30,7 +32,7 @@ import {
   renderDesktopToolbar,
   safeJsonScript,
 } from '../../pages/ui-shell.ts'
-import { sectionHtml } from '../sections/page.ts'
+import { sectionHtml, sectionMessages } from '../sections/page.ts'
 
 function mulberry32(seed) {
   let a = seed >>> 0
@@ -720,10 +722,32 @@ test('property: ui-shell escaping, safeJsonScript, chrome metadata, ui-kit, and 
   for (const view of ['wallet', 'settings', 'diary', 'social']) {
     const html = sectionHtml(view)
     assert.equal(html, sectionHtml(view))
+    assert.equal(sectionHtml(view, 'zh-CN'), html)
+    assert.equal(sectionHtml(view, 'zh-TW'), html)
+    const enHtml = sectionHtml(view, 'en')
+    assert.equal(sectionHtml(view, 'fr-FR'), html)
+    assert.notEqual(enHtml, html)
+    assert.equal(sectionHtml(view, 'zh-CN'), html, 'locale cache must stay isolated after interleaved en call')
+    assert.equal(sectionHtml(view, 'en'), enHtml, 'en cache must stay isolated after interleaved zh-CN call')
     assert.deepEqual(html.match(/class="cf-section" id="\w+-panel"/g), [`class="cf-section" id="${view}-panel"`])
+    assert.deepEqual(enHtml.match(/class="cf-section" id="\w+-panel"/g), [`class="cf-section" id="${view}-panel"`])
+    assert.ok(enHtml.includes('id="dfy-confirm-cancel">Cancel</button>'))
+    assert.ok(enHtml.includes('id="dfy-confirm-ok">Confirm</button>'))
+    const zhMsgs = sectionMessages(view, 'zh-CN')
+    const enMsgs = sectionMessages(view, 'en')
+    assert.equal(Object.isFrozen(zhMsgs), true)
+    assert.equal(Object.isFrozen(enMsgs), true)
+    assert.equal(sectionMessages(view, 'zh-TW'), zhMsgs)
+    assert.equal(sectionMessages(view, 'fr-FR'), zhMsgs)
+    assert.equal(sectionMessages(view, 'en'), enMsgs)
+    assert.deepEqual(Object.keys(zhMsgs), Object.keys(enMsgs))
+    assert.equal(Object.hasOwn(enMsgs, 'app.title'), false, 'section messages must not ship full dictionary')
+    assert.equal(Object.hasOwn(enMsgs, 'settings.monitor.title'), false, 'section messages must not ship unrelated keys')
   }
   for (const invalid of ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'chat', '', 'WALLET', '../social']) {
     assert.throws(() => sectionHtml(invalid), /Unknown desktop section/)
+    assert.throws(() => sectionHtml(invalid, 'en'), /Unknown desktop section/)
+    assert.throws(() => sectionMessages(invalid, 'en'), /Unknown desktop section/)
   }
 })
 
@@ -950,6 +974,8 @@ test('property: compiled sections/runtime.ts socialConnections oracle, prototype
     toast() {},
     ask: async () => true,
     endpoint: ROUTES.social,
+    locale: 'zh-CN',
+    sectionMessages: sectionMessages('social', 'zh-CN'),
   })
   vm.runInContext(socialScript, ctx)
 
@@ -1033,7 +1059,12 @@ test('property: compiled sections/runtime.ts socialConnections oracle, prototype
   })
   vm.runInContext(runtimeJs, wCtx)
   wCtx.mountDesktopSection(walletNodes.get('cf-content-host'), {
-    view: 'wallet', panelStateKey: 'k', defaultPanelPrompt: 'p', profileOverviewFile: 'overview.md',
+    view: 'wallet',
+    locale: 'zh-CN',
+    messages: sectionMessages('wallet', 'zh-CN'),
+    panelStateKey: 'k',
+    defaultPanelPrompt: 'p',
+    profileOverviewFile: 'overview.md',
   })
   let balance = 128
   let ledgerLen = 1
@@ -1065,5 +1096,345 @@ test('property: compiled sections/runtime.ts socialConnections oracle, prototype
     assert.ok(balance >= 0)
     assert.equal(walletNodes.get('wallet-big').children[0], balance.toLocaleString('zh-CN') + ' ')
     assert.equal(walletNodes.get('ledger-list').children.length, Math.min(15, ledgerLen))
+  }
+})
+
+test('regression: sections runtime fallback parity, interleaved zh-CN/en feedback, and external content preservation', async () => {
+  const runtimeSrc = readFileSync(new URL('../sections/runtime.ts', import.meta.url), 'utf8')
+  const runtimeJs = readDesktopBrowserScript('sections/runtime.ts', { sourceUrl: DESKTOP.routes.runtime })
+  const zhDict = JSON.parse(readFileSync(new URL('../../../shared/i18n/messages/zh-CN.json', import.meta.url), 'utf8'))
+  const enDict = JSON.parse(readFileSync(new URL('../../../shared/i18n/messages/en.json', import.meta.url), 'utf8'))
+
+  // runtime.ts must not keep a duplicate Chinese fallback dictionary.
+  assert.equal(runtimeSrc.includes('DEFAULT_ZH_MESSAGES'), false)
+  assert.equal(runtimeSrc.includes('SOCIAL_FALLBACK_ZH'), false)
+  // Verify per-view reachability (not merely union across all views) so shared defaults() keys cannot go missing.
+  const idxPersona = runtimeSrc.indexOf('/* ------------------------------------------------------------- persona */')
+  const idxWallet = runtimeSrc.indexOf('/* -------------------------------------------------------------- wallet */')
+  const idxDiary = runtimeSrc.indexOf('function mountDiary() {')
+  const idxSocial = runtimeSrc.indexOf('function mountSocial() {')
+  assert.ok(idxPersona > 0 && idxWallet > idxPersona && idxDiary > idxWallet && idxSocial > idxDiary)
+  const keysIn = slice => [...new Set([...slice.matchAll(/(?:tr|socialTr)\('([^']+)'/g)].map(m => m[1]))]
+  const viewKeyRequirements = [
+    ['shared', ['wallet', 'settings'], keysIn(runtimeSrc.slice(0, idxPersona))],
+    ['persona', ['settings'], keysIn(runtimeSrc.slice(idxPersona, idxWallet))],
+    ['wallet', ['wallet'], keysIn(runtimeSrc.slice(idxWallet, idxDiary))],
+    ['diary', ['diary'], keysIn(runtimeSrc.slice(idxDiary, idxSocial))],
+    ['social', ['social'], keysIn(runtimeSrc.slice(idxSocial))],
+  ]
+  for (const [blockName, views, keys] of viewKeyRequirements) {
+    for (const key of keys) {
+      assert.equal(Object.hasOwn(zhDict, key), true, `${blockName} key missing in zh-CN.json: ${key}`)
+      assert.equal(Object.hasOwn(enDict, key), true, `${blockName} key missing in en.json: ${key}`)
+      assert.deepEqual(extractPlaceholders(zhDict[key]), extractPlaceholders(enDict[key]), `placeholder mismatch for ${key}`)
+      for (const view of views) {
+        assert.equal(Object.hasOwn(sectionMessages(view, 'zh-CN'), key), true, `${blockName} key missing in zh-CN ${view} messages: ${key}`)
+        assert.equal(Object.hasOwn(sectionMessages(view, 'en'), key), true, `${blockName} key missing in en ${view} messages: ${key}`)
+      }
+    }
+  }
+
+  function makeDomHarness() {
+    const nodes = new Map()
+    const mk = (id = '') => {
+      const handlers = new Map()
+      const attrs = new Map()
+      return {
+        id,
+        children: [],
+        dataset: {},
+        options: [],
+        value: '',
+        textContent: '',
+        disabled: false,
+        hidden: false,
+        _innerHTML: '',
+        get innerHTML() { return this._innerHTML },
+        set innerHTML(v) { this._innerHTML = String(v || ''); if (!v) this.children = [] },
+        get firstChild() { return this.children[0] || null },
+        classList: { add() {}, remove() {}, toggle() {} },
+        addEventListener(type, fn) { handlers.set(type, fn) },
+        click() { return handlers.get('click')?.() },
+        focus() {},
+        setAttribute(k, v) { attrs.set(k, String(v)) },
+        getAttribute(k) { return attrs.get(k) ?? null },
+        querySelector(sel) { return sel.startsWith('#') ? get(sel.slice(1)) : null },
+        querySelectorAll(sel) {
+          if (sel === '[data-add]') return addBtns
+          if (sel === '[data-spend]') return spendBtns
+          if (sel === '[data-diary-date]') return nodes.get('diary-dates')?.children || []
+          return []
+        },
+        appendChild(c) { this.children.push(c); return c },
+        removeChild(c) { const idx = this.children.indexOf(c); if (idx >= 0) this.children.splice(idx, 1) },
+        append(...items) { this.children.push(...items) },
+        replaceChildren(...items) { this.children = items },
+      }
+    }
+    const get = id => { if (!nodes.has(id)) nodes.set(id, mk(id)); return nodes.get(id) }
+    const addBtns = [10].map(n => { const b = mk(); b.dataset.add = String(n); return b })
+    const spendBtns = [12].map(n => { const b = mk(); b.dataset.spend = String(n); b.dataset.item = 'Steamed <Rice>'; return b })
+    const textOf = node => (typeof node === 'string' ? node : (node.textContent || '') + (node.children || []).map(textOf).join(' '))
+    return { get, mk, addBtns, spendBtns, textOf }
+  }
+
+  // Wallet interleaved en -> zh-CN with persisted external ledger entry preserved verbatim.
+  for (const locale of ['en', 'zh-CN', 'en']) {
+    const h = makeDomHarness()
+    const storage = new Map([['k', JSON.stringify({
+      name: 'User<Fish>',
+      prompt: 'raw-user-prompt',
+      profileDirectory: '/Users/me/Raw <Profile>',
+      balance: 1200,
+      ledger: [{ title: '外部账本 <原样>', amount: 5, date: '2025-01-02', id: 9 }],
+    })]])
+    const ctx = vm.createContext({
+      window: h.mk(),
+      document: { ...h.mk(), createElement: () => h.mk(), getElementById: h.get, hidden: false },
+      localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    })
+    vm.runInContext(runtimeJs, ctx)
+    ctx.mountDesktopSection(h.get('cf-content-host'), {
+      view: 'wallet',
+      locale,
+      messages: sectionMessages('wallet', locale),
+      panelStateKey: 'k',
+      defaultPanelPrompt: DEFAULT_PANEL_PROMPT,
+      profileOverviewFile: 'OVERVIEW.md',
+    })
+    const { t } = createI18n(locale)
+    assert.equal(h.get('wallet-big').children[0], (1200).toLocaleString(locale) + ' ')
+    assert.equal(h.get('wallet-big').children[1].textContent, t('companion.pet.shellUnit'))
+    assert.ok(h.textOf(h.get('ledger-list')).includes('外部账本 <原样>'), 'stored ledger title preserved')
+    assert.ok(h.textOf(h.get('ledger-list')).includes('2025-01-02'), 'stored ledger date preserved')
+    h.get('custom-money').value = '0'
+    h.get('custom-add').click()
+    assert.equal(h.get('toast').textContent, t('companion.section.wallet.invalidAmount'))
+    h.addBtns[0].click()
+    assert.equal(h.get('toast').textContent, t('companion.section.wallet.receivedToast', { amount: 10 }))
+    h.spendBtns[0].click()
+    assert.equal(h.get('toast').textContent, t('companion.section.wallet.boughtToast', { item: 'Steamed <Rice>' }))
+    h.get('clear-ledger').click()
+    assert.equal(h.get('dfy-confirm-text').textContent, t('companion.section.wallet.confirmClear'))
+    h.get('dfy-confirm-ok').click()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.get('toast').textContent, t('companion.section.wallet.clearedToast'))
+    assert.equal(h.textOf(h.get('ledger-list')), t('companion.section.wallet.ledgerEmpty'))
+  }
+
+  // Settings (persona) in en: localized feedback + canonical DEFAULT_PANEL_PROMPT/name/path preserved.
+  {
+    const h = makeDomHarness()
+    const savedBodies = []
+    const ctx = vm.createContext({
+      window: h.mk(),
+      document: { ...h.mk(), createElement: () => h.mk(), getElementById: h.get, hidden: false },
+      fetch: async (url, init) => {
+        if (!init?.method) return { ok: true, status: 200, json: async () => ({ generation: 0, state: { name: 'Custom<Fish>', prompt: 'keep-me', profileDirectory: '/tmp/My <Dir>', balance: 128, ledger: [] } }) }
+        savedBodies.push(JSON.parse(init.body))
+        return { ok: false, status: 409, text: async () => JSON.stringify({ error: { code: 'STALE_TARGET' } }) }
+      },
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    })
+    vm.runInContext(runtimeJs, ctx)
+    ctx.mountDesktopSection(h.get('cf-content-host'), {
+      view: 'settings',
+      locale: 'en',
+      messages: sectionMessages('settings', 'en'),
+      endpoint: ROUTES.state,
+      panelStateKey: 'k',
+      defaultPanelPrompt: DEFAULT_PANEL_PROMPT,
+      profileDirectory: '/Users/dev/Default <Profile>',
+      profileOverviewFile: 'OVERVIEW.md',
+    })
+    const { t } = createI18n('en')
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.get('fish-profile-directory-default').textContent, t('companion.section.settings.profileDirDefaultRuntime', { dir: '/Users/dev/Default <Profile>' }))
+    assert.equal(h.get('fish-profile-overview-file').textContent, 'OVERVIEW.md')
+    h.get('fish-name').value = '   '
+    h.get('save-persona').click()
+    assert.equal(h.get('toast').textContent, t('companion.section.settings.nameRequired'))
+    h.get('fish-name').value = 'My Fish'
+    h.get('save-persona').click()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.get('toast').textContent, t('companion.section.settings.saveFailedStale'))
+    h.get('reset-persona').click()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(savedBodies.at(-1).state.name, '大肥鱼', 'reset preserves canonical default name data')
+    assert.equal(savedBodies.at(-1).state.prompt, DEFAULT_PANEL_PROMPT, 'reset preserves canonical DEFAULT_PANEL_PROMPT')
+  }
+
+  // Settings with no existing ledger in zh-CN & en: default ledger written to localStorage and PUT must be localized (never key literals),
+  // while an existing user ledger must remain untouched.
+  for (const locale of ['en', 'zh-CN']) {
+    const h = makeDomHarness()
+    const storage = new Map()
+    const putBodies = []
+    const ctx = vm.createContext({
+      window: h.mk(),
+      document: { ...h.mk(), createElement: () => h.mk(), getElementById: h.get, hidden: false },
+      localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+      fetch: async (_url, init) => {
+        if (!init?.method) return { ok: true, status: 200, json: async () => ({}) }
+        putBodies.push(init.body)
+        return { ok: true, status: 204, text: async () => '' }
+      },
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    })
+    vm.runInContext(runtimeJs, ctx)
+    ctx.mountDesktopSection(h.get('cf-content-host'), {
+      view: 'settings',
+      locale,
+      messages: sectionMessages('settings', locale),
+      endpoint: ROUTES.state,
+      panelStateKey: 'k',
+      defaultPanelPrompt: DEFAULT_PANEL_PROMPT,
+      profileOverviewFile: 'OVERVIEW.md',
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    h.get('fish-name').value = 'Moby'
+    h.get('save-persona').click()
+    await new Promise(resolve => setImmediate(resolve))
+    const { t } = createI18n(locale)
+    const expectedLedger = [{
+      title: t('companion.section.wallet.initialTitle'),
+      amount: 128,
+      date: t('companion.section.wallet.initialDate'),
+      id: 1,
+    }]
+    assert.equal(putBodies.length, 1)
+    assert.equal(putBodies[0].includes('companion.section.'), false, `${locale} PUT must not leak translation key literals`)
+    assert.equal(storage.get('k').includes('companion.section.'), false, `${locale} localStorage must not leak translation key literals`)
+    assert.deepEqual(JSON.parse(putBodies[0]).state.ledger, expectedLedger)
+    assert.deepEqual(JSON.parse(storage.get('k')).ledger, expectedLedger)
+  }
+  {
+    const h = makeDomHarness()
+    const storage = new Map()
+    const putBodies = []
+    const existingLedger = [{ title: '用户自定义账本 <原样>', amount: 42, date: '2025-05-06', id: 7 }]
+    const ctx = vm.createContext({
+      window: h.mk(),
+      document: { ...h.mk(), createElement: () => h.mk(), getElementById: h.get, hidden: false },
+      localStorage: { getItem: k => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+      fetch: async (_url, init) => {
+        if (!init?.method) return { ok: true, status: 200, json: async () => ({ generation: 3, state: { name: 'Custom', prompt: 'p', profileDirectory: '', balance: 170, ledger: existingLedger } }) }
+        putBodies.push(JSON.parse(init.body))
+        return { ok: true, status: 204, text: async () => '' }
+      },
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    })
+    vm.runInContext(runtimeJs, ctx)
+    ctx.mountDesktopSection(h.get('cf-content-host'), {
+      view: 'settings',
+      locale: 'en',
+      messages: sectionMessages('settings', 'en'),
+      endpoint: ROUTES.state,
+      panelStateKey: 'k',
+      defaultPanelPrompt: DEFAULT_PANEL_PROMPT,
+      profileOverviewFile: 'OVERVIEW.md',
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    h.get('fish-name').value = 'Custom Renamed'
+    h.get('save-persona').click()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(putBodies.at(-1).state.ledger, existingLedger, 'existing user ledger must stay unchanged when saving persona')
+    assert.deepEqual(JSON.parse(storage.get('k')).ledger, existingLedger)
+  }
+
+  // Diary in en: localized chrome/error/empty states + raw diary entry preserved verbatim.
+  {
+    const h = makeDomHarness()
+    const rawContent = '今天吃了白饭 <script>raw</script> /Users/fish/diary.md'
+    let failEntry = false
+    const ctx = vm.createContext({
+      window: h.mk(),
+      document: { ...h.mk(), createElement: () => h.mk(), getElementById: h.get, hidden: false },
+      fetch: async url => {
+        if (url.includes('?limit=60')) return { ok: true, status: 200, json: async () => ({ ok: true, dates: ['2026-12-30'] }) }
+        if (failEntry) return { ok: false, status: 500, json: async () => ({ ok: false }) }
+        return { ok: true, status: 200, json: async () => ({ ok: true, content: rawContent }) }
+      },
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    })
+    vm.runInContext(runtimeJs, ctx)
+    ctx.mountDesktopSection(h.get('cf-content-host'), {
+      view: 'diary',
+      locale: 'en',
+      messages: sectionMessages('diary', 'en'),
+      endpoint: ROUTES.diary,
+      panelStateKey: 'k',
+      defaultPanelPrompt: DEFAULT_PANEL_PROMPT,
+      profileOverviewFile: 'OVERVIEW.md',
+    })
+    const { t } = createI18n('en')
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.get('diary-title').textContent, t('companion.section.diary.entryTitle', { date: '2026-12-30' }))
+    assert.equal(h.get('diary-body').textContent, rawContent)
+    failEntry = true
+    h.get('diary-dates').children[0].click()
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(h.get('diary-body').textContent, t('companion.section.diary.readEntryFailed'))
+  }
+
+  // Social in en: localized feedback/errors + raw identity, session ID, path, and unknown error preserved.
+  {
+    const h = makeDomHarness()
+    const payload = {
+      ok: true,
+      configPath: '/Users/dev/.chonkyfish/social.json',
+      configError: 'CUSTOM_RAW_CFG_ERR',
+      config: { version: 1, connections: [{ id: 'ding-raw', platform: 'dingtalk', provider: 'dingtalk-stream', clientId: 'app-raw', robotCode: 'bot-raw', clientSecretSet: true }] },
+      connections: [{
+        connectionId: 'ding-raw',
+        platform: 'dingtalk',
+        provider: 'dingtalk-stream',
+        status: 'connected',
+        reason: 'SOCIAL_NO_MAIN_SESSION',
+        identity: { displayName: '小鱼 <Bot>', protocolUserId: 'uid-1' },
+        owner: { bound: false },
+        connection: { health: 'healthy', connects: 2, pings: 4, pongs: 4, pongTimeouts: 0, lastPongAt: 1700000000000, lastPongRttMs: 18 },
+      }],
+      bridge: { targetSessionId: 'sess-raw-01', available: true, pending: true, replies: [{ status: 'sent' }, { status: 'sent' }] },
+      identities: [{ identity: { connectionId: 'ding-raw' }, pending: { displayName: 'New <Account>', protocolUserId: 'uid-2' } }],
+      notices: [{ connectionId: 'ding-raw', conversation: { type: 'direct', id: 'conv-1' }, unreadCount: 3, mentionsSelf: true, hasGap: true }],
+    }
+    const ctx = vm.createContext({
+      window: h.mk(),
+      document: { ...h.mk(), createElement: () => h.mk(), getElementById: h.get, hidden: false },
+      fetch: async () => ({ ok: true, status: 200, json: async () => payload }),
+      setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+    })
+    vm.runInContext(runtimeJs, ctx)
+    ctx.mountDesktopSection(h.get('cf-content-host'), {
+      view: 'social',
+      locale: 'en',
+      messages: sectionMessages('social', 'en'),
+      endpoint: ROUTES.social,
+      panelStateKey: 'k',
+      defaultPanelPrompt: DEFAULT_PANEL_PROMPT,
+      profileOverviewFile: 'OVERVIEW.md',
+    })
+    await new Promise(resolve => setImmediate(resolve))
+    await new Promise(resolve => setImmediate(resolve))
+    const { t } = createI18n('en')
+    const catalogText = h.textOf(h.get('social-catalog'))
+    const statusText = h.textOf(h.get('social-status'))
+    const listText = h.textOf(h.get('social-list'))
+    const noticesText = h.textOf(h.get('social-notices'))
+    assert.ok(catalogText.includes(t('companion.section.social.catalogStats', { total: 1, online: 1 })))
+    assert.ok(statusText.includes('sess-raw-01'), 'targetSessionId preserved verbatim')
+    assert.ok(statusText.includes('/Users/dev/.chonkyfish/social.json'), 'configPath preserved verbatim')
+    assert.ok(statusText.includes('CUSTOM_RAW_CFG_ERR'), 'unknown config error code preserved verbatim')
+    assert.ok(statusText.includes(t('companion.section.social.replyCount', { label: t('companion.section.social.reply.sent'), count: 2 })))
+    assert.ok(listText.includes('小鱼 <Bot>'), 'displayName preserved verbatim')
+    assert.ok(listText.includes(new Date(1700000000000).toLocaleTimeString('en')), 'lastPongAt formatted with active locale')
+    assert.ok(noticesText.includes(t('companion.section.social.retryDelivery')))
+    assert.ok(noticesText.includes(t('companion.section.social.mentionsSelf')))
+    assert.ok(noticesText.includes(t('companion.section.social.hasGap')))
+    assert.equal(statusText.includes('已配置连接'), false, 'en social status must not leak Chinese labels')
   }
 })

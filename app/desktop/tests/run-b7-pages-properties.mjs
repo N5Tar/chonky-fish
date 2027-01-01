@@ -14,7 +14,8 @@ import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
-import { DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.ts'
+import { DEFAULT_PANEL_PROMPT, DESKTOP, LIMITS, ROUTES } from '../../../core/contracts/spec.ts'
+import { sectionMessages } from '../ui/sections/page.ts'
 import { createI18n } from '../../shared/i18n/index.ts'
 import { embeddedPageHtml } from '../embedded-page.ts'
 import { homePageHtml } from '../home-page.ts'
@@ -545,10 +546,19 @@ test('embeddedPageHtml and homePageHtml invariants: view gating, bridge isolatio
         assert.ok(!html.includes(DESKTOP.routes.companionBundle))
         assert.deepEqual(html.match(/class="cf-section" id="\w+-panel"/g), [`class="cf-section" id="${view}-panel"`])
         assert.equal(html.includes(`fetch("${ROUTES.session}"`), active.includes('companion.proactive'))
-        const m = html.match(/mountDesktopSection\(document\.getElementById\('cf-content-host'\), (\{[\s\S]*?\})\)/)
+        const m = html.match(/mountDesktopSection\(document\.getElementById\('cf-content-host'\), (\{[^\n]*\})\)\n<\/script>/)
         assert.ok(m)
         const cfg = JSON.parse(m[1])
         assert.equal(cfg.view, view)
+        assert.equal(cfg.locale, resolvedLocale)
+        assert.deepEqual(cfg.messages, sectionMessages(view, resolvedLocale))
+        assert.equal(Object.hasOwn(cfg.messages, 'app.title'), false)
+        assert.ok(html.includes(`<html lang="${resolvedLocale}">`))
+        const { t: vt } = createI18n(resolvedLocale)
+        assert.ok(html.includes(`id="dfy-confirm-cancel">${vt('companion.confirm.cancel')}</button>`))
+        assert.ok(html.includes(`id="dfy-confirm-ok">${vt('companion.confirm.ok')}</button>`))
+        const expectedViewTitle = vt(`companion.menu.${view}.title`)
+        assert.ok(html.includes(`<title>${vt('companion.pageTitle', { title: expectedViewTitle })}</title>`))
         if (!active.includes('companion.state')) {
           assert.equal(Object.hasOwn(cfg, 'endpoint'), false)
         }
@@ -576,6 +586,45 @@ test('embeddedPageHtml and homePageHtml invariants: view gating, bridge isolatio
     const badgeRoutes = JSON.parse(rm[1])
     assert.equal(Object.hasOwn(badgeRoutes, 'mcp'), active.includes('connections.mcp'))
     assert.equal(Object.hasOwn(badgeRoutes, 'skills'), active.includes('companion.skills'))
+  }
+
+  // Verify interleaved zh-CN -> en -> zh-CN section rendering keeps locale caches isolated and external values intact.
+  const sectionHost = locale => ({
+    localeState: () => ({ resolvedLocale: locale }),
+    catalog: {
+      active: ['companion.state', 'companion.wallet', 'companion.persona', 'companion.diary', 'companion.social'],
+      plugins: [
+        { id: 'companion.state', views: [] },
+        { id: 'companion.wallet', views: ['wallet'] },
+        { id: 'companion.persona', views: ['settings'] },
+        { id: 'companion.diary', views: ['diary'] },
+        { id: 'companion.social', views: ['social'] },
+      ],
+    },
+  })
+  const rawProfilePath = '/Users/me/My <Profile> & Notes'
+  const rawBridge = { endpoint: ROUTES.state, routes: ROUTES, paths: { personalProfile: rawProfilePath } }
+  for (const view of ['wallet', 'settings', 'diary', 'social']) {
+    const zh = embeddedPageHtml({ view, stateBridge: rawBridge, hostContext: sectionHost('zh-CN') })
+    const en = embeddedPageHtml({ view, stateBridge: rawBridge, hostContext: sectionHost('en') })
+    const zh2 = embeddedPageHtml({ view, stateBridge: rawBridge, hostContext: sectionHost('zh-CN') })
+    assert.equal(zh2, zh, `${view} interleaved zh-CN cache mismatch`)
+    assert.notEqual(en, zh, `${view} en output must differ from zh-CN`)
+    const cfg = JSON.parse(en.match(/mountDesktopSection\(document\.getElementById\('cf-content-host'\), (\{[^\n]*\})\)\n<\/script>/)[1])
+    assert.equal(cfg.locale, 'en')
+    assert.deepEqual(cfg.messages, sectionMessages(view, 'en'))
+    if (view === 'settings' || view === 'wallet') {
+      assert.equal(cfg.profileDirectory, rawProfilePath, 'profileDirectory path preserved verbatim')
+      assert.equal(cfg.defaultPanelPrompt, DEFAULT_PANEL_PROMPT, 'defaultPanelPrompt preserved verbatim')
+      assert.equal(en.includes('<Profile> & Notes'), false, 'profile path must be escaped inside inline script')
+    }
+    if (view === 'social') {
+      assert.ok(en.includes('value="dingtalk"') && en.includes('value="discord"'))
+      assert.ok(en.includes('value="onebots-discord"') && en.includes('value="dingtalk-stream"'))
+      assert.ok(en.includes('placeholder="discord-main"'))
+      assert.ok(en.includes('placeholder="DISCORD_ONEBOT_TOKEN"'))
+      assert.ok(en.includes('placeholder="ws://127.0.0.1:3001/"'))
+    }
   }
 })
 

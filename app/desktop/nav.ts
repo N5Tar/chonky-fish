@@ -37,10 +37,14 @@ export interface PageShellHooks {
   readonly name?: string
   readonly webview2?: boolean
   readonly noticeLabel?: string
+  readonly noticeLabelEn?: string
   readonly notice?: string
+  readonly noticeEn?: string
   readonly codexNotice?: string
+  readonly codexNoticeEn?: string
   readonly sleepDescription?: string
   readonly permissionLabels?: Readonly<Record<string, string | undefined>>
+  readonly permissionLabelsEn?: Readonly<Record<string, string | undefined>>
   readonly settingsBundle?: () => string | Promise<string>
   readonly scheduledTasksBundle?: () => string | Promise<string>
   readonly companionBundle?: () => string | Promise<string>

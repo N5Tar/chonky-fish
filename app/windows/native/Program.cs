@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -105,6 +106,7 @@ internal sealed partial class Program : Application
                 RebuildTrayMenu();
                 panel?.ApplyLocale(source);
                 pet?.ApplyLocale();
+                quick?.ApplyLocale();
                 if (source == "companion") workspace?.RefreshLocale();
             });
             host.Disconnected += () => Dispatcher.InvokeAsync(async () =>
@@ -210,15 +212,27 @@ internal sealed partial class Program : Application
             {
                 panel?.Hide();
                 var message = error is WebView2RuntimeNotFoundException
-                    ? "缺少 Microsoft Edge WebView2 Runtime，请重新运行安装程序。"
-                    : "无法启动大肥鱼。请检查是否已在运行、当前账户是否可以访问资料目录，以及安装文件是否完整。";
-                MessageBox.Show(message, "大肥鱼", MessageBoxButton.OK, MessageBoxImage.Error);
+                    ? L("缺少 Microsoft Edge WebView2 Runtime，请重新运行安装程序。",
+                        "Microsoft Edge WebView2 Runtime is missing. Please run the installer again.")
+                    : L("无法启动大肥鱼。请检查是否已在运行、当前账户是否可以访问资料目录，以及安装文件是否完整。",
+                        "Unable to start ChonkyFish. Check whether it is already running, whether this account can access the data directory, and whether the installation files are complete.");
+                MessageBox.Show(message, L("大肥鱼", "ChonkyFish"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
             await Quit(true);
         }
     }
 
-    private string L(string zh, string en) => host?.IsEnglish == true ? en : zh;
+    private static bool FallbackIsEnglish()
+    {
+        var raw = Environment.GetEnvironmentVariable("CHONKYFISH_SYSTEM_LOCALE");
+        if (string.IsNullOrEmpty(raw)) raw = CultureInfo.CurrentUICulture.Name;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.TrimStart();
+        return trimmed.Length >= 2 && !trimmed.StartsWith("zh", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private string L(string zh, string en) =>
+        (host is { HasLocale: true } active ? active.IsEnglish : FallbackIsEnglish()) ? en : zh;
 
     private Workspace CreateWorkspace()
     {

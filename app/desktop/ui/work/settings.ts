@@ -70,10 +70,17 @@ interface WorktreeListResult {
   readonly error?: string
 }
 
-interface WorktreeFailure {
+export interface WorktreeFailure {
   readonly id: string
   readonly error: string
+  readonly code?: string
 }
+
+type WorktreeFeedbackEntry =
+  | { readonly kind: 'cleaned'; readonly count: number }
+  | { readonly kind: 'failure'; readonly name: string | null; readonly failure: WorktreeFailure }
+  | { readonly kind: 'cleanError'; readonly error: string }
+  | { readonly kind: 'skipped'; readonly count: number }
 
 interface WorktreeCleanResult {
   readonly ok: boolean
@@ -135,8 +142,18 @@ const el = <K extends keyof HTMLElementTagNameMap>(
   className = '',
 ): HTMLElementTagNameMap[K] => element(tag, text, className)
 
+const WORKTREE_CLEANUP_FAILED_CODE = 'WORKTREE_CLEANUP_FAILED'
+const LEGACY_WORKTREE_CLEANUP_ERROR = '未能清理工作树，请检查 Git 状态。'
+
 export function statusKey(status: string): string {
   return 'settings.worktrees.status.' + (WORKTREE_STATUSES.has(status) ? status : 'other')
+}
+
+export function worktreeFailureText(failure: WorktreeFailure): string {
+  if (failure.code === WORKTREE_CLEANUP_FAILED_CODE || failure.error === LEGACY_WORKTREE_CLEANUP_ERROR) {
+    return t('settings.worktrees.cleanupItemFailed')
+  }
+  return failure.error
 }
 
 function requireNode<T extends HTMLElement>(id: string, check: (node: Element | null) => node is T): T {
@@ -196,7 +213,10 @@ function isWorktreeItem(value: unknown): value is WorktreeItem {
 }
 
 function isWorktreeFailure(value: unknown): value is WorktreeFailure {
-  return isRecord(value) && typeof value.id === 'string' && typeof value.error === 'string'
+  return isRecord(value) &&
+    typeof value.id === 'string' &&
+    typeof value.error === 'string' &&
+    (value.code === undefined || typeof value.code === 'string')
 }
 
 function parseWorktreeListResult(raw: unknown): WorktreeListResult | null {
@@ -282,6 +302,10 @@ export function createWorkSettings(
   let pending = false
   let choices: WorktreeChoice[] = []
   let limit = 0
+  let lastListResult: WorktreeListResult | null = null
+  let lastListError: string | null = null
+  let lastFeedbackEntries: WorktreeFeedbackEntry[] = []
+  let progressCount: number | null = null
 
   const general = requirePanel(dialog, 'general')
   const chat = requirePanel(dialog, 'chat')
@@ -451,7 +475,10 @@ export function createWorkSettings(
     if (selected) notice.value = selected
   }
   syncNoticeOptions()
-  onLocaleChange(syncNoticeOptions)
+  onLocaleChange(() => {
+    syncNoticeOptions()
+    syncWorktreeLocale()
+  })
   notice.addEventListener('change', () => workspace.action('setNotice', notice.value))
   const mode = requireNode('followUpMode', isSelect)
   mode.addEventListener('change', () => workspace.action('setFollowUpMode', mode.value))
@@ -535,7 +562,29 @@ export function createWorkSettings(
     return item
   }
 
-  function renderList({ worktrees, maxSelection, skippedProjects }: WorktreeListResult): void {
+  function renderFeedback(): void {
+    const nodes: HTMLElement[] = []
+    if (progressCount !== null) nodes.push(el('div', t('settings.worktrees.processing', { count: progressCount })))
+    for (const entry of lastFeedbackEntries) {
+      if (entry.kind === 'cleaned') {
+        nodes.push(el('div', t('settings.worktrees.cleaned', { count: entry.count }), 'tree-success'))
+      } else if (entry.kind === 'failure') {
+        nodes.push(el('div', (entry.name ?? t('settings.worktrees.title')) + ' · ' + worktreeFailureText(entry.failure), 'tree-warning'))
+      } else if (entry.kind === 'cleanError') {
+        nodes.push(el('div', entry.error || t('settings.worktrees.cleanFailed'), 'tree-warning'))
+      } else {
+        nodes.push(el('div', t('settings.worktrees.skippedProjects', { count: entry.count }), 'tree-warning'))
+      }
+    }
+    feedback.replaceChildren(...nodes)
+  }
+
+  function renderList({ worktrees, maxSelection }: WorktreeListResult, preserveSelection = false): void {
+    const checkedIds = preserveSelection
+      ? new Set(choices.filter(item => item.box.checked).map(item => item.tree.id))
+      : null
+    const scrollTop = preserveSelection ? list.scrollTop : 0
+    choices = []
     const groups = new Map<string, WorktreeItem[]>()
     const content = document.createDocumentFragment()
     const projects = workspace.view().state.projects
@@ -569,12 +618,37 @@ export function createWorkSettings(
       )
       content.append(empty)
     }
-    if (skippedProjects) feedback.append(el('div', t('settings.worktrees.skippedProjects', { count: skippedProjects }), 'tree-warning'))
+    if (checkedIds) {
+      for (const { tree, box } of choices) box.checked = checkedIds.has(tree.id)
+    }
     limit = maxSelection ?? choices.length
     selectWorktreesLabel.textContent = choices.length > limit
       ? t('settings.worktrees.selectFirst', { limit }) : t('settings.worktrees.selectAll')
     treeCount.textContent = t('settings.worktrees.count', { total: worktrees.length, cleanable: choices.length })
     list.replaceChildren(content)
+    if (preserveSelection) list.scrollTop = scrollTop
+  }
+
+  function syncWorktreeLocale(): void {
+    if (!dialog.open) return
+    if (pending && progressCount === null) {
+      treeCount.textContent = t('settings.worktrees.checking')
+      list.replaceChildren(el('div', t('settings.worktrees.loading'), 'trees-empty'))
+      renderFeedback()
+      return
+    }
+    if (lastListResult !== null) {
+      renderList(lastListResult, true)
+      renderFeedback()
+      controls()
+      return
+    }
+    if (lastListError !== null) {
+      list.replaceChildren(el('div', lastListError || t('settings.worktrees.readFailed'), 'trees-empty tree-warning'))
+      renderFeedback()
+      return
+    }
+    if (lastFeedbackEntries.length || progressCount !== null) renderFeedback()
   }
 
   // The native host issues fresh IDs for each scan. A cancelled confirmation
@@ -584,17 +658,27 @@ export function createWorkSettings(
     const scrollTop = keepFeedback ? list.scrollTop : 0
     pending = true
     choices = []
-    if (!keepFeedback) feedback.replaceChildren()
+    lastListResult = null
+    lastListError = null
+    if (!keepFeedback) lastFeedbackEntries = []
+    renderFeedback()
     treeCount.textContent = t('settings.worktrees.checking')
     list.replaceChildren(el('div', t('settings.worktrees.loading'), 'trees-empty'))
     controls()
     const result = parseWorktreeListResult(await workspace.listWorktrees())
     pending = false
     if (dialog.open) {
-      if (result?.ok) renderList(result)
-      else {
+      if (result?.ok) {
+        lastListResult = result
+        renderList(result)
+        if (result.skippedProjects) {
+          lastFeedbackEntries.push({ kind: 'skipped', count: result.skippedProjects })
+          renderFeedback()
+        }
+      } else {
+        lastListError = result?.error ?? ''
         treeCount.textContent = ''
-        list.replaceChildren(el('div', result?.error || t('settings.worktrees.readFailed'), 'trees-empty tree-warning'))
+        list.replaceChildren(el('div', lastListError || t('settings.worktrees.readFailed'), 'trees-empty tree-warning'))
       }
       list.scrollTop = scrollTop
     }
@@ -604,21 +688,27 @@ export function createWorkSettings(
   async function remove(selectedTrees: readonly WorktreeItem[]): Promise<void> {
     if (pending || !dialog.open || !selectedTrees.length) return
     pending = true
-    const progressNotice = el('div', t('settings.worktrees.processing', { count: selectedTrees.length }))
-    feedback.prepend(progressNotice)
+    progressCount = selectedTrees.length
+    renderFeedback()
     controls()
     const result = parseWorktreeCleanResult(await workspace.cleanWorktrees(selectedTrees.map(tree => tree.id)))
     pending = false
-    progressNotice.remove()
-    if (result?.cancelled || !dialog.open) { controls(); return }
-    feedback.replaceChildren()
+    progressCount = null
+    if (result?.cancelled || !dialog.open) {
+      renderFeedback()
+      controls()
+      return
+    }
+    const nextFeedback: WorktreeFeedbackEntry[] = []
     if (result?.ok) {
-      if (result.removed) feedback.append(el('div', t('settings.worktrees.cleaned', { count: result.removed }), 'tree-success'))
+      if (result.removed) nextFeedback.push({ kind: 'cleaned', count: result.removed })
       const names = new Map(selectedTrees.map(tree => [tree.id, tree.projectName + ' / ' + (tree.branch || tree.path)]))
       for (const failure of result.failures ?? []) {
-        feedback.append(el('div', (names.get(failure.id) || t('settings.worktrees.title')) + ' · ' + failure.error, 'tree-warning'))
+        nextFeedback.push({ kind: 'failure', name: names.get(failure.id) ?? null, failure })
       }
-    } else feedback.append(el('div', result?.error || t('settings.worktrees.cleanFailed'), 'tree-warning'))
+    } else nextFeedback.push({ kind: 'cleanError', error: result?.error ?? '' })
+    lastFeedbackEntries = nextFeedback
+    renderFeedback()
     await scan(true)
   }
 

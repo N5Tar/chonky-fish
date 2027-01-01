@@ -1560,11 +1560,13 @@ export function openWorkspace({
             if (query.projectId && !available(stmts.projectById.get(query.projectId))) {
               return { requestId, ok: false, error: '项目不可用。' }
             }
-            const taskAnalysisData = readMonitorTaskAnalysis(db, taskAnalysis.data(), query, current)
+            const locale = readResolvedLocale(localeFile).resolvedLocale
+            const taskTitleCache = new Map<string, string>()
+            const taskAnalysisData = readMonitorTaskAnalysis(db, taskAnalysis.data(), query, current, locale, taskTitleCache)
             const projectMetrics = memories.projectContextMetrics().filter(item => !query.projectId || item.projectId === query.projectId)
             const result = readMonitorDashboard({ db, query, now: current, projectMetrics, usage: usageData.usage,
               byTurn: usageData.byTurn, eventsByTurn: usageData.eventsByTurn, hitByDate: usageData.hitByDate, health,
-              usagePending: usageData.usagePending })
+              usagePending: usageData.usagePending, locale, titleCache: taskTitleCache })
             const data = { ...result.calls, context: result.context, taskAnalysis: taskAnalysisData, dashboard: result.dashboard }
             if (size(data) > limits.maxResponseBytes - limits.maxRequestBytes) reject('监控记录过多。')
             return { requestId, ok: true, data }

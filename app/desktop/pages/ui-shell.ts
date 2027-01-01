@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { ASSETS, DESKTOP } from '../../../core/contracts/spec.ts'
 import { workWindow } from '../work/manifest.ts'
 import { hostI18n, hostLocale, isPluginActive, isViewActive, renderNavItems, renderSidebarGroups } from '../nav.ts'
+import { FULL_ACCESS_NOTICE } from '../pi-host.ts'
 import { renderActivityRail } from '../ui/rail.ts'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -20,6 +21,9 @@ export interface DesktopHostContext {
   readonly localeState?: () => { readonly locale?: string; readonly resolvedLocale?: string }
   readonly shell?: {
     readonly noticeLabel?: string
+    readonly noticeLabelEn?: string
+    readonly notice?: string
+    readonly noticeEn?: string
     readonly webview2?: boolean
     readonly sleepDescription?: string
   }
@@ -113,14 +117,21 @@ export function desktopUiHeadTags(): string {
 }
 
 export function renderDesktopToolbar({ activeId, hostContext, title = '', notice = '', rightExtra = '' }: DesktopToolbarOptions = {}): string {
-  const { t } = hostI18n(hostContext)
-  const safeNotice = escapeHtml(notice)
+  const { t, locale } = hostI18n(hostContext)
+  const shell = hostContext?.shell
+  const rawNotice = notice === FULL_ACCESS_NOTICE
+    ? t('companion.nav.fullAccessNotice')
+    : locale === 'en' && notice && notice === shell?.notice && shell?.noticeEn
+      ? shell.noticeEn
+      : notice
+  const safeNotice = escapeHtml(rawNotice)
   const safeTitle = escapeHtml(title)
   const homeLink = isViewActive(hostContext, 'home')
     ? `<a class="desktop-back" href="${DESKTOP.routes.page}"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg><span>${t('companion.nav.homeShort')}</span></a>`
     : ''
   const titleEl = safeTitle ? `<span class="cf-toolbar-title">${safeTitle}</span>` : ''
-  const noticeLabel = escapeHtml(hostContext?.shell?.noticeLabel || t('companion.nav.fullAccess'))
+  const rawNoticeLabel = (locale === 'en' ? shell?.noticeLabelEn || shell?.noticeLabel : shell?.noticeLabel) || t('companion.nav.fullAccess')
+  const noticeLabel = escapeHtml(rawNoticeLabel)
   return `<header id="desktop-access-notice" class="cf-toolbar"><div class="cf-toolbar-left">${homeLink}${titleEl}<nav class="desktop-nav" aria-label="${t('companion.nav.quickSwitch')}">${renderNavItems(activeId, hostContext)}</nav></div><div class="desktop-right">${rightExtra}<details class="desktop-notice-wrap"><summary title="${safeNotice}"><span class="desktop-notice-dot" aria-hidden="true"></span><span>${noticeLabel}</span></summary><div class="desktop-notice-pop" role="note">${safeNotice}</div></details></div></header>`
 }
 

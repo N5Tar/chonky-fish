@@ -50,8 +50,13 @@ internal sealed partial class Workspace
             if (action == "confirmClose")
             {
                 int count = input.GetProperty("count").GetInt32();
+                string message = locale == "en"
+                    ? (count == 1
+                        ? "Close 1 terminal and end its running process?"
+                        : $"Close {count} terminals and end their running processes?")
+                    : $"关闭 {count} 个终端并结束其中运行的进程？";
                 bool confirm = smoke || (CanPrompt && MessageBox.Show(Window.GetWindow(this),
-                    $"关闭 {count} 个终端并结束其中运行的进程？", "大肥鱼", MessageBoxButton.YesNo,
+                    message, L("大肥鱼", "ChonkyFish"), MessageBoxButton.YesNo,
                     MessageBoxImage.Question, MessageBoxResult.No) == MessageBoxResult.Yes && CanPrompt);
                 Reply(new { requestId, ok = true, data = confirm });
                 return;
@@ -100,7 +105,7 @@ internal sealed partial class Workspace
         catch (Exception error)
         {
             if (smoke && error is not InvalidDataException) Console.WriteLine(error);
-            Reply(new { requestId, ok = false, error = "终端操作失败，请检查项目目录和运行状态。" });
+            Reply(new { requestId, ok = false, error = L("终端操作失败，请检查项目目录和运行状态。", "Terminal operation failed. Check the project directory and runtime status.") });
         }
     }
 

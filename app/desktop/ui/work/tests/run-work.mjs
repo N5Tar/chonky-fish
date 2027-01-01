@@ -5812,3 +5812,230 @@ test('工作台 client openWorkModule 严格隔离监控模式、禁止请求或
   assert.equal(monitorPageEl.hidden, true)
   assert.equal(draftEl.value, '返回后仍在的草稿')
 })
+
+test('后台工作巡检在 zh-CN→en→zh-CN 下刷新停止按钮、标题、详情与数量，保留控制行为与外部文本', async t => {
+  const { pathToFileURL } = await import('node:url')
+  const { writeFileSync } = await import('node:fs')
+  const dir = mkdtempSync(join(tmpdir(), 'fish-bg-i18n-'))
+  t.after(() => { rmSync(dir, { recursive: true, force: true }) })
+  const built = await build({
+    entryPoints: [fileURLToPath(new URL('../background.ts', import.meta.url))],
+    bundle: true, write: false, format: 'esm', platform: 'node',
+    plugins: [{
+      name: 'externalize-i18n',
+      setup(b) {
+        const sharedI18n = pathToFileURL(fileURLToPath(new URL('../../i18n.ts', import.meta.url))).href
+        b.onResolve({ filter: /\/i18n\.ts$/ }, () => ({ path: sharedI18n, external: true }))
+        b.onResolve({ filter: /^\.\.\/dialog\.ts$/ }, () => ({ path: 'dialog-stub', namespace: 'stub' }))
+        b.onResolve({ filter: /^\.\/markdown\/message\.tsx$/ }, () => ({ path: 'markdown-stub', namespace: 'stub' }))
+        b.onResolve({ filter: /^\.\/viewed-images\.tsx$/ }, () => ({ path: 'viewed-images-stub', namespace: 'stub' }))
+        b.onResolve({ filter: /^\.\/computer\.ts$/ }, () => ({ path: 'computer-stub', namespace: 'stub' }))
+        const stubModules = {
+          'dialog-stub': 'export function dismissOnBackdrop() {}\nexport function showDialog(dialog) { dialog.open = true }',
+          'markdown-stub': 'export function mountMessage() { return { update() {}, dispose() {} } }',
+          'viewed-images-stub': 'export function createViewedImages() { return { update() {}, dispose() {} } }',
+          'computer-stub': 'export function showComputer() {}',
+        }
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({ contents: stubModules[args.path], loader: 'js' }))
+      },
+    }],
+  })
+  const out = join(dir, 'background.mjs')
+  writeFileSync(out, built.outputFiles[0].text)
+  const { createBackgroundView } = await import(pathToFileURL(out).href)
+
+  function makeNode(tag, className = '') {
+    const attrs = new Map()
+    const listeners = new Map()
+    const node = {
+      tagName: String(tag).toUpperCase(),
+      namespaceURI: 'http://www.w3.org/1999/xhtml',
+      dataset: {},
+      className,
+      hidden: false,
+      disabled: false,
+      open: false,
+      title: '',
+      scrollTop: 0,
+      clientHeight: 200,
+      scrollHeight: 200,
+      parentNode: null,
+      children: [],
+      get textContent() {
+        return this._text !== undefined ? this._text : this.children.map(c => c.textContent).join('')
+      },
+      set textContent(v) { this._text = String(v); this.children = [] },
+      setAttribute(k, v) { attrs.set(k, String(v)) },
+      getAttribute(k) { return attrs.get(k) ?? null },
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, []); listeners.get(type).push(fn) },
+      close() { this.open = false; for (const fn of listeners.get('close') ?? []) fn() },
+      append(...items) {
+        delete this._text
+        for (const raw of items) {
+          if (raw == null || raw === '') continue
+          const child = typeof raw === 'string' ? { textContent: raw, parentNode: null, remove() {} } : raw
+          if (child.parentNode) child.remove()
+          child.parentNode = this
+          this.children.push(child)
+        }
+      },
+      prepend(item) { this.insertBefore(item, this.children[0] || null) },
+      insertBefore(raw, ref) {
+        delete this._text
+        const child = typeof raw === 'string' ? { textContent: raw, parentNode: null, remove() {} } : raw
+        if (child.parentNode) child.remove()
+        child.parentNode = this
+        const idx = ref ? this.children.indexOf(ref) : -1
+        if (idx < 0) this.children.push(child)
+        else this.children.splice(idx, 0, child)
+      },
+      replaceChildren(...items) {
+        delete this._text
+        for (const c of this.children) c.parentNode = null
+        this.children = []
+        this.append(...items)
+      },
+      remove() {
+        if (!this.parentNode) return
+        const idx = this.parentNode.children.indexOf(this)
+        if (idx >= 0) this.parentNode.children.splice(idx, 1)
+        this.parentNode = null
+      },
+      querySelector(sel) {
+        for (const child of this.children) {
+          if (!child.tagName) continue
+          if ((sel.startsWith('.') && child.className.split(/\s+/).includes(sel.slice(1))) || child.tagName === sel.toUpperCase()) return child
+          const nested = child.querySelector(sel)
+          if (nested) return nested
+        }
+        return null
+      },
+    }
+    return node
+  }
+
+  const list = makeNode('div', 'background-list')
+  const header = makeNode('header')
+  const closeBtn = makeNode('button')
+  header.append(closeBtn)
+  const dialog = makeNode('dialog')
+  dialog.append(header, list)
+  const nodes = new Map([
+    ['threadNow', makeNode('div')],
+    ['backgroundTitle', makeNode('div')],
+    ['backgroundElapsed', makeNode('span')],
+    ['backgroundDetails', makeNode('button')],
+    ['stopBackground', makeNode('button')],
+    ['backgroundDialog', dialog],
+  ])
+  const prevDoc = globalThis.document
+  globalThis.document = {
+    documentElement: makeNode('html'),
+    title: '',
+    getElementById: id => nodes.get(id) || null,
+    createElement: makeNode,
+    createElementNS: (ns, tag) => Object.assign(makeNode(tag), { namespaceURI: ns }),
+    querySelectorAll: () => [],
+    dispatchEvent() {},
+  }
+  t.after(() => { syncLocale({ locale: 'zh-CN' }); if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc })
+
+  const actions = []
+  const openedAgents = []
+  const bgView = createBackgroundView(
+    {
+      readStep: async () => 'RAW_STEP_OUTPUT',
+      action: (type, payload) => actions.push({ type, payload }),
+    },
+    { openAgent: (_trigger, item) => openedAgents.push(item) },
+  )
+  t.after(() => { bgView.sync({ thread: null, ready: true, busy: false, running: false }) })
+  const stopBtn = nodes.get('stopBackground')
+  const titleEl = nodes.get('backgroundTitle')
+  const detailsBtn = nodes.get('backgroundDetails')
+  const timeEl = nodes.get('backgroundElapsed')
+
+  // 1. Single command task with elapsed timer + stop / stopping toggle.
+  const singleThread = {
+    id: 'bg-thread',
+    turnId: 'turn-1',
+    status: 'running',
+    backgroundHolding: false,
+    backgroundStopping: false,
+    background: [{ id: 'cmd-1', kind: 'command', label: 'npm run build', progress: '进度RAW', startedAt: Date.now() - 5000, updatedAt: 1 }],
+  }
+  syncLocale({ locale: 'zh-CN' })
+  bgView.sync({ thread: singleThread, ready: true, busy: false, running: false })
+  assert.equal(titleEl.textContent, '运行中 · npm run build  进度RAW')
+  assert.ok(titleEl.querySelector('code'))
+  assert.equal(stopBtn.textContent, '停止')
+  assert.equal(stopBtn.disabled, false)
+  assert.match(timeEl.textContent, /秒$/)
+
+  syncLocale({ locale: 'en' })
+  bgView.sync({ thread: singleThread, ready: true, busy: false, running: false })
+  assert.equal(titleEl.textContent, 'Running · npm run build  进度RAW')
+  assert.equal(titleEl.querySelector('code').textContent, 'npm run build')
+  assert.equal(stopBtn.textContent, 'Stop')
+  assert.match(timeEl.textContent, / s$/)
+
+  stopBtn.onclick()
+  assert.deepEqual(actions.pop(), { type: 'stopBackground', payload: { threadId: 'bg-thread', turnId: 'turn-1' } })
+
+  // Stopping state uses background.stopping in both locales and disables button.
+  const stoppingThread = { ...singleThread, backgroundStopping: true, backgroundHolding: true }
+  bgView.sync({ thread: stoppingThread, ready: true, busy: false, running: true })
+  assert.equal(stopBtn.textContent, 'Stopping…')
+  assert.equal(stopBtn.disabled, true)
+  syncLocale({ locale: 'zh-CN' })
+  bgView.sync({ thread: stoppingThread, ready: true, busy: false, running: true })
+  assert.equal(stopBtn.textContent, '正在停止…')
+
+  // 2. Open dialog with multi-task list (subagent + 2 commands + monitor + background_task), switch zh-CN -> en -> zh-CN in place.
+  const multiThread = {
+    id: 'bg-thread',
+    turnId: 'turn-2',
+    provider: 'codex.main',
+    status: 'running',
+    backgroundWaiting: true,
+    backgroundHolding: true,
+    background: [
+      { id: 'sub-1', kind: 'subagent', label: '子任务RAW', progress: 'SUB_RAW', updatedAt: 10 },
+      { id: 'cmd-1', kind: 'command', label: 'echo 1', progress: '50%', updatedAt: 5 },
+      { id: 'cmd-2', kind: 'command', label: 'echo 2', updatedAt: 4 },
+      { id: 'mon-1', kind: 'monitor', label: 'mon-label', updatedAt: 3 },
+      { id: 'tsk-1', kind: 'background_task', label: 'bg-label', updatedAt: 2 },
+    ],
+  }
+  syncLocale({ locale: 'zh-CN' })
+  bgView.sync({ thread: multiThread, ready: true, busy: false, running: true })
+  detailsBtn.onclick()
+  assert.equal(dialog.open, true)
+  assert.equal(titleEl.textContent, '等待 · 1 个子智能体、2 条命令、1 个监控任务、1 个后台任务  子任务RAW · SUB_RAW')
+  const firstCard = list.children[0]
+  assert.ok(list.children[0].querySelector('button').textContent === '打开子智能体')
+  assert.equal(list.children[1].querySelector('strong').textContent, '命令')
+  assert.equal(list.children[1].querySelector('span').textContent, '运行中 · 50%')
+  assert.equal(list.children[0].querySelector('span').textContent, '等待中')
+
+  syncLocale({ locale: 'en' })
+  bgView.sync({ thread: multiThread, ready: true, busy: false, running: true })
+  assert.equal(list.children[0], firstCard, '语言切换不得重建后台详情卡片节点')
+  assert.equal(titleEl.textContent, 'Waiting · 1 subagent, 2 commands, 1 monitor, 1 background task  子任务RAW · SUB_RAW')
+  assert.equal(stopBtn.textContent, 'Stop')
+  assert.equal(list.children[0].querySelector('button').textContent, 'Open subagent')
+  assert.equal(list.children[0].querySelector('span').textContent, 'Waiting')
+  assert.equal(list.children[1].querySelector('strong').textContent, 'Command')
+  assert.equal(list.children[1].querySelector('span').textContent, 'Running · 50%')
+  stopBtn.onclick()
+  assert.deepEqual(actions.pop(), { type: 'cancel', payload: { threadId: 'bg-thread', turnId: 'turn-2' } })
+  list.children[0].querySelector('button').onclick()
+  assert.equal(dialog.open, false)
+  assert.equal(openedAgents.length, 1)
+  assert.equal(openedAgents[0].title, '子任务RAW')
+
+  syncLocale({ locale: 'zh-CN' })
+  bgView.sync({ thread: multiThread, ready: true, busy: false, running: true })
+  assert.equal(titleEl.textContent, '等待 · 1 个子智能体、2 条命令、1 个监控任务、1 个后台任务  子任务RAW · SUB_RAW')
+  assert.equal(stopBtn.textContent, '停止')
+})

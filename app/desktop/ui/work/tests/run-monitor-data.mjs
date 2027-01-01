@@ -139,3 +139,71 @@ test('MAX_SAFE_INTEGER 与部分值通过解析边界，单遍工具/技能校�
     skills: [{ name: 'bad', count: -1 }],
   }), /Monitor unavailable/)
 })
+
+test('可选 title 白名单解析兼容旧响应并剥离异常字段与超长标题', () => {
+  const xss = '<img src=x onerror=alert(1)> & "quoted"'
+  const maxTitle = '标'.repeat(256)
+  const overTitle = '长'.repeat(257)
+  const extras = { titleHtml: '<b>evil</b>', rawPrompt: 'secret', sessionTitle: 'no-link' }
+  const badTitles = ['   ', 123, null, { text: 'no' }, 'bad\nline', 'bad\u0000nul', overTitle]
+  const jevBase = { projectId: 'p1', turns: 1, updatedAt: '2026-12-31T08:00:00Z', relation: 'new' }
+
+  const parsed = parseCallMonitorData({
+    tools: [],
+    skills: [],
+    taskAnalysis: {
+      status: 'ready',
+      pending: 0,
+      tasks: [
+        { ...jevBase, taskId: 'ja-named', title: '  修复任务标题  ', ...extras },
+        { ...jevBase, taskId: 'ja-legacy', ...extras },
+        { ...jevBase, taskId: 'ja-xss', title: xss },
+        { ...jevBase, taskId: 'ja-max', title: maxTitle },
+        ...badTitles.map((title, i) => ({ ...jevBase, taskId: `ja-bad-${i}`, title })),
+      ],
+    },
+    dashboard: {
+      ...dashboard,
+      recent: [
+        { ...task, taskId: 'mt-trimmed', title: '  优化监控  ', ...extras },
+        { ...task, taskId: 'mt-legacy', title: '#12345678' },
+        { ...task, taskId: 'mt-xss', title: xss },
+        ...badTitles.map((title, i) => ({ ...task, taskId: `mt-bad-${i}`, title })),
+      ],
+      tasks: [{ ...task, taskId: 'mt-omitted', title: undefined }],
+      health: {
+        ...dashboard.health,
+        gaps: [
+          { at: '2026-12-31T08:00:00Z', reason: 'overflow', count: 2, projectId: 'p1', taskId: 'g-1', title: '  缺口任务名  ', ...extras },
+          { at: '2026-12-31T08:01:00Z', reason: 'overflow', count: 1, taskId: 'g-2' },
+          { at: '2026-12-31T08:02:00Z', reason: 'unknown', count: null, taskId: 'g-3', title: xss },
+          ...badTitles.map((title, i) => ({ at: `2026-12-31T08:1${i}:00Z`, reason: 'unknown', count: null, taskId: `g-bad-${i}`, title })),
+        ],
+      },
+      detail: { ...dashboard.detail, task: { ...task, taskId: 'mt-detail', title: undefined } },
+    },
+  })
+
+  assert.equal(parsed.taskAnalysis.tasks[0].title, '修复任务标题')
+  assert.equal('titleHtml' in parsed.taskAnalysis.tasks[0], false)
+  assert.equal('title' in parsed.taskAnalysis.tasks[1], false)
+  assert.equal(parsed.taskAnalysis.tasks[2].title, xss)
+  assert.equal(parsed.taskAnalysis.tasks[3].title, maxTitle)
+  for (let i = 0; i < badTitles.length; i++) {
+    assert.equal('title' in parsed.taskAnalysis.tasks[4 + i], false)
+    assert.equal(parsed.dashboard.recent[3 + i].title, '')
+    assert.equal('title' in parsed.dashboard.health.gaps[3 + i], false)
+  }
+
+  assert.equal(parsed.dashboard.recent[0].title, '优化监控')
+  assert.equal('titleHtml' in parsed.dashboard.recent[0], false)
+  assert.equal(parsed.dashboard.recent[1].title, '#12345678')
+  assert.equal(parsed.dashboard.recent[2].title, xss)
+  assert.equal(parsed.dashboard.tasks[0].title, '')
+  assert.equal(parsed.dashboard.detail.task.title, '')
+
+  assert.equal(parsed.dashboard.health.gaps[0].title, '缺口任务名')
+  assert.equal('titleHtml' in parsed.dashboard.health.gaps[0], false)
+  assert.equal('title' in parsed.dashboard.health.gaps[1], false)
+  assert.equal(parsed.dashboard.health.gaps[2].title, xss)
+})

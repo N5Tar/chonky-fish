@@ -1,5 +1,6 @@
 // T3 Code presentPendingBackgroundWork / backgroundWorkNowItem.
-import type { BackgroundTask, PresentedBackground, TimelineThread } from '../timeline-types.ts'
+import { defaultWorkTranslate } from './work-copy.ts'
+import type { BackgroundTask, PresentedBackground, TimelineThread, WorkTranslate } from '../timeline-types.ts'
 
 function kindBucket(kind: string): number {
   switch (kind) {
@@ -11,26 +12,29 @@ function kindBucket(kind: string): number {
   }
 }
 
-function singleKindName(kind: string): string | undefined {
+function singleKindName(kind: string, translate: WorkTranslate): string | undefined {
   switch (kind) {
-    case 'subagent': return '子智能体'
-    case 'command': return '命令'
-    case 'monitor': return '监控任务'
-    case 'background_task': return '后台任务'
+    case 'subagent': return translate('agent.defaultName')
+    case 'command': return translate('background.kind.command')
+    case 'monitor': return translate('background.kind.monitor')
+    case 'background_task': return translate('background.kind.task')
     default: return undefined
   }
 }
 
-export function presentBackground(thread: TimelineThread | null | undefined): PresentedBackground | null {
+export function presentBackground(
+  thread: TimelineThread | null | undefined,
+  translate: WorkTranslate = defaultWorkTranslate,
+): PresentedBackground | null {
   if (!thread?.background?.length) return null
   const tasks = thread.background
-  const prefix = thread.backgroundWaiting ? '等待 · ' : '运行中 · '
+  const prefix = translate(thread.backgroundWaiting ? 'background.waitingPrefix' : 'background.runningPrefix')
 
   if (tasks.length === 1) {
     const only = tasks[0]!
     return {
       rows: [only],
-      title: prefix + (only.label || singleKindName(only.kind)),
+      title: prefix + (only.label || singleKindName(only.kind, translate)),
       description: only.progress,
       startedAt: only.startedAt,
       command: only.kind !== 'subagent',
@@ -74,15 +78,16 @@ export function presentBackground(thread: TimelineThread | null | undefined): Pr
     newest = rows.filter(task => task.progress).sort((a, b) => b.updatedAt - a.updatedAt)[0]
   }
 
-  let label = ''
-  if (counts[1]) label += counts[1] + ' 个子智能体'
-  if (counts[2]) label += (label ? '、' : '') + counts[2] + ' 条命令'
-  if (counts[3]) label += (label ? '、' : '') + counts[3] + ' 个监控任务'
-  if (counts[4]) label += (label ? '、' : '') + counts[4] + ' 个后台任务'
+  const parts: string[] = []
+  if (counts[1]) parts.push(translate(counts[1] === 1 ? 'background.count.subagentOne' : 'agent.groupTitle', { count: counts[1] }))
+  if (counts[2]) parts.push(translate(counts[2] === 1 ? 'background.count.commandOne' : 'background.count.command', { count: counts[2] }))
+  if (counts[3]) parts.push(translate(counts[3] === 1 ? 'background.count.monitorOne' : 'background.count.monitor', { count: counts[3] }))
+  if (counts[4]) parts.push(translate(counts[4] === 1 ? 'background.count.taskOne' : 'background.count.task', { count: counts[4] }))
+  const label = parts.join(translate('composer.listSeparator'))
 
   const description = newest
     ? newest.label + ' · ' + newest.progress
-    : rows.map(task => task.label).join('，')
+    : rows.map(task => task.label).join(translate('background.labelSeparator'))
 
   return {
     rows,

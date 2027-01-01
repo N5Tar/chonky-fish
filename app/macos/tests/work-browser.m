@@ -7,7 +7,9 @@
 #import "PetBuildConfig.h"
 
 static NSInteger hostPort;
+static BOOL hostEnglish;
 NSNotificationName const ChonkyFishHostStoppedNotification = @"testHostStopped";
+NSNotificationName const ChonkyFishLocaleChangedNotification = @"testLocaleChanged";
 @interface PetHostProcess : NSObject
 @end
 @implementation PetHostProcess
@@ -18,6 +20,7 @@ NSNotificationName const ChonkyFishHostStoppedNotification = @"testHostStopped";
     return host;
 }
 - (NSInteger)currentPort { return hostPort; }
+- (BOOL)isEnglish { return hostEnglish; }
 - (BOOL)isPluginActive:(NSString *)name { return YES; }
 - (BOOL)isScheduledTasksAuthorized { return NO; }
 @end
@@ -370,6 +373,41 @@ int main(int argc, const char **argv) {
         WorkMiniPlayer *player = [floating valueForKey:@"player"];
         NSView *pill = [player valueForKey:@"pill"];
         CHECK(player.superview == parent && !pill.hidden);
+        NSImageView *gripView = [player valueForKey:@"grip"];
+        NSButton *controlBtn = [player valueForKey:@"control"];
+        NSButton *dockBtn = [player valueForKey:@"dock"];
+        NSButton *dismissBtn = [player valueForKey:@"dismiss"];
+        CHECK([player.accessibilityLabel isEqual:@"浮动浏览器预览"]);
+        CHECK([gripView.toolTip isEqual:@"拖动小窗"] && [[gripView accessibilityLabel] isEqual:@"拖动小窗"]);
+        // browser-host-fixture hands control off (owner === 'human') before floating.
+        CHECK([controlBtn.toolTip isEqual:@"交还控制"]);
+        CHECK([[controlBtn accessibilityLabel] isEqual:@"交还控制"]);
+        CHECK([controlBtn.image.accessibilityDescription isEqual:@"交还控制"]);
+        CHECK([dockBtn.toolTip isEqual:@"在右侧栏打开"] && [[dockBtn accessibilityLabel] isEqual:@"在右侧栏打开"]);
+        CHECK([dismissBtn.toolTip isEqual:@"收起小窗，保留标签页"] && [[dismissBtn accessibilityLabel] isEqual:@"收起小窗，保留标签页"]);
+        hostEnglish = YES;
+        [NSNotificationCenter.defaultCenter postNotificationName:ChonkyFishLocaleChangedNotification object:PetHostProcess.shared];
+        CHECK([player.accessibilityLabel isEqual:@"Floating browser preview"]);
+        CHECK([gripView.toolTip isEqual:@"Drag mini player"] && [[gripView accessibilityLabel] isEqual:@"Drag mini player"]);
+        CHECK([controlBtn.toolTip isEqual:@"Hand back control"]);
+        CHECK([[controlBtn accessibilityLabel] isEqual:@"Hand back control"]);
+        CHECK([controlBtn.image.accessibilityDescription isEqual:@"Hand back control"]);
+        CHECK([dockBtn.toolTip isEqual:@"Open in right sidebar"] && [[dockBtn accessibilityLabel] isEqual:@"Open in right sidebar"]);
+        CHECK([dismissBtn.toolTip isEqual:@"Collapse mini player and keep tab"] && [[dismissBtn accessibilityLabel] isEqual:@"Collapse mini player and keep tab"]);
+        [player setHuman:NO];
+        CHECK([controlBtn.toolTip isEqual:@"Take over"]);
+        CHECK([[controlBtn accessibilityLabel] isEqual:@"Take over"]);
+        CHECK([controlBtn.image.accessibilityDescription isEqual:@"Take over"]);
+        hostEnglish = NO;
+        [NSNotificationCenter.defaultCenter postNotificationName:ChonkyFishLocaleChangedNotification object:PetHostProcess.shared];
+        CHECK([player.accessibilityLabel isEqual:@"浮动浏览器预览"]);
+        CHECK([controlBtn.toolTip isEqual:@"接管"]);
+        CHECK([[controlBtn accessibilityLabel] isEqual:@"接管"]);
+        CHECK([controlBtn.image.accessibilityDescription isEqual:@"接管"]);
+        [player setHuman:YES];
+        CHECK([controlBtn.toolTip isEqual:@"交还控制"]);
+        CHECK([[controlBtn accessibilityLabel] isEqual:@"交还控制"]);
+        CHECK([controlBtn.image.accessibilityDescription isEqual:@"交还控制"]);
         CHECK(fabs(NSMaxX(floating.superview.frame) - (NSWidth(parent.bounds) - 12)) < 1);
         CGFloat feedBottom = [evaluate(parent, @"document.getElementById('feed').getBoundingClientRect().bottom") doubleValue];
         CHECK(fabs((parent.flipped ? NSMaxY(floating.superview.frame) : NSHeight(parent.bounds) - NSMinY(floating.superview.frame)) - feedBottom + 12) <= 1);

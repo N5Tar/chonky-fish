@@ -377,3 +377,180 @@ test('统一设置路由清单与面板脚本满足安全约束，且无重复�
   assert.match(compatHtml, /id="open-settings-compat"[^>]*data-open-settings="general"/, '旧设置页兼容入口应仍可用')
   assert.match(compatHtml, /config-switches/, '旧设置页兼容入口应保留旧锚点映射')
 })
+
+test('插件页风险提示在中文与英文交错渲染下完整保留权限语义、转义与外部原文', () => {
+  const data = catalog(
+    management,
+    entry('work.executor', 'Exec <Raw> & "1"', [], {
+      group: 'work',
+      permissions: ['work.execute', 'work.notify', 'work.drafts', 'full-access', 'custom.raw_perm'],
+      error: 'CLI ERR /tmp/<raw> & "bad"',
+    }),
+  )
+  const zhHtml = pluginsPageHtml({ catalog: data, hostContext: { catalog: data, localeState: () => ({ resolvedLocale: 'zh-CN' }) } })
+  const enHtml = pluginsPageHtml({ catalog: data, hostContext: { catalog: data, localeState: () => ({ resolvedLocale: 'en' }) } })
+  const zhAgainHtml = pluginsPageHtml({ catalog: data, hostContext: { catalog: data, localeState: () => ({ resolvedLocale: 'zh-CN' }) } })
+  assert.equal(zhAgainHtml, zhHtml, 'interleaved locale rendering must not pollute cached output')
+
+  for (const needle of [
+    '无沙箱',
+    '当前用户的全权限',
+    '当前用户权限',
+    '无需逐次确认',
+    '执行前不会再请求确认',
+    '项目外的文件',
+    '执行命令',
+    '联网',
+    '向云端服务发送工作内容',
+    '请只打开可信项目',
+    '默认关闭，在工作台设置',
+    '不含工作内容',
+    '记录分开保存',
+    '发送任务需另行启用执行器',
+  ]) {
+    assert.ok(zhHtml.includes(needle), `zh-CN missing risk wording: ${needle}`)
+  }
+
+  for (const needle of [
+    'no sandbox',
+    'full current user permissions',
+    'current user permissions',
+    'no per-action confirmation',
+    'no confirmation prompt before execution',
+    'files outside the project',
+    'run commands',
+    'execute commands',
+    'access the network',
+    'send work content to cloud services',
+    'Open only trusted projects',
+    'Off by default',
+    'Contains no work content',
+    'store records separately',
+    'requires enabling an executor separately',
+  ]) {
+    assert.ok(enHtml.includes(needle), `en missing risk wording: ${needle}`)
+  }
+
+  for (const rawChinese of [
+    '执行器沿用本机登录',
+    '默认关闭，在工作台设置',
+    '工作台与宠物陪伴在同一窗口切换',
+    '可按当前用户权限直接读写文件和执行命令',
+  ]) {
+    assert.equal(enHtml.includes(rawChinese), false, `en must not leak Chinese risk copy: ${rawChinese}`)
+  }
+
+  for (const html of [zhHtml, enHtml]) {
+    assert.ok(html.includes('Exec &lt;Raw&gt; &amp; &quot;1&quot;'), 'external plugin title preserved and escaped')
+    assert.ok(html.includes('CLI ERR /tmp/&lt;raw&gt; &amp; &quot;bad&quot;'), 'external error text preserved and escaped')
+    assert.ok(html.includes('custom.raw_perm'), 'unknown permission key preserved verbatim')
+    assert.ok(html.includes('work.execute'), 'protocol permission ID preserved verbatim')
+  }
+})
+
+test('插件页内置权限名、默认 Codex Computer Use 提示与 Windows shell 覆盖在英文下完整显示英文且保留第三方字段', () => {
+  const winMainSrc = readFileSync(new URL('../../../windows/host/main.mjs', import.meta.url), 'utf8')
+  const winShellMatch = winMainSrc.match(/(noticeLabel: '[\s\S]*?codexNoticeEn: '[^']*',)/)
+  assert.ok(winShellMatch, 'expected Windows shell localized fields in app/windows/host/main.mjs')
+  const winShell = vm.runInNewContext(`({ ${winShellMatch[1]} })`)
+  const codexPlugins = catalog(
+    management,
+    entry('work.codex', 'Codex', [], {
+      group: 'work',
+      permissions: ['work.projects', 'work.drafts', 'work.execute', 'work.read', 'work.edit', 'work.notify', 'work.issues', 'work.automate', 'work.handoff', 'work.handoff.report', 'schedule.manage', 'full-access', 'custom.thirdParty'],
+    }),
+  )
+
+  // Default shell (no codexNotice override): Computer Use risk notice localized in both locales.
+  const defaultEn = pluginsPageHtml({
+    catalog: codexPlugins,
+    hostContext: {
+      catalog: codexPlugins,
+      localeState: () => ({ resolvedLocale: 'en' }),
+      shell: { permissionLabels: { 'custom.thirdParty': 'ThirdParty <Raw>' } },
+    },
+  })
+  assert.match(defaultEn, /When Computer Use is enabled in local Codex/)
+  assert.match(defaultEn, /automatically grants single-use access/)
+  assert.match(defaultEn, /Screen content may be sent to the model/)
+  assert.equal(defaultEn.includes('本机 Codex 启用 Computer Use'), false)
+  assert.match(defaultEn, /Select local project folders, switch Git branches, and manage worktrees/)
+  assert.match(defaultEn, /Run signed local CLIs with full permissions/)
+  assert.match(defaultEn, /Allow the executor to read and operate webpages in the active work session/)
+  assert.match(defaultEn, /Full local access/)
+  assert.ok(defaultEn.includes('ThirdParty &lt;Raw&gt;'), 'third-party custom permission label preserved verbatim')
+
+  const defaultZh = pluginsPageHtml({
+    catalog: codexPlugins,
+    hostContext: { catalog: codexPlugins, localeState: () => ({ resolvedLocale: 'zh-CN' }) },
+  })
+  assert.match(defaultZh, /本机 Codex 启用 Computer Use 后可直接查看和操作其他应用/)
+  assert.match(defaultZh, /选择本机项目文件夹，切换 Git 分支和管理工作树/)
+
+  // Third-party custom codexNotice without codexNoticeEn must stay intact in English mode.
+  const customShellEn = pluginsPageHtml({
+    catalog: codexPlugins,
+    hostContext: {
+      catalog: codexPlugins,
+      localeState: () => ({ resolvedLocale: 'en' }),
+      shell: { codexNotice: 'Vendor Custom Notice <Keep>', permissionLabels: { 'work.projects': 'Vendor Projects Label' } },
+    },
+  })
+  assert.ok(customShellEn.includes('Vendor Custom Notice &lt;Keep&gt;'))
+  assert.ok(customShellEn.includes('Vendor Projects Label'))
+
+  // Windows shell override: en displays codexNoticeEn, permissionLabelsEn, noticeLabelEn, and noticeEn; zh-CN keeps Chinese.
+  const extractHeader = html => {
+    const m = html.match(/<header id="desktop-access-notice"[\s\S]*?<\/header>/)
+    assert.ok(m, 'expected #desktop-access-notice header')
+    return m[0]
+  }
+  const defaultEnHeader = extractHeader(defaultEn)
+  assert.ok(defaultEnHeader.includes('<span>Full access</span>'))
+  assert.ok(defaultEnHeader.includes('reading files, editing files, and executing commands run directly with the permissions of the user'))
+  assert.ok(defaultEnHeader.includes('no sandbox and no confirmation prompt first'))
+  assert.equal(defaultEnHeader.includes('全权限：读文件'), false)
+
+  const defaultZhHeader = extractHeader(defaultZh)
+  assert.ok(defaultZhHeader.includes('<span>全权限</span>'))
+  assert.ok(defaultZhHeader.includes('全权限：读文件、改文件和执行命令按启动这个程序的用户权限直接执行，没有沙箱，也不会先弹出确认。'))
+
+  const customHeaderEn = extractHeader(pluginsPageHtml({
+    catalog: codexPlugins,
+    notice: 'Vendor <Notice> & "Risk"',
+    hostContext: {
+      catalog: codexPlugins,
+      localeState: () => ({ resolvedLocale: 'en' }),
+      shell: { noticeLabel: 'Vendor <Label>', notice: 'Default Shell Notice' },
+    },
+  }))
+  assert.ok(customHeaderEn.includes('<span>Vendor &lt;Label&gt;</span>'))
+  assert.ok(customHeaderEn.includes('Vendor &lt;Notice&gt; &amp; &quot;Risk&quot;'))
+
+  const winEn = pluginsPageHtml({
+    catalog: codexPlugins,
+    notice: winShell.notice,
+    hostContext: { catalog: codexPlugins, localeState: () => ({ resolvedLocale: 'en' }), shell: winShell },
+  })
+  const winEnHeader = extractHeader(winEn)
+  assert.ok(winEn.includes(winShell.codexNoticeEn))
+  assert.ok(winEnHeader.includes(`<span>${winShell.noticeLabelEn}</span>`))
+  assert.ok(winEnHeader.includes(winShell.noticeEn))
+  assert.equal(winEn.includes(winShell.codexNotice), false)
+  assert.equal(winEnHeader.includes(winShell.notice), false)
+  assert.equal(winEnHeader.includes(winShell.noticeLabel), false)
+  for (const key of ['work.projects', 'schedule.manage', 'work.handoff', 'work.handoff.report', 'work.automate']) {
+    assert.ok(winEn.includes(winShell.permissionLabelsEn[key]), `missing Windows en override for ${key}`)
+    assert.equal(winEn.includes(winShell.permissionLabels[key]), false, `zh Windows override leaked in en for ${key}`)
+  }
+  const winZh = pluginsPageHtml({
+    catalog: codexPlugins,
+    notice: winShell.notice,
+    hostContext: { catalog: codexPlugins, localeState: () => ({ resolvedLocale: 'zh-CN' }), shell: winShell },
+  })
+  const winZhHeader = extractHeader(winZh)
+  assert.ok(winZh.includes(winShell.codexNotice))
+  assert.ok(winZhHeader.includes(`<span>${winShell.noticeLabel}</span>`))
+  assert.ok(winZhHeader.includes(winShell.notice))
+  assert.ok(winZh.includes(winShell.permissionLabels['work.projects']))
+})

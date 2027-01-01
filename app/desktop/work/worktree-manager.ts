@@ -57,7 +57,7 @@ export interface WorktreeListResult {
 
 export interface WorktreeCleanResult {
   readonly removed: number
-  readonly failures: { readonly id: string; readonly error: string }[]
+  readonly failures: { readonly id: string; readonly error: string; readonly code?: 'WORKTREE_CLEANUP_FAILED' }[]
 }
 
 export interface WorktreeManagerOptions {
@@ -267,7 +267,7 @@ export function worktreeManager({ db, transaction, root, available, bind, withPr
     candidates.clear()
     if (!selected.every((entry): entry is CandidateEntry => entry !== undefined)) reject(stale)
     let removed = 0
-    const failures: { readonly id: string; readonly error: string }[] = []
+    const failures: WorktreeCleanResult['failures'] = []
     for (let index = 0; index < selected.length; index++) {
       if (closing) break
       const entry = selected[index]!
@@ -275,7 +275,9 @@ export function worktreeManager({ db, transaction, root, available, bind, withPr
         await withProject(entry.project.id, () => cleanOne(entry), { path: entry.tree.path, exclusive: true })
         removed++
       } catch (error) {
-        failures.push({ id: ids[index]!, error: error instanceof WorkError ? error.message : '未能清理工作树，请检查 Git 状态。' })
+        failures.push(error instanceof WorkError
+          ? { id: ids[index]!, error: error.message }
+          : { id: ids[index]!, error: '未能清理工作树，请检查 Git 状态。', code: 'WORKTREE_CLEANUP_FAILED' })
       }
     }
     return { removed, failures }

@@ -47,6 +47,7 @@ import {
   resolveMonitorProjectLabel,
   resolveSummaryDurationReason,
   resolveSummaryRateReason,
+  resolveTaskDisplayInfo,
   resolveTaskTokenMissingReason,
   resolveTokenCacheReadState,
   resolveTokenHitRateReason,
@@ -552,22 +553,30 @@ export function TaskTable({
             {visibleRows.map(task => {
               const dur = rowDurationCell(task)
               const tok = tokenCell(task)
+              const timeText = formatTimestamp(task.startedAt || task.updatedAt, locale)
+              const display = resolveTaskDisplayInfo({
+                taskId: task.taskId,
+                title: task.title,
+                timestamp: timeText,
+                fallbackLabel: label('taskName.generic'),
+                includeShortIdInTooltip: true,
+              })
               return (
                 <tr key={task.taskId} className="mon-click" onClick={() => onOpenTask(task.taskId)}>
                   <td>
                     <button
                       type="button"
                       className="mon-task-btn"
-                      title={task.title}
+                      title={display.tooltip}
                       onClick={event => {
                         event.stopPropagation()
                         onOpenTask(task.taskId)
                       }}
                     >
-                      {task.title || shortMonitorId(task.taskId)}
+                      {display.title}
                     </button>
                     <small>
-                      {resolveMonitorProjectLabel(projectNames, task.projectId)} · {formatTimestamp(task.startedAt || task.updatedAt, locale)}
+                      {resolveMonitorProjectLabel(projectNames, task.projectId)} · {timeText}
                       {task.gap && <span className="mon-gap-flag"> · {label('tasks.hasGap')}</span>}
                     </small>
                   </td>
@@ -841,14 +850,27 @@ export function TaskAnalysisSection({
   const statusKey: TaskStatusKey = parsed ? parsed.status : 'missing'
   const ready = parsed?.status === 'ready'
   const pending = parsed ? parsed.pending : null
+  const fallbackLabel = label('taskName.generic')
   const rows = ready && parsed
-    ? parsed.tasks.map(item => ({
-        ...item,
-        projectName: resolveMonitorProjectLabel(projectNames, item.projectId),
-        relationLabel: label('tasks.relation.' + item.relation),
-        updatedMs: item.updatedAt && Number.isFinite(Date.parse(item.updatedAt)) ? Date.parse(item.updatedAt) : null,
-      }))
+    ? parsed.tasks.map(item => {
+        const timeText = formatTimestamp(item.updatedAt, locale)
+        return {
+          ...item,
+          display: resolveTaskDisplayInfo({
+            taskId: item.taskId,
+            title: item.title,
+            timestamp: timeText,
+            fallbackLabel,
+            includeShortIdInTooltip: true,
+          }),
+          projectName: resolveMonitorProjectLabel(projectNames, item.projectId),
+          relationLabel: label('tasks.relation.' + item.relation),
+          timeText,
+          updatedMs: item.updatedAt && Number.isFinite(Date.parse(item.updatedAt)) ? Date.parse(item.updatedAt) : null,
+        }
+      })
     : []
+  const hasAnyReadableTitle = rows.some(row => row.display.hasReadableTitle)
 
   const content = (
     <>
@@ -860,11 +882,11 @@ export function TaskAnalysisSection({
       ) : (
         <>
           <div className={variant === 'embedded' ? 'mon-table-scroll' : 'monitor-table-wrap'}>
-            <table className={variant === 'embedded' ? 'mon-table is-tasks' : 'is-tasks'}>
+            <table className={hasAnyReadableTitle ? (variant === 'embedded' ? 'mon-table is-tasks has-titles' : 'is-tasks has-titles') : (variant === 'embedded' ? 'mon-table is-tasks' : 'is-tasks')}>
               <thead>
                 <tr>
                   <th>{label('tasks.project')}</th>
-                  <th>{label('tasks.taskId')}</th>
+                  <th>{label(hasAnyReadableTitle ? 'tasks.colName' : 'tasks.taskId')}</th>
                   <th>{label('tasks.relation')}</th>
                   <th>{label('tasks.turns')}</th>
                   <th>{label('tasks.updatedAt')}</th>
@@ -874,10 +896,18 @@ export function TaskAnalysisSection({
                 {rows.map((row, index) => (
                   <tr key={`${row.taskId}:${row.projectId}:${index}`}>
                     <td title={row.projectId || undefined}>{row.projectName}</td>
-                    <td className="task-id-cell" title={row.taskId}>{shortMonitorId(row.taskId)}</td>
+                    {hasAnyReadableTitle ? (
+                      <td className="task-name-cell">
+                        <span className="mon-jev-task-title" title={row.display.tooltip}>{row.display.title}</span>
+                      </td>
+                    ) : (
+                      <td className="task-id-cell" title={row.taskId !== row.display.shortId ? row.taskId : undefined}>
+                        {row.display.shortId}
+                      </td>
+                    )}
                     <td><span className="task-relation-badge" data-relation={row.relation}>{row.relationLabel}</span></td>
                     <td>{formatInteger(row.turns, locale)}</td>
-                    <td title={row.updatedMs !== null ? row.updatedAt : undefined}>{formatTimestamp(row.updatedAt, locale)}</td>
+                    <td title={row.updatedMs !== null ? row.updatedAt : undefined}>{row.timeText}</td>
                   </tr>
                 ))}
               </tbody>
@@ -1733,9 +1763,17 @@ export function HealthView({
         {health.gaps.length ? (
           <div className="mon-gap-list">
             {health.gaps.map((gap, index) => {
-              const titleText = gap.title?.trim() || (gap.taskId ? shortMonitorId(gap.taskId) : label('health.unattributed'))
+              const timeText = formatTimestamp(gap.at, locale)
+              const display = resolveTaskDisplayInfo({
+                taskId: gap.taskId,
+                title: gap.title,
+                timestamp: timeText,
+                fallbackLabel: label('taskName.generic'),
+                unattributedLabel: label('health.unattributed'),
+                includeShortIdInTooltip: true,
+              })
               const metaParts = [
-                formatTimestamp(gap.at, locale),
+                timeText,
                 gap.projectId ? resolveMonitorProjectLabel(projectNames, gap.projectId) : label('health.unattributedProject'),
                 gap.count === null
                   ? label('health.lostUnknown')
@@ -1744,6 +1782,12 @@ export function HealthView({
               const badge = <ToneBadge tone={gapTone(gap.reason)} text={label('health.reason.' + gap.reason)} />
               const key = `${gap.at}:${gap.reason}:${gap.taskId ?? 'none'}:${index}`
               const gapTaskId = gap.taskId
+              const gapMain = (
+                <span className="mon-gap-main">
+                  <b title={display.tooltip}>{display.title}</b>
+                  <small>{metaParts.join(' · ')}</small>
+                </span>
+              )
               if (gapTaskId) {
                 return (
                   <button
@@ -1752,10 +1796,7 @@ export function HealthView({
                     className="mon-bt mon-gap-row is-clickable"
                     onClick={() => onOpenTask(gapTaskId)}
                   >
-                    <span className="mon-gap-main">
-                      <b title={titleText}>{titleText}</b>
-                      <small>{metaParts.join(' · ')}</small>
-                    </span>
+                    {gapMain}
                     <span className="mon-row mon-gap-tail">
                       {badge}
                       <MonitorIcon name="next" size={14} />
@@ -1765,10 +1806,7 @@ export function HealthView({
               }
               return (
                 <div key={key} className="mon-bt mon-gap-row">
-                  <span className="mon-gap-main">
-                    <b title={titleText}>{titleText}</b>
-                    <small>{metaParts.join(' · ')}</small>
-                  </span>
+                  {gapMain}
                   <span className="mon-row mon-gap-tail">
                     {badge}
                   </span>
@@ -1813,13 +1851,16 @@ export function TaskDetailView({
   readonly onBack: () => void
   readonly onRetry: () => void
 }) {
+  const taskShortId = shortMonitorId(taskId)
   const header = (
     <div className="mon-bt mon-subhead">
       <button type="button" className="mon-link mon-detail-back" onClick={onBack}>
         <MonitorIcon name="back" size={15} />
         <span>{label('detail.backTo', { view: originLabel })}</span>
       </button>
-      <small>{label('detail.taskRef', { id: shortMonitorId(taskId) })}</small>
+      <small className="mon-mono mon-detail-ref">
+        {label('detail.taskRef', { id: taskShortId })}
+      </small>
     </div>
   )
 
@@ -1886,17 +1927,25 @@ export function TaskDetailView({
   const detailCacheRead = usage ? tokenCacheReadMeta(usage, locale, Boolean(usagePending)) : null
   const detailCacheWrite = usage ? tokenWriteMeta(usage, locale, Boolean(usagePending)) : null
 
+  const timeText = formatTimestamp(task.startedAt || task.updatedAt, locale)
+  const display = resolveTaskDisplayInfo({
+    taskId: task.taskId,
+    title: task.title,
+    timestamp: timeText,
+    fallbackLabel: label('taskName.generic'),
+  })
+
   return (
     <div className="mon-view">
       {header}
       <section className="mon-box">
         <div className="mon-pad">
-          <div className="mon-bt mon-wrap">
-            <h2>{task.title || shortMonitorId(task.taskId)}</h2>
+          <div className="mon-bt mon-detail-title-row">
+            <h2 className="mon-detail-title" title={display.tooltip}>{display.title}</h2>
             <StatusBadge status={task.status} />
           </div>
           <small className="mon-muted">
-            {`${resolveMonitorProjectLabel(projectNames, task.projectId)} · ${formatTimestamp(task.startedAt || task.updatedAt, locale)} · ${verificationText}`}
+            {`${resolveMonitorProjectLabel(projectNames, task.projectId)} · ${timeText} · ${verificationText}`}
           </small>
           <SummaryStats entries={[totalDurEntry, waitEntry, childrenEntry, retriesEntry]} />
         </div>

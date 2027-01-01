@@ -1,3 +1,4 @@
+import { t } from '../i18n.ts'
 import { dismissOnBackdrop, showDialog } from '../dialog.ts'
 import { element } from './elements.ts'
 import { icon } from './activity.ts'
@@ -21,6 +22,7 @@ interface BackgroundCardEntry {
   readonly status: HTMLSpanElement
   readonly body: HTMLPreElement
   command?: HTMLPreElement
+  openButton?: HTMLButtonElement
   version?: number
 }
 
@@ -51,7 +53,7 @@ export function createBackgroundView(
   let timer: ReturnType<typeof setInterval> | null = null
 
   function tick(): void {
-    if (shown?.startedAt) time.textContent = duration(Math.max(1000, Date.now() - shown.startedAt))
+    if (shown?.startedAt) time.textContent = duration(Math.max(1000, Date.now() - shown.startedAt), t)
   }
 
   function card(task: BackgroundTask): BackgroundCardEntry {
@@ -69,7 +71,7 @@ export function createBackgroundView(
       section.insertBefore(entry.command, body)
     }
     if (agent) {
-      const button = el('button', '打开子智能体', 'cf-btn is-ghost is-sm')
+      const button = el('button', t('background.openSubagent'), 'cf-btn is-ghost is-sm')
       button.onclick = () => {
         if (!thread) return
         const found = thread.messages?.find(m => m.id === task.id)
@@ -86,6 +88,7 @@ export function createBackgroundView(
         dialog.close()
         timeline.openAgent(details, current)
       }
+      entry.openButton = button
       section.append(button)
     }
     return entry
@@ -117,11 +120,14 @@ export function createBackgroundView(
       cards.set(task.id, entry)
       if (list.children[index] !== entry.section) list.insertBefore(entry.section, list.children[index] || null)
       const command = item?.summary || task.label || ''
-      const name = entry.command ? '命令' : command
+      const name = entry.command ? t('background.kind.command') : command
       if (entry.command && command !== entry.command.textContent) entry.command.textContent = command
       if (name !== entry.name.textContent) entry.name.textContent = name
-      const baseStatus = task.awaited || task.kind === 'subagent' || task.kind === 'background_task' ? '等待中' : '运行中'
+      const baseStatus = task.awaited || task.kind === 'subagent' || task.kind === 'background_task'
+        ? t('status.waitingBg')
+        : t('details.running')
       entry.status.textContent = task.kind === 'command' && task.progress ? `${baseStatus} · ${task.progress}` : baseStatus
+      if (entry.openButton) entry.openButton.textContent = t('background.openSubagent')
       if (task.kind === 'subagent') output(entry, task.progress)
       else if (item?.role === 'step' && item.text != null) output(entry, item.text)
       else if (entry.version !== task.updatedAt) {
@@ -154,7 +160,7 @@ export function createBackgroundView(
 
   return {
     sync(view: BackgroundViewInput) {
-      shown = presentBackground(view.thread)
+      shown = presentBackground(view.thread, t)
       if ((!shown || thread?.id !== view.thread?.id) && dialog.open) dialog.close()
       thread = view.thread
       line.hidden = !shown
@@ -171,7 +177,7 @@ export function createBackgroundView(
       const command = shown.rows.length === 1 && shown.rows[0]!.kind === 'command' ? shown.rows[0]!.label || '' : ''
       if (title.title !== full || Boolean(title.querySelector('code')) !== Boolean(command)) {
         title.title = full
-        if (command) title.replaceChildren(shown.title.slice(0, -command.length), el('code', command))
+        if (command && shown.title.endsWith(command)) title.replaceChildren(shown.title.slice(0, -command.length), el('code', command))
         else title.replaceChildren(shown.title)
         if (shown.description) title.append(el('span', '  ' + shown.description))
       }
@@ -182,7 +188,7 @@ export function createBackgroundView(
       }
       const stopping = Boolean(thread?.backgroundStopping || thread?.status === 'cancelling')
       stop.disabled = !view.ready || Boolean(view.busy) || (Boolean(view.running) && !thread?.backgroundHolding) || stopping
-      stop.textContent = stopping ? '正在停止…' : '停止'
+      stop.textContent = stopping ? t('background.stopping') : t('background.stop')
       refresh()
     },
   }

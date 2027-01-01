@@ -1,4 +1,5 @@
 #import "PetQuickInputView.h"
+#import "PetHostProcess.h"
 #import "PetTheme.h"
 
 @implementation PetQuickInputPanel
@@ -54,7 +55,6 @@
     _inputField.focusRingType = NSFocusRingTypeNone;
     _inputField.font = [NSFont systemFontOfSize:13 weight:NSFontWeightRegular];
     _inputField.textColor = NSColor.labelColor;
-    _inputField.placeholderString = @"跟鱼鱼说点什么…";
     _inputField.lineBreakMode = NSLineBreakByTruncatingTail;
     _inputField.usesSingleLineMode = YES;
     _inputField.delegate = self;
@@ -66,7 +66,7 @@
     _actionButton.imagePosition = NSImageOnly;
     [self addSubview:_actionButton];
 
-    [self syncActionButton];
+    [self applyLocale];
     [self syncBorderColor];
     return self;
 }
@@ -111,14 +111,24 @@
     return [[_inputField.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] length] > 0;
 }
 
+- (void)applyLocale {
+    BOOL en = PetHostProcess.shared.isEnglish;
+    _inputField.placeholderString = en ? @"Say something to ChonkyFish…" : @"跟鱼鱼说点什么…";
+    [_inputField setAccessibilityLabel:en ? @"Quick chat message" : @"快速对话输入框"];
+    [self syncActionButton];
+}
+
 - (void)syncActionButton {
+    BOOL en = PetHostProcess.shared.isEnglish;
     BOOL showStop = _running && ![self hasNonEmptyText];
     NSString *symbolName = showStop ? @"stop.circle.fill" : @"arrow.up.circle.fill";
-    NSImage *img = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:(showStop ? @"停止" : @"发送")];
+    NSString *actionLabel = showStop ? (en ? @"Stop" : @"停止") : (en ? @"Send" : @"发送");
+    NSImage *img = [NSImage imageWithSystemSymbolName:symbolName accessibilityDescription:actionLabel];
     NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:20 weight:NSFontWeightMedium];
     _actionButton.image = [img imageWithSymbolConfiguration:cfg];
     _actionButton.contentTintColor = showStop ? PetErrorRed() : ([self hasNonEmptyText] ? PetAccentBlue() : NSColor.tertiaryLabelColor);
-    _actionButton.toolTip = showStop ? @"停止当前回复" : @"发送 (Enter)";
+    _actionButton.toolTip = showStop ? (en ? @"Stop current reply" : @"停止当前回复") : (en ? @"Send (Enter)" : @"发送 (Enter)");
+    [_actionButton setAccessibilityLabel:actionLabel];
 }
 
 - (void)handleAction:(id)sender {

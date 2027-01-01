@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^onStop)(void);
 @property (nonatomic, copy, nullable) void (^onEscape)(void);
 @property (nonatomic, readonly) NSTextField *inputField;
+- (void)applyLocale;
 - (void)setRunning:(BOOL)running;
 - (void)clearInput;
 @end

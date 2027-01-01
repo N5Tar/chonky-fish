@@ -5,7 +5,7 @@ import { activeMenus, hostI18n, hostLocale, isPluginActive, isViewActive, type P
 import { escapeHtml, safeJsonScript } from './pages/page-shell.ts'
 import { readCompanionStyles } from './pages/ui-assets.ts'
 import { desktopUiHeadTags, renderDesktopDocument, renderDesktopWindow } from './pages/ui-shell.ts'
-import { sectionHtml, type DesktopSectionView } from './ui/sections/page.ts'
+import { sectionHtml, sectionMessages, type DesktopSectionView } from './ui/sections/page.ts'
 
 export interface EmbeddedStateBridge {
   readonly endpoint?: string
@@ -295,14 +295,22 @@ export function embeddedPageHtml({ view, stateBridge, notice, hostContext = null
   }
   if (!isSectionView(view)) throw new Error(`Unsupported embedded desktop view: ${view}`)
 
+  const i18n = hostI18n(hostContext)
+  const resolvedLocale = hostLocale(hostContext)
   const config: {
     view: DesktopSectionView
+    locale: string
+    messages: Readonly<Record<string, string>>
     endpoint?: string
     panelStateKey?: string
     defaultPanelPrompt?: string
     profileDirectory?: string
     profileOverviewFile?: string
-  } = { view }
+  } = {
+    view,
+    locale: i18n.locale,
+    messages: sectionMessages(view, i18n.locale),
+  }
   if (view === 'wallet' || view === 'settings') {
     config.endpoint = hasState && stateBridge ? stateBridge.endpoint : undefined
     config.panelStateKey = STORAGE_KEYS.panelState
@@ -313,7 +321,8 @@ export function embeddedPageHtml({ view, stateBridge, notice, hostContext = null
     const routed = stateBridge.routes && Object.hasOwn(stateBridge.routes, view) ? stateBridge.routes[view] : undefined
     config.endpoint = routed || sectionFallbackRoute(view)
   }
+  const pageTitle = viewTitle ? i18n.t('companion.pageTitle', { title: viewTitle }) : i18n.t('companion.appName')
   const boot = `${RUNTIME_SCRIPT_TAG}${reportSession ? SESSION_REPORT_SCRIPT : ''}\nmountDesktopSection(document.getElementById('cf-content-host'), ${safeJsonScript(config)})\n</script>`
-  const bodyHtml = sectionHtml(view)
-  return `<!doctype html>\n<html lang="${hostLocale(hostContext)}">\n<head>\n<meta charset="utf-8"/>\n<title>大肥鱼 · ${escapeHtml(viewTitle)}</title>\n<style>${readSectionStyle()}${SECTION_HEAD_SUFFIX}${renderDesktopWindow({ activeId: view, title: viewTitle, notice, hostContext, bodyHtml })}\n${boot}\n</body>\n</html>`
+  const bodyHtml = sectionHtml(view, i18n.locale)
+  return `<!doctype html>\n<html lang="${escapeHtml(resolvedLocale)}">\n<head>\n<meta charset="utf-8"/>\n<title>${escapeHtml(pageTitle)}</title>\n<style>${readSectionStyle()}${SECTION_HEAD_SUFFIX}${renderDesktopWindow({ activeId: view, title: viewTitle, notice, hostContext, bodyHtml })}\n${boot}\n</body>\n</html>`
 }

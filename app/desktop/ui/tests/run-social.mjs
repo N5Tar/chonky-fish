@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { DESKTOP, ROUTES } from '../../../../core/contracts/spec.ts'
 import { embeddedPageHtml } from '../../embedded-page.ts'
 import { readDesktopBrowserScript } from '../../pages/ui-assets.ts'
+import { sectionMessages } from '../sections/page.ts'
 
 const markup = embeddedPageHtml({ view: 'social', stateBridge: { routes: ROUTES } })
 const runtime = readDesktopBrowserScript('sections/runtime.ts', { sourceUrl: DESKTOP.routes.runtime })
@@ -88,6 +89,8 @@ const context = vm.createContext({
   $: getNode, document: { createElement: () => new Element(), hidden: false, addEventListener: (name, callback) => { documentListeners[name] = callback }, removeEventListener: name => { delete documentListeners[name] } },
   clearNode: node => { node.children = [] },
   toast() {}, endpoint: ROUTES.social,
+  locale: 'zh-CN',
+  sectionMessages: sectionMessages('social', 'zh-CN'),
 })
 vm.runInContext(socialScript, context)
 const text = node => (node.textContent || '') + node.children.map(text).join(' ')

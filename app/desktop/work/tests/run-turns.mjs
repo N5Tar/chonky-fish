@@ -1617,6 +1617,50 @@ test('调用监控按持久步骤计数，技能按轮去重，缺失计时不�
   assert.ok(skillView.rows.every(r => !('total' in r) && !('average' in r)))
 })
 
+test('带查询监控匿名标题与详情/搜索一致，旧无参读取不携带标题或草稿', async t => {
+  const { request, create, complete, dbFile, handle } = fixture(t)
+  const threadId = create()
+  const firstTurn = await complete(threadId, '首轮原始用户私密内容')
+  const nextTurn = await complete(threadId, '请修复监控任务标题搜索过滤')
+  request('renameThread', { threadId, title: '人工标题监控任务' })
+  const db = new DatabaseSync(dbFile)
+  try {
+    const projectId = db.prepare('SELECT projectId FROM thread WHERE id=?').get(threadId).projectId
+    const addTask = db.prepare(`INSERT INTO taskAnalysis(taskId,projectId,threadId,sessionId,turns,updatedAt,relation)
+      VALUES(?,?,?,NULL,1,?,'new')`)
+    const addInput = db.prepare('INSERT INTO taskAnalysisInput(inputId,taskId,turnId,isRetry) VALUES(?,?,?,0)')
+    for (const turnId of [firstTurn, nextTurn]) {
+      const turn = db.prepare('SELECT inputId,source,updatedAt FROM turn WHERE id=?').get(turnId)
+      assert.equal(turn.source, 'workbench')
+      addTask.run(turnId, projectId, threadId, turn.updatedAt)
+      addInput.run(turn.inputId, turnId, turnId)
+    }
+  } finally { db.close() }
+
+  const query = await handle({ type: 'callMonitor', input: { days: 0, taskId: nextTurn } })
+  assert.equal(query.ok, true, query.error)
+  const secondTask = query.data.dashboard.detail.task
+  assert.ok(secondTask.title)
+  assert.notEqual(secondTask.title, '人工标题监控任务', '只有会话首个任务可使用线程手动标题')
+  assert.equal(query.data.dashboard.tasks.find(item => item.taskId === nextTurn)?.title, secondTask.title)
+  assert.equal(query.data.dashboard.recent.find(item => item.taskId === nextTurn)?.title, secondTask.title)
+  assert.equal(JSON.stringify(query.data).includes('首轮原始用户私密内容'), false)
+  assert.equal(JSON.stringify(query.data).includes('请修复监控任务标题搜索过滤'), false)
+
+  const byName = await handle({ type: 'callMonitor', input: { days: 0, search: secondTask.title } })
+  assert.equal(byName.ok, true, byName.error)
+  assert.ok(byName.data.dashboard.tasks.some(item => item.taskId === nextTurn))
+  const byShortId = await handle({ type: 'callMonitor', input: { days: 0, search: '#' + nextTurn.slice(0, 8) } })
+  assert.equal(byShortId.ok, true, byShortId.error)
+  assert.ok(byShortId.data.dashboard.tasks.some(item => item.taskId === nextTurn))
+
+  const legacy = await handle({ type: 'callMonitor' })
+  assert.equal(legacy.ok, true, legacy.error)
+  assert.equal(JSON.stringify(legacy.data).includes('首轮原始用户私密内容'), false)
+  assert.equal(JSON.stringify(legacy.data).includes('请修复监控任务标题搜索过滤'), false)
+  assert.equal(legacy.data.taskAnalysis.tasks.every(item => !Object.hasOwn(item, 'title')), true)
+})
+
 test('实时步骤更新同一行，结束后按线程读取长输出，重启保留结果且不把输出交给另一个 CLI', async t => {
   const { request, thread, create, calls, start, finish, reopen } = fixture(t)
   const threadId = create()

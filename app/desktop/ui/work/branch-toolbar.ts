@@ -1,3 +1,4 @@
+import { onLocaleChange, t } from '../i18n.ts'
 import { element, get } from './timeline.ts'
 import { shortcutLabel } from './algorithms/shortcut.ts'
 import { isReusableWorktreeThread } from './algorithms/worktree-session.ts'
@@ -51,7 +52,7 @@ export interface BranchToolbar {
 }
 
 const ICONS: Record<WorkspaceMode, string> = { local: 'folder-icon', current: 'worktree-icon', worktree: 'new-worktree-icon' }
-const LABELS: Record<WorkspaceMode, string> = { local: '当前工作副本', current: '当前工作树', worktree: '新工作树' }
+const modeLabel = (mode: WorkspaceMode): string => t(`workspace.mode.${mode}`)
 
 function reqEl(id: string): HTMLElement {
   const node = get(id)
@@ -118,9 +119,9 @@ function context({ thread, project, state, git }: BranchContextInput): BranchCon
     mode,
     remote,
     previous,
-    workspaceLabel: thread.isDraft || base ? LABELS[mode] : path ? tail(path) : '本地工作副本',
-    branchLabel: !branch ? '选择引用' : base
-      ? '基于 ' + branch + (remote && selected && !selected.isRemote ? '（远程）' : '') : branch,
+    workspaceLabel: thread.isDraft || base ? modeLabel(mode) : path ? tail(path) : t('workspace.localCopy'),
+    branchLabel: !branch ? t('branch.selectRef') : base
+      ? t(remote && selected && !selected.isRemote ? 'branch.basedOnRemote' : 'branch.basedOn', { branch }) : branch,
   }
 }
 
@@ -136,6 +137,7 @@ export function createBranchToolbar(
   const search = reqInput('branchSearch')
   const list = reqEl('branchList')
   const origin = reqInput('startFromOrigin')
+  const originOption = reqEl('originOption')
   const previousNode = modes.querySelector('[data-mode="previous"]')
   if (!(previousNode instanceof HTMLButtonElement)) throw new Error('Missing previous workspace button')
   const previous = previousNode
@@ -145,6 +147,15 @@ export function createBranchToolbar(
   let active: HTMLButtonElement | null = null
   let signature: BranchSignature | null = null
   let rows: HTMLButtonElement[] = []
+
+  function syncStaticLabels(): void {
+    strip.setAttribute('aria-label', t('workspace.toolbarLabel'))
+    picker.setAttribute('aria-label', t('branch.selectRef'))
+    list.setAttribute('aria-label', t('branch.listLabel'))
+    originOption.title = t('branch.startFromOriginTitle')
+    origin.setAttribute('aria-label', t('branch.startFromOriginLabel'))
+  }
+  syncStaticLabels()
 
   function place(): void {
     if (!menu || !trigger) return
@@ -197,8 +208,8 @@ export function createBranchToolbar(
       node.disabled = mode === 'worktree' && !ctx.refs.length
       node.setAttribute('aria-checked', String(selected))
       node.classList.toggle('is-selected', selected)
-      node.replaceChildren(icon(mode), element('span', LABELS[mode], 'truncate'), reqTemplate('check-icon').content.cloneNode(true))
-      node.title = mode === 'worktree' ? LABELS.worktree : (view.project?.path ?? '')
+      node.replaceChildren(icon(mode), element('span', modeLabel(mode), 'truncate'), reqTemplate('check-icon').content.cloneNode(true))
+      node.title = mode === 'worktree' ? modeLabel('worktree') : (view.project?.path ?? '')
     }
     previous.hidden = !ctx.previous
     previous.title = ctx.previous ? (ctx.previous.worktreePath ?? '') + ' · ' + shortcutLabel('⌘⇧L') : ''
@@ -269,10 +280,11 @@ export function createBranchToolbar(
       button.setAttribute('aria-selected', String(!create && ref.name === currentBranch))
       button.title = [ref.name, ref.worktreePath].filter(Boolean).join('\n')
       if (create) button.dataset.create = 'true'
-      const name = create ? '创建新引用“' + ref.name + '”' : ref.name
+      const name = create ? t('branch.createRef', { name: ref.name }) : ref.name
       button.append(element('span', name, 'truncate'))
-      const badge = create ? '' : ref.name === checkout && !ref.isRemote ? '当前' :
-        ref.worktreePath && ref.worktreePath !== project?.path ? '工作树' : ref.isRemote ? '远端' : ref.isDefault ? '默认' : ''
+      const badge = create ? '' : ref.name === checkout && !ref.isRemote ? t('branch.badge.current') :
+        ref.worktreePath && ref.worktreePath !== project?.path ? t('branch.badge.worktree') :
+          ref.isRemote ? t('branch.badge.remote') : ref.isDefault ? t('branch.badge.default') : ''
       if (badge) button.append(element('small', badge))
       rows.push(button)
       fragment.append(button)
@@ -285,9 +297,9 @@ export function createBranchToolbar(
     list.replaceChildren(fragment)
     list.hidden = !rows.length
     const note = reqEl('branchNotice')
-    note.textContent = git.error || (git.loading ? '正在加载引用…' : rows.length ? '' : '未找到引用。')
+    note.textContent = git.error || (git.loading ? t('branch.loading') : rows.length ? '' : t('branch.empty'))
     note.hidden = !note.textContent
-    reqEl('originOption').hidden = !base
+    originOption.hidden = !base
     origin.checked = remote
     if (git.busy && document.activeElement === origin) search.focus({ preventScroll: true })
     origin.disabled = busy
@@ -371,12 +383,12 @@ export function createBranchToolbar(
     reqEl('workspaceLabel').textContent = ctx.workspaceLabel
     reqEl('branchLabel').textContent = ctx.branchLabel
     scope.title = [ctx.workspaceLabel, !ctx.base && (thread.worktreePath || project.path), shortcutLabel('⌘⇧X')].filter(Boolean).join(' · ')
-    scope.setAttribute('aria-label', '工作区 ' + ctx.workspaceLabel)
+    scope.setAttribute('aria-label', t('workspace.pickerLabel', { label: ctx.workspaceLabel }))
     branch.title = [
       ctx.branchLabel,
-      thread.worktreeUnavailable ? '工作树不可用' : locked ? '停止当前轮次后才能切换工作树。' : shortcutLabel('⌘⇧G'),
+      thread.worktreeUnavailable ? t('branch.worktreeUnavailable') : locked ? t('branch.stopTurnToSwitch') : shortcutLabel('⌘⇧G'),
     ].join(' · ')
-    branch.setAttribute('aria-label', '分支 ' + ctx.branchLabel)
+    branch.setAttribute('aria-label', t('branch.pickerLabel', { label: ctx.branchLabel }))
     if (locked || (menu === modes && scope.disabled)) {
       close()
       return
@@ -473,6 +485,11 @@ export function createBranchToolbar(
   window.addEventListener('blur', () => close())
   get('conversation')?.addEventListener('scroll', place)
   new ResizeObserver(place).observe(strip)
+  onLocaleChange(() => {
+    syncStaticLabels()
+    signature = null
+    if (!strip.hidden) sync(workspace.view())
+  })
   return {
     sync,
     close,

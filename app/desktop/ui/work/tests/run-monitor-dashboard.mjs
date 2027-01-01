@@ -23,8 +23,10 @@ import {
   parseTaskTokenMissingReason,
   queueUsagePercent,
   resolveCoverageMissingReason,
+  resolveReadableTaskTitle,
   resolveSummaryDurationReason,
   resolveSummaryRateReason,
+  resolveTaskDisplayInfo,
   resolveTaskTokenMissingReason,
   resolveTokenCacheReadState,
   resolveTokenHitRateReason,
@@ -1696,4 +1698,239 @@ test('缺失原因语义区分：暂无数据/未采集/未关联/不支持/待�
   assert.equal(hPend.textOf(hPend.kidsOf(pendRows[0])[4]), 'Pending')
   assert.equal(hPend.textOf(hPend.kidsOf(pendRows[1])[4]), '0')
   mPend.show(false)
+})
+
+test('任务标题统一展示（中英文）：新名与悬浮短号、旧版 #短号/空标题兜底、同名不同 ID、JEV 兼容、转义与长标题', async () => {
+  const longReadable = '实现监控任务可读名称统一展示并保持长标题单行省略不破坏表格与详情布局'.repeat(4)
+  const xssTitle = '<script>alert(1)</script><img src=x onerror=alert(2)> & "quoted"'
+  const zhTimeRe = /^任务 · \d{2}\/\d{2} \d{2}:\d{2}$/
+  const enTimeRe = /^Task · \d{2}\/\d{2},? \d{2}:\d{2}$/
+
+  // Pure title rules.
+  assert.equal(resolveReadableTaskTitle('  优化监控查询  ', 't-1'), '优化监控查询')
+  assert.equal(resolveReadableTaskTitle('#12345678 修复登录页白屏', '12345678-aaaa'), '#12345678 修复登录页白屏')
+  assert.equal(resolveReadableTaskTitle('#abcdef', 't-1'), '#abcdef')
+  assert.equal(resolveReadableTaskTitle(longReadable, 't-long'), longReadable)
+  assert.equal(resolveReadableTaskTitle(xssTitle, 't-xss'), xssTitle)
+  for (const [raw, id] of [
+    ['', 't-1'], ['   ', 't-1'], [null, 't-1'], [undefined, 't-1'],
+    ['#a1b2c3d4', 'a1b2c3d4-1111'], ['  #ABCDEF12  ', 'other'],
+    ['#task-alp', 'task-alpha-9999'], ['#TASK-123', 'task-12345'],
+    ['#t-1', 't-1'], ['t-1', 't-1'], ['12345678…', '12345678-90ab-cdef'],
+  ]) {
+    assert.equal(resolveReadableTaskTitle(raw, id), null)
+  }
+  assert.deepEqual(
+    resolveTaskDisplayInfo({ taskId: 'abc12345-6789-0000', title: '#abc12345', timestamp: '12/31 09:58', fallbackLabel: '任务', includeShortIdInTooltip: true }),
+    { title: '任务 · 12/31 09:58', tooltip: '#abc12345…', hasReadableTitle: false, shortId: 'abc12345…' },
+  )
+  assert.deepEqual(
+    resolveTaskDisplayInfo({ taskId: 'abc12345-6789-0000', title: '', timestamp: '—', fallbackLabel: 'Task' }),
+    { title: 'Task', tooltip: undefined, hasReadableTitle: false, shortId: 'abc12345…' },
+  )
+  assert.deepEqual(
+    resolveTaskDisplayInfo({ taskId: undefined, title: '#deadbeef', timestamp: '12/31 09:10', fallbackLabel: '任务', unattributedLabel: '未归属事件缺口', includeShortIdInTooltip: true }),
+    { title: '未归属事件缺口', tooltip: undefined, hasReadableTitle: false, shortId: '' },
+  )
+
+  const base = makeDashboardPayload()
+  const dupIdA = 'dup-alpha-11111111'
+  const dupIdB = 'dup-beta-22222222'
+  const legacyId = 'a1b2c3d4-9999-8888-7777-666655554444'
+  const emptyId = 'empty-id-00000000'
+  const longId = 'long-id-1234567890'
+  const xssId = 'xss-id-1234567890'
+  const allTasks = [
+    { ...base.dashboard.recent[0], taskId: dupIdA, projectId: 'proj-a', title: '修复登录' },
+    { ...base.dashboard.recent[0], taskId: dupIdB, projectId: 'proj-a', title: '修复登录' },
+    { ...base.dashboard.recent[1], taskId: legacyId, projectId: 'proj-b', title: '#a1b2c3d4' },
+    { ...base.dashboard.recent[2], taskId: emptyId, projectId: 'proj-a', title: '   ' },
+    { ...base.dashboard.recent[3], taskId: longId, projectId: 'proj-a', title: longReadable },
+    { ...base.dashboard.recent[3], taskId: xssId, projectId: 'proj-a', title: xssTitle },
+  ]
+  const jevWithTitles = {
+    status: 'ready', pending: 0,
+    tasks: [
+      { taskId: dupIdA, projectId: 'proj-a', turns: 2, updatedAt: '2026-12-31T10:00:00Z', relation: 'new', title: '修复登录' },
+      { taskId: dupIdB, projectId: 'proj-a', turns: 1, updatedAt: '2026-12-31T09:45:00Z', relation: 'continue', title: '修复登录' },
+      { taskId: legacyId, projectId: 'proj-b', turns: 3, updatedAt: '2026-12-31T09:30:00Z', relation: 'rework', title: '#a1b2c3d4' },
+      { taskId: xssId, projectId: 'proj-a', turns: 1, updatedAt: '2026-12-31T08:25:00Z', relation: 'review', title: xssTitle },
+      { taskId: longId, projectId: 'proj-a', turns: 1, updatedAt: '2026-12-31T08:45:00Z', relation: 'refine', title: longReadable },
+    ],
+  }
+  const jevLegacyOnly = {
+    status: 'ready', pending: 0,
+    tasks: [
+      { taskId: legacyId, projectId: 'proj-b', turns: 2, updatedAt: '2026-12-31T09:30:00Z', relation: 'continue' },
+      { taskId: 'short-id', projectId: 'proj-a', turns: 1, updatedAt: '2026-12-31T09:05:00Z', relation: 'new', title: '#deadbeef' },
+    ],
+  }
+
+  let currentJev = jevWithTitles
+  const calls = []
+  const h = loadDashboardHarness({ locale: 'zh-CN' })
+  const makePayload = () => makeDashboardPayload({
+    taskAnalysis: currentJev,
+    dashboard: {
+      ...base.dashboard,
+      recent: allTasks.slice(0, 4),
+      tasks: allTasks,
+      matched: allTasks.length,
+      pageSize: 8,
+      health: {
+        ...base.dashboard.health,
+        affectedTasks: 3, gapCount: 4,
+        gaps: [
+          { at: '2026-12-31T09:25:00Z', reason: 'overflow', count: 2, projectId: 'proj-b', taskId: dupIdA, title: '修复登录' },
+          { at: '2026-12-31T09:20:00Z', reason: 'write-failed', count: 1, projectId: 'proj-b', taskId: legacyId, title: '#a1b2c3d4' },
+          { at: '2026-12-31T09:15:00Z', reason: 'overflow', count: 1, projectId: 'proj-a', taskId: xssId, title: xssTitle },
+          { at: '2026-12-31T09:10:00Z', reason: 'unknown', count: null, title: '#deadbeef' },
+        ],
+      },
+    },
+  })
+  const monitor = h.mountMonitor(h.pane, {
+    callMonitor(input) {
+      calls.push(structuredClone(input))
+      const payload = makePayload()
+      if (input?.taskId) {
+        payload.dashboard.detail = {
+          task: allTasks.find(t => t.taskId === input.taskId) ?? allTasks[0],
+          waitMs: 0, children: 0, events: [], calls: { tools: [], skills: [] }, usage: null, truncated: false,
+        }
+      }
+      return Promise.resolve(payload)
+    },
+    view: () => ({ state: { projects: [{ id: 'proj-a', name: 'ChonkyFish' }, { id: 'proj-b', name: 'Workbench' }] } }),
+  })
+  const navButtons = () => h.findAll(h.findAll(h.getDeep(), n => n.type === 'nav')[0], b => b.type === 'button')
+  const taskBtns = () => h.findAll(h.getDeep(), n => n.type === 'button' && String(n.props.className).includes('mon-task-btn'))
+  const detailTitle = () => h.findAll(h.getDeep(), n => n.type === 'h2' && String(n.props.className).includes('mon-detail-title'))[0]
+  const detailRef = () => h.findAll(h.getDeep(), n => String(n.props.className).includes('mon-detail-ref'))[0]
+  const noInjectedHtml = root => assert.equal(h.findAll(root, n => n.type === 'script' || n.type === 'img').length, 0)
+
+  // Overview (zh-CN): readable name + hover short ID, legacy/empty fallback, no inline #shortId clutter.
+  monitor.show(true)
+  await h.flush()
+  const ovBtns = taskBtns()
+  assert.equal(ovBtns[0].props.title, '修复登录 (#dup-alph…)')
+  assert.equal(ovBtns[1].props.title, '修复登录 (#dup-beta…)')
+  assert.match(h.textOf(ovBtns[2]), zhTimeRe)
+  assert.equal(ovBtns[2].props.title, '#a1b2c3d4…')
+  assert.match(h.textOf(ovBtns[3]), zhTimeRe)
+  assert.equal(ovBtns[3].props.title, '#empty-id…')
+  assert.equal(h.findAll(h.getDeep(), n => String(n.props.className).includes('mon-task-id')).length, 0)
+
+  // Tasks list + JEV table (zh-CN): same-name click, long hover, XSS escape, mixed legacy fallback.
+  h.click(navButtons()[1])
+  await h.flush()
+  const listBtns = taskBtns()
+  assert.equal(listBtns[4].props.title, `${longReadable} (#long-id-…)`)
+  assert.equal(h.textOf(listBtns[5]), xssTitle)
+  assert.equal(listBtns[5].props.title, `${xssTitle} (#xss-id-1…)`)
+  noInjectedHtml(h.getDeep())
+
+  const jevZh = h.findAll(h.getDeep(), n => n.type === 'table' && String(n.props.className).includes('is-tasks'))[0]
+  assert.equal(h.textOf(h.findAll(jevZh, n => n.type === 'th')[1]), '任务名称')
+  const jevTitlesZh = h.findAll(jevZh, n => String(n.props.className).includes('mon-jev-task-title'))
+  assert.equal(jevTitlesZh[0].props.title, '修复登录 (#dup-alph…)')
+  assert.equal(jevTitlesZh[1].props.title, '修复登录 (#dup-beta…)')
+  assert.match(h.textOf(jevTitlesZh[2]), zhTimeRe)
+  assert.equal(jevTitlesZh[2].props.title, '#a1b2c3d4…')
+  assert.equal(h.textOf(jevTitlesZh[3]), xssTitle)
+  assert.equal(jevTitlesZh[4].props.title, `${longReadable} (#long-id-…)`)
+
+  // Detail (zh-CN): short ID only in auxiliary header ref (no full-ID hover), no redundant h2 tooltip, legacy fallback, XSS escape.
+  h.click(listBtns[1])
+  await h.flush()
+  assert.equal(calls.at(-1).taskId, dupIdB)
+  assert.equal(h.textOf(detailTitle()), '修复登录')
+  assert.equal(detailTitle().props.title, undefined)
+  assert.equal(detailRef().props.title, undefined)
+  assert.match(h.textOf(detailRef()), /^任务 #dup-beta/)
+  monitor.backFromDetail()
+  h.click(taskBtns()[2])
+  await h.flush()
+  assert.match(h.textOf(detailTitle()), zhTimeRe)
+  assert.equal(detailTitle().props.title, undefined)
+  monitor.backFromDetail()
+  h.click(taskBtns()[5])
+  await h.flush()
+  assert.equal(h.textOf(detailTitle()), xssTitle)
+  noInjectedHtml(h.getDeep())
+  monitor.backFromDetail()
+
+  // Health gaps (zh-CN): hover short ID, no inline #shortId, unattributed gap has no redundant tooltip.
+  h.click(navButtons()[6])
+  await h.flush()
+  const gapsZh = h.findAll(h.getDeep(), n => String(n.props.className).includes('mon-gap-row'))
+  assert.equal(h.findAll(gapsZh[0], n => n.type === 'b')[0].props.title, '修复登录 (#dup-alph…)')
+  assert.match(h.textOf(h.findAll(gapsZh[1], n => n.type === 'b')[0]), zhTimeRe)
+  assert.equal(h.findAll(gapsZh[1], n => n.type === 'b')[0].props.title, '#a1b2c3d4…')
+  assert.equal(h.textOf(h.findAll(gapsZh[2], n => n.type === 'b')[0]), xssTitle)
+  assert.equal(h.textOf(h.findAll(gapsZh[3], n => n.type === 'b')[0]), '未归属事件缺口')
+  assert.equal(h.findAll(gapsZh[3], n => n.type === 'b')[0].props.title, undefined)
+  noInjectedHtml(h.getDeep())
+  h.click(gapsZh[1])
+  await h.flush()
+  assert.equal(calls.at(-1).taskId, legacyId)
+  monitor.backFromDetail()
+
+  // English checks + legacy-only JEV ID column (embedded).
+  h.syncLocale({ resolvedLocale: 'en' })
+  h.click(navButtons()[1])
+  await h.flush()
+  assert.match(h.textOf(taskBtns()[2]), enTimeRe)
+  const jevEn = h.findAll(h.getDeep(), n => n.type === 'table' && String(n.props.className).includes('is-tasks'))[0]
+  assert.equal(h.textOf(h.findAll(jevEn, n => n.type === 'th')[1]), 'Task')
+  assert.match(h.textOf(h.findAll(jevEn, n => String(n.props.className).includes('mon-jev-task-title'))[2]), enTimeRe)
+  h.click(taskBtns()[2])
+  await h.flush()
+  assert.match(h.textOf(detailTitle()), enTimeRe)
+  assert.match(h.textOf(detailRef()), /^Task #a1b2c3d4/)
+  monitor.backFromDetail()
+  h.click(navButtons()[6])
+  await h.flush()
+  const gapsEn = h.findAll(h.getDeep(), n => String(n.props.className).includes('mon-gap-row'))
+  assert.match(h.textOf(h.findAll(gapsEn[1], n => n.type === 'b')[0]), enTimeRe)
+  assert.equal(h.textOf(h.findAll(gapsEn[3], n => n.type === 'b')[0]), 'Unattributed event gap')
+
+  currentJev = jevLegacyOnly
+  h.click(h.findAll(h.getDeep(), n => n.type === 'button' && String(n.props.className).includes('monitor-refresh'))[0])
+  await h.flush()
+  h.click(navButtons()[1])
+  await h.flush()
+  const jevLegacyEn = h.findAll(h.getDeep(), n => n.type === 'table' && String(n.props.className).includes('is-tasks'))[0]
+  assert.equal(h.textOf(h.findAll(jevLegacyEn, n => n.type === 'th')[1]), 'Task ID')
+  const legacyCells = h.findAll(jevLegacyEn, n => n.type === 'td' && String(n.props.className).includes('task-id-cell'))
+  assert.equal(legacyCells[0].props.title, legacyId)
+  assert.equal(legacyCells[1].props.title, undefined) // short-id not truncated => no same-value tooltip
+  monitor.show(false)
+
+  // Legacy non-dashboard JEV tab: named + legacy-only ID column.
+  const hLegacy = loadDashboardHarness({ locale: 'zh-CN' })
+  let legacyPayload = { tools: [], skills: [], taskAnalysis: jevWithTitles }
+  const mLegacy = hLegacy.mountMonitor(hLegacy.pane, {
+    callMonitor: () => Promise.resolve(legacyPayload),
+    view: () => ({ state: { projects: [{ id: 'proj-a', name: 'ChonkyFish' }, { id: 'proj-b', name: 'Workbench' }] } }),
+  })
+  mLegacy.show(true)
+  await hLegacy.flush()
+  hLegacy.click(hLegacy.findAll(hLegacy.findAll(hLegacy.getDeep(), n => n.props.role === 'group')[0], b => b.type === 'button')[3])
+  await hLegacy.flush()
+  const legacyNamed = hLegacy.findAll(hLegacy.getDeep(), n => n.type === 'table' && String(n.props.className).includes('is-tasks'))[0]
+  assert.equal(hLegacy.textOf(hLegacy.findAll(legacyNamed, n => n.type === 'th')[1]), '任务名称')
+  assert.equal(hLegacy.findAll(legacyNamed, n => String(n.props.className).includes('mon-jev-task-title')).length, 5)
+  legacyPayload = { tools: [], skills: [], taskAnalysis: jevLegacyOnly }
+  hLegacy.click(hLegacy.findAll(hLegacy.getDeep(), n => n.type === 'button' && String(n.props.className).includes('monitor-refresh'))[0])
+  await hLegacy.flush()
+  const legacyIdOnly = hLegacy.findAll(hLegacy.getDeep(), n => n.type === 'table' && String(n.props.className).includes('is-tasks'))[0]
+  assert.equal(hLegacy.textOf(hLegacy.findAll(legacyIdOnly, n => n.type === 'th')[1]), '任务 ID')
+  mLegacy.show(false)
+
+  // CSS layout safeguards.
+  const css = readFileSync(new URL('../monitor.css', import.meta.url), 'utf8')
+  assert.match(css, /\.mon-detail-title\s*\{[^}]*min-width:\s*0;[^}]*overflow-wrap:\s*anywhere/)
+  assert.match(css, /\.is-tasks\.has-titles\s*\{[^}]*table-layout:\s*fixed/)
+  assert.match(css, /\.mon-jev-task-title\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap/)
 })

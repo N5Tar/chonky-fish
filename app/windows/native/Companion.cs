@@ -76,7 +76,9 @@ internal sealed class Companion : IDisposable
     public HashSet<string> Activated { get; private set; } = [];
     public Dictionary<string, string> Pages { get; } = new();
     public string Origin { get; private set; } = "";
+    private volatile bool hasLocale;
     public string CurrentLocale { get; private set; } = "zh-CN";
+    public bool HasLocale => hasLocale;
     public bool IsEnglish => CurrentLocale == "en";
     public event Action<int>? Frame;
     public event Action<bool>? Power;
@@ -111,7 +113,9 @@ internal sealed class Companion : IDisposable
 
     public void UpdateLocale(string locale, string source)
     {
-        if (locale is not ("zh-CN" or "en") || CurrentLocale == locale) return;
+        if (locale is not ("zh-CN" or "en")) return;
+        hasLocale = true;
+        if (CurrentLocale == locale) return;
         CurrentLocale = locale;
         LocaleChanged?.Invoke(locale, source);
     }

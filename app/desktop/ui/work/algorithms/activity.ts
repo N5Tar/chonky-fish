@@ -2,6 +2,7 @@ import { imagePath } from './viewed-images.ts'
 import { duration } from './turn-fold.ts'
 import { commandProgramName } from './command-program.ts'
 import { liveThoughtLine } from './live-thought.ts'
+import { defaultWorkTranslate, displayStepTitle } from './work-copy.ts'
 import type {
   ActivityRow,
   AgentsRow,
@@ -9,6 +10,7 @@ import type {
   TimelineMessage,
   TimelineRow,
   TimelineThread,
+  WorkTranslate,
 } from '../timeline-types.ts'
 
 declare const __THOUGHT_PREVIEW_CHARS__: number
@@ -25,29 +27,29 @@ const OLD_LABELS = new Map<string, string>([
 
 const ACTIVE_THREAD_STATUSES = new Set(['starting', 'running', 'waiting', 'cancelling'])
 
-const ACTIONS: Readonly<Record<string, string>> = {
-  read: '正在读取',
-  edit: '正在编辑',
-  list: '正在查看目录',
-  search: '正在搜索',
-  command: '正在运行',
-  web: '正在浏览',
-  reasoning: '正在分析',
-  mcp: '正在调用',
-  tool: '正在调用',
+const ACTION_KEYS: Readonly<Record<string, string>> = {
+  read: 'activity.action.read',
+  edit: 'activity.action.edit',
+  list: 'activity.action.list',
+  search: 'activity.action.search',
+  command: 'activity.action.command',
+  web: 'activity.action.web',
+  reasoning: 'activity.action.reasoning',
+  mcp: 'activity.action.mcp',
+  tool: 'activity.action.tool',
 }
 
-const COUNTS: Readonly<Record<string, (n: number) => string>> = {
-  read: n => '读取 ' + n + ' 次',
-  list: n => '查看目录 ' + n + ' 次',
-  search: n => '搜索 ' + n + ' 次',
-  command: n => '执行 ' + n + ' 条命令',
-  edit: n => '编辑 ' + n + ' 次',
-  web: n => '浏览网页 ' + n + ' 次',
-  reasoning: n => '分析 ' + n + ' 次',
-  computer: n => '操作电脑 ' + n + ' 次',
-  mcp: n => '调用 MCP ' + n + ' 次',
-  tool: n => '调用工具 ' + n + ' 次',
+const COUNT_KEYS: Readonly<Record<string, string | { readonly one: string; readonly other: string }>> = {
+  read: 'activity.count.read',
+  list: 'activity.count.list',
+  search: 'activity.count.search',
+  command: { one: 'activity.count.commandOne', other: 'activity.count.command' },
+  edit: 'activity.count.edit',
+  web: 'activity.count.web',
+  reasoning: 'activity.count.reasoning',
+  computer: 'activity.count.computer',
+  mcp: 'activity.count.mcp',
+  tool: 'activity.count.tool',
 }
 
 // ES2023 lib lacks String.prototype.toWellFormed; matches ECMA-262 lone-surrogate replacement.
@@ -59,7 +61,8 @@ const toWellFormedText = (value: string): string =>
 export function activityRows(
   messages: readonly TimelineMessage[],
   thread?: TimelineThread | null,
-  pendingText = '正在发送…',
+  pendingText?: string,
+  translate: WorkTranslate = defaultWorkTranslate,
 ): TimelineRow[] {
   const rows: TimelineRow[] = []
   let edits: Set<string | undefined> | null = null
@@ -163,7 +166,7 @@ export function activityRows(
       role: 'working',
       id: 'working/' + thread.turnId,
       startedAt: thread.startedAt,
-      text: thread.preparingWorktree ? '正在准备工作树…' : '',
+      text: thread.preparingWorktree ? translate('activity.preparingWorktree') : '',
     })
     // Match T3's live row. Only the uninterrupted tail of this response can
     // own it. Keep the last successful tool visible between short calls.
@@ -193,59 +196,94 @@ export function activityRows(
     ) {
       const text =
         thread.status === 'starting'
-          ? '正在连接执行器'
+          ? translate('activity.connecting')
           : thread.status === 'cancelling'
-            ? '正在停止'
+            ? translate('activity.stopping')
             : runningAgents
-              ? '正在等待 ' + runningAgents + ' 个子智能体'
-              : '正在思考'
+              ? translate(
+                  runningAgents === 1 ? 'activity.waitingSubagentsOne' : 'activity.waitingSubagents',
+                  { count: runningAgents },
+                )
+              : translate('activity.thinking')
       rows.push({ role: 'thinking', id: 'thinking/' + thread.turnId, text })
     }
   } else if (tail?.role === 'user' && tail.pending) {
-    rows.push({ role: 'thinking', id: 'thinking/' + tail.id, text: pendingText })
+    rows.push({ role: 'thinking', id: 'thinking/' + tail.id, text: pendingText ?? translate('composer.sending') })
   }
   return rows
 }
 
 // WorkingTimer uses whole elapsed seconds. Completed folds retain sub-second precision.
-export function workingTime(startedAt: string | null | undefined, now: number): { text: string; next?: number } {
+export function workingTime(
+  startedAt: string | null | undefined,
+  now: number,
+  translate: WorkTranslate = defaultWorkTranslate,
+): { text: string; next?: number } {
   const ms = now - Date.parse(startedAt ?? '')
-  if (!Number.isFinite(ms)) return { text: '工作中…' }
+  if (!Number.isFinite(ms)) return { text: translate('activity.workingFallback') }
   const seconds = Math.floor(Math.max(0, ms) / 1000)
   return {
-    text: '已工作 ' + (seconds < 60 ? seconds + ' 秒' : duration(seconds * 1000)),
+    text: translate('activity.workedFor', {
+      duration: seconds < 60
+        ? translate('activity.duration.sec', { value: seconds })
+        : duration(seconds * 1000, translate),
+    }),
     next: 1000 - (Math.max(0, ms) % 1000),
   }
 }
 
-export function liveStepLabel(step: Pick<StepMessage, 'kind' | 'summary' | 'title' | 'status' | 'viewedImagePath'>): {
+export function liveStepLabel(
+  step: Pick<StepMessage, 'kind' | 'summary' | 'title' | 'status' | 'viewedImagePath' | 'provider'>,
+  translate: WorkTranslate = defaultWorkTranslate,
+): {
   action: string
   subject: string
 } {
   const { kind, summary, title, status } = step
   const image = kind === 'read' ? imagePath(step) : undefined
-  if (image) return { action: status === 'completed' ? '已读取' : '正在读取', subject: image }
-  const action = (kind && Object.hasOwn(ACTIONS, kind) ? ACTIONS[kind] : undefined) ?? '正在执行'
+  if (image) {
+    return {
+      action: translate(status === 'completed' ? 'activity.action.readDone' : 'activity.action.read'),
+      subject: image,
+    }
+  }
+  const actionKey = kind && Object.hasOwn(ACTION_KEYS, kind) ? ACTION_KEYS[kind] : undefined
+  const action = translate(actionKey ?? 'activity.action.default')
   if (kind === 'computer') return { action: title || 'Computer Use', subject: summary || '' }
   if (kind === 'reasoning') return { action, subject: '' }
-  const subject = kind === 'command' ? commandProgramName(summary || '') || '命令' : summary || title || '工具'
+  const subject = kind === 'command'
+    ? commandProgramName(summary || '') || translate('background.kind.command')
+    : summary || displayStepTitle(step, translate) || translate('activity.subject.tool')
   return { action, subject }
 }
 
-export function groupLabel(steps: readonly Pick<StepMessage, 'kind'>[]): string {
+export function groupLabel(
+  steps: readonly Pick<StepMessage, 'kind'>[],
+  translate: WorkTranslate = defaultWorkTranslate,
+): string {
   const tally = new Map<string, number>()
   for (const { kind } of steps) {
-    const key = kind && Object.hasOwn(COUNTS, kind) ? kind : 'tool'
+    const key = kind && Object.hasOwn(COUNT_KEYS, kind) ? kind : 'tool'
     tally.set(key, (tally.get(key) || 0) + 1)
   }
-  return Array.from(tally, ([kind, n]) => COUNTS[kind]!(n)).join('、')
+  return Array.from(tally, ([kind, count]) => {
+    const entry = COUNT_KEYS[kind]!
+    const key = typeof entry === 'string' ? entry : (count === 1 ? entry.one : entry.other)
+    return translate(key, { count })
+  }).join(translate('composer.listSeparator'))
 }
 
-export function formatDuration(ms: number): string {
+export function formatDuration(
+  ms: number,
+  translate: WorkTranslate = defaultWorkTranslate,
+): string {
   if (!Number.isFinite(ms) || ms < 0) return ''
   if (ms < 1000) return ms + ' ms'
   if (ms < 60000) return (ms / 1000).toFixed(1) + ' s'
-  return Math.floor(ms / 60000) + ' 分 ' + Math.floor((ms / 1000) % 60) + ' 秒'
+  return translate('activity.duration.minSec', {
+    minutes: Math.floor(ms / 60000),
+    seconds: Math.floor((ms / 1000) % 60),
+  })
 }
 
 export function diffSummary(text: string): { paths: string[]; added: number; removed: number } {

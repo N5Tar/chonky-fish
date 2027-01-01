@@ -1,8 +1,9 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
 import { ArrowRight, ChevronLeft, ChevronRight, ExternalLink, Globe, RotateCcw, RotateCw, X } from 'lucide-react'
+import { t, useLocale } from '../i18n.ts'
 import type { BrowserSlotTab } from './algorithms/browser-slots.ts'
 import { browserAddress, type BrowserBounds } from './algorithms/inspector.ts'
-import { Tool, InspectorTools, getMessageHandler, message, urlHost } from './inspector-tools.tsx'
+import { Tool, InspectorTools, getMessageHandler, isRecord, message, urlHost } from './inspector-tools.tsx'
 import { trackViewport } from './native-viewport.ts'
 
 declare const __WORK_BROWSER_URL__: number
@@ -80,13 +81,30 @@ export interface BrowserTab extends BrowserSlotTab {
   title?: string
 }
 
+export const BROWSER_PLUGIN_DISABLED_CODE = 'BROWSER_PLUGIN_DISABLED'
+
+type BrowserLocalError =
+  | { readonly kind: 'invalidUrl' }
+  | { readonly kind: 'pluginDisabled' }
+  | { readonly kind: 'external'; readonly text: string }
+
+const pluginDisabledTabs = new WeakMap<BrowserTab, string>()
+
+export function isPluginDisabledError(error: unknown): boolean {
+  return isRecord(error) && error.code === BROWSER_PLUGIN_DISABLED_CODE
+}
+
+function pluginDisabledError(): Error {
+  return Object.assign(new Error(t('browser.pluginDisabled')), { code: BROWSER_PLUGIN_DISABLED_CODE })
+}
+
 export function postBrowser(body: BrowserBridgeRequest): Promise<unknown> {
   const port = ('floating' in body && body.floating) ||
     body.action === 'control' || body.action === 'prepare' || body.action === 'restore'
     ? 'workAutomation'
     : 'workBrowser'
   const handler = getMessageHandler(port)
-  return handler ? handler.postMessage(body) : Promise.reject(new Error('浏览器插件未启用'))
+  return handler ? handler.postMessage(body) : Promise.reject(pluginDisabledError())
 }
 
 export const browserOwner = (tab?: Pick<BrowserTab, 'human' | 'agent'> | null): BrowserOwner =>
@@ -104,12 +122,15 @@ export function trackBrowser(
   tab.slot = slot
   tab.mounted = false
   tab.mountError = ''
+  pluginDisabledTabs.delete(tab)
+  let lastShowDisabled = false
   const alternatives = floating
     ? [document.getElementById('changes'), document.getElementById('inspectorBody')].filter(
       (node): node is HTMLElement => node !== null,
     )
     : []
   return trackViewport(area, (bounds: BrowserBounds) => {
+    lastShowDisabled = false
     // A fill-mode panel describes the slot, not the desktop page the agent
     // previews. Only an explicit viewport follows the tab across surfaces.
     const source = tab.viewport?.width ? tab.viewport : null
@@ -122,12 +143,17 @@ export function trackBrowser(
       colorScheme: tab.colorScheme || 'system',
       ...bounds,
       source,
+    }).catch((cause: unknown) => {
+      lastShowDisabled = isPluginDisabledError(cause)
+      throw cause
     })
   }, () => {
     if (tab.slot === slot) tab.mounted = false
     postBrowser({ action: 'hide', tab: tab.key, floating }).catch(() => {})
   }, (error: string) => {
     if (tab.slot !== slot) return
+    if (error && lastShowDisabled) pluginDisabledTabs.set(tab, error)
+    else pluginDisabledTabs.delete(tab)
     tab.mounted = !error
     tab.mountError = error
     changed?.(error)
@@ -148,10 +174,11 @@ export interface BrowserProps {
 }
 
 export function Browser({ tab, update, automation }: BrowserProps) {
+  useLocale()
   const area = useRef<HTMLDivElement | null>(null)
   const field = useRef<HTMLInputElement | null>(null)
   const [edit, setEdit] = useState<string | null>(null)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<BrowserLocalError | null>(null)
   const [mountError, setMountError] = useState('')
   const [retry, remount] = useState(0)
   const loaded = !!tab.url
@@ -159,13 +186,15 @@ export function Browser({ tab, update, automation }: BrowserProps) {
     action: 'back' | 'forward' | 'reload' | 'stop' | 'navigate' | 'control',
     fields?: { readonly url?: string; readonly owner?: BrowserOwner },
   ): void => {
-    setError('')
+    setError(null)
     const request: BrowserBridgeRequest = action === 'navigate'
       ? { action, tab: tab.key, url: fields?.url ?? '' }
       : action === 'control'
         ? { action, tab: tab.key, owner: fields?.owner ?? browserOwner(tab) }
         : { action, tab: tab.key }
-    postBrowser(request).catch(e => setError(message(e)))
+    postBrowser(request).catch(e => setError(
+      isPluginDisabledError(e) ? { kind: 'pluginDisabled' } : { kind: 'external', text: message(e) },
+    ))
   }
   useLayoutEffect(() => {
     if (!loaded) { field.current?.focus(); return }
@@ -179,9 +208,9 @@ export function Browser({ tab, update, automation }: BrowserProps) {
   }, [automation, tab.key, tab.agent, tab.human])
   function go(): void {
     const next = browserAddress(edit ?? tab.url)
-    if (!next) { setError('请输入有效的 HTTP 或 HTTPS 地址'); return }
+    if (!next) { setError({ kind: 'invalidUrl' }); return }
     setEdit(null)
-    setError('')
+    setError(null)
     field.current?.blur()
     if (loaded && !tab.mountError) command('navigate', { url: next })
     else {
@@ -190,44 +219,55 @@ export function Browser({ tab, update, automation }: BrowserProps) {
       update()
     }
   }
-  const owner = tab.human ? '你正在操作网页' : tab.agent ? tab.agent + ' 正在操作网页' : ''
+  const localError = error?.kind === 'invalidUrl'
+    ? t('browser.invalidUrl')
+    : error?.kind === 'pluginDisabled'
+      ? t('browser.pluginDisabled')
+      : error?.text ?? ''
+  const displayedMountError = mountError && pluginDisabledTabs.get(tab) === mountError
+    ? t('browser.pluginDisabled')
+    : mountError
+  const visibleError = localError || displayedMountError || tab.error
+  const owner = tab.human ? t('browser.ownerYou') : tab.agent ? t('browser.ownerAgent', { agent: tab.agent }) : ''
   const reset = Boolean(tab.viewport?.width || (tab.colorScheme && tab.colorScheme !== 'system'))
   const size = tab.viewport?.width ? tab.viewport.width + ' × ' + tab.viewport.height + ' · ' : ''
+  const resetLabel = t('browser.resetAppearance')
+  const actionLabel = t(tab.human ? 'browser.returnControl' : 'browser.takeOver')
   return <>
     <InspectorTools className="web-tools">
-      <Tool label="后退" icon={ChevronLeft} disabled={!tab.canGoBack} onClick={() => command('back')} />
-      <Tool label="前进" icon={ChevronRight} disabled={!tab.canGoForward} onClick={() => command('forward')} />
-      <Tool label={tab.loading ? '停止载入' : '重新载入'} icon={tab.loading ? X : RotateCw}
+      <Tool label={t('browser.back')} icon={ChevronLeft} disabled={!tab.canGoBack} onClick={() => command('back')} />
+      <Tool label={t('browser.forward')} icon={ChevronRight} disabled={!tab.canGoForward} onClick={() => command('forward')} />
+      <Tool label={t(tab.loading ? 'browser.stop' : 'browser.reload')} icon={tab.loading ? X : RotateCw}
         disabled={!loaded} onClick={() => command(tab.loading ? 'stop' : 'reload')} />
       <div className="inspector-input web-address" title={[tab.title, tab.url].filter(Boolean).join(' · ')}>
-        <input ref={field} type="url" value={edit ?? tab.url} aria-label="网页地址" placeholder="输入网址"
+        <input ref={field} type="url" value={edit ?? tab.url} aria-label={t('browser.addressLabel')} placeholder={t('browser.addressPlaceholder')}
           autoComplete="off" autoCapitalize="off" spellCheck={false} maxLength={__WORK_BROWSER_URL__}
           onFocus={e => e.target.select()} onChange={e => setEdit(e.target.value)}
           onKeyDown={e => {
             if (e.nativeEvent.isComposing) return
             if (e.key === 'Enter') { e.preventDefault(); go() }
-            if (e.key === 'Escape') { e.stopPropagation(); setEdit(null); setError(''); field.current?.blur() }
+            if (e.key === 'Escape') { e.stopPropagation(); setEdit(null); setError(null); field.current?.blur() }
           }} />
-        {edit !== null ? <Tool label="前往" icon={ArrowRight} onClick={go} /> : loaded && <>
+        {edit !== null ? <Tool label={t('browser.go')} icon={ArrowRight} onClick={go} /> : loaded && <>
           <span className="web-host truncate" aria-hidden="true">{urlHost(tab.url)}</span>
         </>}
       </div>
       {(owner || reset) && <div className="browser-control" data-human={!!tab.human}>
-        {reset && <Tool label="恢复窗口大小和系统外观" title={size + '恢复窗口大小和系统外观'} icon={RotateCcw} onClick={() => {
+        {reset && <Tool label={resetLabel} title={size + resetLabel} icon={RotateCcw} onClick={() => {
           tab.viewport = undefined
           tab.colorScheme = 'system'
           update()
         }} />}
         {tab.agent && !tab.human && <span className="operator">{tab.agent}</span>}
         {owner && <button type="button" className="takeover" title={owner}
-          aria-label={owner + (tab.human ? '，交还控制' : '，接管')}
-          onClick={() => toggleControl(tab, update)}>{tab.human ? '交还控制' : '接管'}</button>}
+          aria-label={t('browser.ownerActionLabel', { owner, action: actionLabel })}
+          onClick={() => toggleControl(tab, update)}>{actionLabel}</button>}
       </div>}
-      <Tool label="在默认浏览器中打开" disabled={!loaded} icon={ExternalLink} data-external-href={tab.url} />
+      <Tool label={t('browser.openExternal')} disabled={!loaded} icon={ExternalLink} data-external-href={tab.url} />
     </InspectorTools>
-    {(error || mountError || tab.error) && <div className="web-error" role="alert">{error || mountError || tab.error}</div>}
+    {visibleError && <div className="web-error" role="alert">{visibleError}</div>}
     <div className="web-viewport" ref={area}>
-      {!loaded && <div className="web-start"><Globe /><strong>浏览器</strong><span>在地址栏输入网址，或点击对话中的链接</span></div>}
+      {!loaded && <div className="web-start"><Globe /><strong>{t('header.browser')}</strong><span>{t('browser.emptyHint')}</span></div>}
     </div>
   </>
 }

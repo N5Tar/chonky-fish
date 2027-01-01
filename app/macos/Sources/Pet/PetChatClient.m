@@ -178,7 +178,14 @@
     // The native contribution is bound to this launch. A send must never relaunch a stopped host.
     NSInteger port = PetHostProcess.shared.currentPort;
     if (port <= 0 || ![PetHostProcess.shared isPluginActive:@CHONKYFISH_PLUGIN_QUICK_CHAT]) {
-        [self.delegate petChatClient:self didFailToSend:@"桌面宿主未启动，暂时连不上大肥鱼"];
+        if ([self.delegate respondsToSelector:@selector(petChatClient:didFailToSendLocalError:)]) {
+            [self.delegate petChatClient:self didFailToSendLocalError:PetChatSendErrorHostUnavailable];
+        } else {
+            NSString *msg = PetHostProcess.shared.isEnglish
+                ? @"Desktop host is not running; unable to reach ChonkyFish."
+                : @"桌面宿主未启动，暂时连不上大肥鱼";
+            [self.delegate petChatClient:self didFailToSend:msg];
+        }
         return;
     }
     if (!_streamTask || _connectedPort != port) [self connectStreamOnPort:port];
@@ -196,14 +203,23 @@
         if (!strongSelf || strongSelf->_stopped) return;
         NSHTTPURLResponse *http = [response isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)response : nil;
         if (!error && http && http.statusCode < 400) return;
-        NSString *msg = error.localizedDescription ?: @"发送失败";
+        NSString *msg = nil;
         if (data.length > 0) {
             id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
-            if ([parsed isKindOfClass:NSDictionary.class] && [parsed[@"error"] isKindOfClass:NSString.class]) {
+            if ([parsed isKindOfClass:NSDictionary.class] && [parsed[@"error"] isKindOfClass:NSString.class] && [parsed[@"error"] length] > 0) {
                 msg = parsed[@"error"];
             }
         }
-        [strongSelf.delegate petChatClient:strongSelf didFailToSend:msg];
+        if (msg.length == 0 && error.localizedDescription.length > 0) {
+            msg = error.localizedDescription;
+        }
+        if (msg.length > 0) {
+            [strongSelf.delegate petChatClient:strongSelf didFailToSend:msg];
+        } else if ([strongSelf.delegate respondsToSelector:@selector(petChatClient:didFailToSendLocalError:)]) {
+            [strongSelf.delegate petChatClient:strongSelf didFailToSendLocalError:PetChatSendErrorFailed];
+        } else {
+            [strongSelf.delegate petChatClient:strongSelf didFailToSend:(PetHostProcess.shared.isEnglish ? @"Failed to send" : @"发送失败")];
+        }
     }];
     [task resume];
 }

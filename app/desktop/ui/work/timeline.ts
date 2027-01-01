@@ -319,7 +319,7 @@ export function createTimeline(
         item: view.item,
         persona: view.persona,
       }
-      reconcile(agentFeed, view.entries, view.item, activityRows(items), childPosition, false, cwd, current)
+      reconcile(agentFeed, view.entries, view.item, activityRows(items, null, t('composer.sending'), t), childPosition, false, cwd, current)
     },
     providerLabel,
     () => {
@@ -558,8 +558,9 @@ export function createTimeline(
           diffs.push({
             id: 'pending/' + request.id,
             role: 'diff',
-            title: t('review.pendingPrefix', { title: request.title }),
+            title: request.title,
             text: request.detail,
+            status: 'pending',
           })
         }
       }
@@ -597,10 +598,11 @@ export function createTimeline(
       if (rows.size) resetMessages()
     } else if (!full && position) {
       const folded = foldTurns(
-        responseRows(activityRows(items, thread, t('composer.sending')), thread, forking, canRetry)
+        responseRows(activityRows(items, thread, t('composer.sending'), t), thread, forking, canRetry)
           .filter(item => layout === 'inline' || item.role !== 'diff'),
         thread?.completedTurns,
         position.open,
+        t,
       )
       const issue = next ? state.issues?.find(entry => entry.threadIds.includes(next)) : undefined
       const completedTurns = thread?.completedTurns

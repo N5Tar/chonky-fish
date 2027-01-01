@@ -967,8 +967,8 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
 
 - (NSURL *)chooseDirectory {
     NSOpenPanel *panel = [NSOpenPanel openPanel];
-    panel.title = @"选择工作项目";
-    panel.prompt = @"打开项目";
+    panel.title = WorkL(@"选择工作项目", @"Choose Work Project");
+    panel.prompt = WorkL(@"打开项目", @"Open Project");
     panel.canChooseDirectories = YES;
     panel.canChooseFiles = NO;
     panel.allowsMultipleSelection = NO;
@@ -1482,7 +1482,10 @@ static WorkHostProcess *EnsureSharedWorkHost(void) {
     } else if ([message.name isEqual:@"workTerminal"] && _terminals &&
                (self.isForeground || [@[@"close", @"resize"] containsObject:body[@"action"]])) {
         if ([body[@"action"] isEqual:@"confirmClose"] && [body[@"count"] isKindOfClass:NSNumber.class]) {
-            NSString *title = [NSString stringWithFormat:@"关闭 %@ 个终端？", body[@"count"]];
+            double rawCount = [body[@"count"] doubleValue];
+            NSString *title = PetHostProcess.shared.isEnglish
+                ? [NSString stringWithFormat:(rawCount == 1.0 ? @"Close %@ terminal?" : @"Close %@ terminals?"), body[@"count"]]
+                : [NSString stringWithFormat:@"关闭 %@ 个终端？", body[@"count"]];
             reply(@(ConfirmWorkAction(title, WorkL(@"关闭将断开终端，正在运行的命令可能会停止。", @"Closing disconnects the terminal and may stop running commands."), WorkL(@"关闭", @"Close"), NO)), nil);
         } else {
             NSString *directory = [body[@"action"] isEqual:@"open"] ? self.workLinkRoots.lastObject : nil;

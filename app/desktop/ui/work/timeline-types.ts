@@ -27,6 +27,8 @@ export type ThreadStatus =
 
 export type StepStatus = 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown' | ''
 
+export type WorkTranslate = (key: string, params?: Readonly<Record<string, unknown>>) => string
+
 export type StepKind =
   | 'read'
   | 'edit'

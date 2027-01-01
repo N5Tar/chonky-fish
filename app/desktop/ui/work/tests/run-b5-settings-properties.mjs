@@ -1380,3 +1380,244 @@ export const element = (tag, text = '', className = '') => { const n = document.
   assert.ok(feedback)
   assert.ok(companionCalls.some(c => c.action === 'meta'))
 })
+
+test('regression: settings worktrees localize WORKTREE_CLEANUP_FAILED, legacy fallback, and preserve state across locale switches', async () => {
+  const { doc, win } = createFakeEnv()
+  const reg = (id, tag = 'div') => doc.register(id, doc.createElement(tag))
+  reg('settings', 'button')
+  const dialog = reg('workSettings', 'dialog')
+  const list = reg('treeList')
+  reg('refreshWorktrees', 'button')
+  const feedback = reg('treeFeedback')
+  const allBox = reg('selectWorktrees', 'input')
+  const cleanBtn = reg('cleanWorktrees', 'button')
+  reg('menu', 'button')
+  reg('new', 'button')
+  reg('folder-icon', 'template')
+  reg('worktree-icon', 'template')
+  const noticeSrc = reg('notice', 'select')
+  noticeSrc.options = [new FakeOption('关', 'off'), new FakeOption('全部', 'all')]
+  reg('settingsNotice', 'select')
+  reg('noticeSettingsGroup')
+  reg('settingsLanguage', 'select')
+  reg('followUpMode', 'select')
+  reg('followUpSetting')
+  const treeCount = reg('treeCount')
+  const selectLabel = reg('selectWorktreesLabel')
+  reg('agentRolesSettings')
+  reg('settledRetentionGroup')
+  reg('memorySettings')
+  reg('storageSettings')
+  reg('ownerAvatarHost')
+  reg('keepAwakeHost')
+
+  for (const name of ['general', 'chat', 'memories', 'providers', 'agentRoles', 'spellbook', 'worktrees', 'storage', 'mcp', 'cua', 'quickDecision']) {
+    const pane = doc.createElement('section')
+    pane.dataset.panel = name
+    dialog.append(pane)
+  }
+
+  let shellOpts = null
+  const stubs = {
+    '../mcp-panel.ts': `export const mountMcpPanel = () => () => {}`,
+    '../cua-panel.ts': `export const mountCuaPanel = () => () => {}`,
+    '../settings/shell.ts': `export function createSettingsShell(opts) {
+      globalThis.__shellOpts = opts
+      return {
+        open(section) { globalThis.__dialog.open = true; opts.onSelect(section || 'general') },
+        close() { globalThis.__dialog.open = false; opts.afterClose() },
+        isOpen() { return globalThis.__dialog.open },
+        setCompanionName() {},
+        sync() {},
+      }
+    }`,
+    '../settings/companion-panels.ts': `export const mountKeepAwakeCard = () => ({ load() {} }); export const mountOwnerAvatarCard = () => ({ load() {} })`,
+    '../settings/companion-sections.ts': `export const createCompanionSections = () => ({ sync() {}, select() {}, stopPreview() {} })`,
+    './provider-panel.tsx': `export const providerPanel = () => ({ show() {}, sync() {} })`,
+    './memory-settings.tsx': `export const mountMemorySettings = () => ({ show() {}, syncStatus() {} })`,
+    './storage-settings.tsx': `export const mountStorageSettings = () => ({ show() {} })`,
+    './agent-roles-settings.ts': `export const mountAgentRolesSettings = () => ({ show() {} })`,
+    './quick-decision.ts': `export const mountQuickDecision = () => ({ show() {} })`,
+    './settled-retention-settings.ts': `export const mountSettledRetentionSettings = () => ({ sync() {}, reset() {} })`,
+    './spellbook.ts': `export const mountSpellbook = () => ({ show() {}, sync() {} })`,
+    './timeline.ts': `export const get = id => document.getElementById(id)
+export const element = (tag, text = '', className = '') => { const n = document.createElement(tag); n.className = className; n.textContent = text; return n }`,
+  }
+  const reactStub = { useSyncExternalStore: (_sub, getSnap) => getSnap() }
+  const makeCtx = () => {
+    const mod = { exports: {} }
+    const ctx = {
+      module: mod, exports: mod.exports, window: win, document: doc,
+      HTMLElement: FakeElement, HTMLDialogElement: FakeDialogElement, HTMLButtonElement: FakeButtonElement,
+      HTMLInputElement: FakeElement, HTMLSelectElement: FakeElement, HTMLTemplateElement: FakeTemplateElement,
+      Event, CustomEvent, console, Math, Set, Map, Array, Object, String, Boolean, JSON, Error, Promise,
+      require: id => {
+        if (id === 'react') return reactStub
+        throw new Error(`Unexpected import: ${id}`)
+      },
+      __dialog: dialog, __shellOpts: null,
+    }
+    ctx.globalThis = ctx
+    return ctx
+  }
+  const sharedCtx = makeCtx()
+  const combinedBundle = await build({
+    stdin: {
+      contents: `import * as i18n from '../i18n.ts';\nimport * as settings from './settings.ts';\nexport { i18n, settings };`,
+      resolveDir: fileURLToPath(workDir),
+      loader: 'ts',
+    },
+    bundle: true,
+    write: false,
+    format: 'cjs',
+    platform: 'node',
+    target: 'node24',
+    external: ['react'],
+    plugins: [{
+      name: 'stub-settings-real-i18n-combined',
+      setup(b) {
+        b.onResolve({ filter: /.*/ }, args => {
+          if (Object.hasOwn(stubs, args.path)) return { path: args.path, namespace: 'stub' }
+        })
+        b.onLoad({ filter: /.*/, namespace: 'stub' }, args => ({ contents: stubs[args.path], loader: 'js' }))
+      },
+    }],
+  })
+  vm.runInNewContext(combinedBundle.outputFiles[0].text, sharedCtx)
+  const { i18n, settings: mod } = sharedCtx.module.exports
+
+  // Direct unit checks for worktreeFailureText across zh-CN and en.
+  const legacyMsg = '未能清理工作树，请检查 Git 状态。'
+  const externalMsg = 'fatal: /tmp/repo locked by pid 42'
+  i18n.syncLocale({ resolvedLocale: 'zh-CN' })
+  assert.equal(mod.worktreeFailureText({ id: 'a', code: 'WORKTREE_CLEANUP_FAILED', error: legacyMsg }), '未能清理工作树，请检查 Git 状态。')
+  assert.equal(mod.worktreeFailureText({ id: 'b', code: 'WORKTREE_CLEANUP_FAILED', error: 'other fallback' }), '未能清理工作树，请检查 Git 状态。')
+  assert.equal(mod.worktreeFailureText({ id: 'c', error: legacyMsg }), '未能清理工作树，请检查 Git 状态。')
+  assert.equal(mod.worktreeFailureText({ id: 'd', error: externalMsg }), externalMsg)
+  assert.equal(mod.worktreeFailureText({ id: 'e', code: 'OTHER_CODE', error: externalMsg }), externalMsg)
+
+  i18n.syncLocale({ resolvedLocale: 'en' })
+  assert.equal(mod.worktreeFailureText({ id: 'a', code: 'WORKTREE_CLEANUP_FAILED', error: legacyMsg }), 'Could not clean worktree. Check Git status.')
+  assert.equal(mod.worktreeFailureText({ id: 'b', code: 'WORKTREE_CLEANUP_FAILED', error: '' }), 'Could not clean worktree. Check Git status.')
+  assert.equal(mod.worktreeFailureText({ id: 'c', error: legacyMsg }), 'Could not clean worktree. Check Git status.')
+  assert.equal(mod.worktreeFailureText({ id: 'd', error: externalMsg }), externalMsg)
+  assert.equal(mod.worktreeFailureText({ id: 'e', code: 'OTHER_CODE', error: externalMsg }), externalMsg)
+
+  // Integration check with createWorkSettings + dynamic locale switch.
+  i18n.syncLocale({ resolvedLocale: 'zh-CN' })
+  let listCalls = 0
+  let cleanCalls = 0
+  let nextClean = null
+  const worktrees = [
+    { id: 'w1', projectId: 'p1', projectName: 'Repo', branch: 'feat/alpha', path: '/wt/1', status: 'clean', threadCount: 0, canClean: true },
+    { id: 'w2', projectId: 'p1', projectName: 'Repo', path: '/wt/2', status: 'dirty', threadCount: 2, canClean: true },
+    { id: 'w3', projectId: 'p1', projectName: 'Repo', branch: 'feat/ext', path: '/wt/3', status: 'linked', threadCount: 1, canClean: true },
+    { id: 'w4', projectId: 'p1', projectName: 'Repo', branch: 'feat/legacy', path: '/wt/4', status: 'locked', threadCount: 0, canClean: true },
+  ]
+  const state = { ready: true, busy: false, state: { supportsWorktrees: true, projects: [{ id: 'p1', name: 'Repo', path: '/repo' }] } }
+  const ctrl = mod.createWorkSettings({
+    action() {},
+    view: () => state,
+    listWorktrees: async () => {
+      listCalls++
+      return { ok: true, maxSelection: 4, skippedProjects: 1, worktrees }
+    },
+    cleanWorktrees: async () => {
+      cleanCalls++
+      return nextClean
+    },
+  })
+  ctrl.sync(state)
+  shellOpts = sharedCtx.__shellOpts
+  dialog.open = true
+  shellOpts.onSelect('worktrees')
+  await flushMicrotasks()
+
+  assert.equal(listCalls, 1)
+  assert.equal(treeCount.textContent, '共 4 个 · 4 个可清理')
+  assert.equal(selectLabel.textContent, '全选可清理项')
+  assert.ok(list.textContent.includes('分离的 HEAD'))
+  assert.ok(list.textContent.includes('有本地文件改动'))
+  assert.ok(list.textContent.includes('2 个会话'))
+  assert.ok(feedback.textContent.includes('1 个项目未能检查。'))
+
+  // Select all 4 and trigger clean returning coded failure, legacy fallback, verbatim external error, and unknown id.
+  allBox.checked = true
+  allBox.dispatchEvent(new Event('change'))
+  assert.equal(cleanBtn.textContent, '清理所选（4）')
+  nextClean = {
+    ok: true,
+    removed: 1,
+    failures: [
+      { id: 'w1', code: 'WORKTREE_CLEANUP_FAILED', error: legacyMsg },
+      { id: 'w4', error: legacyMsg },
+      { id: 'w3', error: externalMsg },
+      { id: 'unknown-id', code: 'WORKTREE_CLEANUP_FAILED', error: legacyMsg },
+    ],
+  }
+  cleanBtn.click()
+  await flushMicrotasks(8)
+  assert.equal(cleanCalls, 1)
+  assert.equal(listCalls, 2)
+  assert.ok(feedback.textContent.includes('已清理 1 个工作树。'))
+  assert.ok(feedback.textContent.includes('Repo / feat/alpha · 未能清理工作树，请检查 Git 状态。'))
+  assert.ok(feedback.textContent.includes('Repo / feat/legacy · 未能清理工作树，请检查 Git 状态。'))
+  assert.ok(feedback.textContent.includes(`Repo / feat/ext · ${externalMsg}`))
+  assert.ok(feedback.textContent.includes('工作树 · 未能清理工作树，请检查 Git 状态。'))
+
+  // Re-check 2 rows and set scrollTop, then dynamically switch locale zh-CN -> en -> zh-CN.
+  const rowBoxes = () => list.querySelectorAll('input[type="checkbox"]')
+  rowBoxes()[0].checked = true
+  rowBoxes()[0].dispatchEvent(new Event('change'))
+  rowBoxes()[1].checked = true
+  rowBoxes()[1].dispatchEvent(new Event('change'))
+  list.scrollTop = 148
+  assert.equal(allBox.indeterminate, true)
+  const listCallsBeforeSwitch = listCalls
+
+  i18n.syncLocale({ resolvedLocale: 'en' })
+  assert.equal(listCalls, listCallsBeforeSwitch)
+  assert.equal(rowBoxes()[0].checked, true)
+  assert.equal(rowBoxes()[1].checked, true)
+  assert.equal(rowBoxes()[2].checked, false)
+  assert.equal(allBox.indeterminate, true)
+  assert.equal(list.scrollTop, 148)
+  assert.equal(treeCount.textContent, '4 total · 4 cleanable')
+  assert.equal(selectLabel.textContent, 'Select all cleanable')
+  assert.equal(cleanBtn.textContent, 'Clean selected (2)')
+  assert.ok(list.textContent.includes('Detached HEAD'))
+  assert.ok(list.textContent.includes('Uncommitted changes'))
+  assert.ok(list.textContent.includes('2 conversations'))
+  assert.ok(list.querySelectorAll('button')[0].getAttribute('aria-label').startsWith('Clean '))
+  assert.ok(feedback.textContent.includes('Cleaned 1 worktrees.'))
+  assert.ok(feedback.textContent.includes('Repo / feat/alpha · Could not clean worktree. Check Git status.'))
+  assert.ok(feedback.textContent.includes('Repo / feat/legacy · Could not clean worktree. Check Git status.'))
+  assert.ok(feedback.textContent.includes(`Repo / feat/ext · ${externalMsg}`))
+  assert.ok(feedback.textContent.includes('Worktrees · Could not clean worktree. Check Git status.'))
+  assert.ok(feedback.textContent.includes('1 projects could not be inspected.'))
+
+  // parseWorktreeCleanResult drops malformed failures entries (non-string code).
+  nextClean = {
+    ok: true,
+    failures: [{ id: 'w1', code: 123, error: externalMsg }],
+  }
+  cleanBtn.click()
+  await flushMicrotasks(8)
+  assert.equal(feedback.textContent.includes(`Repo / feat/alpha · ${externalMsg}`), false)
+  assert.equal(feedback.textContent.includes('Could not clean worktree. Check Git status.'), false)
+  assert.equal(feedback.textContent.includes('123'), false)
+
+  // Clean error with ok:false falls back to cleanFailed in en and updates on switch back to zh-CN.
+  const boxesAfter = rowBoxes()
+  boxesAfter[0].checked = true
+  boxesAfter[0].dispatchEvent(new Event('change'))
+  nextClean = { ok: false }
+  cleanBtn.click()
+  await flushMicrotasks(8)
+  assert.ok(feedback.textContent.includes('Cleanup failed. Check worktree status.'))
+
+  i18n.syncLocale({ resolvedLocale: 'zh-CN' })
+  assert.ok(feedback.textContent.includes('清理失败，请检查工作树状态。'))
+  assert.equal(treeCount.textContent, '共 4 个 · 4 个可清理')
+  assert.equal(selectLabel.textContent, '全选可清理项')
+})

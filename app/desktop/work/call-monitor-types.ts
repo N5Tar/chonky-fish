@@ -83,6 +83,7 @@ export interface TaskAnalysisItem {
   readonly turns: number
   readonly updatedAt: string
   readonly relation: TaskAnalysisRelation
+  readonly title?: string
 }
 
 export interface TaskAnalysisData {

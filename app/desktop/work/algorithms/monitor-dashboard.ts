@@ -60,7 +60,8 @@ export function monitorDashboard(query: MonitorQuery, input: MonitorDashboardInp
   const filtered = query.status ? scoped.filter(task => task.status === query.status) : scoped
   const search = query.search?.trim().toLocaleLowerCase()
   const matchedRows = search ? filtered.filter(task =>
-    task.title.toLocaleLowerCase().includes(search) || task.taskId.toLocaleLowerCase().includes(search) || task.projectId.toLocaleLowerCase().includes(search),
+    task.title.toLocaleLowerCase().includes(search) || task.taskId.toLocaleLowerCase().includes(search) ||
+    ('#' + task.taskId.slice(0, 8)).toLocaleLowerCase().includes(search) || task.projectId.toLocaleLowerCase().includes(search),
   ) : filtered
   const direction = query.direction ?? -1
   const sort = query.sort ?? 'time'

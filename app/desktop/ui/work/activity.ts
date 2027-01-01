@@ -1,9 +1,11 @@
+import { currentLocale, t } from '../i18n.ts'
 import { showComputer } from './computer.ts'
 import { createViewedImages } from './viewed-images.tsx'
 import { imagePath } from './algorithms/viewed-images.ts'
 import { mountMessage } from './markdown/message.tsx'
 import { element, patch, workFileLink } from './elements.ts'
 import { diffSummary, formatDuration, groupLabel, liveStepLabel, workingTime } from './algorithms/activity.ts'
+import { displayStepTitle } from './algorithms/work-copy.ts'
 import type {
   ActivityRow,
   CompactionRow,
@@ -98,7 +100,7 @@ export function compactionRow(): TimelineRowHandle<CompactionRow> {
   const label = el('span')
   label.setAttribute('role', 'status')
   const body = el('details')
-  const summary = el('summary', '查看摘要')
+  const summary = el('summary')
   const text = el('div')
   body.append(summary, text)
   row.append(icon('compaction'), label, body)
@@ -108,17 +110,17 @@ export function compactionRow(): TimelineRowHandle<CompactionRow> {
       row.dataset.status = item.status ?? ''
       let heading =
         item.status === 'running'
-          ? '正在压缩上下文'
+          ? t('activity.compaction.running')
           : item.status === 'completed'
-            ? '上下文已压缩'
+            ? t('activity.compaction.completed')
             : item.status === 'cancelled'
-              ? '已停止压缩'
-              : '上下文压缩失败'
+              ? t('activity.compaction.cancelled')
+              : t('activity.compaction.failed')
       if (item.kind === 'compaction' && item.status === 'completed' && item.summary) {
         heading += ' ' + item.summary
       }
       label.textContent = heading
-      summary.textContent = item.status === 'failed' ? '查看详情' : '查看摘要'
+      summary.textContent = item.status === 'failed' ? t('activity.viewDetails') : t('activity.viewSummary')
       body.hidden = !item.text
       text.textContent = item.text || ''
     },
@@ -151,7 +153,7 @@ export function workingRow(): WorkingRowHandle {
     update({ startedAt, text }) {
       dispose()
       function tick(): void {
-        const value = workingTime(startedAt, Date.now())
+        const value = workingTime(startedAt, Date.now(), t)
         label.textContent = text || value.text
         if (!text && value.next) timer = setTimeout(tick, value.next)
       }
@@ -177,12 +179,17 @@ export function thinkingRow(): TimelineRowHandle<ThinkingRow> {
 export function diffHeading(summary: Element, item: DiffMessage, cwd?: string): void {
   const stats = diffSummary(item.text)
   const paths = stats.paths
-  const pending = item.title?.startsWith('待确认') ?? false
-  const label = pending || !paths.length
-    ? item.title || '文件改动'
+  const pending = item.status === 'pending'
+  const fallbackLabel = !paths.length
+    ? t('activity.fileChanges')
     : paths.length === 1
       ? paths[0]!
-      : paths.length + ' 个文件改动'
+      : t('activity.filesChanged', { count: paths.length })
+  const label = pending
+    ? t('review.pendingPrefix', { title: item.title || fallbackLabel })
+    : !paths.length
+      ? item.title || t('activity.fileChanges')
+      : fallbackLabel
   const file = el('span', label, 'work-subject')
   if (!pending && paths.length === 1) file.replaceChildren(workFileLink(label, cwd))
   file.title = paths.join('\n') || label
@@ -191,10 +198,10 @@ export function diffHeading(summary: Element, item: DiffMessage, cwd?: string): 
   summary.append(icon('arrow'))
 }
 
-const TASK_LABELS: Readonly<Record<'current' | 'done' | 'todo', string>> = {
-  current: '进行中',
-  done: '已完成',
-  todo: '待办',
+const TASK_LABEL_KEYS: Readonly<Record<'current' | 'done' | 'todo', string>> = {
+  current: 'activity.task.current',
+  done: 'status.completed',
+  todo: 'activity.task.todo',
 }
 
 function checklist(text: string): HTMLDivElement {
@@ -210,7 +217,7 @@ function checklist(text: string): HTMLDivElement {
     const row = el('div', '', 'task ' + state)
     const mark = el('span', '', 'task-mark')
     mark.setAttribute('role', 'img')
-    mark.setAttribute('aria-label', TASK_LABELS[state])
+    mark.setAttribute('aria-label', t(TASK_LABEL_KEYS[state]))
     if (state === 'done') mark.append(icon('check'))
     row.append(mark, el('span', match[2]!))
     plan.append(row)
@@ -228,7 +235,7 @@ function outputPanel(item: StepMessage, text: string, cwd?: string): HTMLElement
   }
   if (text) panel.append(el('samp', text))
   else if (item.kind === 'command') {
-    panel.append(el('span', item.status === 'running' ? '等待命令输出…' : '无输出', 'work-muted'))
+    panel.append(el('span', item.status === 'running' ? t('activity.waitingCommandOutput') : t('activity.noOutput'), 'work-muted'))
   }
   return panel
 }
@@ -242,38 +249,40 @@ function stepLabel(line: HTMLElement, item: StepMessage, expandable: boolean, cw
   line.replaceChildren(icon(image ? 'eye' : kind))
   const label = el('span', '', 'work-label')
   const subject = image || (summary && summary !== title ? summary : '')
-  const action = image && !failed ? (live ? '正在读取' : '已读取') : title
-  if (kind !== 'reasoning' || !subject) label.append(el('span', action || '工具步骤', 'work-action'))
+  const localizedTitle = displayStepTitle(item, t)
+  const action = image && !failed ? t(live ? 'activity.action.read' : 'activity.action.readDone') : localizedTitle
+  if (kind !== 'reasoning' || !subject) label.append(el('span', action || t('activity.toolStep'), 'work-action'))
   if (subject) {
     const text = el('span', subject, 'work-subject')
     if (kind === 'edit' || kind === 'read' || kind === 'list') {
       text.replaceChildren()
       const files = image ? [image] : subject.split('、')
       files.forEach((path, i) => {
-        if (i) text.append('、')
+        if (i) text.append(t('composer.listSeparator'))
         text.append(workFileLink(path, cwd))
       })
     }
     label.append(text)
   }
-  const time = item.startedAt ? new Date(item.startedAt).toLocaleTimeString('zh-CN', { hour12: false }) : ''
-  label.title = [time, title, subject].filter(Boolean).join('  ')
+  const time = item.startedAt ? new Date(item.startedAt).toLocaleTimeString(currentLocale(), { hour12: false }) : ''
+  label.title = [time, localizedTitle, subject].filter(Boolean).join('  ')
   line.append(label)
   if (kind === 'computer') showComputer(item, line.firstElementChild, label.firstElementChild)
   if (kind === 'edit' && item.text) counts(line, diffSummary(item.text))
-  if (live) line.append(icon('active'), el('span', '执行中', 'work-state'))
-  if (failed) line.append(icon('error'), el('span', exitCode ? '退出码 ' + exitCode : '未完成', 'work-state'))
+  if (live) line.append(icon('active'), el('span', t('status.running'), 'work-state'))
+  if (failed) line.append(icon('error'), el('span', exitCode ? t('details.exitCode', { code: exitCode }) : t('status.failed'), 'work-state'))
   if (!live && !failed && exitCode != null) {
-    line.append(el('span', '退出码 ' + exitCode, exitCode ? 'work-error' : 'work-exit'))
+    line.append(el('span', t('details.exitCode', { code: exitCode }), exitCode ? 'work-error' : 'work-exit'))
   }
-  if (durationMs != null && durationMs > 0) line.append(el('span', formatDuration(durationMs), 'work-time'))
+  if (durationMs != null && durationMs > 0) line.append(el('span', formatDuration(durationMs, t), 'work-time'))
   if (expandable) line.append(icon('arrow'))
-  else if (!live && !subject) line.append(el('span', '无详情', 'work-muted'))
+  else if (!live && !subject) line.append(el('span', t('activity.noDetails'), 'work-muted'))
 }
 
 function sameStep(a: StepMessage, b: StepMessage): boolean {
   return (
     a.status === b.status &&
+    a.provider === b.provider &&
     a.title === b.title &&
     a.summary === b.summary &&
     a.viewedImagePath === b.viewedImagePath &&
@@ -314,17 +323,31 @@ function createStep(
   let prose: MountedProse | null = null
   let cwd: string | undefined
   let loading = false
+  let loadFailed = false
+  let renderedLocale = ''
   function updateBody(): void {
     if (!node.isConnected || !(node instanceof HTMLDetailsElement) || !node.open || node.closest('[hidden]')) return
     const text = current.text ?? loaded
     if (text == null) {
-      if (loading) return
+      if (loading) {
+        const loadingText = t('activity.loadingOutput')
+        if (body.firstElementChild?.textContent !== loadingText) body.replaceChildren(el('span', loadingText, 'work-muted'))
+        return
+      }
+      if (loadFailed) {
+        const errorText = t('activity.loadOutputFailed')
+        if (body.firstElementChild?.textContent !== errorText) body.replaceChildren(el('span', errorText, 'work-muted'))
+        return
+      }
       loading = true
-      body.replaceChildren(el('span', '读取输出…', 'work-muted'))
+      body.replaceChildren(el('span', t('activity.loadingOutput'), 'work-muted'))
       void position.readStep(current.id).then(value => {
         loading = false
-        if (value === null) body.replaceChildren(el('span', '无法读取输出，重新展开可重试。', 'work-muted'))
-        else {
+        if (value === null) {
+          loadFailed = true
+          body.replaceChildren(el('span', t('activity.loadOutputFailed'), 'work-muted'))
+        } else {
+          loadFailed = false
           loaded = value
           updateBody()
         }
@@ -348,7 +371,7 @@ function createStep(
     }
     if (rich) {
       prose ??= mountMessage(next, { lineBreaks: true })
-      prose!.update({ text: text || '这一步没有返回可显示的正文。' }, current.status === 'running', cwd)
+      prose!.update({ text: text || t('activity.noStepBody') }, current.status === 'running', cwd)
     }
     next.scrollLeft = left
     next.scrollTop = follow ? next.scrollHeight : top
@@ -361,7 +384,10 @@ function createStep(
       if (event.target instanceof Element && event.target.closest('a')) return
       node.open = !node.open
       position.open.set(key, node.open)
-      if (node.open) updateBody()
+      if (node.open) {
+        loadFailed = false
+        updateBody()
+      }
     })
   }
   return {
@@ -370,8 +396,10 @@ function createStep(
     updateBody,
     dispose: () => prose?.dispose(),
     update(next, directory) {
-      if (hasRendered && cwd === directory && sameStep(current, next)) return
+      const locale = currentLocale()
+      if (hasRendered && cwd === directory && renderedLocale === locale && sameStep(current, next)) return
       hasRendered = true
+      renderedLocale = locale
       current = next
       cwd = directory
       node.dataset.kind = next.kind || 'tool'
@@ -420,24 +448,27 @@ export function createActivity(
       toggle.hidden = !grouped
       row.classList.toggle('grouped', grouped)
       if (grouped) {
+        const locale = currentLocale()
         previewLine.hidden = !preview
         if (previewText.textContent !== (preview || '')) previewText.textContent = preview || ''
         if (active) {
           const activeKind = active.kind || 'tool'
           const image = activeKind === 'read' ? imagePath(active) : undefined
-          const title = [active.title, image || active.summary].filter(Boolean).join(' ')
+          const title = [displayStepTitle(active, t), image || active.summary].filter(Boolean).join(' ')
           if (
             toggle.dataset.status !== 'live' ||
             statusLine.title !== title ||
             statusLine.dataset.kind !== activeKind ||
             statusLine.dataset.appId !== (active.appId || '') ||
-            statusLine.dataset.state !== (active.status || '')
+            statusLine.dataset.state !== (active.status || '') ||
+            statusLine.dataset.locale !== locale
           ) {
-            const { action, subject } = liveStepLabel(active)
+            const { action, subject } = liveStepLabel(active, t)
             toggle.dataset.status = 'live'
             statusLine.dataset.kind = activeKind
             statusLine.dataset.appId = active.appId || ''
             statusLine.dataset.state = active.status || ''
+            statusLine.dataset.locale = locale
             statusLine.title = title
             statusLine.replaceChildren(icon(image ? 'eye' : activeKind), el('span', action, 'work-action'))
             if (activeKind === 'computer') showComputer(active, statusLine.firstElementChild, statusLine.lastElementChild)
@@ -446,14 +477,15 @@ export function createActivity(
         } else {
           const live = steps.findLast(item => item.status === 'running')
           statusLine.removeAttribute('title')
-          const label = live ? [live.title, live.summary].filter(Boolean).join('  ') : groupLabel(steps)
+          const label = live ? [displayStepTitle(live, t), live.summary].filter(Boolean).join('  ') : groupLabel(steps, t)
           const source = live ?? steps.find(step => step.kind === 'computer')
           const sourceKey = source?.kind === 'computer' ? source.appId || source.title || '' : ''
           const status = live ? 'running' : 'completed'
-          const count = steps.length + ' 步'
+          const count = t(steps.length === 1 ? 'activity.stepCountOne' : 'activity.stepCount', { count: steps.length })
           if (
             toggle.dataset.status !== status ||
             statusLine.dataset.source !== sourceKey ||
+            statusLine.dataset.locale !== locale ||
             toggle.querySelector('.work-subject')?.getAttribute('title') !== label ||
             toggle.querySelector('.work-time')?.textContent !== count
           ) {
@@ -461,6 +493,7 @@ export function createActivity(
             subject.title = label
             toggle.dataset.status = status
             statusLine.dataset.source = sourceKey
+            statusLine.dataset.locale = locale
             statusLine.replaceChildren(icon(source?.kind || 'group'), subject)
             if (sourceKey && source) showComputer(source, statusLine.firstElementChild)
             if (live) statusLine.append(icon('active'))

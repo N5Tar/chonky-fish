@@ -127,7 +127,15 @@ function parseTaskAnalysisItem(raw: unknown): TaskAnalysisItem | null {
   const projectId = parseTextField(raw.projectId, MAX_TASK_ID_LEN)
   const updatedAt = parseTextField(raw.updatedAt, MAX_TASK_TIME_LEN)
   if (!taskId || projectId === null || updatedAt === null) return null
-  return { taskId, projectId, turns: raw.turns, updatedAt, relation: isTaskRelation(raw.relation) ? raw.relation : 'unknown' }
+  const title = parseTextField(raw.title, MAX_TASK_ID_LEN) || undefined
+  return {
+    taskId,
+    projectId,
+    turns: raw.turns,
+    updatedAt,
+    relation: isTaskRelation(raw.relation) ? raw.relation : 'unknown',
+    ...(title !== undefined ? { title } : {}),
+  }
 }
 
 export function parseTaskAnalysisData(raw: unknown): TaskAnalysisData | undefined {
@@ -147,7 +155,7 @@ function isMonitorStatus(value: unknown): value is MonitorStatus {
 }
 
 function parseMonitorTask(raw: unknown): MonitorTask | null {
-  if (!isRecord(raw) || !isMonitorStatus(raw.status) || typeof raw.title !== 'string' ||
+  if (!isRecord(raw) || !isMonitorStatus(raw.status) ||
     typeof raw.startedAt !== 'string' || !isFiniteNonNegative(raw.tools) ||
     !isNullableNonNegative(raw.durationMs) || !isNullableNonNegative(raw.tokens) ||
     !isNullableNonNegative(raw.retries) || !(raw.verified === null || typeof raw.verified === 'boolean') ||
@@ -155,7 +163,7 @@ function parseMonitorTask(raw: unknown): MonitorTask | null {
   const item = parseTaskAnalysisItem(raw)
   if (!item) return null
   const reason = raw.tokens === null ? raw.tokenMissingReason : undefined
-  return { ...item, title: raw.title, status: raw.status, startedAt: raw.startedAt,
+  return { ...item, title: item.title ?? '', status: raw.status, startedAt: raw.startedAt,
     durationMs: raw.durationMs, tools: raw.tools, tokens: raw.tokens, retries: raw.retries,
     verified: raw.verified, gap: raw.gap,
     ...(reason === 'no-data' || reason === 'unlinked' || reason === 'unreported' ? { tokenMissingReason: reason } : {}) }
@@ -198,14 +206,14 @@ function parseHealth(raw: unknown): MonitorHealth | null {
     if (!isRecord(item) || typeof item.at !== 'string' || typeof item.reason !== 'string' || !GAP_REASONS.has(item.reason) ||
       !isNullableNonNegative(item.count) ||
       (item.projectId !== undefined && typeof item.projectId !== 'string') ||
-      (item.taskId !== undefined && typeof item.taskId !== 'string') ||
-      (item.title !== undefined && typeof item.title !== 'string')) return null
+      (item.taskId !== undefined && typeof item.taskId !== 'string')) return null
     const reason = item.reason
     if (reason !== 'overflow' && reason !== 'write-failed' && reason !== 'close-timeout' && reason !== 'unknown') return null
+    const title = parseTextField(item.title, MAX_TASK_ID_LEN) || undefined
     gaps.push({ at: item.at, reason, count: item.count,
       ...(item.projectId !== undefined ? { projectId: item.projectId } : {}),
       ...(item.taskId !== undefined ? { taskId: item.taskId } : {}),
-      ...(item.title !== undefined ? { title: item.title } : {}) })
+      ...(title !== undefined ? { title } : {}) })
   }
   return { queued: raw.queued, capacity: raw.capacity, batchSize: raw.batchSize,
     flushIntervalMs: raw.flushIntervalMs, affectedTasks: raw.affectedTasks, gapCount: raw.gapCount, gaps }

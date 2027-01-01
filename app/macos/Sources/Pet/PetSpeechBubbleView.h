@@ -13,6 +13,8 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) CGFloat tailX;
 @property (nonatomic, assign) BOOL tailOnTop;
 @property (nonatomic, assign) BOOL workNotice;
+- (void)applyLocale;
+- (void)applyStatusTitle:(nullable NSString *)statusTitle dotColor:(nullable NSColor *)dotColor;
 - (void)applyText:(NSString *)text
       statusTitle:(NSString *)statusTitle
          dotColor:(NSColor *)dotColor

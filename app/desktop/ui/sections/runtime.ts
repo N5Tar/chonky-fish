@@ -1,6 +1,8 @@
 /** 每个桌面文档只挂载一个独立页，接口由宿主按启用状态注入。 */
 interface DesktopSectionConfig {
   readonly view: string
+  readonly locale?: string
+  readonly messages?: Readonly<Record<string, string>>
   readonly endpoint?: string
   readonly panelStateKey: string
   readonly defaultPanelPrompt: string
@@ -142,6 +144,17 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
   'use strict'
 
   const { view, endpoint } = config
+  const locale = typeof config.locale === 'string' && config.locale ? config.locale : 'zh-CN'
+  const sectionMessages: Readonly<Record<string, string>> = config.messages && typeof config.messages === 'object' ? config.messages : {}
+  function tr(key: string, params?: Readonly<Record<string, unknown>>): string {
+    const raw = Object.hasOwn(sectionMessages, key) ? sectionMessages[key] : key
+    if (!params || raw.indexOf('{') === -1) return raw
+    return raw.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name: string) => {
+      if (!Object.hasOwn(params, name)) return match
+      const value = params[name]
+      return value != null ? String(value) : match
+    })
+  }
   const $ = (id: string): HTMLElement | null => wrap.querySelector('#' + id)
   const $input = (id: string): HTMLInputElement | null => wrap.querySelector<HTMLInputElement>('#' + id)
   const $select = (id: string): HTMLSelectElement | null => wrap.querySelector<HTMLSelectElement>('#' + id)
@@ -247,7 +260,7 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       prompt: config.defaultPanelPrompt,
       profileDirectory: config.profileDirectory || '',
       balance: 128,
-      ledger: [{ title: '今日零花钱', amount: 128, date: '初始贝壳', id: 1 }],
+      ledger: [{ title: tr('companion.section.wallet.initialTitle'), amount: 128, date: tr('companion.section.wallet.initialDate'), id: 1 }],
     }
   }
 
@@ -335,13 +348,13 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
     const directoryHint = $('fish-profile-directory-default')
     const defaultDirectory = defaults().profileDirectory
     if (directory) directory.value = typeof state.profileDirectory === 'string' && state.profileDirectory.trim() ? state.profileDirectory : defaultDirectory
-    if (directoryHint) directoryHint.textContent = '默认目录：' + (defaultDirectory || '大肥鱼 home 下的「个人资料」') + '。保存时自动创建，不移动已有资料。'
+    if (directoryHint) directoryHint.textContent = tr('companion.section.settings.profileDirDefaultRuntime', { dir: defaultDirectory || tr('companion.section.settings.defaultDirFallback') })
     const overviewFile = $('fish-profile-overview-file')
     if (overviewFile) overviewFile.textContent = config.profileOverviewFile
   }
 
   function persistPersona(next: Pick<PanelState, 'name' | 'prompt' | 'profileDirectory'>, successMessage: string): void {
-    if (!endpoint) { toast('人格服务尚未连接，请刷新页面后再试。'); return }
+    if (!endpoint) { toast(tr('companion.section.settings.serviceUnavailable')); return }
     if (fileSaveTimer) { clearTimeout(fileSaveTimer); fileSaveTimer = null }
     const saveButton = $button('save-persona')
     const resetButton = $button('reset-persona')
@@ -350,15 +363,15 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
     fileWriteQueue = fileWriteQueue.then(() => putPanelState(Object.assign({}, state, next)))
       .then(response => {
         if (!response.ok) return response.text().then(text => {
-          let message = '保存失败：请检查目录格式、目录权限或 Host 状态。'
+          let message = tr('companion.section.settings.saveFailedDefault')
           try {
             const result: unknown = JSON.parse(text)
             if (result && typeof result === 'object' && 'error' in result) {
               const err = result.error
               if (typeof err === 'string') message = err
               else if (err && typeof err === 'object' && 'code' in err) {
-                if (err.code === 'STALE_TARGET') message = '面板状态已更新，请刷新后重新保存人格设定。'
-                else if (err.code === 'MIGRATION_BUSY') message = '数据迁移进行中，请稍后保存人格设定。'
+                if (err.code === 'STALE_TARGET') message = tr('companion.section.settings.saveFailedStale')
+                else if (err.code === 'MIGRATION_BUSY') message = tr('companion.section.settings.saveFailedBusy')
               }
             }
           } catch { /* keep default message */ }
@@ -371,7 +384,7 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         return undefined
       })
       .catch((error: unknown) => {
-        toast((error instanceof Error && error.message) || '人格设定保存失败，请重试。')
+        toast((error instanceof Error && error.message) || tr('companion.section.settings.saveFailedRetry'))
       })
       .finally(() => {
         if (saveButton) saveButton.disabled = false
@@ -381,26 +394,26 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
 
   $button('save-persona')?.addEventListener('click', () => {
     const name = ($input('fish-name')?.value || '').trim()
-    if (!name) { toast('先给鱼鱼起个名字吧'); return }
+    if (!name) { toast(tr('companion.section.settings.nameRequired')); return }
     const prompt = (wrap.querySelector<HTMLTextAreaElement>('#fish-prompt')?.value || '').trim()
     const profileDirectory = ($input('fish-profile-directory')?.value || '').trim() || defaults().profileDirectory
-    persistPersona({ name, prompt, profileDirectory }, '人格设定保存好啦！🐳')
+    persistPersona({ name, prompt, profileDirectory }, tr('companion.section.settings.savedToast'))
   })
   $button('reset-persona')?.addEventListener('click', () => {
     const d = defaults()
-    persistPersona({ name: d.name, prompt: d.prompt, profileDirectory: d.profileDirectory }, '人格已经恢复默认')
+    persistPersona({ name: d.name, prompt: d.prompt, profileDirectory: d.profileDirectory }, tr('companion.section.settings.resetToast'))
   })
 
   /* -------------------------------------------------------------- wallet */
 
   function renderWallet(): void {
     const big = $('wallet-big')
-    if (big) big.replaceChildren(state.balance.toLocaleString('zh-CN') + ' ', makeEl('i', undefined, '贝壳'))
+    if (big) big.replaceChildren(state.balance.toLocaleString(locale) + ' ', makeEl('i', undefined, tr('companion.pet.shellUnit')))
     const list = $('ledger-list')
     if (!list) return
     list.innerHTML = ''
     if (!state.ledger.length) {
-      list.append(makeEl('div', 'cf-ledger-empty', '账本空空的，等鱼鱼的第一笔零花钱～'))
+      list.append(makeEl('div', 'cf-ledger-empty', tr('companion.section.wallet.ledgerEmpty')))
       return
     }
     for (const item of state.ledger.slice(0, 15)) {
@@ -415,25 +428,25 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
 
   function transact(amount: number, title: string): boolean {
     if (amount < 0 && state.balance + amount < 0) {
-      toast('贝壳不够啦，先给鱼鱼发点零花钱！')
+      toast(tr('companion.section.wallet.insufficient'))
       return false
     }
     state.balance += amount
     state.ledger.unshift({
       title,
       amount,
-      date: new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
+      date: new Date().toLocaleString(locale, { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }),
       id: Date.now(),
     })
     if (state.ledger.length > 40) state.ledger = state.ledger.slice(0, 40)
     save()
     renderWallet()
-    toast(amount > 0 ? '鱼鱼收到 ' + amount + ' 贝壳！' : '鱼鱼买到了「' + title + '」')
+    toast(amount > 0 ? tr('companion.section.wallet.receivedToast', { amount }) : tr('companion.section.wallet.boughtToast', { item: title }))
     return true
   }
 
   $$('[data-add]').forEach(button => {
-    button.addEventListener('click', () => { transact(Number(button.dataset.add), '主人发的零花钱') })
+    button.addEventListener('click', () => { transact(Number(button.dataset.add), tr('companion.section.wallet.allowanceEntry')) })
   })
   $$('[data-spend]').forEach(button => {
     button.addEventListener('click', () => { transact(-Number(button.dataset.spend), button.dataset.item || '') })
@@ -442,18 +455,18 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
     const input = $input('custom-money')
     const amount = Number(input?.value)
     if (!input || !Number.isInteger(amount) || amount < 1 || amount > 10000) {
-      toast('请输入 1～10000 的整数贝壳')
+      toast(tr('companion.section.wallet.invalidAmount'))
       return
     }
-    if (transact(amount, '主人发的零花钱')) input.value = ''
+    if (transact(amount, tr('companion.section.wallet.allowanceEntry'))) input.value = ''
   })
   $button('clear-ledger')?.addEventListener('click', () => {
-    ask('只清空收支记录，保留当前余额，确定吗？').then(ok => {
+    ask(tr('companion.section.wallet.confirmClear')).then(ok => {
       if (!ok) return
       state.ledger = []
       save()
       renderWallet()
-      toast('账本已经清空')
+      toast(tr('companion.section.wallet.clearedToast'))
     })
   })
 
@@ -486,23 +499,23 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
 
     function loadDiary(date: string): void {
       if (!endpoint || typeof fetch !== 'function') {
-        diaryMessage('日记服务还没连上：刷新页面或检查桌面插件是否启动。', true)
+        diaryMessage(tr('companion.section.diary.serviceUnavailable'), true)
         return
       }
       diarySelected = date
       markDiarySelection()
-      if (diaryTitle) diaryTitle.textContent = date + ' 的日记'
-      if (diaryBody) diaryBody.textContent = '正在翻开这一页…'
+      if (diaryTitle) diaryTitle.textContent = tr('companion.section.diary.entryTitle', { date })
+      if (diaryBody) diaryBody.textContent = tr('companion.section.diary.loadingEntry')
       const request = ++diaryRequest
       fetch(endpoint + '?date=' + encodeURIComponent(date), { cache: 'no-store' })
         .then(response => response.json().catch(() => null).then((payload: DiaryListPayload | null) => ({ ok: response.ok, payload })))
         .then(result => {
           if (request !== diaryRequest) return
           if (!result.ok || !result.payload || result.payload.ok !== true) throw new Error('read-failed')
-          if (diaryBody) diaryBody.textContent = result.payload.content || '（这一页是空白的）'
+          if (diaryBody) diaryBody.textContent = result.payload.content || tr('companion.section.diary.emptyEntry')
         }).catch(() => {
           if (request !== diaryRequest) return
-          if (diaryBody) diaryBody.textContent = '读取这篇日记失败，刷新再试。'
+          if (diaryBody) diaryBody.textContent = tr('companion.section.diary.readEntryFailed')
         })
     }
 
@@ -512,9 +525,9 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       if (!diaryDates) return
       clearNode(diaryDates)
       if (!dates.length) {
-        if (diaryTitle) diaryTitle.textContent = '还没有日记'
+        if (diaryTitle) diaryTitle.textContent = tr('companion.section.diary.emptyTitle')
         if (diaryBody) diaryBody.textContent = ''
-        diaryMessage('还没有写过日记；让鱼鱼写一篇，或者让她用 fish_schedule 排一个每日提醒吧～', false)
+        diaryMessage(tr('companion.section.diary.emptyHint'), false)
         return
       }
       for (const date of dates) {
@@ -532,12 +545,12 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
 
     function renderDiary(): void {
       if (!endpoint || typeof fetch !== 'function') {
-        diaryMessage('日记服务还没连上：刷新页面或检查桌面插件是否启动。', true)
+        diaryMessage(tr('companion.section.diary.serviceUnavailable'), true)
         return
       }
       const request = ++diaryRequest
       if (diaryDates && !diaryDates.firstChild) {
-        diaryDates.appendChild(makeEl('div', 'cf-diary-empty', '正在翻鱼鱼的日记本…'))
+        diaryDates.appendChild(makeEl('div', 'cf-diary-empty', tr('companion.section.diary.loadingList')))
       }
       fetch(endpoint + '?limit=60', { cache: 'no-store' })
         .then(response => {
@@ -551,9 +564,9 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         }).catch(() => {
           if (request !== diaryRequest) return
           if (diaryDates) clearNode(diaryDates)
-          if (diaryTitle) diaryTitle.textContent = '日记'
+          if (diaryTitle) diaryTitle.textContent = tr('companion.menu.diary.title')
           if (diaryBody) diaryBody.textContent = ''
-          diaryMessage('读取日记列表失败：日记服务可能还没启动（请稍后再试）。', true)
+          diaryMessage(tr('companion.section.diary.loadListFailed'), true)
         })
     }
 
@@ -564,6 +577,17 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
   function mountSocial() {
     // Host 自动将外部社交消息投递到当前大肥鱼主会话；面板展示状态并提供失败重试。
     // 不创建或绑定独立社交会话，面板不提供直接发信按钮。
+    const activeLocale = typeof locale === 'string' && locale ? locale : 'zh-CN'
+    const socialMessages: Readonly<Record<string, string>> = typeof sectionMessages === 'object' && sectionMessages ? sectionMessages : {}
+    const socialTr = (key: string, params?: Readonly<Record<string, unknown>>): string => {
+      const raw = Object.hasOwn(socialMessages, key) ? socialMessages[key] : key
+      if (!params || raw.indexOf('{') === -1) return raw
+      return raw.replace(/\{([a-zA-Z0-9_]+)\}/g, (match, name: string) => {
+        if (!Object.hasOwn(params, name)) return match
+        const value = params[name]
+        return value != null ? String(value) : match
+      })
+    }
     const $button = (id: string): HTMLButtonElement | null => $(id) as HTMLButtonElement | null
     const $input = (id: string): HTMLInputElement | null => $(id) as HTMLInputElement | null
     const $select = (id: string): HTMLSelectElement | null => $(id) as HTMLSelectElement | null
@@ -602,8 +626,8 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
     let socialPlatform = 'dingtalk'
     let socialLoading = false
     const SOCIAL_PLATFORMS: readonly SocialPlatformMeta[] = [
-      { id: 'dingtalk', name: '钉钉', mark: '钉', description: '企业内部应用 · Stream 模式。用绑定码认领主人；主人私聊跟随当前主会话，其他发送者使用独立会话。回复自动回到本轮来源。', available: true },
-      { id: 'discord', name: 'Discord', mark: 'D', description: '管理已有的 Discord 连接。', available: true },
+      { id: 'dingtalk', name: socialTr('companion.section.social.platform.dingtalk'), mark: socialTr('companion.section.social.platform.dingtalkMark'), description: socialTr('companion.section.social.platform.dingtalkDesc'), available: true },
+      { id: 'discord', name: 'Discord', mark: 'D', description: socialTr('companion.section.social.platform.discordDesc'), available: true },
     ]
     const socialFields = {
       id: $input('social-id'),
@@ -678,7 +702,7 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
           else if (row.status === 'error' || row.status === 'identity_changed') warning = true
           else if (row.status === 'starting') starting = true
         }
-        const label = !platform.available ? '暂未接入' : socialLoading ? '读取中' : !socialPayload || socialPayload.configError ? '状态不可用' : !rows.length ? '未配置' : warning ? '需要处理' : starting ? '连接中' : online === rows.length ? '已连接' : online ? '部分连接' : '未连接'
+        const label = !platform.available ? socialTr('companion.section.social.catalogUnavailable') : socialLoading ? socialTr('companion.section.social.catalogLoading') : !socialPayload || socialPayload.configError ? socialTr('companion.section.social.catalogStateUnavailable') : !rows.length ? socialTr('companion.section.social.catalogUnconfigured') : warning ? socialTr('companion.section.social.catalogWarning') : starting ? socialTr('companion.section.social.catalogStarting') : online === rows.length ? socialTr('companion.section.social.catalogConnected') : online ? socialTr('companion.section.social.catalogPartial') : socialTr('companion.section.social.catalogDisconnected')
         const card = document.createElement('button')
         card.type = 'button'
         card.className = 'cf-social-card'
@@ -690,7 +714,8 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         card.appendChild(top)
         card.appendChild(makeEl('strong', undefined, platform.name))
         card.appendChild(makeEl('span', 'cf-social-card-description', platform.description))
-        card.appendChild(makeEl('span', 'cf-social-card-footer', (socialPayload && !socialLoading ? rows.length + ' 条配置 · ' + online + ' 条在线' : '等待连接状态') + '　查看详情 →'))
+        const summary = socialPayload && !socialLoading ? socialTr('companion.section.social.catalogStats', { total: rows.length, online }) : socialTr('companion.section.social.catalogWaiting')
+        card.appendChild(makeEl('span', 'cf-social-card-footer', socialTr('companion.section.social.catalogFooter', { summary })))
         card.addEventListener('click', () => { socialPlatform = platform.id; socialNavigate('detail') })
         socialCatalog.appendChild(card)
       }
@@ -720,91 +745,106 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
     })
 
     const SOCIAL_STATUS_LABELS: Readonly<Record<string, string>> = {
-      connected: '已连接', starting: '连接中', disconnected: '未连接', error: '出错', identity_changed: '待确认新账号',
+      connected: socialTr('companion.section.social.status.connected'),
+      starting: socialTr('companion.section.social.status.starting'),
+      disconnected: socialTr('companion.section.social.status.disconnected'),
+      error: socialTr('companion.section.social.status.error'),
+      identity_changed: socialTr('companion.section.social.status.identityChanged'),
     }
     const INBOUND_REASON_LABELS: Readonly<Record<string, string>> = {
-      'identity-mismatch': '身份不匹配', 'non-text': '非文本', 'unsupported-conversation': '会话类型不支持',
-      'group-not-at': '群聊未@机器人', 'self-message': '机器人自身',
+      'identity-mismatch': socialTr('companion.section.social.inbound.identityMismatch'),
+      'non-text': socialTr('companion.section.social.inbound.nonText'),
+      'unsupported-conversation': socialTr('companion.section.social.inbound.unsupportedConversation'),
+      'group-not-at': socialTr('companion.section.social.inbound.groupNotAt'),
+      'self-message': socialTr('companion.section.social.inbound.selfMessage'),
     }
     const REPLY_STATUS_LABELS: Readonly<Record<string, string>> = {
-      waiting: '等待回复完成', pending: '等待发送', sending: '发送中', sent: '已发送',
-      failed: '发送失败', unknown: '发送结果不确定，请勿重复发送', canceled: '已取消发送',
+      waiting: socialTr('companion.section.social.reply.waiting'),
+      pending: socialTr('companion.section.social.reply.pending'),
+      sending: socialTr('companion.section.social.reply.sending'),
+      sent: socialTr('companion.section.social.reply.sent'),
+      failed: socialTr('companion.section.social.reply.failed'),
+      unknown: socialTr('companion.section.social.reply.unknown'),
+      canceled: socialTr('companion.section.social.reply.canceled'),
     }
     const HEALTH_LABELS: Readonly<Record<string, string>> = {
-      healthy: 'Pong已确认', 'awaiting-pong': '等待Pong', unverified: '尚未验证',
-      disconnected: '已断开', unmonitored: '未启用检测',
+      healthy: socialTr('companion.section.social.health.healthy'),
+      'awaiting-pong': socialTr('companion.section.social.health.awaitingPong'),
+      unverified: socialTr('companion.section.social.health.unverified'),
+      disconnected: socialTr('companion.section.social.health.disconnected'),
+      unmonitored: socialTr('companion.section.social.health.unmonitored'),
     }
     const SOCIAL_ERROR_LABELS: Readonly<Record<string, string>> = {
-      SOCIAL_CONFIG_RECOVERY_REQUIRED: '原配置无法读取，已阻止覆盖；请先备份并修复配置文件',
-      SOCIAL_HOST_CAPABILITY_UNAVAILABLE: '宿主暂不支持将收件箱消息交给模型处理，连接与收信不受影响',
-      SOCIAL_TARGET_UNBOUND: '当前主会话没有可回复的社交消息来源',
-      SOCIAL_NO_MAIN_SESSION: '等待当前主会话：请先打开大肥鱼聊天页面',
-      SOCIAL_MAIN_SESSION_UNAVAILABLE: '等待当前主会话：请先打开大肥鱼聊天页面',
-      SOCIAL_MAIN_SESSION_CHANGED: '主会话已切换，稍后重新投递',
-      SOCIAL_DELIVERY_UNCERTAIN: '投递结果尚未确认，已停止重放；请核对主会话记录，避免重复投递',
-      SOCIAL_DELIVERY_CAPACITY: '投递日志容量已满，请先核对未确认的投递记录',
-      SOCIAL_MAIN_SESSION_INVALID: '当前主会话不可用，请重新打开大肥鱼聊天页面',
-      SOCIAL_AGENT_BUSY: '当前主会话正在忙，稍后会自动投递',
-      SOCIAL_BRIDGE_UNAVAILABLE: '主会话投递桥接不可用，请检查宿主支持或重新打开大肥鱼聊天页面',
-      SOCIAL_BRIDGE_CLOSED: '桥接已关闭，请重启桌面端后再试',
-      SOCIAL_MODEL_UNAVAILABLE: '还没有可用的默认模型',
-      SOCIAL_READ_ONLY_UNAVAILABLE: '宿主没有 read-only 权限预设',
-      SOCIAL_PERSISTENCE_UNVERIFIED: '无法确认会话已持久化，已拒绝继续',
-      SOCIAL_SCOPE_STALE: '账号身份或消息绑定已变化，请重新查看对应会话',
-      SOCIAL_NOT_CONNECTED: '连接还没建立（检查地址、凭证和 Provider）',
-      SOCIAL_INVALID_CONFIG: '配置不合法（检查平台、接入方式、地址）',
-      SOCIAL_INVALID_CONNECTION: '连接字段不合法或 ID 重复',
-      SOCIAL_INVALID_ENDPOINT: '连接地址不合法，只能用 ws:// 或 wss://',
-      SOCIAL_INSECURE_ENDPOINT: '远程连接必须使用 wss://',
-      SOCIAL_TOKEN_REQUIRED: '远程连接必须填写凭证环境变量名',
-      SOCIAL_DINGTALK_INVALID_CLIENT_ID: '请填写有效的钉钉 Client ID（AppKey，最多 256 字符）',
-      SOCIAL_DINGTALK_INVALID_ROBOT_CODE: '请填写有效的钉钉 Robot Code（最多 256 字符，不默认使用 Client ID）',
-      SOCIAL_DINGTALK_SECRET_MISSING: '未找到钉钉 Client Secret，请编辑连接并输入密钥',
-      SOCIAL_DINGTALK_SECRET_INVALID: '钉钉 Client Secret 无效：不能全为空白，最多 8192 字符',
-      SOCIAL_CREDENTIAL_MISSING: '未找到接入凭证，请检查环境变量及桌面端的进程环境',
-      SOCIAL_EVENT_IDENTITY_MISMATCH: '收到的消息与当前机器人身份不匹配',
-      SOCIAL_EVENT_REJECTED: '消息校验未通过，已拒绝接收',
-      SOCIAL_CONNECT_FAILED: '连接失败，请检查应用配置、凭证和网络',
-      SOCIAL_HEARTBEAT_TIMEOUT: '连接心跳超时，等待重连',
-      SOCIAL_PONG_TIMEOUT: '未收到Pong，连接已判定失效并自动重连',
-      SOCIAL_PING_FAILED: '发送Ping失败，等待自动重连',
-      SOCIAL_HEARTBEAT_UNSUPPORTED: '当前传输不支持Ping/Pong，请检查依赖安装',
-      SOCIAL_HANDSHAKE_TIMEOUT: '连接握手超时，请检查网络',
-      SOCIAL_SOCKET_ERROR: '连接异常，请检查网络',
-      SOCIAL_CONNECTION_LOST: '连接已断开，等待重连',
-      SOCIAL_INVALID_TEXT: '消息正文不合法',
-      SOCIAL_UNSUPPORTED_TARGET: '不支持向该会话发送消息',
-      SOCIAL_REPLY_UNSUPPORTED: '钉钉当前不支持指定引用消息，请使用普通文本回复',
-      SOCIAL_WEBHOOK_EXPIRED: '回复地址已过期，需要收到一条新消息后才能回复',
-      SOCIAL_DINGTALK_ROUTES_LOAD_FAILED: '本机回复地址读取失败，请检查存储状态',
-      SOCIAL_DINGTALK_ROUTES_WRITE_FAILED: '本机回复地址保存失败，请检查存储状态',
-      SOCIAL_NO_OWNER_CHAT: '尚未绑定主人，请生成绑定码并私聊机器人发送',
-      SOCIAL_OWNER_CHANGED: '主人绑定发生变化，已停止本次投递以避免串话',
-      SOCIAL_PEER_SESSION_INVALID: '访客会话隔离校验失败，已拒绝投递',
-      SOCIAL_PAIRING_UNAVAILABLE: '当前连接暂不支持主人配对',
-      SOCIAL_PEER_STORAGE_UNCERTAIN: '绑定存储未确认，已暂停身份授权',
-      SOCIAL_REPLY_MIXED_TURN: '本轮混入了其他输入，已停止自动发送以免发错',
-      SOCIAL_REPLY_TURN_INTERRUPTED: '本轮未正常完成，未自动发送',
-      SOCIAL_REPLY_FINAL_MISSING: '本轮没有可发送的最终正文',
-      SOCIAL_REPLY_EMPTY: '本轮没有文本回复',
-      SOCIAL_REPLY_TOO_LARGE: '回复超过单条发送长度限制，未自动发送',
-      SOCIAL_REPLY_EVIDENCE_MISSING: '等待会话记录确认',
-      SOCIAL_REPLY_EVIDENCE_MISMATCH: '会话记录校验不一致，已停止自动发送',
-      SOCIAL_REPLY_STORAGE_UNCERTAIN: '回复记录保存状态不确定，已停止发送',
-      SOCIAL_REPLY_CAPACITY: '回复记录容量已满，请先处理保存记录',
-      SOCIAL_SEND_FAILED: '发送失败，请检查连接状态',
-      SOCIAL_SEND_UNKNOWN: '无法确认是否已发送，请勿重复发送',
-      SOCIAL_UNSUPPORTED_PROVIDER: '这个平台不支持该接入方式',
-      SOCIAL_PLATFORM_MISMATCH: '接入方式和平台不匹配',
-      SOCIAL_CONFIRMATION_STALE: '待确认身份已变化，请先刷新',
-      SOCIAL_RATE_LIMITED: '发送太频繁，稍后再试',
-      SOCIAL_BACKPRESSURE: '处理队列已满，稍后再试',
+      SOCIAL_CONFIG_RECOVERY_REQUIRED: socialTr('companion.section.social.err.SOCIAL_CONFIG_RECOVERY_REQUIRED'),
+      SOCIAL_HOST_CAPABILITY_UNAVAILABLE: socialTr('companion.section.social.err.SOCIAL_HOST_CAPABILITY_UNAVAILABLE'),
+      SOCIAL_TARGET_UNBOUND: socialTr('companion.section.social.err.SOCIAL_TARGET_UNBOUND'),
+      SOCIAL_NO_MAIN_SESSION: socialTr('companion.section.social.err.SOCIAL_NO_MAIN_SESSION'),
+      SOCIAL_MAIN_SESSION_UNAVAILABLE: socialTr('companion.section.social.err.SOCIAL_NO_MAIN_SESSION'),
+      SOCIAL_MAIN_SESSION_CHANGED: socialTr('companion.section.social.err.SOCIAL_MAIN_SESSION_CHANGED'),
+      SOCIAL_DELIVERY_UNCERTAIN: socialTr('companion.section.social.err.SOCIAL_DELIVERY_UNCERTAIN'),
+      SOCIAL_DELIVERY_CAPACITY: socialTr('companion.section.social.err.SOCIAL_DELIVERY_CAPACITY'),
+      SOCIAL_MAIN_SESSION_INVALID: socialTr('companion.section.social.err.SOCIAL_MAIN_SESSION_INVALID'),
+      SOCIAL_AGENT_BUSY: socialTr('companion.section.social.err.SOCIAL_AGENT_BUSY'),
+      SOCIAL_BRIDGE_UNAVAILABLE: socialTr('companion.section.social.err.SOCIAL_BRIDGE_UNAVAILABLE'),
+      SOCIAL_BRIDGE_CLOSED: socialTr('companion.section.social.err.SOCIAL_BRIDGE_CLOSED'),
+      SOCIAL_MODEL_UNAVAILABLE: socialTr('companion.section.social.err.SOCIAL_MODEL_UNAVAILABLE'),
+      SOCIAL_READ_ONLY_UNAVAILABLE: socialTr('companion.section.social.err.SOCIAL_READ_ONLY_UNAVAILABLE'),
+      SOCIAL_PERSISTENCE_UNVERIFIED: socialTr('companion.section.social.err.SOCIAL_PERSISTENCE_UNVERIFIED'),
+      SOCIAL_SCOPE_STALE: socialTr('companion.section.social.err.SOCIAL_SCOPE_STALE'),
+      SOCIAL_NOT_CONNECTED: socialTr('companion.section.social.err.SOCIAL_NOT_CONNECTED'),
+      SOCIAL_INVALID_CONFIG: socialTr('companion.section.social.err.SOCIAL_INVALID_CONFIG'),
+      SOCIAL_INVALID_CONNECTION: socialTr('companion.section.social.err.SOCIAL_INVALID_CONNECTION'),
+      SOCIAL_INVALID_ENDPOINT: socialTr('companion.section.social.err.SOCIAL_INVALID_ENDPOINT'),
+      SOCIAL_INSECURE_ENDPOINT: socialTr('companion.section.social.err.SOCIAL_INSECURE_ENDPOINT'),
+      SOCIAL_TOKEN_REQUIRED: socialTr('companion.section.social.err.SOCIAL_TOKEN_REQUIRED'),
+      SOCIAL_DINGTALK_INVALID_CLIENT_ID: socialTr('companion.section.social.err.SOCIAL_DINGTALK_INVALID_CLIENT_ID'),
+      SOCIAL_DINGTALK_INVALID_ROBOT_CODE: socialTr('companion.section.social.err.SOCIAL_DINGTALK_INVALID_ROBOT_CODE'),
+      SOCIAL_DINGTALK_SECRET_MISSING: socialTr('companion.section.social.err.SOCIAL_DINGTALK_SECRET_MISSING'),
+      SOCIAL_DINGTALK_SECRET_INVALID: socialTr('companion.section.social.err.SOCIAL_DINGTALK_SECRET_INVALID'),
+      SOCIAL_CREDENTIAL_MISSING: socialTr('companion.section.social.err.SOCIAL_CREDENTIAL_MISSING'),
+      SOCIAL_EVENT_IDENTITY_MISMATCH: socialTr('companion.section.social.err.SOCIAL_EVENT_IDENTITY_MISMATCH'),
+      SOCIAL_EVENT_REJECTED: socialTr('companion.section.social.err.SOCIAL_EVENT_REJECTED'),
+      SOCIAL_CONNECT_FAILED: socialTr('companion.section.social.err.SOCIAL_CONNECT_FAILED'),
+      SOCIAL_HEARTBEAT_TIMEOUT: socialTr('companion.section.social.err.SOCIAL_HEARTBEAT_TIMEOUT'),
+      SOCIAL_PONG_TIMEOUT: socialTr('companion.section.social.err.SOCIAL_PONG_TIMEOUT'),
+      SOCIAL_PING_FAILED: socialTr('companion.section.social.err.SOCIAL_PING_FAILED'),
+      SOCIAL_HEARTBEAT_UNSUPPORTED: socialTr('companion.section.social.err.SOCIAL_HEARTBEAT_UNSUPPORTED'),
+      SOCIAL_HANDSHAKE_TIMEOUT: socialTr('companion.section.social.err.SOCIAL_HANDSHAKE_TIMEOUT'),
+      SOCIAL_SOCKET_ERROR: socialTr('companion.section.social.err.SOCIAL_SOCKET_ERROR'),
+      SOCIAL_CONNECTION_LOST: socialTr('companion.section.social.err.SOCIAL_CONNECTION_LOST'),
+      SOCIAL_INVALID_TEXT: socialTr('companion.section.social.err.SOCIAL_INVALID_TEXT'),
+      SOCIAL_UNSUPPORTED_TARGET: socialTr('companion.section.social.err.SOCIAL_UNSUPPORTED_TARGET'),
+      SOCIAL_REPLY_UNSUPPORTED: socialTr('companion.section.social.err.SOCIAL_REPLY_UNSUPPORTED'),
+      SOCIAL_WEBHOOK_EXPIRED: socialTr('companion.section.social.err.SOCIAL_WEBHOOK_EXPIRED'),
+      SOCIAL_DINGTALK_ROUTES_LOAD_FAILED: socialTr('companion.section.social.err.SOCIAL_DINGTALK_ROUTES_LOAD_FAILED'),
+      SOCIAL_DINGTALK_ROUTES_WRITE_FAILED: socialTr('companion.section.social.err.SOCIAL_DINGTALK_ROUTES_WRITE_FAILED'),
+      SOCIAL_NO_OWNER_CHAT: socialTr('companion.section.social.err.SOCIAL_NO_OWNER_CHAT'),
+      SOCIAL_OWNER_CHANGED: socialTr('companion.section.social.err.SOCIAL_OWNER_CHANGED'),
+      SOCIAL_PEER_SESSION_INVALID: socialTr('companion.section.social.err.SOCIAL_PEER_SESSION_INVALID'),
+      SOCIAL_PAIRING_UNAVAILABLE: socialTr('companion.section.social.err.SOCIAL_PAIRING_UNAVAILABLE'),
+      SOCIAL_PEER_STORAGE_UNCERTAIN: socialTr('companion.section.social.err.SOCIAL_PEER_STORAGE_UNCERTAIN'),
+      SOCIAL_REPLY_MIXED_TURN: socialTr('companion.section.social.err.SOCIAL_REPLY_MIXED_TURN'),
+      SOCIAL_REPLY_TURN_INTERRUPTED: socialTr('companion.section.social.err.SOCIAL_REPLY_TURN_INTERRUPTED'),
+      SOCIAL_REPLY_FINAL_MISSING: socialTr('companion.section.social.err.SOCIAL_REPLY_FINAL_MISSING'),
+      SOCIAL_REPLY_EMPTY: socialTr('companion.section.social.err.SOCIAL_REPLY_EMPTY'),
+      SOCIAL_REPLY_TOO_LARGE: socialTr('companion.section.social.err.SOCIAL_REPLY_TOO_LARGE'),
+      SOCIAL_REPLY_EVIDENCE_MISSING: socialTr('companion.section.social.err.SOCIAL_REPLY_EVIDENCE_MISSING'),
+      SOCIAL_REPLY_EVIDENCE_MISMATCH: socialTr('companion.section.social.err.SOCIAL_REPLY_EVIDENCE_MISMATCH'),
+      SOCIAL_REPLY_STORAGE_UNCERTAIN: socialTr('companion.section.social.err.SOCIAL_REPLY_STORAGE_UNCERTAIN'),
+      SOCIAL_REPLY_CAPACITY: socialTr('companion.section.social.err.SOCIAL_REPLY_CAPACITY'),
+      SOCIAL_SEND_FAILED: socialTr('companion.section.social.err.SOCIAL_SEND_FAILED'),
+      SOCIAL_SEND_UNKNOWN: socialTr('companion.section.social.err.SOCIAL_SEND_UNKNOWN'),
+      SOCIAL_UNSUPPORTED_PROVIDER: socialTr('companion.section.social.err.SOCIAL_UNSUPPORTED_PROVIDER'),
+      SOCIAL_PLATFORM_MISMATCH: socialTr('companion.section.social.err.SOCIAL_PLATFORM_MISMATCH'),
+      SOCIAL_CONFIRMATION_STALE: socialTr('companion.section.social.err.SOCIAL_CONFIRMATION_STALE'),
+      SOCIAL_RATE_LIMITED: socialTr('companion.section.social.err.SOCIAL_RATE_LIMITED'),
+      SOCIAL_BACKPRESSURE: socialTr('companion.section.social.err.SOCIAL_BACKPRESSURE'),
     }
 
     function socialErrorMessage(error: unknown): string {
       const code = error && typeof error === 'object' && 'message' in error && error.message ? String(error.message) : ''
-      if (code === 'social-unavailable') return '社交服务还没连上'
-      return labelOf(SOCIAL_ERROR_LABELS, code) || code || '未知错误'
+      if (code === 'social-unavailable') return socialTr('companion.section.social.unavailable')
+      return labelOf(SOCIAL_ERROR_LABELS, code) || code || socialTr('companion.chat.unknownError')
     }
 
     function socialApi(method: string, body?: Record<string, unknown>): Promise<SocialPayload> {
@@ -826,15 +866,15 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
     }
 
     function socialConversationLabel(ref: SocialConversationRef | undefined): string {
-      if (!ref) return '未知会话'
-      const kind = ref.type === 'direct' ? '私聊' : ref.type === 'group' ? '群' : '频道'
+      if (!ref) return socialTr('companion.section.social.convUnknown')
+      const kind = ref.type === 'direct' ? socialTr('companion.section.social.convDirect') : ref.type === 'group' ? socialTr('companion.section.social.convGroup') : socialTr('companion.section.social.convChannel')
       const id = ref.type === 'channel' ? String(ref.guildId || '') + '/' + String(ref.id || '') : String(ref.id || '')
       return kind + ' · ' + id
     }
 
     function socialResetForm(): void {
       socialEditing = -1
-      if (socialFormTitle) socialFormTitle.textContent = '新增连接'
+      if (socialFormTitle) socialFormTitle.textContent = socialTr('companion.section.social.newConnection')
       if (socialFields.id) socialFields.id.value = ''
       if (socialFields.platform) socialFields.platform.value = socialPlatform
       if (socialFields.provider) socialFields.provider.value = socialPlatform === 'dingtalk' ? 'dingtalk-stream' : 'onebots-discord'
@@ -853,7 +893,7 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       if (!connection) { socialResetForm(); return }
       socialEditing = index
       socialPlatform = connection.platform
-      if (socialFormTitle) socialFormTitle.textContent = '编辑连接 · ' + connection.id
+      if (socialFormTitle) socialFormTitle.textContent = socialTr('companion.section.social.editConnectionTitle', { id: connection.id })
       if (socialFields.id) socialFields.id.value = connection.id
       if (socialFields.platform) socialFields.platform.value = connection.platform
       if (socialFields.provider) socialFields.provider.value = connection.provider
@@ -868,28 +908,28 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
 
     function socialReadForm(): SocialConnectionConfig {
       const id = String(socialFields.id?.value || '').trim()
-      if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) throw new Error('连接 ID 只能用字母、数字、下划线和连字符')
+      if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) throw new Error(socialTr('companion.section.social.errInvalidId'))
       const platform = socialFields.platform ? socialFields.platform.value : 'dingtalk'
       if (platform === 'dingtalk') {
         const clientId = String(socialFields.clientId?.value || '').trim()
         const clientSecret = String(socialFields.clientSecret?.value || '')
         const robotCode = String(socialFields.robotCode?.value || '').trim()
-        if (!clientId || clientId.length > 256) throw new Error('请填写有效的 Client ID（AppKey，最多 256 字符）')
-        if (!robotCode || robotCode.length > 256) throw new Error('请填写有效的 Robot Code（最多 256 字符，不默认使用 Client ID）')
+        if (!clientId || clientId.length > 256) throw new Error(socialTr('companion.section.social.errInvalidClientId'))
+        if (!robotCode || robotCode.length > 256) throw new Error(socialTr('companion.section.social.errInvalidRobotCode'))
         const saved = socialPayload?.config?.connections || []
         const previous = typeof socialEditing === 'number' && socialEditing >= 0 ? saved[socialEditing] : null
         const canKeepSecret = previous && previous.platform === 'dingtalk' && previous.clientSecretSet === true && previous.id === id && previous.clientId === clientId && previous.robotCode === robotCode
-        if (!clientSecret && !canKeepSecret) throw new Error('请填写 Client Secret；新增、迁移旧配置或更改连接 ID / Client ID / Robot Code 时需重新输入密钥')
-        if (clientSecret.length > 8192 || (clientSecret && !clientSecret.trim())) throw new Error('Client Secret 不能全为空白，最多 8192 字符')
+        if (!clientSecret && !canKeepSecret) throw new Error(socialTr('companion.section.social.errSecretRequired'))
+        if (clientSecret.length > 8192 || (clientSecret && !clientSecret.trim())) throw new Error(socialTr('companion.section.social.errSecretInvalid'))
         const dingtalk: SocialConnectionConfig = { id, platform: 'dingtalk', provider: 'dingtalk-stream', clientId, robotCode }
         if (clientSecret) dingtalk.clientSecret = clientSecret
         else dingtalk.clientSecretSet = true
         return dingtalk
       }
-      if (platform !== 'discord') throw new Error('请选择可用的社交平台')
+      if (platform !== 'discord') throw new Error(socialTr('companion.section.social.errInvalidPlatform'))
       const ep = String(socialFields.endpoint?.value || '').trim()
-      if (!ep) throw new Error('请填写连接地址')
-      if (ep.length > 2048) throw new Error('连接地址太长')
+      if (!ep) throw new Error(socialTr('companion.section.social.errEndpointRequired'))
+      if (ep.length > 2048) throw new Error(socialTr('companion.section.social.errEndpointTooLong'))
       const connection: SocialConnectionConfig = {
         id, platform, provider: socialFields.provider ? socialFields.provider.value : 'onebots-discord', endpoint: ep,
       }
@@ -915,22 +955,22 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       }).catch((error: unknown) => {
         socialBusy = false
         if (socialFormError && socialScreen === 'form') {
-          socialFormError.textContent = '保存失败：' + socialErrorMessage(error)
+          socialFormError.textContent = socialTr('companion.section.social.saveFailed', { error: socialErrorMessage(error) })
           socialFormError.hidden = false
         }
-        toast('操作失败：' + socialErrorMessage(error))
+        toast(socialTr('companion.section.social.actionFailed', { error: socialErrorMessage(error) }))
         renderSocialView()
       })
     }
 
     function socialSaveConfig(): void {
-      if (!socialPayload) { toast('社交状态还没读出来，先点刷新'); return }
-      if (socialPayload.configError || !socialPayload.config) { toast('配置读取失败，已阻止覆盖；请先备份并修复配置文件'); return }
+      if (!socialPayload) { toast(socialTr('companion.section.social.statusNotLoaded')); return }
+      if (socialPayload.configError || !socialPayload.config) { toast(socialTr('companion.section.social.configReadBlocked')); return }
       let connection: SocialConnectionConfig
       try {
         connection = socialReadForm()
       } catch (error: unknown) {
-        const message = (error instanceof Error && error.message) || '配置不完整'
+        const message = (error instanceof Error && error.message) || socialTr('companion.section.social.incompleteConfig')
         if (socialFormError) { socialFormError.textContent = message; socialFormError.hidden = false }
         toast(message)
         return
@@ -941,27 +981,27 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       const connections = Array.isArray(cfg.connections) ? cfg.connections.slice() : []
       for (let i = 0; i < connections.length; i += 1) {
         if (i !== socialEditing && connections[i]?.id === connection.id) {
-          toast('已经有一条同名连接了')
+          toast(socialTr('companion.section.social.duplicateId'))
           return
         }
       }
       if (typeof socialEditing === 'number' && socialEditing >= 0 && socialEditing < connections.length) {
         connections[socialEditing] = connection
       } else {
-        if (connections.length >= 16) { toast('最多 16 条连接'); return }
+        if (connections.length >= 16) { toast(socialTr('companion.section.social.maxConnections')); return }
         connections.push(connection)
       }
       cfg.connections = connections
-      socialSubmit({ action: 'configure', config: cfg }, '配置已保存')
+      socialSubmit({ action: 'configure', config: cfg }, socialTr('companion.section.social.configSaved'))
     }
 
     function socialDeleteConnection(): void {
       const sourceConfig = socialPayload?.config
       if (!sourceConfig) return
-      if (typeof socialEditing !== 'number' || socialEditing < 0) { toast('先选中一条连接'); return }
+      if (typeof socialEditing !== 'number' || socialEditing < 0) { toast(socialTr('companion.section.social.selectFirst')); return }
       const connection = (sourceConfig.connections || [])[socialEditing]
       if (!connection) return
-      ask('删除连接「' + connection.id + '」？已缓存的消息和身份记录不会被自动清理。').then(ok => {
+      ask(socialTr('companion.section.social.confirmDelete', { id: connection.id })).then(ok => {
         if (!ok) return
         const cfg: { version: number; connections: SocialConnectionConfig[] } = JSON.parse(JSON.stringify(sourceConfig))
         cfg.version = 1
@@ -969,14 +1009,14 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         socialBusy = true
         socialApi('POST', { action: 'configure', config: cfg }).then(() => {
           socialBusy = false
-          toast('连接已删除')
+          toast(socialTr('companion.section.social.deleted'))
           socialClearSecret()
           socialEditing = null
           socialScreen = 'detail'
           loadSocial()
         }).catch((error: unknown) => {
           socialBusy = false
-          toast('删除失败：' + socialErrorMessage(error))
+          toast(socialTr('companion.section.social.deleteFailed', { error: socialErrorMessage(error) }))
         })
       })
     }
@@ -988,15 +1028,15 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       socialApi('POST', { action: 'view', connectionId, conversation }).then(payload => {
         socialBusy = false
         const status = payload?.result?.status
-        if (status === 'viewed') toast('已投递到对应会话')
-        else if (status === 'empty') toast('这里暂时没有待投递消息')
-        else if (status === 'busy') toast('当前主会话正在忙，稍后会自动投递')
-        else if (status === 'pending') toast('等待当前主会话：请先打开大肥鱼聊天页面，消息将自动投递')
-        else toast('投递状态已更新')
+        if (status === 'viewed') toast(socialTr('companion.section.social.viewViewed'))
+        else if (status === 'empty') toast(socialTr('companion.section.social.viewEmpty'))
+        else if (status === 'busy') toast(socialTr('companion.section.social.err.SOCIAL_AGENT_BUSY'))
+        else if (status === 'pending') toast(socialTr('companion.section.social.viewPending'))
+        else toast(socialTr('companion.section.social.viewUpdated'))
         loadSocial()
       }).catch((error: unknown) => {
         socialBusy = false
-        toast('投递失败：' + socialErrorMessage(error))
+        toast(socialTr('companion.section.social.viewFailed', { error: socialErrorMessage(error) }))
         loadSocial()
       })
     }
@@ -1007,17 +1047,17 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       for (const row of records) {
         if (row?.identity?.connectionId === connectionId) pending = row.pending || null
       }
-      if (!pending) { toast('没有待确认的新账号，先点刷新'); return }
+      if (!pending) { toast(socialTr('companion.section.social.noPendingIdentity')); return }
       const pendingUser = pending
-      ask('确认这条连接换成新账号「' + (pendingUser.displayName || pendingUser.protocolUserId) + '」？旧会话和待发消息不会自动迁移。').then(ok => {
+      ask(socialTr('companion.section.social.confirmIdentity', { user: pendingUser.displayName || pendingUser.protocolUserId })).then(ok => {
         if (!ok) return
-        socialSubmit({ action: 'confirm_identity', connectionId, expectedProtocolUserId: pendingUser.protocolUserId }, '已确认新账号')
+        socialSubmit({ action: 'confirm_identity', connectionId, expectedProtocolUserId: pendingUser.protocolUserId }, socialTr('companion.section.social.identityConfirmed'))
       })
     }
 
     function socialStatusRow(label: string, value: string, warning?: boolean): HTMLElement {
       const row = document.createElement('div')
-      row.appendChild(makeEl('span', undefined, label + '：'))
+      row.appendChild(makeEl('span', undefined, socialTr('companion.section.social.statusColon', { label })))
       row.appendChild(makeEl('b', warning ? 'warn' : undefined, value))
       return row
     }
@@ -1026,7 +1066,7 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       if (!socialStatusBox) return
       clearNode(socialStatusBox)
       if (!socialPayload) return
-      socialStatusBox.appendChild(socialStatusRow('已配置连接', socialConnections(socialPlatform).length + ' 条'))
+      socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowConfigured'), socialTr('companion.section.social.countItems', { count: socialConnections(socialPlatform).length })))
       const bridge = socialPayload.bridge || {}
       let callback = 0, accepted = 0, duplicate = 0, ignored = 0, rejected = 0
       const reasonCounts = new Map<string, number>()
@@ -1053,19 +1093,20 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         reasonCounts.forEach((count, key) => {
           skippedParts.push((labelOf(INBOUND_REASON_LABELS, key) || key) + ' ' + count)
         })
-        const skipped = skippedParts.join('、')
-        socialStatusBox.appendChild(socialStatusRow('本次运行收信', '回调 ' + callback + ' 条 · 入库 ' + accepted + ' · 重复 ' + duplicate + ' · 忽略 ' + ignored + ' · 拒绝 ' + rejected + (skipped ? '（' + skipped + '）' : ''), rejected > 0))
+        const skipped = skippedParts.join(socialTr('composer.listSeparator'))
+        const stats = socialTr('companion.section.social.inboundStats', { callback, accepted, duplicate, ignored, rejected })
+        socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowInbound'), stats + (skipped ? socialTr('companion.section.social.inboundSkipped', { reasons: skipped }) : ''), rejected > 0))
       } else {
-        socialStatusBox.appendChild(socialStatusRow('本次运行收信', '还没有收到平台推送的消息'))
+        socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowInbound'), socialTr('companion.section.social.inboundEmpty')))
       }
-      socialStatusBox.appendChild(socialStatusRow('主动发送', ownerAvailable ? '已绑定主人：仅向绑定的钉钉私聊发送' : '未绑定：生成绑定码，并在钉钉私聊发送给机器人', !ownerAvailable))
-      socialStatusBox.appendChild(socialStatusRow('消息投递', '主人私聊进入当前主会话；其他发送者与群聊使用独立会话'))
-      socialStatusBox.appendChild(socialStatusRow('聊天显示', '只显示消息正文，不添加渠道或发送者标签'))
-      socialStatusBox.appendChild(socialStatusRow('回复方式', '鱼鱼的正常回复由后台自动发送，无需额外发送操作'))
-      socialStatusBox.appendChild(socialStatusRow('当前主会话', bridge.targetSessionId || '尚未就绪：请先打开大肥鱼聊天页面', !bridge.targetSessionId))
+      socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowProactive'), ownerAvailable ? socialTr('companion.section.social.proactiveBound') : socialTr('companion.section.social.proactiveUnbound'), !ownerAvailable))
+      socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowDelivery'), socialTr('companion.section.social.deliveryValue')))
+      socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowChatDisplay'), socialTr('companion.section.social.chatDisplayValue')))
+      socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowReplyMode'), socialTr('companion.section.social.replyModeValue')))
+      socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowMainSession'), bridge.targetSessionId || socialTr('companion.section.social.mainSessionMissing'), !bridge.targetSessionId))
       const reason = typeof bridge.reason === 'string' ? bridge.reason : typeof bridge.lastError === 'string' ? bridge.lastError : typeof bridge.error === 'string' ? bridge.error : ''
-      const deliveryStatus = reason ? labelOf(SOCIAL_ERROR_LABELS, reason) || reason : bridge.available ? (bridge.pending ? '有消息等待投递，稍后自动继续' : '自动投递已就绪') : '等待当前主会话：请先打开大肥鱼聊天页面'
-      socialStatusBox.appendChild(socialStatusRow('投递状态', deliveryStatus, Boolean(reason) || !bridge.available))
+      const deliveryStatus = reason ? labelOf(SOCIAL_ERROR_LABELS, reason) || reason : bridge.available ? (bridge.pending ? socialTr('companion.section.social.deliveryPending') : socialTr('companion.section.social.deliveryReady')) : socialTr('companion.section.social.err.SOCIAL_NO_MAIN_SESSION')
+      socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowDeliveryStatus'), deliveryStatus, Boolean(reason) || !bridge.available))
       const replies = Array.isArray(bridge.replies) ? bridge.replies : []
       const replyGroups = new Map<string, number>()
       let replyWarning = false
@@ -1079,12 +1120,12 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       }
       if (replyGroups.size) {
         const parts: string[] = []
-        replyGroups.forEach((count, label) => { parts.push(label + ' ' + count + ' 条') })
-        socialStatusBox.appendChild(socialStatusRow('最近回复（最多 10 条）', parts.join('；'), replyWarning))
+        replyGroups.forEach((count, label) => { parts.push(socialTr('companion.section.social.replyCount', { label, count })) })
+        socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowRecentReplies'), parts.join(socialTr('companion.section.social.semicolonSep')), replyWarning))
       }
-      if (socialPayload.configPath) socialStatusBox.appendChild(socialStatusRow('配置文件', socialPayload.configPath))
+      if (socialPayload.configPath) socialStatusBox.appendChild(socialStatusRow(socialTr('companion.section.social.rowConfigFile'), socialPayload.configPath))
       if (socialPayload.configError) {
-        socialStatusBox.appendChild(makeEl('div', 'cf-social-error', '配置错误：' + (labelOf(SOCIAL_ERROR_LABELS, socialPayload.configError) || socialPayload.configError) + '（原文件已保留，保存已阻止；请先备份并修复此文件）'))
+        socialStatusBox.appendChild(makeEl('div', 'cf-social-error', socialTr('companion.section.social.configErrorBanner', { error: labelOf(SOCIAL_ERROR_LABELS, socialPayload.configError) || socialPayload.configError })))
       }
     }
 
@@ -1099,22 +1140,22 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         socialUnreadCount.textContent = String(total)
       }
       if (!notices.length) {
-        socialNotices.appendChild(makeEl('div', 'cf-social-empty', '还没有收到消息。'))
+        socialNotices.appendChild(makeEl('div', 'cf-social-empty', socialTr('companion.section.social.noticesEmpty')))
         return
       }
       for (const notice of notices) {
         const row = makeEl('div', 'cf-social-row')
         const info = document.createElement('div')
         info.appendChild(makeEl('span', undefined, socialConversationLabel(notice.conversation)))
-        if (notice.mentionsSelf) info.appendChild(makeEl('span', 'cf-social-chip ok', '提到了鱼鱼'))
-        if (notice.hasGap) info.appendChild(makeEl('span', 'cf-social-chip bad', '有消息过期'))
-        info.appendChild(makeEl('small', undefined, notice.unreadCount + ' 条待投递 · ' + (notice.connectionId || '')))
+        if (notice.mentionsSelf) info.appendChild(makeEl('span', 'cf-social-chip ok', socialTr('companion.section.social.mentionsSelf')))
+        if (notice.hasGap) info.appendChild(makeEl('span', 'cf-social-chip bad', socialTr('companion.section.social.hasGap')))
+        info.appendChild(makeEl('small', undefined, socialTr('companion.section.social.noticePendingMeta', { count: notice.unreadCount, connectionId: notice.connectionId || '' })))
         row.appendChild(info)
         const actions = makeEl('div', 'cf-social-actions')
         const viewBtn = document.createElement('button')
         viewBtn.type = 'button'
         viewBtn.className = 'primary-mini'
-        viewBtn.textContent = '重试投递'
+        viewBtn.textContent = socialTr('companion.section.social.retryDelivery')
         viewBtn.disabled = socialBusy || socialLoading
         viewBtn.addEventListener('click', () => socialView(notice.connectionId, notice.conversation))
         actions.appendChild(viewBtn)
@@ -1134,7 +1175,7 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       }
       if (!connections.length) {
         const info = socialPlatformInfo()
-        const msg = !info.available ? '当前版本尚未接入钉钉驱动，暂不能配置连接。' : socialLoading ? '正在读取已配置连接…' : !socialPayload || socialPayload.configError ? '连接配置读取失败，请刷新重试或检查配置文件。' : '还没有配置 ' + info.name + ' 连接。点击「新增连接」开始配置。'
+        const msg = !info.available ? socialTr('companion.section.social.listPlatformUnavailable') : socialLoading ? socialTr('companion.section.social.listLoading') : !socialPayload || socialPayload.configError ? socialTr('companion.section.social.listLoadFailed') : socialTr('companion.section.social.listEmpty', { name: info.name })
         socialList.appendChild(makeEl('div', 'cf-social-empty', msg))
         return
       }
@@ -1147,42 +1188,42 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         const row = makeEl('div', 'cf-social-row')
         const info = document.createElement('div')
         info.appendChild(makeEl('span', undefined, connection.connectionId + ' · ' + connection.platform + ' / ' + connection.provider))
-        info.appendChild(makeEl('span', 'cf-social-chip ' + (connection.status === 'connected' ? 'ok' : connection.status === 'error' || connection.status === 'identity_changed' ? 'bad' : ''), labelOf(SOCIAL_STATUS_LABELS, connection.status) || connection.status || '未启用'))
+        info.appendChild(makeEl('span', 'cf-social-chip ' + (connection.status === 'connected' ? 'ok' : connection.status === 'error' || connection.status === 'identity_changed' ? 'bad' : ''), labelOf(SOCIAL_STATUS_LABELS, connection.status) || connection.status || socialTr('companion.section.social.status.disabledFallback')))
         const identity = connection.identity
         const reason = labelOf(SOCIAL_ERROR_LABELS, connection.reason) || connection.reason
-        info.appendChild(makeEl('small', undefined, (identity ? '身份：' + (identity.displayName || identity.protocolUserId) : '还没有确认身份') + (reason ? ' · ' + reason : '')))
-        if (connection.endpoint) info.appendChild(socialStatusRow('连接地址', connection.endpoint))
+        info.appendChild(makeEl('small', undefined, (identity ? socialTr('companion.section.social.identityValue', { user: identity.displayName || identity.protocolUserId }) : socialTr('companion.section.social.identityUnverified')) + (reason ? ' · ' + reason : '')))
+        if (connection.endpoint) info.appendChild(socialStatusRow(socialTr('companion.section.social.labelEndpoint'), connection.endpoint))
         if (connection.platform === 'dingtalk') {
-          info.appendChild(socialStatusRow('Client ID', connection.clientId || '未设置'))
-          info.appendChild(socialStatusRow('Client Secret', connection.clientSecretSet ? '已保存（不回显）' : '需输入密钥'))
-          info.appendChild(socialStatusRow('Robot Code', connection.robotCode || '未设置'))
-          info.appendChild(socialStatusRow('主人绑定', connection.owner?.bound ? '已绑定 · 主人私聊跟随当前主会话' : '未绑定 · 其他人各自使用独立会话'))
+          info.appendChild(socialStatusRow('Client ID', connection.clientId || socialTr('companion.section.social.unset')))
+          info.appendChild(socialStatusRow('Client Secret', connection.clientSecretSet ? socialTr('companion.section.social.secretSaved') : socialTr('companion.section.social.secretMissing')))
+          info.appendChild(socialStatusRow('Robot Code', connection.robotCode || socialTr('companion.section.social.unset')))
+          info.appendChild(socialStatusRow(socialTr('companion.section.social.labelOwnerBind'), connection.owner?.bound ? socialTr('companion.section.social.ownerBound') : socialTr('companion.section.social.ownerUnbound')))
           const pairing = socialPairCodes[connection.connectionId]
           if (pairing && pairing.expiresAt > Date.now()) {
             const pairingCode = document.createElement('input')
             pairingCode.type = 'text'
             pairingCode.readOnly = true
             pairingCode.value = pairing.code
-            pairingCode.setAttribute('aria-label', '主人绑定码（请私聊机器人发送，勿转发）')
+            pairingCode.setAttribute('aria-label', socialTr('companion.section.social.pairingAriaLabel'))
             pairingCode.addEventListener('click', function () { this.select() })
             info.appendChild(pairingCode)
-            info.appendChild(socialStatusRow('绑定操作', '复制上面的完整绑定码，在钉钉私聊机器人发送。10分钟内有效，仅用一次；勿发到群里。'))
+            info.appendChild(socialStatusRow(socialTr('companion.section.social.labelPairingAction'), socialTr('companion.section.social.pairingActionValue')))
           }
           const transport = connection.connection
           if (transport) {
-            info.appendChild(socialStatusRow('连接诊断', '连接次数 ' + transport.connects + ' · 最近断开 ' + (labelOf(SOCIAL_ERROR_LABELS, transport.lastReason) || transport.lastReason || '无')))
-            info.appendChild(socialStatusRow('心跳检测', (labelOf(HEALTH_LABELS, transport.health) || '旧版：无主动检测') + ' · Ping ' + (transport.pings || 0) + ' / Pong ' + (transport.pongs || 0) + ' · 超时 ' + (transport.pongTimeouts || 0), transport.health === 'disconnected' || transport.health === 'unmonitored'))
-            if (transport.lastPongAt) info.appendChild(socialStatusRow('最近Pong', new Date(transport.lastPongAt).toLocaleTimeString() + ' · 往返 ' + transport.lastPongRttMs + 'ms（仅验证连接，不保证平台已推送消息）'))
+            info.appendChild(socialStatusRow(socialTr('companion.section.social.labelDiagnostics'), socialTr('companion.section.social.diagnosticsValue', { connects: transport.connects, reason: labelOf(SOCIAL_ERROR_LABELS, transport.lastReason) || transport.lastReason || socialTr('companion.plugins.depsNone') })))
+            info.appendChild(socialStatusRow(socialTr('companion.section.social.labelHeartbeat'), (labelOf(HEALTH_LABELS, transport.health) || socialTr('companion.section.social.health.legacy')) + ' · ' + socialTr('companion.section.social.heartbeatStats', { pings: transport.pings || 0, pongs: transport.pongs || 0, timeouts: transport.pongTimeouts || 0 }), transport.health === 'disconnected' || transport.health === 'unmonitored'))
+            if (transport.lastPongAt) info.appendChild(socialStatusRow(socialTr('companion.section.social.labelLastPong'), socialTr('companion.section.social.lastPongValue', { time: new Date(transport.lastPongAt).toLocaleTimeString(activeLocale), rtt: transport.lastPongRttMs })))
           }
         } else {
-          info.appendChild(socialStatusRow('凭证引用', connection.tokenEnv || '未设置'))
+          info.appendChild(socialStatusRow(socialTr('companion.section.social.labelTokenRef'), connection.tokenEnv || socialTr('companion.section.social.unset')))
         }
         row.appendChild(info)
         const actions = makeEl('div', 'cf-social-actions')
         if (connection.platform === 'dingtalk') {
           const pair = document.createElement('button')
           pair.type = 'button'
-          pair.textContent = connection.owner?.bound ? '生成改绑码' : '生成绑定码'
+          pair.textContent = connection.owner?.bound ? socialTr('companion.section.social.generateRebindCode') : socialTr('companion.section.social.generateBindCode')
           pair.disabled = socialBusy || socialLoading || connection.status !== 'connected'
           pair.addEventListener('click', () => {
             if (socialBusy) return
@@ -1192,9 +1233,9 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
               if (payload.result && typeof payload.result.code === 'string' && typeof payload.result.expiresAt === 'number') {
                 socialPairCodes[connection.connectionId] = { code: payload.result.code, expiresAt: payload.result.expiresAt }
               }
-              toast('绑定码已生成，请私聊机器人发送。新码会替换旧码。')
+              toast(socialTr('companion.section.social.pairCodeGenerated'))
             }).catch((error: unknown) => {
-              toast((error instanceof Error && error.message) || '生成绑定码失败')
+              toast((error instanceof Error && error.message) || socialTr('companion.section.social.pairCodeFailed'))
             }).finally(() => { socialBusy = false; renderSocialView() })
           })
           actions.appendChild(pair)
@@ -1202,17 +1243,17 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         if (pendingIds.has(connection.connectionId)) {
           const confirmBtn = document.createElement('button')
           confirmBtn.type = 'button'
-          confirmBtn.textContent = '确认新账号'
+          confirmBtn.textContent = socialTr('companion.section.social.confirmNewAccount')
           confirmBtn.addEventListener('click', () => socialConfirmIdentity(connection.connectionId))
           actions.appendChild(confirmBtn)
         }
         const edit = document.createElement('button')
         edit.type = 'button'
-        edit.textContent = '编辑'
+        edit.textContent = socialTr('scheduledTasks.actionEdit')
         edit.addEventListener('click', () => {
           const idx = configIndexById.get(connection.connectionId)
           if (idx !== undefined) { socialSelect(idx); return }
-          toast('这条连接不在当前配置里')
+          toast(socialTr('companion.section.social.connectionNotInConfig'))
         })
         actions.appendChild(edit)
         row.appendChild(actions)
@@ -1226,11 +1267,11 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
       if (socialCatalog) socialCatalog.hidden = socialScreen !== 'catalog'
       if (socialDetail) socialDetail.hidden = socialScreen !== 'detail'
       if (socialForm) socialForm.hidden = socialScreen !== 'form'
-      if (socialDetailTitle) socialDetailTitle.textContent = platform.name + ' · 渠道详情'
+      if (socialDetailTitle) socialDetailTitle.textContent = socialTr('companion.section.social.detailTitle', { name: platform.name })
       if (socialDetailDescription) socialDetailDescription.textContent = platform.description
       const unavailable = socialBusy || socialLoading || !socialPayload || !socialPayload.config || Boolean(socialPayload.configError)
       if (socialNew) { socialNew.hidden = !platform.available; socialNew.disabled = unavailable }
-      if (socialSave) { socialSave.disabled = unavailable; socialSave.textContent = socialBusy ? '保存中…' : '保存' }
+      if (socialSave) { socialSave.disabled = unavailable; socialSave.textContent = socialBusy ? socialTr('spellbook.insp.saving') : socialTr('models.save') }
       if (socialDelete) { socialDelete.hidden = !(typeof socialEditing === 'number' && socialEditing >= 0); socialDelete.disabled = unavailable }
       if (socialBack) socialBack.disabled = socialBusy
       if (socialCancel) socialCancel.disabled = socialBusy
@@ -1254,7 +1295,7 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
           option.hidden = option.disabled = option.value !== expected
         })
       }
-      if (socialSummary) socialSummary.textContent = socialLoading ? '正在读取社交连接…' : !socialPayload ? '读取社交状态失败，请刷新重试。' : socialPayload.configError ? '配置读取失败，已阻止修改。进入详情查看原因。' : socialScreen === 'catalog' ? '选择一个渠道，查看连接与配置信息。' : socialScreen === 'form' ? '配置连接 · ' + platform.name : '已配置渠道 · ' + platform.name
+      if (socialSummary) socialSummary.textContent = socialLoading ? socialTr('companion.section.social.summaryLoading') : !socialPayload ? socialTr('companion.section.social.summaryLoadFailed') : socialPayload.configError ? socialTr('companion.section.social.summaryConfigError') : socialScreen === 'catalog' ? socialTr('companion.section.social.summaryCatalog') : socialScreen === 'form' ? socialTr('companion.section.social.summaryForm', { name: platform.name }) : socialTr('companion.section.social.summaryDetail', { name: platform.name })
       renderSocialCatalog()
       renderSocialStatus()
       renderSocialNotices()
@@ -1285,7 +1326,7 @@ function mountDesktopSection(wrap: HTMLElement, config: DesktopSectionConfig): v
         renderSocialView()
         return
       }
-      if (socialSummary) socialSummary.textContent = '正在读取社交连接…'
+      if (socialSummary) socialSummary.textContent = socialTr('companion.section.social.summaryLoading')
       loadSocial()
     }
 

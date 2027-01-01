@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { DESKTOP } from '../../../../../core/contracts/spec.ts'
+import { createI18n, extractPlaceholders } from '../../../../shared/i18n/index.ts'
+import { defaultWorkTranslate, displayStepTitle } from '../algorithms/work-copy.ts'
 import { activityRows, diffSummary, formatDuration, groupLabel, liveStepLabel, workingTime } from '../algorithms/activity.ts'
 import {
   AGENT_AVATAR_IDS,
@@ -606,4 +609,231 @@ test('属性：viewedImages 去重/不覆盖、moveCitations/replaceDraftText �
   assert.equal(liveStepLabel({ kind: 'command', summary: 'npm test', title: '执行命令', status: 'running' }).subject, 'npm')
   assert.equal(groupLabel([{ kind: 'read' }, { kind: 'read' }, { kind: 'unknown' }]), '读取 2 次、调用工具 1 次')
   assert.deepEqual(diffSummary('--- a/f.ts\n+++ b/f.ts\n-old\n+new1\n+new2'), { paths: ['f.ts'], added: 2, removed: 1 })
+})
+
+test('属性：国际化往返 zh-CN→en→zh-CN 覆盖活动、计时、折叠、背景任务并保留原始文本与历史映射', t => {
+  withGlobals(t)
+  const zhJson = JSON.parse(readFileSync(new URL('../../../../shared/i18n/messages/zh-CN.json', import.meta.url), 'utf8'))
+  const enJson = JSON.parse(readFileSync(new URL('../../../../shared/i18n/messages/en.json', import.meta.url), 'utf8'))
+  const tZh = createI18n('zh-CN').t
+  const tEn = createI18n('en').t
+  const CJK = /[\u4e00-\u9fff]/
+  const KEY_LEAK = /\b(?:background|activity|composer|agent|status|details|review)\.[a-zA-Z0-9_.]+|\{[a-zA-Z0-9_]+\}/
+
+  // Default translator directly reuses the real zh-CN dictionary and every background.*/activity.* key has matching en/zh placeholders.
+  assert.equal(defaultWorkTranslate, tZh)
+  const ownedKeys = Object.keys(zhJson).filter(key => key.startsWith('background.') || key.startsWith('activity.'))
+  assert.ok(ownedKeys.length >= 60)
+  for (const key of ownedKeys) {
+    assert.ok(Object.hasOwn(enJson, key), `missing en key ${key}`)
+    assert.deepEqual(extractPlaceholders(enJson[key]), extractPlaceholders(zhJson[key]), `placeholder mismatch for ${key}`)
+    const sampleParams = Object.fromEntries(extractPlaceholders(zhJson[key]).map(name => [name, '1']))
+    assert.equal(defaultWorkTranslate(key, sampleParams), tZh(key, sampleParams), `defaultWorkTranslate drifted for ${key}`)
+    assert.doesNotMatch(defaultWorkTranslate(key, sampleParams), KEY_LEAK, `zh key/placeholder leaked for ${key}`)
+    assert.doesNotMatch(tEn(key, sampleParams), KEY_LEAK, `en key/placeholder leaked for ${key}`)
+  }
+
+  // Exact rounding parity across zh-CN -> en -> zh-CN for duration, workingTime and formatDuration.
+  const rand = mulberry32(SEED ^ 0x77)
+  const durationSamples = [0, 1, 500, 999, 1000, 1250, 9999, 10000, 59500, 60000, 3599500, 3600000, 3605000, 3666555]
+  for (let i = 0; i < 120; i++) durationSamples.push(int(rand, 0, 10_000_000))
+  for (const ms of durationSamples) {
+    const zh = duration(ms, tZh)
+    const en = duration(ms, tEn)
+    assert.equal(duration(ms), zh)
+    assert.equal(duration(ms, tZh), zh)
+    assert.doesNotMatch(en, CJK, `duration(${ms}) leaked CJK: ${en}`)
+    assert.deepEqual(en.match(/\d+(?:\.\d+)?/g), zh.match(/\d+(?:\.\d+)?/g), `duration(${ms}) rounding mismatch`)
+    const fZh = formatDuration(ms, tZh)
+    const fEn = formatDuration(ms, tEn)
+    assert.equal(formatDuration(ms), fZh)
+    assert.doesNotMatch(fEn, CJK, `formatDuration(${ms}) leaked CJK: ${fEn}`)
+    assert.deepEqual(fEn.match(/\d+(?:\.\d+)?/g), fZh.match(/\d+(?:\.\d+)?/g), `formatDuration(${ms}) rounding mismatch`)
+    const startedAt = '2026-12-30T00:00:00.000Z'
+    const wZh = workingTime(startedAt, Date.parse(startedAt) + ms, tZh)
+    const wEn = workingTime(startedAt, Date.parse(startedAt) + ms, tEn)
+    assert.equal(workingTime(startedAt, Date.parse(startedAt) + ms).text, wZh.text)
+    assert.equal(wEn.next, wZh.next)
+    assert.doesNotMatch(wEn.text, CJK, `workingTime(${ms}) leaked CJK: ${wEn.text}`)
+    assert.deepEqual(wEn.text.match(/\d+(?:\.\d+)?/g), wZh.text.match(/\d+(?:\.\d+)?/g))
+  }
+  assert.equal(workingTime('invalid', Date.now(), tEn).text, 'Working…')
+  assert.equal(workingTime('invalid', Date.now(), tZh).text, '工作中…')
+  assert.equal(formatDuration(Number.NaN, tEn), '')
+  assert.equal(formatDuration(-1, tEn), '')
+
+  // groupLabel covers all step kinds + unknown, singular/plural commands, and localized separator.
+  const allKinds = ['read', 'list', 'search', 'command', 'edit', 'web', 'reasoning', 'computer', 'mcp', 'tool', 'unknown_kind']
+  assert.equal(groupLabel([{ kind: 'command' }], tEn), 'Ran 1 command')
+  assert.equal(groupLabel([{ kind: 'command' }, { kind: 'command' }], tEn), 'Ran 2 commands')
+  assert.equal(groupLabel([{ kind: 'read' }, { kind: 'command' }], tEn), 'Read 1x, Ran 1 command')
+  assert.equal(groupLabel([{ kind: 'read' }, { kind: 'command' }], tZh), '读取 1 次、执行 1 条命令')
+  for (let trial = 0; trial < 200; trial++) {
+    const steps = Array.from({ length: int(rand, 1, 14) }, () => ({ kind: pick(rand, allKinds) }))
+    const zh = groupLabel(steps, tZh)
+    const en = groupLabel(steps, tEn)
+    assert.equal(groupLabel(steps), zh)
+    assert.equal(groupLabel(steps, tZh), zh)
+    assert.doesNotMatch(en, CJK, `groupLabel leaked CJK: ${en}`)
+    assert.doesNotMatch(en, KEY_LEAK, `groupLabel leaked key: ${en}`)
+    assert.doesNotMatch(zh, KEY_LEAK, `groupLabel leaked key: ${zh}`)
+  }
+
+  // liveStepLabel translates own actions/fallbacks while preserving raw titles/summaries/paths.
+  assert.deepEqual(liveStepLabel({ kind: 'command', summary: '', title: '', status: 'running' }), { action: '正在运行', subject: '命令' })
+  assert.deepEqual(liveStepLabel({ kind: 'command', summary: '', title: '', status: 'running' }, tEn), { action: 'Running', subject: 'Command' })
+  assert.deepEqual(liveStepLabel({ kind: 'command', summary: '', title: '', status: 'running' }, tZh), { action: '正在运行', subject: '命令' })
+  assert.deepEqual(liveStepLabel({ kind: 'tool', summary: '', title: '', status: 'running' }, tEn), { action: 'Calling', subject: 'Tool' })
+  assert.deepEqual(liveStepLabel({ kind: 'read', viewedImagePath: '/tmp/原始图片.png', status: 'completed' }, tEn), { action: 'Read', subject: '/tmp/原始图片.png' })
+  assert.deepEqual(liveStepLabel({ kind: 'computer', title: '原始应用', summary: '点击按钮', status: 'running' }, tEn), { action: '原始应用', subject: '点击按钮' })
+  assert.deepEqual(liveStepLabel({ kind: 'computer', title: '', summary: 'raw', status: 'running' }, tEn), { action: 'Computer Use', subject: 'raw' })
+
+  // Built-in system step titles translate strictly by kind + exact zh-CN match + known provider.
+  const systemCases = [
+    ['codex', 'command', '执行命令', 'Run command'],
+    ['codex', 'read', '读取文件', 'Read file'],
+    ['codex', 'read', '查看图片', 'View image'],
+    ['codex', 'list', '列出目录', 'List directory'],
+    ['codex', 'search', '搜索', 'Search'],
+    ['codex', 'edit', '文件修改', 'Edit files'],
+    ['codex', 'edit', '新建文件', 'Create file'],
+    ['codex', 'edit', '删除文件', 'Delete file'],
+    ['codex', 'web', '搜索网页', 'Web search'],
+    ['codex', 'web', '打开网页', 'Open page'],
+    ['codex', 'web', '页内查找', 'Find in page'],
+    ['codex', 'web', '浏览器', 'Browser'],
+    ['codex', 'mcp', 'MCP 工具', 'MCP tool'],
+    ['codex', 'tool', '调用工具', 'Call tool'],
+    ['codex', 'tool', '生成图片', 'Generate image'],
+    ['codex', 'tool', '审阅', 'Review'],
+    ['codex', 'tool', '等待', 'Wait'],
+    ['codex', 'tool', '执行步骤', 'Run step'],
+    ['codex', 'reasoning', '分析', 'Analysis'],
+    ['codex', 'plan', '制定计划', 'Create plan'],
+    ['codex', 'plan', '执行计划', 'Execution plan'],
+    ['codex', 'compaction', '压缩上下文', 'Compact context'],
+    ['agy', 'command', '执行命令', 'Run command'],
+    ['agy', 'read', '读取文件', 'Read file'],
+    ['agy', 'edit', '修改文件', 'Modify file'],
+    ['agy', 'edit', '删除文件', 'Delete file'],
+    ['agy', 'edit', '移动文件', 'Move file'],
+    ['agy', 'web', '访问网络', 'Network access'],
+    ['agy', 'plan', '执行计划', 'Execution plan'],
+    ['codex', 'tool', '工具步骤', 'Tool step'],
+  ]
+  for (const [provider, kind, zhTitle, enTitle] of systemCases) {
+    assert.equal(displayStepTitle({ provider, kind, title: zhTitle }), zhTitle)
+    assert.equal(displayStepTitle({ provider, kind, title: zhTitle }, tEn), enTitle)
+    assert.equal(displayStepTitle({ provider, kind, title: zhTitle }, tZh), zhTitle)
+  }
+  // Mismatched kind, unknown provider, non-exact substring, or external title stay untouched.
+  assert.equal(displayStepTitle({ provider: 'codex', kind: 'read', title: '执行命令' }, tEn), '执行命令')
+  assert.equal(displayStepTitle({ provider: 'custom-ext', kind: 'command', title: '执行命令' }, tEn), '执行命令')
+  assert.equal(displayStepTitle({ provider: 'codex', kind: 'command', title: '执行命令 · 自定义' }, tEn), '执行命令 · 自定义')
+  assert.equal(displayStepTitle({ provider: 'codex', kind: 'tool', title: '外部自定义标题' }, tEn), '外部自定义标题')
+  assert.equal(displayStepTitle({ provider: 'codex', kind: undefined, title: '执行命令' }, tEn), '执行命令')
+  assert.deepEqual(liveStepLabel({ provider: 'codex', kind: 'plan', title: '制定计划', summary: '', status: 'running' }, tEn), { action: 'Executing', subject: 'Create plan' })
+  assert.deepEqual(liveStepLabel({ provider: 'custom-ext', kind: 'plan', title: '制定计划', summary: '', status: 'running' }, tEn), { action: 'Executing', subject: '制定计划' })
+  assert.deepEqual(liveStepLabel({ provider: 'agy', kind: 'edit', title: '修改文件', summary: '', status: 'running' }, tEn), { action: 'Editing', subject: 'Modify file' })
+
+  // presentBackground round-trip, pluralization, waiting/running prefix and raw external text preservation.
+  assert.equal(presentBackground({
+    id: 'single-cmd',
+    backgroundWaiting: false,
+    background: [{ id: 'c1', kind: 'command', label: '', progress: '外部进度', updatedAt: 1 }],
+  }).title, '运行中 · 命令')
+  assert.equal(presentBackground({
+    id: 'single-cmd',
+    backgroundWaiting: false,
+    background: [{ id: 'c1', kind: 'command', label: '', progress: '外部进度', updatedAt: 1 }],
+  }, tEn).title, 'Running · Command')
+  assert.equal(presentBackground({
+    id: 'multi',
+    backgroundWaiting: true,
+    background: [
+      { id: 's1', kind: 'subagent', label: '待确认 · 子任务', progress: '进度一', updatedAt: 5 },
+      { id: 'c1', kind: 'command', label: 'npm test', progress: '', updatedAt: 2 },
+      { id: 'm1', kind: 'monitor', label: 'watcher', progress: '', updatedAt: 3 },
+      { id: 'b1', kind: 'background_task', label: 'job', progress: '', updatedAt: 4 },
+    ],
+  }, tEn).title, 'Waiting · 1 subagent, 1 command, 1 monitor, 1 background task')
+  assert.equal(presentBackground({
+    id: 'multi-plural',
+    backgroundWaiting: false,
+    background: [
+      { id: 's1', kind: 'subagent', label: 'a', updatedAt: 1 },
+      { id: 's2', kind: 'subagent', label: 'b', updatedAt: 2 },
+      { id: 'c1', kind: 'command', label: 'c', updatedAt: 3 },
+      { id: 'c2', kind: 'command', label: 'd', updatedAt: 4 },
+      { id: 'm1', kind: 'monitor', label: 'e', updatedAt: 5 },
+      { id: 'm2', kind: 'monitor', label: 'f', updatedAt: 6 },
+      { id: 'b1', kind: 'background_task', label: 'g', updatedAt: 7 },
+      { id: 'b2', kind: 'background_task', label: 'h', updatedAt: 8 },
+    ],
+  }, tEn).title, 'Running · 2 subagents, 2 commands, 2 monitors, 2 background tasks')
+  assert.equal(presentBackground({
+    id: 'no-progress',
+    background: [
+      { id: 'b1', kind: 'command', label: '原始A', updatedAt: 1 },
+      { id: 'b2', kind: 'command', label: '原始B', updatedAt: 2 },
+    ],
+  }, tEn).description, '原始A, 原始B')
+
+  // Historical Codex compatibility mappings survive English mode unchanged.
+  const legacyMessages = [
+    { id: 'u0', role: 'user', turnId: 'h1', text: '用户原文' },
+    { id: 'skip', role: 'step', turnId: 'h1', provider: 'codex', title: '分析', text: '' },
+    { id: 'old-cmd', role: 'step', turnId: 'h1', provider: 'codex', title: '执行命令', text: '' },
+    { id: 'old-cmp', role: 'step', turnId: 'h1', provider: 'codex', kind: 'tool', title: '压缩上下文', status: 'completed', text: 'raw summary' },
+  ]
+  const legacyRows = activityRows(legacyMessages, { id: 'th-h', status: 'completed' }, undefined, tEn)
+  assert.equal(legacyRows.some(row => row.id === 'skip'), false)
+  assert.equal(legacyRows.find(row => row.role === 'activity')?.steps[0]?.kind, 'command')
+  assert.equal(legacyRows.find(row => row.role === 'compaction')?.id, 'old-cmp')
+
+  // Generative zh-CN -> en -> zh-CN round-trip across active/completed/steer/cancel/waiting/failed/pending.
+  const statuses = ['idle', 'starting', 'running', 'waiting', 'cancelling', 'completed', 'failed', 'cancelled']
+  for (let trial = 0; trial < 200; trial++) {
+    const status = pick(rand, statuses)
+    const activeTurn = 't1'
+    const msgs = [
+      { id: 'u1', role: 'user', turnId: 't1', text: 'RAW_USER_原文' },
+      ...(rand() < 0.5 ? [{ id: 'ag1', role: 'agent', turnId: 't1', status: 'running', title: 'RAW_AGENT_1' }] : []),
+      ...(rand() < 0.4 ? [{ id: 'ag2', role: 'agent', turnId: 't1', status: 'running', title: 'RAW_AGENT_2' }] : []),
+      ...(rand() < 0.4 ? [{ id: 'u2', role: 'user', turnId: 't1', text: 'RAW_STEER_追问', steeredAt: '2026-12-30T00:00:05.000Z' }] : []),
+      { id: 's1', role: 'step', turnId: 't1', kind: 'read', status: 'completed', summary: 'src/a.ts', text: 'RAW_OUT' },
+      { id: 'a1', role: 'assistant', turnId: 't1', text: 'RAW_REPLY_原文' },
+    ]
+    if (status === 'idle' && rand() < 0.5) msgs.push({ id: 'pending/p1', role: 'user', text: 'RAW_PENDING', pending: true })
+    const thread = {
+      id: `loc-${trial}`,
+      turnId: activeTurn,
+      status,
+      startedAt: '2026-12-30T00:00:00.000Z',
+      preparingWorktree: rand() < 0.25,
+      completedTurns: status === 'completed'
+        ? { t1: rand() < 0.25 ? { startedAt: null, completedAt: '2026-12-30T00:00:12.400Z' } : { startedAt: '2026-12-30T00:00:00.000Z', completedAt: '2026-12-30T00:00:12.400Z' } }
+        : undefined,
+    }
+    const defaultRows = foldTurns(activityRows(msgs, thread), thread.completedTurns, new Map())
+    const zhRows = foldTurns(activityRows(msgs, thread, undefined, tZh), thread.completedTurns, new Map(), tZh)
+    const enRows = foldTurns(activityRows(msgs, thread, undefined, tEn), thread.completedTurns, new Map(), tEn)
+    const roundTrip = foldTurns(activityRows(msgs, thread, undefined, tZh), thread.completedTurns, new Map(), tZh)
+    assert.deepEqual(defaultRows, zhRows, `default path drifted from zh-CN dict trial=${trial} status=${status}`)
+    assert.deepEqual(roundTrip, zhRows, `round-trip drift trial=${trial} status=${status}`)
+    for (const row of enRows) {
+      if (row.role === 'working' || row.role === 'thinking' || row.role === 'turn-fold') {
+        assert.doesNotMatch(row.text, CJK, `row.text leaked CJK in en: ${row.role} -> ${row.text}`)
+        assert.doesNotMatch(row.text, KEY_LEAK, `row.text leaked key in en: ${row.role} -> ${row.text}`)
+      }
+      if (row.role === 'user' || row.role === 'assistant') {
+        assert.ok(row.text.startsWith('RAW_'), `external text altered: ${row.text}`)
+      }
+    }
+    for (const row of defaultRows) {
+      if (row.role === 'working' || row.role === 'thinking' || row.role === 'turn-fold') {
+        assert.doesNotMatch(row.text, KEY_LEAK, `row.text leaked key in default zh-CN: ${row.role} -> ${row.text}`)
+      }
+    }
+  }
 })

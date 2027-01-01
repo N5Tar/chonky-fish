@@ -20,6 +20,8 @@ static BOOL testWindowKey = YES;
 
 static NSURL *pickedFolder;
 static BOOL directoryChooser;
+static NSString *pickerTitle;
+static NSString *pickerPrompt;
 static BOOL confirm;
 static BOOL confirmTreeRemoval;
 static NSString *promptTitle;
@@ -33,6 +35,8 @@ static NSUInteger prompts;
 @implementation TestPicker
 + (instancetype)openPanel { return [self new]; }
 - (NSModalResponse)runModal {
+    pickerTitle = self.title;
+    pickerPrompt = self.prompt;
     directoryChooser = self.canChooseDirectories && self.canCreateDirectories &&
                        !self.canChooseFiles && !self.allowsMultipleSelection;
     return pickedFolder ? NSModalResponseOK : NSModalResponseCancel;
@@ -104,6 +108,22 @@ static NSURL *openedLink, *revealedPath, *openedDirectory, *openedApplication;
 #define PetBubblePanel SilentBubblePanel
 #import "PetBubbleController.m"
 #undef PetBubblePanel
+
+@interface TestChatClient : PetChatClient
+@property(nonatomic) NSUInteger sendCount;
+@property(nonatomic, strong) NSMutableArray<NSString *> *sentTexts;
+@end
+@implementation TestChatClient
+- (instancetype)init {
+    if ((self = [super init])) _sentTexts = [NSMutableArray array];
+    return self;
+}
+- (void)sendText:(NSString *)text {
+    self.sendCount++;
+    [self.sentTexts addObject:text ?: @""];
+}
+- (void)stopGeneration {}
+@end
 
 static BOOL unlocked = YES;
 @interface TestController : WorkWindowController
@@ -617,6 +637,16 @@ static int run(BOOL enabled, NSURL *project) {
     response = request(work,@{@"type":@"setLocale", @"locale":@"en"});
     CHECK([response[@"ok"] boolValue] && [response[@"state"][@"locale"] isEqual:@"en"] && [response[@"state"][@"resolvedLocale"] isEqual:@"en"]);
     CHECK(waitUntil(^BOOL { return PetHostProcess.shared.isEnglish && [HomeWindow.title isEqual:@"ChonkyFish · Workbench"]; }, 3));
+    CHECK([request(work,@{@"type":@"chooseProject"})[@"cancelled"] boolValue]);
+    CHECK(directoryChooser && [pickerTitle isEqual:@"Choose Work Project"] && [pickerPrompt isEqual:@"Open Project"]);
+    prompts = 0; promptTitle = nil; promptDetail = nil;
+    CHECK([script(work, @"window.termConfirm = null; window.webkit.messageHandlers.workTerminal.postMessage({action:'confirmClose', count:1}).then(r => window.termConfirm = r); true") boolValue]);
+    CHECK(waitUntil(^BOOL { return prompts == 1 && [script(work, @"window.termConfirm === false") boolValue]; }, 2));
+    CHECK([promptTitle isEqual:@"Close 1 terminal?"] && [promptDetail isEqual:@"Closing disconnects the terminal and may stop running commands."]);
+    prompts = 0; promptTitle = nil; promptDetail = nil;
+    CHECK([script(work, @"window.termConfirm = null; window.webkit.messageHandlers.workTerminal.postMessage({action:'confirmClose', count:2}).then(r => window.termConfirm = r); true") boolValue]);
+    CHECK(waitUntil(^BOOL { return prompts == 1 && [script(work, @"window.termConfirm === false") boolValue]; }, 2));
+    CHECK([promptTitle isEqual:@"Close 2 terminals?"]);
     WorkTabMenu *enThreadMenu = [WorkTabMenu threadMenuFor:@{
         @"items": @[@"copy", @"rename", @"rename", @"newWorktreeSession", @"close"],
         @"disabled": @[@"close", @"newWorktreeSession"],
@@ -627,6 +657,12 @@ static int run(BOOL enabled, NSURL *project) {
     response = request(work,@{@"type":@"setLocale", @"locale":@"zh-CN"});
     CHECK([response[@"ok"] boolValue] && [response[@"state"][@"locale"] isEqual:@"zh-CN"] && [response[@"state"][@"resolvedLocale"] isEqual:@"zh-CN"]);
     CHECK(waitUntil(^BOOL { return !PetHostProcess.shared.isEnglish && [HomeWindow.title isEqual:@"大肥鱼 · 工作台"]; }, 3));
+    CHECK([request(work,@{@"type":@"chooseProject"})[@"cancelled"] boolValue]);
+    CHECK(directoryChooser && [pickerTitle isEqual:@"选择工作项目"] && [pickerPrompt isEqual:@"打开项目"]);
+    prompts = 0; promptTitle = nil; promptDetail = nil;
+    CHECK([script(work, @"window.termConfirm = null; window.webkit.messageHandlers.workTerminal.postMessage({action:'confirmClose', count:2}).then(r => window.termConfirm = r); true") boolValue]);
+    CHECK(waitUntil(^BOOL { return prompts == 1 && [script(work, @"window.termConfirm === false") boolValue]; }, 2));
+    CHECK([promptTitle isEqual:@"关闭 2 个终端？"] && [promptDetail isEqual:@"关闭将断开终端，正在运行的命令可能会停止。"]);
     WorkTabMenu *zhThreadMenu = [WorkTabMenu threadMenuFor:@{
         @"items": @[@"rename", @"newWorktreeSession"],
         @"disabled": @[],
@@ -1202,7 +1238,122 @@ static int runBridge(void) {
     [bubble showBubbleWithText:@"陪伴消息" statusTitle:@"大肥鱼" dotColor:PetSuccessGreen() streaming:NO];
     CHECK(!view.workNotice && [[[view valueForKey:@"replyButton"] title] isEqual:@"回复"]);
     [bubble shutdown];
-    NSLog(@"PASS notice-only bubbles, cooldown, no chat or replies, fixed work window action");
+    // Verify bilingual hot-switching and semantic bubble state independent of display strings.
+    PetBubbleController *noticeBubble = [[PetBubbleController alloc] initWithPetWindow:CurrentWork.window];
+    [noticeBubble showWorkNotice:WorkNoticeAttention];
+    PetSpeechBubbleView *noticeView = [noticeBubble valueForKey:@"bubbleView"];
+    NSTextField *noticeTitle = [noticeView valueForKey:@"titleLabel"];
+    NSButton *noticeReply = [noticeView valueForKey:@"replyButton"];
+    NSButton *noticeClose = [noticeView valueForKey:@"closeButton"];
+    [PetHostProcess.shared updateLocale:@"en" source:@"work"];
+    CHECK(waitUntil(^BOOL {
+        return PetHostProcess.shared.isEnglish &&
+            [[noticeBubble valueForKey:@"currentBubbleText"] isEqual:@"A step is waiting for your approval."] &&
+            [noticeTitle.stringValue isEqual:@"Work Notice"] &&
+            [noticeReply.title isEqual:@"Open Workbench"] &&
+            [noticeClose.toolTip isEqual:@"Close"] &&
+            [[noticeClose accessibilityLabel] isEqual:@"Close"] &&
+            noticeView.workNotice;
+    }, 2));
+    [PetHostProcess.shared updateLocale:@"zh-CN" source:@"work"];
+    CHECK(waitUntil(^BOOL {
+        return !PetHostProcess.shared.isEnglish &&
+            [[noticeBubble valueForKey:@"currentBubbleText"] isEqual:@"有一步在等你点头。"] &&
+            [noticeTitle.stringValue isEqual:@"工作提醒"] &&
+            [noticeReply.title isEqual:@"打开工作台"];
+    }, 2));
+    [noticeBubble shutdown];
+
+    PetBubbleController *chatBubble = [[PetBubbleController alloc] initWithPetWindow:CurrentWork.window];
+    TestChatClient *fakeClient = [TestChatClient new];
+    [chatBubble setValue:fakeClient forKey:@"chatClient"];
+    [chatBubble ensurePanels];
+    PetSpeechBubbleView *chatView = [chatBubble valueForKey:@"bubbleView"];
+    NSTextField *chatTitle = [chatView valueForKey:@"titleLabel"];
+    PetQuickInputView *inputView = [chatBubble valueForKey:@"inputView"];
+    NSButton *actionBtn = [inputView valueForKey:@"actionButton"];
+    [chatBubble handleUserSubmit:@"你好"];
+    CHECK(fakeClient.sendCount == 1);
+    CHECK([[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"思考中…"]);
+    CHECK([chatTitle.stringValue isEqual:@"大肥鱼 · 思考中"]);
+    CHECK([inputView.inputField.placeholderString isEqual:@"跟鱼鱼说点什么…"]);
+    CHECK([actionBtn.toolTip isEqual:@"停止当前回复"]);
+    inputView.inputField.stringValue = @"保留草稿";
+    [(id<NSTextFieldDelegate>)inputView controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:inputView.inputField]];
+    CHECK([actionBtn.toolTip isEqual:@"发送 (Enter)"]);
+    [PetHostProcess.shared updateLocale:@"en" source:@"work"];
+    CHECK(waitUntil(^BOOL {
+        return PetHostProcess.shared.isEnglish &&
+            [[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"Thinking…"] &&
+            [chatTitle.stringValue isEqual:@"ChonkyFish · Thinking"] &&
+            [inputView.inputField.placeholderString isEqual:@"Say something to ChonkyFish…"] &&
+            [inputView.inputField.stringValue isEqual:@"保留草稿"] &&
+            [actionBtn.toolTip isEqual:@"Send (Enter)"];
+    }, 2));
+    CHECK(fakeClient.sendCount == 1);
+    // Empty completion while in Thinking state collapses even after locale switch.
+    [chatBubble petChatClient:fakeClient didReceiveSnapshot:@{@"running":@YES, @"epoch":@1, @"messages":@[]}];
+    [chatBubble petChatClient:fakeClient didReceiveSnapshot:@{@"running":@NO, @"epoch":@1, @"messages":@[]}];
+    CHECK(![[chatBubble valueForKey:@"bubbleVisible"] boolValue]);
+    // Real model message literally named "思考中…" must be retained verbatim across completion and locale switch.
+    [chatBubble petChatClient:fakeClient didReceiveSnapshot:@{
+        @"running":@YES, @"epoch":@1,
+        @"messages":@[@{@"role":@"fish", @"id":@"streaming", @"streaming":@YES, @"text":@"思考中…"}]
+    }];
+    CHECK([[chatBubble valueForKey:@"bubbleVisible"] boolValue] &&
+        [[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"思考中…"] &&
+        [chatTitle.stringValue isEqual:@"ChonkyFish · Replying"]);
+    [PetHostProcess.shared updateLocale:@"zh-CN" source:@"work"];
+    CHECK(waitUntil(^BOOL {
+        return !PetHostProcess.shared.isEnglish && [chatTitle.stringValue isEqual:@"大肥鱼 · 回复中"];
+    }, 2));
+    CHECK([[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"思考中…"]);
+    [chatBubble petChatClient:fakeClient didReceiveSnapshot:@{@"running":@NO, @"epoch":@1, @"messages":@[]}];
+    CHECK([[chatBubble valueForKey:@"bubbleVisible"] boolValue] &&
+        [[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"思考中…"] &&
+        [chatTitle.stringValue isEqual:@"大肥鱼"]);
+    // Real message literally named "Thinking…" also survives locale switch and empty stream completion.
+    [chatBubble petChatClient:fakeClient didReceiveSnapshot:@{
+        @"running":@YES, @"epoch":@1,
+        @"messages":@[@{@"role":@"fish", @"id":@"streaming", @"streaming":@YES, @"text":@"Thinking…"}]
+    }];
+    [PetHostProcess.shared updateLocale:@"en" source:@"work"];
+    CHECK(waitUntil(^BOOL { return PetHostProcess.shared.isEnglish && [chatTitle.stringValue isEqual:@"ChonkyFish · Replying"]; }, 2));
+    CHECK([[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"Thinking…"]);
+    // Empty running stream after a real "Thinking…" message switches to semantic Thinking state and then collapses.
+    [chatBubble petChatClient:fakeClient didReceiveSnapshot:@{@"running":@YES, @"epoch":@1, @"messages":@[]}];
+    CHECK([[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"Thinking…"] &&
+        [chatTitle.stringValue isEqual:@"ChonkyFish · Thinking"]);
+    [chatBubble petChatClient:fakeClient didReceiveSnapshot:@{@"running":@NO, @"epoch":@1, @"messages":@[]}];
+    CHECK(![[chatBubble valueForKey:@"bubbleVisible"] boolValue]);
+    // Local error updates on locale switch; raw server/CLI error text stays verbatim.
+    [chatBubble petChatClient:fakeClient didFailToSendLocalError:PetChatSendErrorHostUnavailable];
+    CHECK([[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"Desktop host is not running; unable to reach ChonkyFish."]);
+    [PetHostProcess.shared updateLocale:@"zh-CN" source:@"work"];
+    CHECK(waitUntil(^BOOL {
+        return !PetHostProcess.shared.isEnglish &&
+            [[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"桌面宿主未启动，暂时连不上大肥鱼"] &&
+            [chatTitle.stringValue isEqual:@"大肥鱼 · 连接异常"];
+    }, 2));
+    [chatBubble petChatClient:fakeClient didFailToSendLocalError:PetChatSendErrorFailed];
+    CHECK([[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"发送失败"]);
+    [PetHostProcess.shared updateLocale:@"en" source:@"work"];
+    CHECK(waitUntil(^BOOL {
+        return PetHostProcess.shared.isEnglish &&
+            [[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"Failed to send"] &&
+            [chatTitle.stringValue isEqual:@"ChonkyFish · Connection Error"];
+    }, 2));
+    [chatBubble petChatClient:fakeClient didFailToSend:@"发送失败"];
+    [PetHostProcess.shared updateLocale:@"zh-CN" source:@"work"];
+    CHECK(waitUntil(^BOOL { return !PetHostProcess.shared.isEnglish && [chatTitle.stringValue isEqual:@"大肥鱼 · 连接异常"]; }, 2));
+    [PetHostProcess.shared updateLocale:@"en" source:@"work"];
+    CHECK(waitUntil(^BOOL { return PetHostProcess.shared.isEnglish && [chatTitle.stringValue isEqual:@"ChonkyFish · Connection Error"]; }, 2));
+    CHECK([[chatBubble valueForKey:@"currentBubbleText"] isEqual:@"发送失败"]);
+    CHECK(fakeClient.sendCount == 1);
+    [chatBubble shutdown];
+    [PetHostProcess.shared updateLocale:@"zh-CN" source:@"work"];
+    CHECK(waitUntil(^BOOL { return !PetHostProcess.shared.isEnglish; }, 2));
+    NSLog(@"PASS notice-only bubbles, cooldown, no chat or replies, fixed work window action, bilingual hot-switch and semantic thinking state");
     return 0;
 }
 

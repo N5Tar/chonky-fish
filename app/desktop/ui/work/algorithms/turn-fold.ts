@@ -4,35 +4,42 @@ import {
   selectRetainedTurnFoldAssistantIds,
 } from './turn-fold-replies.ts'
 import type { TurnFoldReplyEntry } from './turn-fold-replies.ts'
-import type { CompletedTurn, TimelineRow, TurnFoldMap, UserMessage } from '../timeline-types.ts'
+import { defaultWorkTranslate } from './work-copy.ts'
+import type { CompletedTurn, TimelineRow, TurnFoldMap, UserMessage, WorkTranslate } from '../timeline-types.ts'
 
 const EXPLORATORY_KINDS = new Set(['read', 'search', 'list'])
 
-// T3's orchestrationTimingCopy.formatDuration, with Chinese units.
-export function duration(ms: number): string {
-  if (ms < 1000) return Math.max(1, ms) + ' 毫秒'
-  if (ms < 10000) return Math.round(ms / 100) / 10 + ' 秒'
+// T3's orchestrationTimingCopy.formatDuration, with localized units.
+export function duration(ms: number, translate: WorkTranslate = defaultWorkTranslate): string {
+  if (ms < 1000) return translate('activity.duration.ms', { value: Math.max(1, ms) })
+  if (ms < 10000) return translate('activity.duration.sec', { value: Math.round(ms / 100) / 10 })
   const total = Math.round(ms / 1000)
-  if (total < 60) return total + ' 秒'
+  if (total < 60) return translate('activity.duration.sec', { value: total })
   const hours = Math.floor(total / 3600)
   const minutes = Math.floor(total / 60) % 60
   const seconds = total % 60
-  if (!hours) return minutes + ' 分 ' + seconds + ' 秒'
-  if (minutes) return hours + ' 小时 ' + minutes + ' 分 ' + seconds + ' 秒'
-  return hours + ' 小时' + (seconds ? ' ' + seconds + ' 秒' : '')
+  if (!hours) return translate('activity.duration.minSec', { minutes, seconds })
+  if (minutes) return translate('activity.duration.hourMinSec', { hours, minutes, seconds })
+  if (seconds) return translate('activity.duration.hourSec', { hours, seconds })
+  return translate('activity.duration.hour', { hours })
 }
 
 function foldLabel(
   turn: CompletedTurn,
   steer: UserMessage | undefined,
   next: TimelineRow | undefined,
+  translate: WorkTranslate,
 ): string {
   // The first label covers the entire run, including later steers.
   const start = steer ? steer.steeredAt : turn.startedAt
   const end = steer && next?.role === 'user' ? next.steeredAt : turn.completedAt
   const elapsed = Date.parse(end ?? '') - Date.parse(start ?? '')
-  if (!Number.isFinite(elapsed) || elapsed < 0) return steer ? '继续工作' : '工作过程'
-  return (steer ? '继续工作了 ' : '工作了 ') + duration(elapsed)
+  if (!Number.isFinite(elapsed) || elapsed < 0) {
+    return translate(steer ? 'activity.turnContinued' : 'activity.turnProcess')
+  }
+  return translate(steer ? 'activity.turnContinuedFor' : 'activity.turnWorkedFor', {
+    duration: duration(elapsed, translate),
+  })
 }
 
 function replyEntries(row: TimelineRow): TurnFoldReplyEntry | TurnFoldReplyEntry[] {
@@ -84,6 +91,7 @@ function appendTurn(
   rows: readonly TimelineRow[],
   turn: CompletedTurn,
   open: TurnFoldMap,
+  translate: WorkTranslate,
 ): void {
   const hidden = hiddenRows(rows)
   let index = 0
@@ -104,7 +112,7 @@ function appendTurn(
     }
     const id = 'turn-fold/' + rows[0]!.turnId + (steer ? '/' + steer.id : '')
     const expanded = open.get(id) === true
-    result.push({ role: 'turn-fold', id, expanded, text: foldLabel(turn, steer, rows[index]) })
+    result.push({ role: 'turn-fold', id, expanded, text: foldLabel(turn, steer, rows[index], translate) })
     for (const row of segment) {
       if (expanded || !hidden.has(row)) result.push(row)
     }
@@ -115,6 +123,7 @@ export function foldTurns(
   rows: TimelineRow[],
   completedTurns: Readonly<Record<string, CompletedTurn>> | null | undefined,
   open: TurnFoldMap,
+  translate: WorkTranslate = defaultWorkTranslate,
 ): TimelineRow[] {
   if (!completedTurns) return rows
   const result: TimelineRow[] = []
@@ -129,7 +138,7 @@ export function foldTurns(
       continue
     }
     while (index < rows.length && rows[index]!.turnId === turnId) index += 1
-    appendTurn(result, rows.slice(start, index), turn, open)
+    appendTurn(result, rows.slice(start, index), turn, open, translate)
   }
   return result
 }

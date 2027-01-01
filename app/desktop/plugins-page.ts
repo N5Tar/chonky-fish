@@ -29,23 +29,50 @@ const GROUP_KEYS = new Map<string, string>(Object.entries({
   connections: 'companion.plugins.group.connections',
 }))
 
-const PERMISSION_LABELS = new Map<string, string>(Object.entries({
-  'work.projects': '选择本机项目文件夹，切换 Git 分支和管理工作树', 'work.drafts': '在本机保存对话和草稿',
-  'work.execute': '以全权限运行本机已签名的 CLI', 'work.read': '读取本机文件', 'work.edit': '修改本机文件',
-  'work.notify': '向桌宠发送待处理、完成或失败状态',
-  'work.issues': '在本机关联会话和保存已发布的内容。引用时只发送议题编号和查询方式，模型可在本轮按需读取共享正文',
-  'work.automate': '允许执行器读取和操作当前工作会话的网页、执行页面脚本、截图和上传文件',
-  routes: '提供本机接口', 'plugins.manage': '管理插件', power: '阻止休眠',
-  'config.write': '修改设置', 'models.manage': '管理模型', 'models.use': '调用模型',
-  'mcp.manage': '管理 MCP', 'mcp.use': '为工作会话接入已分配的 MCP 工具', network: '访问网络', process: '启动进程',
-  'state.write': '写入陪伴资料', 'wallet.write': '修改账本', 'profile.read': '读取个人档案',
-  'full-access': '本机全权限', 'session.write': '写入会话', 'chat.read': '读取对话',
-  'chat.deliver': '投递消息', 'chat.send': '发送对话', timer: '定时运行',
-  tools: '注册工具', 'tools.inspect': '查看工具', 'tools.execute': '执行工具',
-  events: '订阅事件', 'skills.write': '修改技能', 'diary.write': '写入日记',
-  'memory.write': '写入记忆', perception: '采集前台活动', migration: '导入导出资料',
-  onboarding: '初始化资料', microphone: '使用麦克风', 'native.avatar': '显示桌宠',
-  'native.input': '接收快捷输入',
+const PERMISSION_KEYS = new Map<string, string>(Object.entries({
+  'work.projects': 'companion.plugins.permission.workProjects',
+  'work.drafts': 'companion.plugins.permission.workDrafts',
+  'work.execute': 'companion.plugins.permission.workExecute',
+  'work.read': 'companion.plugins.permission.workRead',
+  'work.edit': 'companion.plugins.permission.workEdit',
+  'work.notify': 'companion.plugins.permission.workNotify',
+  'work.issues': 'companion.plugins.permission.workIssues',
+  'work.automate': 'companion.plugins.permission.workAutomate',
+  'work.handoff': 'companion.plugins.permission.workHandoff',
+  'work.handoff.report': 'companion.plugins.permission.workHandoffReport',
+  'schedule.manage': 'companion.plugins.permission.scheduleManage',
+  routes: 'companion.plugins.permission.routes',
+  'plugins.manage': 'companion.plugins.permission.pluginsManage',
+  power: 'companion.plugins.permission.power',
+  'config.write': 'companion.plugins.permission.configWrite',
+  'models.manage': 'companion.plugins.permission.modelsManage',
+  'models.use': 'companion.plugins.permission.modelsUse',
+  'mcp.manage': 'companion.plugins.permission.mcpManage',
+  'mcp.use': 'companion.plugins.permission.mcpUse',
+  network: 'companion.plugins.permission.network',
+  process: 'companion.plugins.permission.process',
+  'state.write': 'companion.plugins.permission.stateWrite',
+  'wallet.write': 'companion.plugins.permission.walletWrite',
+  'profile.read': 'companion.plugins.permission.profileRead',
+  'full-access': 'companion.plugins.permission.fullAccess',
+  'session.write': 'companion.plugins.permission.sessionWrite',
+  'chat.read': 'companion.plugins.permission.chatRead',
+  'chat.deliver': 'companion.plugins.permission.chatDeliver',
+  'chat.send': 'companion.plugins.permission.chatSend',
+  timer: 'companion.plugins.permission.timer',
+  tools: 'companion.plugins.permission.tools',
+  'tools.inspect': 'companion.plugins.permission.toolsInspect',
+  'tools.execute': 'companion.plugins.permission.toolsExecute',
+  events: 'companion.plugins.permission.events',
+  'skills.write': 'companion.plugins.permission.skillsWrite',
+  'diary.write': 'companion.plugins.permission.diaryWrite',
+  'memory.write': 'companion.plugins.permission.memoryWrite',
+  perception: 'companion.plugins.permission.perception',
+  migration: 'companion.plugins.permission.migration',
+  onboarding: 'companion.plugins.permission.onboarding',
+  microphone: 'companion.plugins.permission.microphone',
+  'native.avatar': 'companion.plugins.permission.nativeAvatar',
+  'native.input': 'companion.plugins.permission.nativeInput',
 }))
 
 const STATUS_META = new Map<string, readonly [string, string]>([
@@ -216,13 +243,16 @@ function formatNames(index: DependencyIndex, keys: readonly string[], sep: strin
   return out
 }
 
-function permissionLabel(key: string, shell: PageShellHooks | undefined, t: I18nApi['t']): string {
+function permissionLabel(key: string, shell: PageShellHooks | undefined, i18n: I18nApi): string {
+  const customEn = i18n.locale === 'en' && shell?.permissionLabelsEn && Object.hasOwn(shell.permissionLabelsEn, key)
+    ? shell.permissionLabelsEn[key]
+    : undefined
+  if (customEn) return customEn
   const custom = shell?.permissionLabels && Object.hasOwn(shell.permissionLabels, key) ? shell.permissionLabels[key] : undefined
   if (custom) return custom
-  if (key === 'work.handoff') return t('companion.plugins.permission.workHandoff')
-  if (key === 'work.handoff.report') return t('companion.plugins.permission.workHandoffReport')
-  if (key === 'schedule.manage') return t('companion.plugins.permission.scheduleManage')
-  return PERMISSION_LABELS.get(key) || key
+  const permKey = PERMISSION_KEYS.get(key)
+  if (permKey) return i18n.t(permKey)
+  return key
 }
 
 interface RowLabels {
@@ -243,9 +273,13 @@ interface RowLabels {
   readonly actionEnable: string
   readonly pendingEnable: string
   readonly pendingDisable: string
+  readonly impactWorkExecute: string
+  readonly impactWorkNotify: string
   readonly impactWorkHandoff: string
   readonly impactWorkHandoffReport: string
   readonly impactScheduleManage: string
+  readonly impactWorkDrafts: string
+  readonly impactFullAccess: string
   readonly codexNotice: string
 }
 
@@ -255,8 +289,9 @@ function pluginRow(
   index: DependencyIndex,
   shell: PageShellHooks | undefined,
   labels: RowLabels,
-  t: I18nApi['t'],
+  i18n: I18nApi,
 ): string {
+  const { t } = i18n
   const name = index.escapedTitles[pluginIdx]
   const idEsc = index.escapedIds[pluginIdx]
   const sep = labels.sep
@@ -289,7 +324,7 @@ function pluginRow(
     else if (key === 'schedule.manage') permFlags |= PERM_SCHEDULE_MANAGE
     else if (key === 'work.drafts') permFlags |= PERM_WORK_DRAFTS
     else if (key === 'full-access') permFlags |= PERM_FULL_ACCESS
-    permText += (i ? sep : '') + escapeHtml(permissionLabel(key, shell, t))
+    permText += (i ? sep : '') + escapeHtml(permissionLabel(key, shell, i18n))
     permIdText += (i ? sep : '') + escapeHtml(key)
   }
 
@@ -303,14 +338,14 @@ function pluginRow(
       ${plugin.error ? `<div class="issue">${escapeHtml(plugin.error)}</div>` : ''}
       <div>${labels.permissionsPrefix}${permText || labels.noExtraPermissions}</div>
       ${plugin.includes?.length ? `<div>${labels.includesPrefix}${formatNames(index, plugin.includes.map(item => item.id), sep)}</div>` : ''}
-      ${permFlags & PERM_WORK_EXECUTE ? '<div class="impact">执行器沿用本机登录，默认以当前用户的全权限运行，无需逐次确认即可执行命令、读写项目外的文件、联网并向云端服务发送工作内容。请只打开可信项目。</div>' : ''}
+      ${permFlags & PERM_WORK_EXECUTE ? `<div class="impact">${labels.impactWorkExecute}</div>` : ''}
       ${plugin.id === 'work.codex' ? `<div class="impact">${labels.codexNotice}</div>` : ''}
-      ${permFlags & PERM_WORK_NOTIFY ? '<div>默认关闭，在工作台设置。示例「有一步需要你看看。」不含工作内容。</div>' : ''}
+      ${permFlags & PERM_WORK_NOTIFY ? `<div>${labels.impactWorkNotify}</div>` : ''}
       ${permFlags & PERM_WORK_HANDOFF ? `<div class="impact">${labels.impactWorkHandoff}</div>` : ''}
       ${permFlags & PERM_WORK_REPORT ? `<div>${labels.impactWorkHandoffReport}</div>` : ''}
       ${permFlags & PERM_SCHEDULE_MANAGE ? `<div class="impact">${labels.impactScheduleManage}</div>` : ''}
-      ${permFlags & PERM_WORK_DRAFTS ? '<div>工作台与宠物陪伴在同一窗口切换，记录分开保存。发送任务需另行启用执行器。</div>' : ''}
-      ${permFlags & PERM_FULL_ACCESS ? '<div class="impact">可按当前用户权限直接读写文件和执行命令，无沙箱，执行前不会再请求确认。</div>' : ''}
+      ${permFlags & PERM_WORK_DRAFTS ? `<div>${labels.impactWorkDrafts}</div>` : ''}
+      ${permFlags & PERM_FULL_ACCESS ? `<div class="impact">${labels.impactFullAccess}</div>` : ''}
       ${missingText ? `<div class="impact">${labels.requiresPrefix}${missingText}</div>` : ''}
       ${affected ? `<div class="impact">${labels.affectedPrefix}${affected}</div>` : ''}
       <details>
@@ -326,7 +361,8 @@ function pluginRow(
 }
 
 export function pluginsPageHtml({ catalog, notice, hostContext }: PluginsPageOptions): string {
-  const { t } = hostI18n(hostContext)
+  const i18n = hostI18n(hostContext)
+  const { t, locale } = i18n
   const { plugins, revision } = catalog
   const shell = hostContext?.shell
   const index = buildDependencyIndex(plugins)
@@ -357,10 +393,14 @@ export function pluginsPageHtml({ catalog, notice, hostContext }: PluginsPageOpt
     actionEnable: escapeHtml(t('companion.plugins.action.enable')),
     pendingEnable: escapeHtml(t('companion.plugins.pendingEnable')),
     pendingDisable: escapeHtml(t('companion.plugins.pendingDisable')),
+    impactWorkExecute: escapeHtml(t('companion.plugins.impact.workExecute')),
+    impactWorkNotify: escapeHtml(t('companion.plugins.impact.workNotify')),
     impactWorkHandoff: escapeHtml(t('companion.plugins.impact.workHandoff', { defaultDays: DESKTOP.work.settledRetention.defaultDays, disabledValue: DESKTOP.work.settledRetention.disabledValue })),
     impactWorkHandoffReport: escapeHtml(t('companion.plugins.impact.workHandoffReport')),
     impactScheduleManage: escapeHtml(t('companion.plugins.impact.scheduleManage')),
-    codexNotice: escapeHtml(shell?.codexNotice || '本机 Codex 启用 Computer Use 后可直接查看和操作其他应用，工作台自动允许单次访问。屏幕内容可能发送给模型。'),
+    impactWorkDrafts: escapeHtml(t('companion.plugins.impact.workDrafts')),
+    impactFullAccess: escapeHtml(t('companion.plugins.impact.fullAccess')),
+    codexNotice: escapeHtml((locale === 'en' ? shell?.codexNoticeEn || shell?.codexNotice : shell?.codexNotice) || t('companion.plugins.codexNotice')),
   }
   let groupsHtml = ''
   for (const [group, indices] of groups) {
@@ -368,7 +408,7 @@ export function pluginsPageHtml({ catalog, notice, hostContext }: PluginsPageOpt
     let rowsHtml = ''
     for (let i = 0; i < indices.length; i += 1) {
       const idx = indices[i]
-      rowsHtml += pluginRow(plugins[idx], idx, index, shell, labels, t)
+      rowsHtml += pluginRow(plugins[idx], idx, index, shell, labels, i18n)
     }
     groupsHtml += `<section class="plugin-list">
       <h2>${escapeHtml(groupKey ? t(groupKey) : group)}<span>${indices.length}</span></h2>

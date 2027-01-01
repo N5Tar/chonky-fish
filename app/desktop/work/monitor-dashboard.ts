@@ -5,6 +5,8 @@ import type { CallMonitorCallsData } from './call-monitor-types.ts'
 import { readMonitorExecution } from './monitor-execution.ts'
 import { combine } from './usage/algorithms/monitor-requests.ts'
 import { monitorDashboard } from './algorithms/monitor-dashboard.ts'
+import { monitorTaskTitle } from './algorithms/monitor-task-title.ts'
+import type { ResolvedLocale } from '../../shared/i18n/storage.ts'
 import type { MonitorDashboard, MonitorQuery, MonitorStatus, MonitorTask, MonitorUsage, CallMonitorProjectContextMetrics, TaskAnalysisData } from './call-monitor-types.ts'
 import type { MonitorTokens } from './call-monitor-types.ts'
 
@@ -419,7 +421,47 @@ export function monitorDateBounds(days: MonitorQuery['days'], now: number): { si
   return { since: start.toISOString(), until: end.toISOString() }
 }
 
-export function readMonitorTaskAnalysis(db: DatabaseSync, base: TaskAnalysisData, query: MonitorQuery, now: number): TaskAnalysisData {
+export function readMonitorTaskTitles(
+  db: DatabaseSync,
+  taskIds: readonly string[],
+  locale: ResolvedLocale['resolvedLocale'],
+  cache: Map<string, string>,
+  startedAtByTask: ReadonlyMap<string, string> = new Map(),
+): void {
+  const missing = [...new Set(taskIds)].filter(taskId => !cache.has(taskId))
+  if (!missing.length) return
+  const read = db.prepare(`SELECT requested.value AS taskId,h.title AS threadTitle,taskTurn.startedAt,i.inputId AS linkedInputId,
+      CASE WHEN i.inputId IS NOT NULL THEN (SELECT m.text FROM message m WHERE m.threadId=h.id AND m.turnId=taskTurn.id
+        AND m.role='user' AND m.steeredAt IS NULL ORDER BY m.seq LIMIT 1) END AS taskDraft,
+      (SELECT m.turnId FROM message m WHERE m.threadId=h.id AND m.role='user' AND m.steeredAt IS NULL
+        ORDER BY m.seq LIMIT 1) AS firstTurnId
+    FROM json_each(?) requested
+    LEFT JOIN taskAnalysis a ON a.taskId=requested.value
+    LEFT JOIN thread h ON h.id=a.threadId AND h.projectId=a.projectId
+    LEFT JOIN turn taskTurn ON taskTurn.id=a.taskId AND taskTurn.threadId=a.threadId
+    LEFT JOIN taskAnalysisInput i ON i.taskId=a.taskId AND i.turnId=taskTurn.id AND
+      i.inputId=taskTurn.inputId AND taskTurn.source='workbench'`)
+  const batchSize = DESKTOP.work.monitor.aggregateBatchTurns
+  for (let offset = 0; offset < missing.length; offset += batchSize) {
+    const rows = read.all(JSON.stringify(missing.slice(offset, offset + batchSize)))
+    for (const row of rows) {
+      const taskId = String(row.taskId)
+      const taskDraft = typeof row.taskDraft === 'string' ? row.taskDraft : null
+      const linked = row.linkedInputId != null
+      const firstInThread = linked && row.firstTurnId === taskId && taskDraft !== null
+      const linkedDraft = linked ? taskDraft : null
+      const title = monitorTaskTitle({ threadTitle: linked && typeof row.threadTitle === 'string' ? row.threadTitle : null,
+        firstDraft: firstInThread ? linkedDraft : null,
+        taskDraft: linkedDraft,
+        firstInThread,
+        startedAt: typeof row.startedAt === 'string' ? row.startedAt : startedAtByTask.get(taskId) ?? '', locale })
+      cache.set(taskId, title)
+    }
+  }
+}
+
+export function readMonitorTaskAnalysis(db: DatabaseSync, base: TaskAnalysisData, query: MonitorQuery, now: number,
+  locale: ResolvedLocale['resolvedLocale'] = 'zh-CN', titleCache: Map<string, string> = new Map()): TaskAnalysisData {
   const bounds = monitorDateBounds(query.days, now)
   const filters = ['1=1']
   const params: string[] = []
@@ -431,7 +473,10 @@ export function readMonitorTaskAnalysis(db: DatabaseSync, base: TaskAnalysisData
     ORDER BY updatedAt DESC,rowid DESC LIMIT ?`).all(...params, DESKTOP.work.taskAnalysis.maxTasks)
     .map(row => ({ taskId: String(row.taskId), projectId: String(row.projectId), turns: Number(row.turns),
       updatedAt: String(row.updatedAt), relation: relationOf(row.relation) }))
-  return { status: base.status, pending, tasks }
+  readMonitorTaskTitles(db, tasks.map(task => task.taskId), locale, titleCache,
+    new Map(tasks.map(task => [task.taskId, task.updatedAt])))
+  const titledTasks = tasks.map(task => ({ ...task, ...(titleCache.has(task.taskId) ? { title: titleCache.get(task.taskId)! } : {}) }))
+  return { status: base.status, pending, tasks: titledTasks }
 }
 
 function taskDate(task: ConfirmedTask): string | null {
@@ -478,6 +523,8 @@ export interface MonitorDashboardReadInput {
   readonly eventsByTurn: ReadonlyMap<string, readonly { readonly at: string; readonly tokens: number }[]>
   readonly health: import('./call-monitor-types.ts').MonitorHealth
   readonly usagePending?: boolean
+  readonly locale?: ResolvedLocale['resolvedLocale']
+  readonly titleCache?: Map<string, string>
 }
 
 export function readMonitorDashboard(input: MonitorDashboardReadInput): { readonly dashboard: MonitorDashboard; readonly calls: ReturnType<typeof monitorCalls>; readonly context: ReturnType<typeof monitorContext> } {
@@ -511,14 +558,13 @@ export function readMonitorDashboard(input: MonitorDashboardReadInput): { readon
       taskId: task.taskId, projectId: task.projectId, turns: task.turns.length,
       updatedAt: task.turns.map(turn => turn.updatedAt).sort().at(-1) ?? startedAt,
       relation: task.relation,
-      title: `#${task.taskId.slice(0, 8)}`, status: taskStatus(task), startedAt,
+      title: '', status: taskStatus(task), startedAt,
       durationMs: taskDuration(task), tools: 0, tokens,
       ...(tokens === null ? { tokenMissingReason: missingTokenReason(task.turns.map(turn => turn.id), input.byTurn, hasUnlinkedRequests) } : {}),
       retries: task.turns.some(turn => turn.isRetry === null) ? null : task.turns.filter(turn => turn.isRetry).length,
       verified: null, gap: gapTasks.has(task.taskId),
     }]
   })
-
   const turnClauses = ['1=1']
   const turnParams: (string | number)[] = []
   if (query.projectId) { turnClauses.push('h.projectId=?'); turnParams.push(query.projectId) }
@@ -548,8 +594,30 @@ export function readMonitorDashboard(input: MonitorDashboardReadInput): { readon
       if (!linked.has(turnId)) usage.unassigned += tokens.requests
     }
   }
-  const dashboard = monitorDashboard(query, { tasks: taskRowsWithTools, skillTurns, turns,
+  const titleCache = input.titleCache ?? new Map<string, string>()
+  const startTimes = new Map(tasks.map(task => [task.taskId, task.startedAt]))
+  const locale = input.locale ?? 'zh-CN'
+  const hasTitleSearch = Boolean(query.search?.trim())
+  if (hasTitleSearch) {
+    readMonitorTaskTitles(db, [...taskRowsWithTools.map(task => task.taskId),
+      ...input.health.gaps.flatMap(gap => gap.taskId ? [gap.taskId] : [])], locale, titleCache, startTimes)
+  }
+  const rawDashboard = monitorDashboard(query, { tasks: taskRowsWithTools.map(task => ({ ...task,
+    title: titleCache.get(task.taskId) ?? '' })), skillTurns, turns,
     usage, usagePending: input.usagePending, hitByDate: input.hitByDate, health: input.health, now })
+  if (!hasTitleSearch) {
+    readMonitorTaskTitles(db, [...rawDashboard.tasks, ...rawDashboard.recent].map(task => task.taskId)
+      .concat(query.taskId && tasksById.has(query.taskId) ? [query.taskId] : [])
+      .concat(input.health.gaps.flatMap(gap => gap.taskId ? [gap.taskId] : [])), locale, titleCache, startTimes)
+  }
+  const withTitle = <T extends { readonly taskId: string; readonly startedAt?: string }>(task: T) => ({
+    ...task,
+    title: titleCache.get(task.taskId) ?? monitorTaskTitle({ threadTitle: null, firstDraft: null, taskDraft: null,
+      firstInThread: false, startedAt: task.startedAt ?? startTimes.get(task.taskId) ?? '', locale }),
+  })
+  const dashboard = { ...rawDashboard, tasks: rawDashboard.tasks.map(withTitle), recent: rawDashboard.recent.map(withTitle),
+    health: { ...rawDashboard.health, gaps: rawDashboard.health.gaps.map(gap => ({ ...gap,
+      ...(gap.taskId ? { title: withTitle({ taskId: gap.taskId, startedAt: startTimes.get(gap.taskId) }).title } : {}) })) } }
   let detail: MonitorDashboard['detail']
   if (query.taskId) {
     const source = tasksById.get(query.taskId)
@@ -593,7 +661,7 @@ export function readMonitorDashboard(input: MonitorDashboardReadInput): { readon
         return value && sum ? combine(sum, value) : value ?? sum
       }, null)
       detail = {
-        task, waitMs: execution.waitMs, children: execution.children, events: events.slice(0, DESKTOP.work.monitor.maxEvents),
+        task: withTitle(task), waitMs: execution.waitMs, children: execution.children, events: events.slice(0, DESKTOP.work.monitor.maxEvents),
         calls: mergeMonitorCalls([...ids].flatMap(turnId => callsByTurn.has(turnId) ? [callsByTurn.get(turnId)!] : [])),
         usage,
         truncated: events.length > DESKTOP.work.monitor.maxEvents,

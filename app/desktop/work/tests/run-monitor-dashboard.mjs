@@ -8,7 +8,7 @@ import { DESKTOP } from '../../../../core/contracts/spec.ts'
 import { monitorCalls } from '../algorithms/call-monitor.ts'
 import { openDatabase } from '../database.ts'
 import { monitorDashboard } from '../algorithms/monitor-dashboard.ts'
-import { createMonitorDashboardPrebuilder, parseMonitorQuery, prebuildMonitorAggregateBatch, readMonitorDashboard } from '../monitor-dashboard.ts'
+import { createMonitorDashboardPrebuilder, parseMonitorQuery, prebuildMonitorAggregateBatch, readMonitorDashboard, readMonitorTaskAnalysis } from '../monitor-dashboard.ts'
 
 const now = new Date(2026, 11, 31, 12).getTime()
 
@@ -16,12 +16,12 @@ function database(path = ':memory:') {
   const db = new DatabaseSync(path)
   db.exec(`
     CREATE TABLE project(id TEXT PRIMARY KEY);
-    CREATE TABLE thread(id TEXT PRIMARY KEY,projectId TEXT);
-    CREATE TABLE turn(id TEXT PRIMARY KEY,threadId TEXT,status TEXT,startedAt TEXT,updatedAt TEXT);
+    CREATE TABLE thread(id TEXT PRIMARY KEY,projectId TEXT,title TEXT NOT NULL DEFAULT '');
+    CREATE TABLE turn(id TEXT PRIMARY KEY,threadId TEXT,status TEXT,startedAt TEXT,updatedAt TEXT,inputId TEXT,source TEXT);
     CREATE TABLE taskAnalysis(taskId TEXT PRIMARY KEY,projectId TEXT,threadId TEXT,relation TEXT,turns INTEGER,updatedAt TEXT);
-    CREATE TABLE taskAnalysisInput(taskId TEXT,turnId TEXT,isRetry INTEGER, waitStartedAt TEXT);
+    CREATE TABLE taskAnalysisInput(taskId TEXT,turnId TEXT,isRetry INTEGER, waitStartedAt TEXT,inputId TEXT);
     CREATE TABLE agentThread(messageId TEXT PRIMARY KEY,observedAt TEXT);
-    CREATE TABLE message(id TEXT PRIMARY KEY,turnId TEXT,threadId TEXT,role TEXT,title TEXT,status TEXT,text TEXT);
+    CREATE TABLE message(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,turnId TEXT,threadId TEXT,role TEXT,title TEXT,status TEXT,text TEXT,steeredAt TEXT);
     CREATE TABLE stepInfo(messageId TEXT PRIMARY KEY,kind TEXT,summary TEXT,startedAt INTEGER,durationMs INTEGER);
     CREATE TABLE turnContext(turnId TEXT,projectId TEXT,residentChars INTEGER,memoryToolChars INTEGER,workbenchChars INTEGER,otherChars INTEGER);
     CREATE TABLE contextObservation(eventId TEXT,scope TEXT,turnId TEXT,occurredAt TEXT,residentChars INTEGER,memoryToolChars INTEGER,workbenchChars INTEGER,otherChars INTEGER);
@@ -135,7 +135,7 @@ test('monitor query strictly validates the complete filter shape', () => {
 
 test('增量缓存：轮次新增、更新、删除与回滚后多次读取始终匹配独立聚合', () => {
   const db = database()
-  db.exec(`INSERT INTO thread VALUES('th','p'); INSERT INTO turn VALUES('t','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z');`)
+  db.exec(`INSERT INTO thread(id,projectId) VALUES('th','p'); INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('t','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z');`)
   const query = { days: 0 }
   const read = () => readMonitorDashboard({ db, query, now, projectMetrics: [], usage: null, byTurn: new Map(),
     hitByDate: new Map(), eventsByTurn: new Map(), health: { queued: 0, capacity: 256, batchSize: 64,
@@ -148,11 +148,11 @@ test('增量缓存：轮次新增、更新、删除与回滚后多次读取始�
     assert.deepEqual(actual.skills, expected.skills)
   }
   assertMatches()
-  db.exec(`INSERT INTO message VALUES('m1','t','th','step','Shell','completed','');
+  db.exec(`INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('m1','t','th','step','Shell','completed','');
     INSERT INTO stepInfo VALUES('m1','command','private command',1798707600000,1200);`)
   model.set('m1', { turnId: 't', kind: 'command', title: 'Shell', status: 'completed', startedAt: 1798707600000, durationMs: 1200, summary: 'private command' })
   assertMatches(); assertMatches()
-  db.exec(`INSERT INTO message VALUES('m2','t','th','step','Tool','failed','');
+  db.exec(`INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('m2','t','th','step','Tool','failed','');
     INSERT INTO stepInfo VALUES('m2','read','',1798707601000,200);`)
   model.set('m2', { turnId: 't', kind: 'read', title: 'Tool', status: 'failed', startedAt: 1798707601000, durationMs: 200, summary: '' })
   assertMatches()
@@ -176,13 +176,13 @@ test('持久聚合：外部连接写入由事务触发器失效，重复查询�
   const dir = mkdtempSync(join(tmpdir(), 'cf-monitor-cache-'))
   const path = join(dir, 'monitor.sqlite')
   const db = database(path), external = new DatabaseSync(path)
-  db.exec(`INSERT INTO thread VALUES('th','p'); INSERT INTO turn VALUES('t','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z');`)
+  db.exec(`INSERT INTO thread(id,projectId) VALUES('th','p'); INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('t','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z');`)
   const read = () => readMonitorDashboard({ db, query: { days: 0 }, now, projectMetrics: [], usage: null,
     byTurn: new Map(), hitByDate: new Map(), eventsByTurn: new Map(), health: { queued: 0, capacity: 256,
       batchSize: 64, flushIntervalMs: 100, affectedTasks: 0, gapCount: 0, gaps: [] } })
   try {
     assert.equal(read().calls.tools.length, 0)
-    external.exec(`INSERT INTO message VALUES('m','t','th','step','Shell','completed','');
+    external.exec(`INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('m','t','th','step','Shell','completed','');
       INSERT INTO stepInfo VALUES('m','command','private external command',1798707600000,1200);`)
     assert.equal(read().calls.tools[0]?.name, 'command')
     assert.deepEqual(read().calls, read().calls)
@@ -191,12 +191,12 @@ test('持久聚合：外部连接写入由事务触发器失效，重复查询�
 
 test('后台预统计分批落库；读取命中后不再扫描步骤，关闭后停止调度，并记录预热耗时', async t => {
   const db = database()
-  db.exec("INSERT INTO thread VALUES('th','p')")
+  db.exec("INSERT INTO thread(id,projectId) VALUES('th','p')")
   db.exec("INSERT INTO project VALUES('p')")
   const count = 2048
-  const insertTurn = db.prepare("INSERT INTO turn VALUES(?,'th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z')")
+  const insertTurn = db.prepare("INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES(?,'th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z')")
   for (let index = 0; index < count; index++) insertTurn.run(`t${index}`)
-  const insertMessage = db.prepare("INSERT INTO message VALUES(? ,?,'th','step','Shell','completed','')")
+  const insertMessage = db.prepare("INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES(? ,?,'th','step','Shell','completed','')")
   const insertStep = db.prepare("INSERT INTO stepInfo VALUES(?,'command','private data',1798707600000,1200)")
   for (let index = 0; index < count; index++) {
     insertMessage.run(`m${index}`, `t${index}`)
@@ -248,12 +248,12 @@ test('后台预统计分批落库；读取命中后不再扫描步骤，关闭�
 
 test('同项目只失效被改轮次所在小时，其他小时保留且混合桶/回退查询精确', () => {
   const db = database()
-  db.exec(`INSERT INTO project VALUES('p'); INSERT INTO thread VALUES('th','p');
-    INSERT INTO turn VALUES('old','th','completed','2026-12-30T08:10:00.000Z','2026-12-30T08:12:00.000Z');
-    INSERT INTO turn VALUES('keep','th','completed','2026-12-31T09:10:00.000Z','2026-12-31T09:12:00.000Z');
-    INSERT INTO message VALUES('mo','old','th','step','Shell','completed','');
+  db.exec(`INSERT INTO project VALUES('p'); INSERT INTO thread(id,projectId) VALUES('th','p');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('old','th','completed','2026-12-30T08:10:00.000Z','2026-12-30T08:12:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('keep','th','completed','2026-12-31T09:10:00.000Z','2026-12-31T09:12:00.000Z');
+    INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('mo','old','th','step','Shell','completed','');
     INSERT INTO stepInfo VALUES('mo','command','safe',1798618200000,100);
-    INSERT INTO message VALUES('mk','keep','th','step','Read','completed','');
+    INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('mk','keep','th','step','Read','completed','');
     INSERT INTO stepInfo VALUES('mk','read','safe',1798708200000,200);`)
   try {
     prebuildAll(db)
@@ -280,8 +280,8 @@ test('同项目只失效被改轮次所在小时，其他小时保留且混合�
     const afterDelete = readMonitorDashboard({ db, query: { days: 0 }, now, projectMetrics: [], usage: null,
       byTurn: new Map(), hitByDate: new Map(), eventsByTurn: new Map(), health: result.dashboard.health })
     assert.deepEqual(afterDelete.calls.tools.map(row => [row.name, row.count]), [['read', 1]])
-    db.exec(`INSERT INTO turn VALUES('new','th','completed','2026-12-31T10:10:00.000Z','2026-12-31T10:11:00.000Z');
-      INSERT INTO message VALUES('mn','new','th','step','Shell','completed','');
+    db.exec(`INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('new','th','completed','2026-12-31T10:10:00.000Z','2026-12-31T10:11:00.000Z');
+      INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('mn','new','th','step','Shell','completed','');
       INSERT INTO stepInfo VALUES('mn','command','safe',1798711800000,100);`)
     const afterInsert = readMonitorDashboard({ db, query: { days: 0 }, now, projectMetrics: [], usage: null,
       byTurn: new Map(), hitByDate: new Map(), eventsByTurn: new Map(), health: result.dashboard.health })
@@ -294,9 +294,9 @@ test('时区变更后清除旧分桶；切回时重建而不重复累加', () =>
   const db = database()
   try {
     process.env.TZ = 'America/Los_Angeles'
-    db.exec(`INSERT INTO project VALUES('p'); INSERT INTO thread VALUES('th','p');
-      INSERT INTO turn VALUES('t','th','completed','2026-12-31T07:30:00.000Z','2026-12-31T07:32:00.000Z');
-      INSERT INTO message VALUES('m','t','th','step','Shell','completed','');
+    db.exec(`INSERT INTO project VALUES('p'); INSERT INTO thread(id,projectId) VALUES('th','p');
+      INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('t','th','completed','2026-12-31T07:30:00.000Z','2026-12-31T07:32:00.000Z');
+      INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('m','t','th','step','Shell','completed','');
       INSERT INTO stepInfo VALUES('m','command','safe',1798702200000,100);`)
     prebuildAll(db)
     assert.equal(String(db.prepare('SELECT zone FROM monitorTimeAggregateState WHERE id=1').get()?.zone), 'America/Los_Angeles')
@@ -321,17 +321,17 @@ test('时区变更后清除旧分桶；切回时重建而不重复累加', () =>
 
 test('无法持久化的超大轮次只回退一次，后续轮次仍被预热且结果精确', async () => {
   const db = database()
-  db.exec(`INSERT INTO project VALUES('p'); INSERT INTO thread VALUES('th','p');
-    INSERT INTO turn VALUES('huge','th','completed','2026-12-31T08:00:00.000Z','2026-12-31T08:01:00.000Z');
-    INSERT INTO turn VALUES('later','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:01:00.000Z');`)
-  const insertMessage = db.prepare("INSERT INTO message VALUES(?,'huge','th','step','调用工具','completed','')")
+  db.exec(`INSERT INTO project VALUES('p'); INSERT INTO thread(id,projectId) VALUES('th','p');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('huge','th','completed','2026-12-31T08:00:00.000Z','2026-12-31T08:01:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('later','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:01:00.000Z');`)
+  const insertMessage = db.prepare("INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES(?,'huge','th','step','调用工具','completed','')")
   const insertStep = db.prepare('INSERT INTO stepInfo VALUES(?,?,?,1798704000000,10)')
   for (let index = 0; index < 500; index++) {
     const name = `tool${index}${'x'.repeat(68)}`
     insertMessage.run(`hm${index}`)
     insertStep.run(`hm${index}`, 'mcp', name)
   }
-  db.exec("INSERT INTO message VALUES('lm','later','th','step','Shell','completed',''); INSERT INTO stepInfo VALUES('lm','command','safe',1798707600000,10);")
+  db.exec("INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('lm','later','th','step','Shell','completed',''); INSERT INTO stepInfo VALUES('lm','command','safe',1798707600000,10);")
   const prebuilder = createMonitorDashboardPrebuilder(db)
   try {
     prebuilder.start()
@@ -354,20 +354,20 @@ test('无法持久化的超大轮次只回退一次，后续轮次仍被预热�
 test('reads exact project/date tasks in one batched scope and leaves unknown JEV rows out', () => {
   const db = database()
   db.exec(`INSERT INTO project VALUES('p1'),('p2');
-    INSERT INTO thread VALUES('th1','p1'),('th2','p2');
+    INSERT INTO thread(id,projectId) VALUES('th1','p1'),('th2','p2');
     INSERT INTO taskAnalysis VALUES('task-a','p1','th1','new',2,'2026-12-31T10:00:00.000Z');
     INSERT INTO taskAnalysis VALUES('task-b','p2','th2','new',1,'2026-12-30T10:00:00.000Z');
     INSERT INTO taskAnalysis VALUES('task-unknown','p1','th1','unknown',1,'2026-12-31T10:00:00.000Z');
-    INSERT INTO turn VALUES('a1','th1','failed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z');
-    INSERT INTO turn VALUES('a2','th1','completed','2026-12-31T09:03:00.000Z','2026-12-31T09:06:00.000Z');
-    INSERT INTO turn VALUES('b1','th2','completed','2026-12-30T09:00:00.000Z','2026-12-30T09:02:00.000Z');
-    INSERT INTO turn VALUES('u1','th1','failed','2026-12-31T08:00:00.000Z','2026-12-31T08:02:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('a1','th1','failed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('a2','th1','completed','2026-12-31T09:03:00.000Z','2026-12-31T09:06:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('b1','th2','completed','2026-12-30T09:00:00.000Z','2026-12-30T09:02:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('u1','th1','failed','2026-12-31T08:00:00.000Z','2026-12-31T08:02:00.000Z');
     ALTER TABLE turn ADD COLUMN error TEXT NOT NULL DEFAULT '';
     INSERT INTO taskAnalysisInput(taskId,turnId,isRetry) VALUES('task-a','a1',0),('task-a','a2',1),('task-b','b1',NULL),('task-unknown','u1',0);
     UPDATE taskAnalysisInput SET waitStartedAt='2026-12-31T09:05:00.000Z' WHERE turnId='a2';
-    INSERT INTO message VALUES('m2','a2','th1','agent','secret body','completed','private');
+    INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('m2','a2','th1','agent','secret body','completed','private');
     INSERT INTO agentThread VALUES('m2','2026-12-31T09:04:00.000Z');
-    INSERT INTO message VALUES('m1','a1','th1','tool','Shell','failed','secret body');
+    INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('m1','a1','th1','tool','Shell','failed','secret body');
     INSERT INTO stepInfo VALUES('m1','command','private command',1798707600000,1200);
     INSERT INTO turnContext VALUES('a1','p1',5,0,10,0);
     INSERT INTO contextObservation VALUES('obs1','p1','a1','2026-12-31T09:01:00.000Z',3,2,1,0);
@@ -401,17 +401,79 @@ test('reads exact project/date tasks in one batched scope and leaves unknown JEV
   db.close()
 })
 
+test('任务标题批量复用、手动标题优先、跨日读取且详情与搜索一致', () => {
+  const db = database()
+  db.exec(`INSERT INTO thread(id,projectId,title) VALUES('th','p',''),('manual','p','手动标题');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt,inputId,source) VALUES
+      ('first','th','completed','2026-12-01T10:00:00.000Z','2026-12-01T10:01:00.000Z','in-first','workbench'),
+      ('task-a-123456','th','completed','2026-12-20T10:00:00.000Z','2026-12-20T10:01:00.000Z','in-a','workbench'),
+      ('task-b-123456','th','completed','2026-12-31T10:00:00.000Z','2026-12-31T10:01:00.000Z','in-b','workbench'),
+      ('manual-task-123','manual','completed','2026-12-31T11:00:00.000Z','2026-12-31T11:01:00.000Z','in-manual','workbench'),
+      ('missing-task-1','th','completed','2026-12-31T11:30:00.000Z','2026-12-31T11:31:00.000Z','in-missing','workbench');
+    INSERT INTO taskAnalysis VALUES
+      ('task-a-123456','p','th','new',1,'2026-12-31T10:00:00.000Z'),
+      ('task-b-123456','p','th','continue',1,'2026-12-31T10:00:00.000Z'),
+      ('manual-task-123','p','manual','new',1,'2026-12-31T10:00:00.000Z'),
+      ('missing-task-1','p','th','new',1,'2026-12-31T10:00:00.000Z');
+    INSERT INTO taskAnalysisInput(inputId,taskId,turnId,isRetry) VALUES
+      ('in-a','task-a-123456','task-a-123456',0),('in-b','task-b-123456','task-b-123456',0),
+      ('in-manual','manual-task-123','manual-task-123',0),('wrong-input','missing-task-1','missing-task-1',0);
+    INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES
+      ('m-first','first','th','user','','completed','会话首轮私密原文'),
+      ('m-a','task-a-123456','th','user','','completed','任务甲私密原文'),
+      ('m-b','task-b-123456','th','user','','completed','任务乙私密原文：修复监控任务标题搜索'),
+      ('m-manual','manual-task-123','manual','user','','completed','人工任务原文');
+    INSERT INTO message(seq,id,turnId,threadId,role,title,status,text,steeredAt)
+      VALUES(0,'m-steered','task-b-123456','th','user','','completed','steered-private','2026-12-31T10:00:00.000Z');`)
+  db.exec("ALTER TABLE turn ADD COLUMN error TEXT NOT NULL DEFAULT ''")
+  db.prepare("UPDATE turn SET inputId='in-missing' WHERE id='missing-task-1'").run()
+  const titleCache = new Map()
+  const analysis = readMonitorTaskAnalysis(db, { status: 'ready', pending: 0, tasks: [] }, { days: 7 }, now, 'zh-CN', titleCache)
+  const taskA = analysis.tasks.find(task => task.taskId === 'task-a-123456')
+  const taskB = analysis.tasks.find(task => task.taskId === 'task-b-123456')
+  assert.ok(taskA?.title)
+  assert.ok(taskB?.title)
+  assert.notEqual(taskA.title, '会话首轮私密原文')
+  assert.notEqual(taskA.title, '任务甲私密原文')
+  assert.equal(analysis.tasks.find(task => task.taskId === 'manual-task-123')?.title, '手动标题')
+  assert.ok(analysis.tasks.find(task => task.taskId === 'missing-task-1')?.title)
+  assert.equal(JSON.stringify(analysis).includes('私密原文'), false)
+  assert.equal(JSON.stringify(analysis).includes('steered-private'), false)
+
+  const health = { queued: 0, capacity: 256, batchSize: 64, flushIntervalMs: 100, affectedTasks: 1, gapCount: 1,
+    gaps: [{ at: '2026-12-31T10:00:00.000Z', reason: 'overflow', count: 1, projectId: 'p', taskId: 'task-b-123456' }] }
+  const result = readMonitorDashboard({ db, query: { days: 0, taskId: 'task-b-123456' }, now,
+    projectMetrics: [], usage: null, byTurn: new Map(), hitByDate: new Map(), eventsByTurn: new Map(), health,
+    locale: 'zh-CN', titleCache })
+  assert.equal(result.dashboard.tasks.find(task => task.taskId === 'task-b-123456')?.title, taskB.title)
+  assert.equal(result.dashboard.recent.find(task => task.taskId === 'task-b-123456')?.title, taskB.title)
+  assert.equal(result.dashboard.detail?.task.title, taskB.title)
+  assert.equal(result.dashboard.health.gaps[0].title, taskB.title)
+  const shortSearch = readMonitorDashboard({ db, query: { days: 0, search: '#task-b-' }, now,
+    projectMetrics: [], usage: null, byTurn: new Map(), hitByDate: new Map(), eventsByTurn: new Map(), health,
+    locale: 'zh-CN', titleCache })
+  assert.equal(shortSearch.dashboard.matched, 1)
+  assert.equal(shortSearch.dashboard.tasks[0].taskId, 'task-b-123456')
+  const nameSearch = readMonitorDashboard({ db, query: { days: 0, search: taskB.title }, now,
+    projectMetrics: [], usage: null, byTurn: new Map(), hitByDate: new Map(), eventsByTurn: new Map(), health,
+    locale: 'zh-CN', titleCache })
+  assert.equal(nameSearch.dashboard.matched, 1)
+  assert.equal(result.dashboard.detail?.task.startedAt, '2026-12-31T10:00:00.000Z')
+  assert.equal(titleCache.get('task-b-123456'), taskB.title, '同一请求没有重复生成不同标题')
+  db.close()
+})
+
 test('任务 token 缺失原因区分未上报、未关联与无样本，并在列表、最近和详情一致', () => {
   const db = database()
-  db.exec(`INSERT INTO thread VALUES('th','p');
+  db.exec(`INSERT INTO thread(id,projectId) VALUES('th','p');
     INSERT INTO taskAnalysis VALUES('task-unreported','p','th','new',1,'2026-12-31T10:00:00.000Z');
     INSERT INTO taskAnalysis VALUES('task-unlinked','p','th','new',1,'2026-12-31T10:00:00.000Z');
     INSERT INTO taskAnalysis VALUES('task-no-data','p','th','new',1,'2026-12-31T10:00:00.000Z');
     INSERT INTO taskAnalysis VALUES('task-zero','p','th','new',1,'2026-12-31T10:00:00.000Z');
-    INSERT INTO turn VALUES('tu','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:01:00.000Z');
-    INSERT INTO turn VALUES('tl','th','completed','2026-12-31T09:02:00.000Z','2026-12-31T09:03:00.000Z');
-    INSERT INTO turn VALUES('tn','th','completed','2026-12-31T09:04:00.000Z','2026-12-31T09:05:00.000Z');
-    INSERT INTO turn VALUES('tz','th','completed','2026-12-31T09:06:00.000Z','2026-12-31T09:07:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('tu','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:01:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('tl','th','completed','2026-12-31T09:02:00.000Z','2026-12-31T09:03:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('tn','th','completed','2026-12-31T09:04:00.000Z','2026-12-31T09:05:00.000Z');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('tz','th','completed','2026-12-31T09:06:00.000Z','2026-12-31T09:07:00.000Z');
     ALTER TABLE turn ADD COLUMN error TEXT NOT NULL DEFAULT '';
     INSERT INTO taskAnalysisInput(taskId,turnId,isRetry) VALUES
       ('task-unreported','tu',0),('task-unlinked','tl',0),('task-no-data','tn',0),('task-zero','tz',0);`)
@@ -445,9 +507,9 @@ test('持久聚合：关闭重开后无需旧 message/stepInfo 表仍可读出�
   const dir = mkdtempSync(join(tmpdir(), 'cf-monitor-persist-'))
   const path = join(dir, 'monitor.sqlite')
   const db = database(path)
-  db.exec(`INSERT INTO thread VALUES('th','p');
-    INSERT INTO turn VALUES('t','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z');
-    INSERT INTO message VALUES('m','t','th','step','Shell','completed','secret body');
+  db.exec(`INSERT INTO thread(id,projectId) VALUES('th','p');
+    INSERT INTO turn(id,threadId,status,startedAt,updatedAt) VALUES('t','th','completed','2026-12-31T09:00:00.000Z','2026-12-31T09:02:00.000Z');
+    INSERT INTO message(id,turnId,threadId,role,title,status,text) VALUES('m','t','th','step','Shell','completed','secret body');
     INSERT INTO stepInfo VALUES('m','command','private arguments /Users/private',1798707600000,1200);`)
   const input = { db, query: { days: 0 }, now, projectMetrics: [], usage: null, byTurn: new Map(), hitByDate: new Map(),
     eventsByTurn: new Map(), health: { queued: 0, capacity: 256, batchSize: 64, flushIntervalMs: 100,

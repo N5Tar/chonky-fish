@@ -218,6 +218,72 @@ export function shortMonitorId(raw: string): string {
   return value.length <= 12 ? value : value.slice(0, 8) + '…'
 }
 
+const LEGACY_SHORT_ID_TITLE = /^#[0-9a-f]{8}$/i
+
+export interface TaskDisplayInfo {
+  readonly title: string
+  readonly tooltip: string | undefined
+  readonly hasReadableTitle: boolean
+  readonly shortId: string
+}
+
+export function resolveReadableTaskTitle(
+  rawTitle: string | null | undefined,
+  taskId?: string | null,
+): string | null {
+  const title = typeof rawTitle === 'string' ? rawTitle.trim() : ''
+  if (!title || LEGACY_SHORT_ID_TITLE.test(title)) return null
+  const id = typeof taskId === 'string' ? taskId.trim() : ''
+  if (id) {
+    const lowerTitle = title.toLowerCase()
+    const lowerId = id.toLowerCase()
+    if (
+      lowerTitle === '#' + lowerId.slice(0, 8) ||
+      lowerTitle === '#' + lowerId ||
+      lowerTitle === lowerId ||
+      lowerTitle === shortMonitorId(id).toLowerCase()
+    ) {
+      return null
+    }
+  }
+  return title
+}
+
+export function resolveTaskDisplayInfo(input: {
+  readonly taskId?: string | null
+  readonly title?: string | null
+  readonly timestamp?: string | null
+  readonly fallbackLabel: string
+  readonly unattributedLabel?: string
+  readonly includeShortIdInTooltip?: boolean
+}): TaskDisplayInfo {
+  const trimmedTaskId = typeof input.taskId === 'string' ? input.taskId.trim() : ''
+  const shortId = trimmedTaskId ? shortMonitorId(trimmedTaskId) : ''
+  const readable = resolveReadableTaskTitle(input.title, trimmedTaskId)
+  if (readable) {
+    return {
+      title: readable,
+      tooltip: input.includeShortIdInTooltip
+        ? (shortId ? `${readable} (#${shortId})` : readable)
+        : undefined,
+      hasReadableTitle: true,
+      shortId,
+    }
+  }
+  const time = typeof input.timestamp === 'string' ? input.timestamp.trim() : ''
+  const fallback = !trimmedTaskId && input.unattributedLabel
+    ? input.unattributedLabel
+    : time && time !== '—'
+      ? `${input.fallbackLabel} · ${time}`
+      : input.fallbackLabel
+  return {
+    title: fallback,
+    tooltip: input.includeShortIdInTooltip && shortId ? `#${shortId}` : undefined,
+    hasReadableTitle: false,
+    shortId,
+  }
+}
+
 export function normalizeProjectOptions(raw: unknown): readonly DashboardProjectOption[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
